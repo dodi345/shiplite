@@ -1,0 +1,15 @@
+# Shiplite: backup off-site semua app ke R2 (sudo shiplite backup-run). Dipicu timer harian.
+[Unit]
+Description=Shiplite backup off-site (R2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/shiplite backup-run
+SyslogIdentifier=shiplite-backup
+# Jangan mengganggu app yang sedang melayani pengunjung.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=300M
+TimeoutStartSec=1h

@@ -1,0 +1,272 @@
+# CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
+# runner (paket rilis → installer → panel → uji asap → install kedua kali = update → uji asap lagi), termasuk batas
+# RAM saat diam Caddy + panel (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
+name: CI
+
+on:
+  push:
+    # Tag tidak memicu CI ini sendiri: push tag v* menjalankan release.yml, yang memanggil CI ini.
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Satu CI per ref: push baru membatalkan run lama di ref yang sama.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  engine:
+    name: Engine (test + shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SHELLCHECK_VERSION: v0.12.0
+      # sha256 shellcheck-v0.12.0.linux.x86_64.tar.gz (rilis resmi koalaman/shellcheck).
+      SHELLCHECK_SHA256: 11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Test engine
+        working-directory: engine
+        run: npm test
+
+      - name: Pasang shellcheck (rilis resmi, versi dan checksum dipin)
+        run: |
+          archive="$RUNNER_TEMP/shellcheck.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.gz"
+          echo "$SHELLCHECK_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" --version
+
+      - name: shellcheck
+        run: |
+          "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" \
+            engine/setup/*.sh engine/setup/lib/*.sh engine/bin/shiplite-deploy-ssh release/*.sh
+
+  panel:
+    name: Panel (lint, typecheck, test, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  public:
+    name: Isi publik (check-public + gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # sha256 gitleaks_8.30.1_linux_x64.tar.gz (dari gitleaks_8.30.1_checksums.txt rilis resmi gitleaks/gitleaks).
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # gitleaks memindai seluruh riwayat, bukan hanya commit terakhir.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      # Node 24 tidak menerima folder sebagai argumen --test (`node --test release/`), jadi pakai pola file.
+      - name: Test pemeriksa isi publik
+        run: node --test 'release/*.test.mjs'
+
+      - name: check-public
+        run: node release/check-public.mjs
+
+      - name: Pasang gitleaks (rilis resmi, versi dan checksum dipin)
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --proto '=https' --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks
+        run: |
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --config .gitleaks.toml --redact --verbose --exit-code 1 .
+
+  install-test:
+    name: Uji pasang (installer, panel, uji asap, update, RAM)
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMMIT: ${{ github.sha }}
+      PACKAGE: release-out/shiplite.tar.gz
+      SMOKE_TEST: /usr/local/lib/shiplite/release/smoke-test.sh
+      # sha app biasa yang dibiarkan jalan selama update (beda dari 1111111/2222222 milik uji asap).
+      HELLO_SHA: "3333333"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Bangun paket rilis
+        run: bash release/build.sh
+
+      - name: Periksa paket
+        run: bash release/check-package.sh "$PACKAGE"
+
+      - name: Siapkan runner seperti server baru
+        run: |
+          # Node bawaan runner ada di /usr/local/bin (di depan /usr/bin pada PATH sudo); install.sh hanya menerima
+          # /usr/bin/node dan memasang Node dari NodeSource sendiri, seperti di server baru.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          # `shiplite register` membaca host key SSH; server selalu punya (sshd), runner belum tentu.
+          sudo ssh-keygen -A
+
+      - name: Install pertama
+        run: sudo bash release-out/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+
+      - name: Daftarkan panel dan isi .env (nilai uji, bukan rahasia)
+        run: |
+          # Output register memuat private key deploy (sekali tampil); tidak dicetak ke log.
+          sudo shiplite register panel \
+            | sed '/BEGIN [A-Z ]*PRIVATE KEY/,/END [A-Z ]*PRIVATE KEY/c\(private key disembunyikan dari log CI)'
+          sudo shiplite agent-access panel
+          printf '%s\n' "https://panel.example.test" | sudo shiplite env-set panel PANEL_ORIGIN
+          printf '%s\n' "uji-ci" | sudo shiplite env-set panel CF_ACCESS_TEAM_DOMAIN
+          printf '%s\n' "aud-uji-ci-bukan-rahasia" | sudo shiplite env-set panel CF_ACCESS_AUD
+
+      - name: Pasang panel
+        run: sudo shiplite panel-deploy --domain panel.example.test
+
+      - name: Uji asap
+        run: |
+          sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash "$SMOKE_TEST" | tee "$RUNNER_TEMP/smoke-1.txt"
+          if ! grep -q '^RAM saat diam: .*, panel ' "$RUNNER_TEMP/smoke-1.txt"; then
+            echo "::error::RAM panel tidak terukur (panel tidak aktif?)"
+            exit 1
+          fi
+
+      # Review Focus #1: app biasa (bukan panel, tidak disentuh installer) tetap jalan selama update.
+      - name: Deploy app biasa yang dibiarkan jalan selama update
+        run: |
+          tar --owner=0 --group=0 -czf "$RUNNER_TEMP/hello.tgz" -C release/fixtures/hello deploy.json server.js
+          # Output register memuat private key deploy (sekali tampil); tidak dicetak ke log.
+          sudo shiplite register hello \
+            | sed '/BEGIN [A-Z ]*PRIVATE KEY/,/END [A-Z ]*PRIVATE KEY/c\(private key disembunyikan dari log CI)'
+          # shellcheck disable=SC2024 # paket milik user runner, sengaja dibaca tanpa sudo lalu diteruskan lewat stdin
+          sudo shiplite-deploy hello "$HELLO_SHA" < "$RUNNER_TEMP/hello.tgz"
+          release="$(curl -fsS --max-time 5 http://127.0.0.1:4900/health | jq -r '.release // empty')"
+          if [[ "$release" != *"-$HELLO_SHA" ]]; then
+            echo "::error::hello menjawab release \"$release\", seharusnya …-$HELLO_SHA"
+            exit 1
+          fi
+          echo "HELLO_RELEASE_BEFORE=$release" >> "$GITHUB_ENV"
+          echo "HELLO_PID_BEFORE=$(systemctl show -p MainPID --value app@hello)" >> "$GITHUB_ENV"
+          echo "✓ hello $HELLO_SHA jalan (release $release)"
+
+      - name: Install kedua kali (update)
+        run: |
+          # Catat deploy panel sebelum update: install harus memasang ulang panel dengan domain tersimpan.
+          before="$(sudo shiplite list --json | jq -r '.[] | select(.name == "panel") | .deployed_at // empty')"
+          if [[ -z "$before" ]]; then
+            echo "::error::panel belum ter-deploy sebelum update"
+            exit 1
+          fi
+          echo "PANEL_DEPLOYED_BEFORE=$before" >> "$GITHUB_ENV"
+          sudo bash release-out/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+
+      - name: Panel masih sehat dan versinya sama dengan COMMIT
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          panel="$(sudo shiplite list --json | jq -c '.[] | select(.name == "panel")')"
+          echo "$panel"
+          if [[ "$(jq -r .status <<< "$panel")" != "active" ]]; then fail "panel tidak active setelah update"; fi
+          if [[ "$(jq -r .sha <<< "$panel")" != "$COMMIT" ]]; then fail "versi panel bukan $COMMIT"; fi
+          if [[ "$(jq -r '.domains | join(",")' <<< "$panel")" != "panel.example.test" ]]; then
+            fail "domain panel tersimpan tidak dipakai saat update"
+          fi
+          if [[ "$(jq -r .deployed_at <<< "$panel")" == "$PANEL_DEPLOYED_BEFORE" ]]; then
+            fail "panel tidak dipasang ulang oleh install kedua"
+          fi
+          curl -fsS --max-time 5 http://127.0.0.1:4600/api/health
+          echo
+          IFS= read -r version < VERSION
+          expected="Shiplite $version (${COMMIT:0:7})"
+          actual="$(sudo shiplite version)"
+          if [[ "$actual" != "$expected" ]]; then fail "shiplite version: \"$actual\", seharusnya \"$expected\""; fi
+          if [[ "$(sudo cat /usr/local/lib/shiplite/COMMIT)" != "$COMMIT" ]]; then fail "COMMIT terpasang bukan $COMMIT"; fi
+          echo "✓ $actual; panel sehat, dipasang ulang dari paket yang sama"
+
+      - name: App biasa tetap jalan setelah update
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          hello="$(sudo shiplite list --json | jq -c '.[] | select(.name == "hello")')"
+          echo "$hello"
+          if [[ "$(jq -r .status <<< "$hello")" != "active" ]]; then fail "hello tidak active setelah update"; fi
+          if [[ "$(jq -r .sha <<< "$hello")" != "$HELLO_SHA" ]]; then fail "versi hello tercatat bukan $HELLO_SHA"; fi
+          release="$(curl -fsS --max-time 5 http://127.0.0.1:4900/health | jq -r '.release // empty')" \
+            || fail "hello tidak menjawab /health di 127.0.0.1:4900 setelah update"
+          if [[ "$release" != "$HELLO_RELEASE_BEFORE" ]]; then
+            fail "hello menjawab release \"$release\", sebelum update \"$HELLO_RELEASE_BEFORE\""
+          fi
+          # Informasi saja: installer tidak me-restart app biasa, jadi proses utamanya biasanya sama.
+          echo "MainPID app@hello: $HELLO_PID_BEFORE → $(systemctl show -p MainPID --value app@hello)"
+          echo "✓ hello tetap jalan dan sehat (release $release)"
+
+      - name: Hapus app biasa
+        run: |
+          printf '%s\n' hello | sudo shiplite remove hello --purge
+          if [[ -n "$(sudo shiplite list --json | jq -r '.[] | select(.name == "hello") | .name')" ]]; then
+            echo "::error::hello masih terdaftar setelah remove"
+            exit 1
+          fi
+
+      - name: Uji asap setelah update
+        run: |
+          sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash "$SMOKE_TEST" | tee "$RUNNER_TEMP/smoke-2.txt"
+          if ! grep -q '^RAM saat diam: .*, panel ' "$RUNNER_TEMP/smoke-2.txt"; then
+            echo "::error::RAM panel tidak terukur (panel tidak aktif?)"
+            exit 1
+          fi
+
+      - name: Diagnosis
+        if: failure()
+        run: |
+          sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
+          sudo shiplite list || true
+          sudo tail -n 100 /var/log/shiplite/setup.log || true

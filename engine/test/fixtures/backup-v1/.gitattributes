@@ -1,0 +1,3 @@
+# Fixture emas backup: byte harus persis (tanpa konversi akhir baris).
+* -text
+*.spb binary

@@ -1,0 +1,122 @@
+# Rilis Shiplite dari tag v<VERSION> (atau v<VERSION>-rc.N = prerelease): CI lengkap dulu (ci.yml), lalu paket
+# dibangun dan diterbitkan di GitHub Releases (shiplite.tar.gz, shiplite-install.sh, SHA256SUMS), lalu dipasang dari
+# rilis itu di runner baru seperti server sungguhan dan diuji asap.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Satu rilis per tag; run yang sedang jalan tidak dibatalkan (rilis setengah jadi lebih buruk daripada menunggu).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Bangun dan terbitkan rilis
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      # Token contents:write tidak boleh tertinggal di .git/config selama npm ci dan build panel (kode pihak ketiga)
+      # jalan; gh release create memakai GH_TOKEN di step terakhir, bukan kredensial git.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cocokkan tag dengan VERSION
+        run: |
+          IFS= read -r version < VERSION || true
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::isi file VERSION bukan X.Y.Z: \"$version\""
+            exit 1
+          fi
+          if [[ "$TAG" != "v$version" && ! "$TAG" =~ ^v${version//./\\.}-rc\.[0-9]+$ ]]; then
+            echo "::error::tag $TAG tidak cocok dengan VERSION ($version): harus v$version atau v$version-rc.N"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "Rilis Shiplite ${TAG#v} dari ${COMMIT:0:7}"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Bangun paket rilis
+        run: bash release/build.sh
+
+      - name: Periksa paket
+        run: bash release/check-package.sh release-out/shiplite.tar.gz
+
+      - name: Terbitkan di GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=(--title "Shiplite $RELEASE_VERSION" --generate-notes --verify-tag)
+          if [[ "$TAG" == *-rc.* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" release-out/shiplite.tar.gz release-out/shiplite-install.sh release-out/SHA256SUMS \
+            "${flags[@]}"
+
+  verify:
+    name: Pasang dari rilis di runner baru + uji asap
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_name }}
+      COMMIT: ${{ github.sha }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Siapkan runner seperti server baru
+        run: |
+          # Lihat ci.yml (install-test): Node runner disingkirkan, host key SSH dipastikan ada.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          sudo ssh-keygen -A
+
+      - name: Unduh installer dari rilis
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --proto '=https' --retry 3 "https://github.com/$REPO/releases/download/$TAG/shiplite-install.sh"
+
+      - name: Pasang dari rilis
+        run: sudo bash "$RUNNER_TEMP/shiplite-install.sh" --version "$TAG" install --runtime node:24
+
+      - name: Versi terpasang sama dengan tag dan commit
+        run: |
+          expected="Shiplite ${TAG#v} (${COMMIT:0:7})"
+          actual="$(sudo shiplite version)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::shiplite version: \"$actual\", seharusnya \"$expected\""
+            exit 1
+          fi
+          echo "✓ $actual"
+
+      - name: Uji asap
+        run: sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash /usr/local/lib/shiplite/release/smoke-test.sh
+
+      - name: Diagnosis
+        if: failure()
+        run: |
+          sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
+          sudo shiplite list || true
+          sudo tail -n 100 /var/log/shiplite/setup.log || true

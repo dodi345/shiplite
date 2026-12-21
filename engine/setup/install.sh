@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# Pasang atau perbarui Shiplite: dbus, Caddy, Node.js untuk perintah `shiplite`, perintah `shiplite` (alias `app`),
+# user deploy, template systemd, agent panel, timer backup, config Caddy, lalu runtime app (`shiplite runtime ensure`).
+# Aman dijalankan ulang dan tidak pernah bertanya. Biasanya dijalankan oleh installer, yang mengunduh paket rilis,
+# mencocokkan checksum, membukanya ke /var/lib/shiplite/src/<versi>/, lalu menjalankan skrip ini dari situ.
+# Perbarui Shiplite ke rilis terbaru:
+#
+#   curl -fsSLO https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh
+#   sudo bash shiplite-install.sh install
+#
+# Opsi: --runtime <daftar> (mis. node:24,php:8.6,go, atau none) menambah runtime app; tidak pernah mencopot. Tanpa
+# --runtime: runtime yang tercatat di /etc/shiplite/setup.json (server lama tanpa file itu: node:24,python:3.12).
+# Server harus khusus untuk platform: berhenti kalau port 80/443 dipakai program lain.
+# shellcheck source-path=SCRIPTDIR
+set -Eeuo pipefail
+
+NODE_MAJOR=24
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC="$(dirname "$HERE")"
+# Akar paket rilis (berisi engine/, VERSION, COMMIT, panel/, release/).
+PKG_ROOT="$(dirname "$SRC")"
+# shellcheck source=lib/paths.sh
+. "$HERE/lib/paths.sh"
+# shellcheck source=lib/choices.sh
+. "$HERE/lib/choices.sh"
+# shellcheck source=lib/ui.sh
+. "$HERE/lib/ui.sh"
+
+# SP_DRY_RUN=1 (seam test): cek port lalu cetak rencana langkah; tidak mengubah apa pun.
+DRY_RUN="${SP_DRY_RUN:-0}"
+SETUP_JSON="${SP_SETUP_JSON:-$SL_ETC/setup.json}"
+# Seam test: panel.json dan perintah shiplite untuk step_panel.
+PANEL_JSON="${SP_PANEL_JSON:-$SL_ETC/panel.json}"
+SHIPLITE_CMD="${SP_SHIPLITE_BIN:-$SL_BIN/shiplite}"
+export DEBIAN_FRONTEND=noninteractive
+
+die() {
+  printf '%s✗ %s%s\n' "$UI_RED" "$*" "$UI_RESET" >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------- langkah (dijalankan ui_step di proses latar)
+
+# dbus dibutuhkan systemd-run untuk sudo shiplite exec.
+step_dbus() {
+  if ! dpkg -s dbus > /dev/null 2>&1; then
+    apt-get update -q
+    apt-get -y -q install dbus
+  fi
+  systemctl start dbus.socket dbus.service 2> /dev/null || true
+}
+
+# Caddy dari repo resmi caddyserver.com.
+step_caddy() {
+  if ! command -v caddy > /dev/null; then
+    apt-get update -q
+    apt-get -y -q install debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+      | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+      > /etc/apt/sources.list.d/caddy-stable.list
+    chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+    apt-get update -q
+    apt-get -y -q install caddy
+  fi
+  caddy version
+}
+
+# Node milik platform (NodeSource, /usr/bin/node): menjalankan perintah shiplite, shiplite-deploy, shiplite-agent.
+# Runtime app ada terpisah di /opt/runtimes (shiplite runtime ensure).
+step_node() {
+  if [[ "$(node --version 2> /dev/null | sed -E 's/^v([0-9]+).*/\1/')" != "$NODE_MAJOR" ]]; then
+    install -d -m 0755 /etc/apt/keyrings
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
+      > /etc/apt/sources.list.d/nodesource.list
+    apt-get update -q
+    apt-get -y -q install nodejs
+  fi
+  if [[ "$(command -v node)" != /usr/bin/node ]]; then
+    echo "node harus di /usr/bin/node (dipakai template systemd)"
+    return 1
+  fi
+  node --version
+}
+
+# Isi paket selain kode engine, ke folder DEST: VERSION dan COMMIT (untuk `shiplite version`), bundle panel siap pakai
+# (dipasang `shiplite panel-deploy`), dan release/. Checkout dev tanpa COMMIT atau tanpa panel yang sudah di-build tetap
+# bisa dipasang: yang tidak ada dilewati dengan peringatan "! ...".
+copy_package_files() {
+  local dest="$1" file part missing=""
+  local -a panel=(dist node_modules package.json deploy.template.json)
+  for file in VERSION COMMIT; do
+    if [[ -f "$PKG_ROOT/$file" ]]; then
+      cp "$PKG_ROOT/$file" "$dest/$file"
+    else
+      echo "! $file tidak ada di $PKG_ROOT (bukan paket rilis): shiplite version tidak lengkap"
+    fi
+  done
+  for part in "${panel[@]}"; do
+    if [[ ! -e "$PKG_ROOT/panel/$part" ]]; then missing+="${missing:+, }panel/$part"; fi
+  done
+  if [[ -z "$missing" ]]; then
+    mkdir -p "$dest/panel"
+    for part in "${panel[@]}"; do cp -R "$PKG_ROOT/panel/$part" "$dest/panel/"; done
+  else
+    echo "! bundle panel tidak lengkap ($missing tidak ada; bukan paket rilis): panel tidak bisa dipasang dari sini"
+  fi
+  if [[ -d "$PKG_ROOT/release" ]]; then cp -R "$PKG_ROOT/release" "$dest/release"; fi
+}
+
+# Kode ke $SL_LIB, perintah di $SL_BIN berupa symlink ke sana; `app` = alias untuk `shiplite`.
+step_cli() {
+  rm -rf "$SL_LIB.new"
+  mkdir -p "$SL_LIB.new"
+  cp -R "$SRC/bin" "$SRC/lib" "$SRC/package.json" "$SL_LIB.new/"
+  copy_package_files "$SL_LIB.new"
+  chown -R root:root "$SL_LIB.new"
+  chmod -R go-w "$SL_LIB.new"
+  chmod 755 "$SL_LIB.new"/bin/*
+  rm -rf "$SL_LIB"
+  mv "$SL_LIB.new" "$SL_LIB"
+  local cmd
+  for cmd in shiplite shiplite-deploy shiplite-deploy-ssh shiplite-agent; do
+    ln -sfn "$SL_LIB/bin/$cmd" "$SL_BIN/$cmd"
+  done
+  ln -sfn "$SL_BIN/shiplite" "$SL_BIN/app"
+}
+
+# User deploy hanya untuk GitHub Actions: tanpa password, key per app.
+step_deploy_user() {
+  if ! id deploy > /dev/null 2>&1; then
+    useradd --create-home --shell /bin/sh deploy
+  fi
+  usermod -p '*' deploy # tanpa password, tapi tidak dikunci (login dengan key tetap bisa)
+  install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+  touch /home/deploy/.ssh/authorized_keys
+  chown deploy:deploy /home/deploy/.ssh/authorized_keys
+  chmod 600 /home/deploy/.ssh/authorized_keys
+}
+
+# deploy hanya boleh menjalankan shiplite-deploy (path yang sama dengan bin/shiplite-deploy-ssh).
+step_sudoers() {
+  local tmp
+  tmp="$(mktemp)"
+  printf 'deploy ALL=(root) NOPASSWD: %s\n' "$SL_BIN/shiplite-deploy" > "$tmp"
+  if ! visudo -cqf "$tmp"; then
+    rm -f "$tmp"
+    echo "sudoers tidak valid"
+    return 1
+  fi
+  install -m 440 "$tmp" "$SL_SUDOERS"
+  rm -f "$tmp"
+}
+
+step_units() {
+  install -m 644 "$SRC/systemd/app@.service" /etc/systemd/system/app@.service
+  install -m 644 "$SRC/systemd/app-worker@.service" /etc/systemd/system/app-worker@.service
+  systemctl daemon-reload
+}
+
+# Agent untuk panel: socket /run/shiplite/agent.sock (lihat systemd/shiplite-agent.socket), grup platform-agent.
+step_agent() {
+  getent group platform-agent > /dev/null || groupadd --system platform-agent
+  install -m 644 "$SRC/systemd/shiplite-agent.socket" /etc/systemd/system/shiplite-agent.socket
+  install -m 644 "$SRC/systemd/shiplite-agent@.service" /etc/systemd/system/shiplite-agent@.service
+  systemctl daemon-reload
+  systemctl enable --quiet shiplite-agent.socket
+  systemctl restart shiplite-agent.socket
+}
+
+# Backup off-site: timer harian, aktif setelah sudo shiplite backup-setup.
+step_backup() {
+  install -d -m 700 "$SL_ETC" "$SL_VAR_LIB"
+  install -d -m 711 "$SL_BACKUP_TMP"
+  install -m 644 "$SRC/systemd/shiplite-backup.service" /etc/systemd/system/shiplite-backup.service
+  install -m 644 "$SRC/systemd/shiplite-backup.timer" /etc/systemd/system/shiplite-backup.timer
+  systemctl daemon-reload
+  systemctl enable --quiet --now shiplite-backup.timer
+}
+
+step_caddy_config() {
+  install -d -m 755 /etc/caddy/sites /srv/apps
+  if ! cmp -s "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile; then
+    if [[ -f /etc/caddy/Caddyfile ]]; then cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak-$(date +%Y%m%d%H%M%S)"; fi
+    install -m 644 "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile
+  fi
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  systemctl enable --quiet caddy
+  systemctl reload-or-restart caddy
+}
+
+# Panel: dipasang ulang dari paket ini kalau sebelumnya sudah pernah (ada panel.json, domain tersimpan). Gagal tidak
+# menggagalkan install; baris "! ..." tampil sebagai peringatan oleh ui_step.
+step_panel() {
+  if [[ ! -f "$PANEL_JSON" ]]; then return 0; fi
+  local out rc=0
+  out="$("$SHIPLITE_CMD" panel-deploy 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  if [[ "$rc" != "0" ]]; then
+    echo "! Panel gagal dipasang ulang (kode $rc; panel yang lama tetap jalan kalau sudah aktif). Perbaiki, lalu: sudo shiplite panel-deploy"
+    printf '! %s\n' "$(printf '%s\n' "$out" | tail -n 1)"
+  fi
+}
+
+STEP_LABELS=(
+  "dbus"
+  "Caddy"
+  "Node.js $NODE_MAJOR (untuk perintah shiplite)"
+  "Perintah shiplite dan shiplite-deploy"
+  "User deploy"
+  "sudoers untuk deploy"
+  "Template systemd app@, app-worker@"
+  "Agent untuk panel"
+  "Timer backup"
+  "Config Caddy"
+  "Panel (kalau sudah pernah dipasang)"
+)
+STEP_FUNCS=(
+  step_dbus
+  step_caddy
+  step_node
+  step_cli
+  step_deploy_user
+  step_sudoers
+  step_units
+  step_agent
+  step_backup
+  step_caddy_config
+  step_panel
+)
+
+# Langkah terakhir: runtime app. Output-nya tampil di layar apa adanya (juga ke log), termasuk peringatan "! ...".
+run_ensure() {
+  local rc=0
+  printf '\n### Runtime app: shiplite %s\n' "${ENSURE_ARGS[*]}" >> "$UI_LOG"
+  if [[ "$UI_FANCY" == "1" ]]; then
+    printf '  %s›%s Runtime app\n' "$UI_CYAN" "$UI_RESET"
+  else
+    printf '==> Runtime app\n'
+  fi
+  "$SL_BIN/shiplite" "${ENSURE_ARGS[@]}" < /dev/null 2>&1 | tee -a "$UI_LOG" | sed -u 's/^/    /' || rc=$?
+  if [[ "$rc" != "0" ]]; then
+    printf '  %s✗%s Runtime app gagal (kode %s)\nLog lengkap: %s\n' "$UI_RED" "$UI_RESET" "$rc" "$UI_LOG"
+    exit "$rc"
+  fi
+}
+
+# ---------------------------------------------------------------- utama
+
+main() {
+  local start title listening conflicts runtime="" i
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --runtime)
+        sp_parse_args --runtime "${2:-}" # validasi sama dengan bootstrap.sh; salah = exit 2
+        runtime="$OPT_RUNTIME"
+        shift 2 ;;
+      *)
+        echo "opsi tidak dikenal: $1 (install.sh hanya menerima --runtime <daftar>)" >&2
+        exit 2 ;;
+    esac
+  done
+  ENSURE_ARGS=(runtime ensure)
+  if [[ -n "$runtime" ]]; then ENSURE_ARGS+=(--runtime "$runtime"); fi
+
+  # Dry-run tanpa SP_LOG: log di folder sementara (tidak butuh root), dihapus saat keluar.
+  if [[ "$DRY_RUN" == "1" && -z "${SP_LOG:-}" ]]; then
+    DRY_TMP="$(mktemp -d)"
+    SP_LOG="$DRY_TMP/setup.log"
+  fi
+  ui_init
+  if [[ -n "${DRY_TMP:-}" ]]; then
+    # Rantai dengan trap EXIT dari ui_init (pemulihan kursor), jangan diganti.
+    trap 'ui__restore; rm -rf -- "$DRY_TMP"' EXIT
+  fi
+  title="Pasang platform"
+  if [[ -e "$SETUP_JSON" ]]; then title="Update platform"; fi
+  ui_header "$title" "Shiplite $SP_VERSION"
+  if [[ "$DRY_RUN" != "1" && $EUID -ne 0 ]]; then die "jalankan sebagai root (sudo)"; fi
+
+  # Platform memegang port 80/443 (Caddy): berhenti sebelum mengubah apa pun kalau program lain memakainya.
+  listening="$(ss -H -ltnp)" || die "ss -H -ltnp gagal; port 80/443 tidak bisa dicek"
+  conflicts="$(sp_port_conflicts <<< "$listening")"
+  if [[ -n "$conflicts" ]]; then
+    die "port 80/443 dipakai ${conflicts//$'\n'/, }; Shiplite butuh server khusus (lihat README)"
+  fi
+
+  if [[ "$DRY_RUN" == "1" ]]; then
+    ui_rule "Langkah"
+    printf '%s\n' "${STEP_LABELS[@]}"
+    printf 'shiplite %s\n' "${ENSURE_ARGS[*]}"
+    exit 0
+  fi
+
+  # ui_step tidak boleh dipanggil di dalam if/||/&& (set -e di fungsi langkah jadi tidak berlaku).
+  start="$(date +%s)"
+  printf '\n'
+  for i in "${!STEP_FUNCS[@]}"; do
+    ui_step "${STEP_LABELS[i]}" -- "${STEP_FUNCS[i]}"
+  done
+  run_ensure
+
+  printf '\n%s✓ Shiplite terpasang (%s).%s Cek: sudo shiplite list\n' \
+    "$UI_GREEN" "$(ui_duration $(($(date +%s) - start)))" "$UI_RESET"
+}
+
+# Di-source (test fungsi langkah dengan perintah palsu): hanya definisi, main tidak jalan.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

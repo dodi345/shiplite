@@ -1,0 +1,13 @@
+{
+  "name": "panel",
+  "type": "node",
+  "node": "24",
+  "package": ["dist", "node_modules", "package.json"],
+  "port": 4600,
+  "start": ["node", "--disable-warning=ExperimentalWarning", "dist/index.js"],
+  "health": "/api/health",
+  "shared": ["data"],
+  "backup": ["data/panel.db"],
+  "memory": "200M",
+  "required_env": ["PANEL_ORIGIN", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"]
+}

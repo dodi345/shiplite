@@ -1,0 +1,16 @@
+# Shiplite: socket agent untuk panel. Hanya grup platform-agent yang bisa membuka socket ini
+# (diberikan per app dengan `sudo shiplite agent-access <nama>`). Satu proses agent per koneksi.
+# Path socket = platformPaths().agentSocket = default AGENT_SOCKET panel (dicek test/naming.test.js).
+[Unit]
+Description=Shiplite agent socket
+
+[Socket]
+ListenStream=/run/shiplite/agent.sock
+SocketUser=root
+SocketGroup=platform-agent
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

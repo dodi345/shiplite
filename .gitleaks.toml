@@ -1,0 +1,11 @@
+# Konfigurasi gitleaks: aturan bawaan + allowlist untuk kunci uji (bukan kunci produksi).
+title = "Shiplite"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fixture uji backup (kunci buangan yang sengaja dibekukan untuk uji kompatibilitas)"
+paths = [
+  '''engine/test/fixtures/backup-v1/''',
+]

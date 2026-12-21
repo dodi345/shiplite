@@ -1,0 +1,918 @@
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
+import { type Agent, AgentError } from "../src/agent.js";
+import { ConfigError, parseConfig } from "../src/config.js";
+import {
+  durationText,
+  localClock,
+  resolvedText,
+  summaryText,
+  uptimeText,
+} from "../src/monitor/messages.js";
+import { createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
+import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
+import {
+  createDiscordNotifier,
+  createHeartbeat,
+  createTelegram,
+  createTelegramNotifier,
+  discordText,
+  NotifyError,
+} from "../src/notify.js";
+import type { CertResult, CpuTimes } from "../src/probe.js";
+import type { ServerStats } from "../src/system.js";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** 25 Nov 2026 10:00 UTC = 17:00 WIB (di luar jam ringkasan 08:00). */
+const START = Date.UTC(2026, 10, 25, 10, 0, 0);
+const ORIGIN = "https://panel.example.test";
+const FAKE_TOKEN = `123456:${"x".repeat(35)}`;
+
+const release = { release: "r1", sha: "abcdef1234", at: "2026-11-25T00:00:00.000Z" };
+
+function nodeApp(name: string, port: number, extra: Record<string, unknown> = {}) {
+  return {
+    name,
+    type: "node",
+    domains: [`${name}.example.test`],
+    port,
+    health: "/api/health",
+    memoryLimit: "300M",
+    current: release,
+    previous: null,
+    lastDeploy: { ...release, result: "ok" },
+    unit: {
+      active: "active",
+      sub: "running",
+      restarts: 0,
+      memoryBytes: 50_000_000,
+      cpuNs: 1,
+      since: "x",
+    },
+    ...extra,
+  };
+}
+
+function staticApp(name: string) {
+  return {
+    name,
+    type: "static",
+    domains: [`${name}.example.test`, `www.${name}.example.test`],
+    port: null,
+    health: null,
+    memoryLimit: null,
+    current: release,
+    previous: null,
+    lastDeploy: { ...release, result: "ok" },
+    unit: null,
+  };
+}
+
+function serverStats(overrides: Partial<ServerStats> = {}): ServerStats {
+  return {
+    hostname: "vm",
+    cpus: 1,
+    load: [0.1, 0.2, 0.3],
+    uptimeSeconds: 100,
+    memory: { totalBytes: 1000, availableBytes: 500 },
+    swap: { totalBytes: 2000, freeBytes: 2000 },
+    disk: { totalBytes: 20_000, availableBytes: 12_000 },
+    updatesPending: 0,
+    rebootRequired: false,
+    ...overrides,
+  };
+}
+
+let now: number;
+let store: MonitorStore;
+let apps: Record<string, unknown>[];
+let health: Record<number, number>;
+let sites: Record<string, number>;
+let certs: Record<string, CertResult>;
+let stats: ServerStats;
+let cpu: CpuTimes | null;
+let sent: string[];
+let telegramDown: boolean;
+let agentDown: boolean;
+let pings: number;
+let logs: string[];
+
+beforeEach(() => {
+  now = START;
+  store = createMonitorStore(new DatabaseSync(":memory:"));
+  apps = [nodeApp("words", 4300), staticApp("situs")];
+  health = { 4300: 200 };
+  sites = { "situs.example.test": 302 };
+  certs = {};
+  stats = serverStats();
+  cpu = { idle: 100, total: 200 };
+  sent = [];
+  telegramDown = false;
+  agentDown = false;
+  pings = 0;
+  logs = [];
+});
+
+function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
+  const agent: Agent = {
+    async call<T>(): Promise<T> {
+      if (agentDown) throw new AgentError("agent tidak bisa dihubungi");
+      return structuredClone(apps) as T;
+    },
+  };
+  return createMonitor({
+    store,
+    agent,
+    readStats: () => stats,
+    readCpu: () => cpu,
+    checkHealth: async (port) => ({ status: health[port] ?? 0, ms: 15 }),
+    probeSite: async (domain) => ({ status: sites[domain] ?? 0, ms: 20 }),
+    checkCert: async (domain) =>
+      certs[domain] ?? { validTo: now + 60 * DAY, issuer: "Let's Encrypt", error: null },
+    channels: [
+      {
+        name: "telegram",
+        notifier: {
+          async send(text) {
+            if (telegramDown) throw new NotifyError("Telegram tidak bisa dihubungi");
+            sent.push(text);
+          },
+        },
+      },
+    ],
+    heartbeat: async () => {
+      pings += 1;
+    },
+    now: () => now,
+    origin: ORIGIN,
+    timeZone: "Asia/Jakarta",
+    summaryTime: "08:00",
+    log: (message) => logs.push(message),
+    ...overrides,
+  });
+}
+
+/** Satu putaran lalu maju satu menit. */
+async function minutes(monitor: ReturnType<typeof createMonitor>, count: number) {
+  for (let i = 0; i < count; i += 1) {
+    await monitor.tick();
+    now += MINUTE;
+  }
+}
+
+describe("monitor: pencatatan metrik", () => {
+  it("server + app tiap menit; CPU dari selisih /proc/stat; situs statis lewat Caddy", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    cpu = { idle: 150, total: 300 };
+    await minutes(monitor, 1);
+
+    const [latest, first] = store.lastServerSamples(2);
+    expect(first?.cpu).toBeNull();
+    expect(latest?.cpu).toBeCloseTo(0.5);
+    expect(latest?.ts).toBe(START + MINUTE);
+
+    expect(store.lastAppSamples("words", 1)[0]).toMatchObject({
+      up: true,
+      status: 200,
+      active: "active",
+      memory: 50_000_000,
+      restarts: 0,
+    });
+    expect(store.lastAppSamples("situs", 1)[0]).toMatchObject({ up: true, status: 302 });
+    expect(sent).toEqual([]);
+    expect(monitor.lastTickAt()).toBe(START + MINUTE);
+  });
+
+  it("grafik: rata-rata per ember; uptime = pecahan menit sehat", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    health[4300] = 503;
+    await minutes(monitor, 2);
+    expect(store.uptime("words", START)).toBeCloseTo(0.5);
+    const points = store.appSeries("words", START, 5 * MINUTE);
+    expect(points).toHaveLength(1);
+    expect(points[0]).toMatchObject({ t: START, up: 0.5, ms: 15, memory: 50_000_000 });
+    const server = store.serverSeries(START, MINUTE);
+    expect(server).toHaveLength(4);
+    expect(server[0]).toMatchObject({ mem: 0.5, swap: 0, disk: 0.4 });
+  });
+
+  it("data lebih dari 8 hari dibuang (paling sering sekali per jam)", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    now += 9 * DAY;
+    await minutes(monitor, 1);
+    expect(store.lastServerSamples(10).map((s) => s.ts)).toEqual([START + MINUTE + 9 * DAY]);
+    expect(store.lastAppSamples("words", 10)).toHaveLength(1);
+  });
+});
+
+describe("monitor: peringatan app", () => {
+  it("mati 3 menit berturut-turut → satu peringatan + satu pesan; pulih → satu pesan", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    health[4300] = 0;
+    await minutes(monitor, RULES.appDownSamples - 1);
+    expect(store.listOpenAlerts()).toEqual([]);
+    await minutes(monitor, 1);
+    expect(store.listOpenAlerts().map((a) => [a.key, a.level])).toEqual([
+      ["app:words", "critical"],
+    ]);
+    await minutes(monitor, 3);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("🔴 words tidak sehat");
+    expect(sent[0]).toContain("Health /api/health: tidak menjawab");
+    expect(sent[0]).toContain(`${ORIGIN}/apps/words`);
+
+    health[4300] = 200;
+    await minutes(monitor, 2);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatch(/^✅ Pulih: words tidak sehat \(setelah \d+ menit\)$/);
+    expect(store.listOpenAlerts()).toEqual([]);
+  });
+
+  it("restart/deploy singkat (1–2 menit gagal) tidak memicu peringatan", async () => {
+    const monitor = makeMonitor();
+    health[4300] = 0;
+    await minutes(monitor, 2);
+    health[4300] = 200;
+    await minutes(monitor, 1);
+    health[4300] = 0;
+    await minutes(monitor, 2);
+    expect(sent).toEqual([]);
+  });
+
+  it("systemd failed = mati walau port menjawab; situs statis yang mati juga", async () => {
+    apps = [
+      nodeApp("words", 4300, {
+        unit: { active: "failed", sub: "failed", restarts: 0, memoryBytes: null },
+      }),
+      staticApp("situs"),
+    ];
+    sites["situs.example.test"] = 0;
+    await minutes(makeMonitor(), 3);
+    expect(store.listOpenAlerts().map((a) => a.key)).toEqual(
+      expect.arrayContaining(["app:words", "app:situs"]),
+    );
+    expect(sent.join("\n")).toContain("systemd: failed");
+    expect(sent.join("\n")).toContain("Lewat Caddy (situs.example.test): tidak menjawab");
+  });
+
+  it("app python dipantau seperti app node: health check + systemd", async () => {
+    apps = [nodeApp("tools", 4700, { type: "python", memoryLimit: "350M" })];
+    health = { 4700: 200 };
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(store.lastAppSamples("tools", 1)[0]).toMatchObject({
+      up: true,
+      status: 200,
+      memory: 50_000_000,
+    });
+    health = { 4700: 0 };
+    await minutes(monitor, 3);
+    expect(store.listOpenAlerts().map((a) => a.key)).toEqual(["app:tools"]);
+    expect(sent.join("\n")).toContain("Health /api/health: tidak menjawab");
+  });
+
+  it("tipe app yang belum dikenal panel tidak membuat seluruh daftar gagal dibaca", async () => {
+    apps = [nodeApp("words", 4300), nodeApp("baru", 4800, { type: "ruby" })];
+    await minutes(makeMonitor(), 3);
+    expect(store.lastAppSamples("words", 1)[0]).toMatchObject({ up: true });
+    expect(store.lastAppSamples("baru", 1)).toEqual([]);
+    expect(store.listOpenAlerts()).toEqual([]);
+  });
+
+  it("app yang belum pernah deploy dilewati; app yang dihapus → peringatannya ditutup", async () => {
+    apps = [nodeApp("baru", 4400, { current: null, unit: null, lastDeploy: null })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    expect(store.lastAppSamples("baru", 1)).toEqual([]);
+
+    apps = [nodeApp("words", 4300)];
+    health[4300] = 0;
+    await minutes(monitor, 3);
+    expect(store.findOpenAlert("app:words")).not.toBeNull();
+    apps = [];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("app:words")).toBeNull();
+  });
+
+  it("crash: restart otomatis systemd bertambah → satu kejadian", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    apps = [
+      nodeApp("words", 4300, {
+        unit: { active: "active", sub: "running", restarts: 2, memoryBytes: 1 },
+      }),
+    ];
+    await minutes(monitor, 2);
+    expect(sent).toEqual([expect.stringContaining("🟠 words crash dan dijalankan ulang systemd")]);
+    expect(store.listRecentAlerts(10)[0]).toMatchObject({ key: "crash:words", kind: "event" });
+  });
+
+  it("deploy gagal / rollback (lastDeploy): pertama kali hanya jadi patokan", async () => {
+    apps = [
+      nodeApp("words", 4300, {
+        lastDeploy: {
+          ...release,
+          sha: "0000000aaa",
+          at: "2026-11-24T00:00:00.000Z",
+          result: "failed",
+          error: "lama",
+        },
+      }),
+    ];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(sent).toEqual([]);
+
+    apps = [
+      nodeApp("words", 4300, {
+        lastDeploy: {
+          ...release,
+          sha: "1111111bbb",
+          at: "2026-11-25T10:01:00.000Z",
+          result: "failed",
+          error: "health check gagal",
+        },
+      }),
+    ];
+    await minutes(monitor, 2);
+    expect(sent).toEqual([
+      expect.stringMatching(
+        /^🔴 Deploy words gagal \(1111111\)\nhealth check gagal\. Versi lama tetap jalan\./,
+      ),
+    ]);
+
+    apps = [
+      nodeApp("words", 4300, {
+        lastDeploy: {
+          ...release,
+          sha: "2222222ccc",
+          at: "2026-11-25T10:05:00.000Z",
+          result: "rollback",
+        },
+      }),
+    ];
+    await minutes(monitor, 1);
+    expect(sent[1]).toContain("🟠 words di-rollback ke 2222222");
+    expect(sent).toHaveLength(2);
+  });
+
+  it("platform lama tanpa lastDeploy tetap jalan", async () => {
+    apps = [{ ...nodeApp("words", 4300), lastDeploy: undefined }];
+    await minutes(makeMonitor(), 2);
+    expect(store.lastAppSamples("words", 1)[0]?.up).toBe(true);
+    expect(logs).toEqual([]);
+  });
+
+  it("agent tidak bisa dihubungi 3 menit → peringatan; metrik server tetap dicatat", async () => {
+    agentDown = true;
+    const monitor = makeMonitor();
+    await minutes(monitor, RULES.agentFailures);
+    expect(store.findOpenAlert("agent")?.level).toBe("critical");
+    expect(store.lastServerSamples(10)).toHaveLength(3);
+    expect(logs).toHaveLength(1); // log yang sama tidak diulang tiap menit
+    agentDown = false;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("agent")).toBeNull();
+    expect(sent.at(-1)).toContain("✅ Pulih: Agent Shiplite");
+  });
+});
+
+describe("monitor: backup off-site", () => {
+  const backup = (extra: Record<string, unknown>) => ({
+    enabled: true,
+    lastAt: new Date(START - HOUR).toISOString(),
+    ok: true,
+    bytes: 4096,
+    error: null,
+    lastSuccessAt: new Date(START - HOUR).toISOString(),
+    ...extra,
+  });
+
+  it("gagal → kritis sekali; berhasil lagi → pulih", async () => {
+    apps = [
+      nodeApp("words", 4300, {
+        backup: backup({ ok: false, error: "R2 menolak PUT (403 AccessDenied)" }),
+      }),
+    ];
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    expect(store.findOpenAlert("backup:words")).toMatchObject({
+      level: "critical",
+      title: "Backup words gagal",
+    });
+    expect(sent).toEqual([expect.stringContaining("R2 menolak PUT (403 AccessDenied)")]);
+    apps = [nodeApp("words", 4300, { backup: backup({}) })];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("backup:words")).toBeNull();
+    expect(sent.at(-1)).toContain("✅ Pulih: Backup words gagal");
+  });
+
+  it("tidak ada yang berhasil > 26 jam → peringatan terlambat", async () => {
+    const old = new Date(START - 30 * HOUR).toISOString();
+    apps = [nodeApp("words", 4300, { backup: backup({ lastAt: old, lastSuccessAt: old }) })];
+    await minutes(makeMonitor(), 1);
+    expect(store.findOpenAlert("backup:words")).toMatchObject({
+      level: "warning",
+      title: "Backup words terlambat",
+    });
+  });
+
+  it("backup belum diatur, app tanpa backup, atau belum pernah jalan → tanpa peringatan", async () => {
+    apps = [
+      nodeApp("a", 4300, { backup: null }),
+      nodeApp("b", 4301, { backup: backup({ enabled: false, ok: false }) }),
+      nodeApp("c", 4302, { backup: backup({ lastAt: null, ok: null, lastSuccessAt: null }) }),
+      nodeApp("d", 4303),
+    ];
+    health = { 4300: 200, 4301: 200, 4302: 200, 4303: 200 };
+    await minutes(makeMonitor(), 2);
+    expect(store.listOpenAlerts().filter((a) => a.key.startsWith("backup:"))).toEqual([]);
+  });
+
+  it("ringkasan harian menyebut hasil backup", async () => {
+    now = Date.UTC(2026, 10, 25, 1, 0, 0); // 08:00 WIB
+    apps = [
+      nodeApp("words", 4300, { backup: backup({ bytes: 2048 }) }),
+      nodeApp("lajur", 4301, { backup: backup({ bytes: 2048 }) }),
+    ];
+    health = { 4300: 200, 4301: 200 };
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(sent.find((t) => t.startsWith("📋"))).toContain("Backup R2: 2 app OK (4.0 KB)");
+  });
+});
+
+describe("monitor: peringatan server", () => {
+  it("RAM tersedia < 10% selama 5 menit → peringatan; pulih ≥ 15% (bukan di 12%)", async () => {
+    const monitor = makeMonitor();
+    stats = serverStats({ memory: { totalBytes: 1000, availableBytes: 50 } });
+    await minutes(monitor, RULES.ramLowSamples - 1);
+    expect(store.findOpenAlert("ram")).toBeNull();
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("ram")).not.toBeNull();
+    stats = serverStats({ memory: { totalBytes: 1000, availableBytes: 120 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("ram")).not.toBeNull();
+    stats = serverStats({ memory: { totalBytes: 1000, availableBytes: 200 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("ram")).toBeNull();
+    expect(sent).toHaveLength(2);
+  });
+
+  it("disk ≥ 85% → peringatan (≥ 95% kritis); pulih di bawah 80%", async () => {
+    const monitor = makeMonitor();
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 4 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")?.level).toBe("critical");
+    expect(sent[0]).toContain("Disk hampir penuh");
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 18 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")).not.toBeNull();
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 25 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")).toBeNull();
+  });
+
+  it("disk terisi pelan-pelan: peringatan → kritis dikirim lagi; turun sedikit tidak menurunkan level; detail selalu terbaru", async () => {
+    const monitor = makeMonitor();
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 14 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")).toMatchObject({
+      level: "warning",
+      detail: expect.stringContaining("86%"),
+    });
+    expect(sent).toHaveLength(1);
+
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 4 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")).toMatchObject({
+      level: "critical",
+      detail: expect.stringContaining("96%"),
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatch(/^🔴 Disk hampir penuh/);
+    expect(sent[1]).toContain("96%");
+
+    // Masih ≥ 85%: tetap satu peringatan terbuka, level puncak dipertahankan, tanpa pesan baru.
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 10 } });
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("disk")).toMatchObject({
+      level: "critical",
+      detail: expect.stringContaining("90%"),
+    });
+    expect(sent).toHaveLength(2);
+    expect(store.listOpenAlerts().filter((a) => a.key === "disk")).toHaveLength(1);
+  });
+});
+
+describe("monitor: sertifikat", () => {
+  it("dicek saat start dan tiap 12 jam; domain baru langsung dicek; domain hilang dihapus", async () => {
+    const checked: string[] = [];
+    const monitor = makeMonitor({
+      checkCert: async (domain) => {
+        checked.push(domain);
+        return { validTo: now + 60 * DAY, issuer: "Let's Encrypt", error: null };
+      },
+    });
+    await minutes(monitor, 1);
+    expect(checked).toEqual(["words.example.test", "situs.example.test", "www.situs.example.test"]);
+    await minutes(monitor, 5);
+    expect(checked).toHaveLength(3);
+
+    apps = [nodeApp("words", 4300), nodeApp("baru", 4400)];
+    health[4400] = 200;
+    await minutes(monitor, 1);
+    expect(checked.at(-1)).toBe("baru.example.test");
+    expect(store.listCerts().map((c) => c.domain)).toEqual([
+      "baru.example.test",
+      "words.example.test",
+    ]);
+
+    now += 12 * HOUR;
+    await minutes(monitor, 1);
+    expect(checked).toHaveLength(6);
+  });
+
+  it("< 14 hari → peringatan, < 7 kritis, error → kritis; diperpanjang → pulih", async () => {
+    certs["words.example.test"] = { validTo: START + 10 * DAY, issuer: "LE", error: null };
+    certs["situs.example.test"] = { validTo: null, issuer: null, error: "CERT_HAS_EXPIRED" };
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("cert:words.example.test")).toMatchObject({
+      level: "warning",
+      title: "Sertifikat words.example.test tinggal 10 hari",
+    });
+    expect(store.findOpenAlert("cert:situs.example.test")).toMatchObject({
+      level: "critical",
+      detail: "CERT_HAS_EXPIRED",
+    });
+    expect(store.findOpenAlert("cert:www.situs.example.test")).toBeNull();
+
+    certs["words.example.test"] = { validTo: START + 90 * DAY, issuer: "LE", error: null };
+    now += 12 * HOUR;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("cert:words.example.test")).toBeNull();
+    expect(sent.join("\n")).toContain("✅ Pulih: Sertifikat words.example.test tinggal 10 hari");
+  });
+
+  it("sertifikat makin dekat habis: 13 hari (peringatan) → 6 hari (kritis, dikirim lagi, judul terbaru)", async () => {
+    certs["words.example.test"] = { validTo: START + 13 * DAY + HOUR, issuer: "LE", error: null };
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("cert:words.example.test")).toMatchObject({
+      level: "warning",
+      title: "Sertifikat words.example.test tinggal 13 hari",
+    });
+    expect(sent).toHaveLength(1);
+
+    certs["words.example.test"] = {
+      validTo: now + 12 * HOUR + 6 * DAY + HOUR,
+      issuer: "LE",
+      error: null,
+    };
+    now += 12 * HOUR;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("cert:words.example.test")).toMatchObject({
+      level: "critical",
+      title: "Sertifikat words.example.test tinggal 6 hari",
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatch(/^🔴 Sertifikat words\.example\.test tinggal 6 hari/);
+  });
+});
+
+describe("monitor: pengiriman", () => {
+  it("Telegram gagal → pesan tetap di antrean dan dikirim menit berikutnya, urutan terjaga", async () => {
+    telegramDown = true;
+    const monitor = makeMonitor();
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 10 } });
+    health[4300] = 0;
+    await minutes(monitor, 3);
+    expect(sent).toEqual([]);
+    expect(store.countUnsent(now)).toBe(2);
+    expect(logs.filter((l) => l.includes("Telegram"))).toHaveLength(1);
+
+    telegramDown = false;
+    await minutes(monitor, 1);
+    expect(sent.map((t) => t.split("\n")[0])).toEqual([
+      "🟠 Disk hampir penuh",
+      "🔴 words tidak sehat",
+    ]);
+    expect(store.countUnsent(now)).toBe(0);
+  });
+
+  it("tanpa Telegram: peringatan tetap tercatat, tidak ada antrean", async () => {
+    const monitor = makeMonitor({ channels: [] });
+    health[4300] = 0;
+    await minutes(monitor, 3);
+    expect(store.findOpenAlert("app:words")).not.toBeNull();
+    expect(store.countUnsent(now)).toBe(0);
+    await expect(monitor.sendTest("admin", "telegram")).rejects.toThrow("Telegram belum diatur");
+  });
+
+  it("heartbeat tiap 5 menit; gagal → dicatat, tidak menghentikan putaran", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 11);
+    expect(pings).toBe(3);
+    expect(store.getValue("heartbeat-ok-at")).toBe(String(START + 10 * MINUTE));
+
+    const failing = makeMonitor({
+      heartbeat: async () => {
+        throw new NotifyError("heartbeat ditolak: HTTP 404");
+      },
+    });
+    await minutes(failing, 1);
+    expect(store.getValue("heartbeat-error")).toBe("heartbeat ditolak: HTTP 404");
+    expect(store.lastServerSamples(1)[0]?.ts).toBe(now - MINUTE);
+  });
+
+  it("ringkasan harian sekali, dalam satu jam setelah 08:00 WIB", async () => {
+    now = Date.UTC(2026, 10, 25, 0, 58, 0); // 07:58 WIB
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    expect(sent).toEqual([]);
+    await minutes(monitor, 5); // 08:00–08:04 WIB
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^📋 Ringkasan 25 Nov 2026 · vm\n/);
+    expect(sent[0]).toContain("Uptime 24 jam: words 100%, situs 100%");
+    expect(sent[0]).toContain("Sertifikat terdekat:");
+    expect(sent[0]).toContain("Peringatan aktif: tidak ada");
+
+    now = Date.UTC(2026, 10, 26, 2, 30, 0); // 09:30 WIB besoknya: di luar jendela
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("pesan tes langsung terkirim", async () => {
+    await makeMonitor().sendTest("admin", "telegram");
+    expect(sent[0]).toContain("Tes notifikasi panel server (dikirim oleh admin)");
+  });
+});
+
+describe("monitor: banyak kanal (Telegram + Discord)", () => {
+  it("setiap pesan ke semua kanal; kanal yang gagal tidak menahan kanal lain dan dicoba ulang", async () => {
+    const discord: string[] = [];
+    let discordDown = true;
+    const monitor = makeMonitor({
+      channels: [
+        { name: "telegram", notifier: { send: async (text) => void sent.push(text) } },
+        {
+          name: "discord",
+          notifier: {
+            async send(text) {
+              if (discordDown) throw new NotifyError("Discord menolak: HTTP 429");
+              discord.push(text);
+            },
+          },
+        },
+      ],
+    });
+    stats = serverStats({ disk: { totalBytes: 100, availableBytes: 10 } });
+    await minutes(monitor, 1);
+    expect(sent).toEqual([expect.stringContaining("Disk hampir penuh")]);
+    expect(discord).toEqual([]);
+    expect(store.countUnsent(now)).toBe(1);
+
+    discordDown = false;
+    await minutes(monitor, 1);
+    expect(discord).toEqual([expect.stringContaining("Disk hampir penuh")]);
+    expect(sent).toHaveLength(1);
+    expect(store.countUnsent(now)).toBe(0);
+
+    await monitor.sendTest("admin", "discord");
+    expect(discord.at(-1)).toContain("Peringatan akan masuk ke Discord ini");
+  });
+
+  it("database lama (outbox tanpa kolom channel) dimigrasi; pesan lama tetap untuk Telegram", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(
+      "CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent_at INTEGER, last_error TEXT)",
+    );
+    db.prepare("INSERT INTO outbox (created_at, text) VALUES (?, ?)").run(START, "pesan lama");
+    const migrated = createMonitorStore(db);
+    expect(migrated.pendingMessages("telegram", START + MINUTE, 5).map((m) => m.text)).toEqual([
+      "pesan lama",
+    ]);
+    expect(migrated.pendingMessages("discord", START + MINUTE, 5)).toEqual([]);
+    migrated.enqueue("discord", "baru", START);
+    expect(migrated.pendingMessages("discord", START + MINUTE, 5)).toHaveLength(1);
+  });
+});
+
+describe("Discord (fetch palsu)", () => {
+  const WEBHOOK = `https://discord.com/api/webhooks/123456/${"t".repeat(40)}`;
+
+  it("tanpa mention, tanpa pratinjau link, markdown di-escape kecuali di URL", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const notifier = createDiscordNotifier(WEBHOOK, async (url, init) => {
+      expect(String(url)).toBe(WEBHOOK);
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    });
+    await notifier.send("🔴 my_app *gagal* @everyone\nhttps://panel.example.test/apps/my_app");
+    expect(bodies[0]).toEqual({
+      content: "🔴 my\\_app \\*gagal\\* @everyone\nhttps://panel.example.test/apps/my_app",
+      allowed_mentions: { parse: [] },
+      flags: 4,
+    });
+    expect(discordText("x".repeat(3000))).toHaveLength(2000);
+  });
+
+  it("URL/token webhook tidak pernah muncul di error", async () => {
+    const offline = createDiscordNotifier(WEBHOOK, async () => {
+      throw new TypeError(`fetch failed ${WEBHOOK}`);
+    });
+    const error = await offline.send("x").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NotifyError);
+    expect(String((error as Error).message)).not.toContain("t".repeat(40));
+    const rejected = createDiscordNotifier(WEBHOOK, async () =>
+      Response.json({ message: "Unknown Webhook", code: 10015 }, { status: 404 }),
+    );
+    await expect(rejected.send("x")).rejects.toThrow("Discord menolak: Unknown Webhook");
+  });
+});
+
+describe("Telegram dan heartbeat (fetch palsu)", () => {
+  it("sendMessage ke chat; token tidak pernah muncul di error", async () => {
+    const requests: { url: string; body: unknown }[] = [];
+    const notifier = createTelegramNotifier(FAKE_TOKEN, "42", async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return Response.json({ ok: true, result: {} });
+    });
+    await notifier.send("halo");
+    expect(requests[0]?.url).toBe(`https://api.telegram.org/bot${FAKE_TOKEN}/sendMessage`);
+    expect(requests[0]?.body).toMatchObject({ chat_id: "42", text: "halo" });
+
+    const offline = createTelegramNotifier(FAKE_TOKEN, "42", async (url) => {
+      throw new TypeError(`fetch failed for ${String(url)}`);
+    });
+    const error = await offline.send("x").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NotifyError);
+    expect(String((error as Error).message)).not.toContain(FAKE_TOKEN);
+
+    const rejected = createTelegramNotifier(FAKE_TOKEN, "42", async () =>
+      Response.json({ ok: false, description: "Bad Request: chat not found" }, { status: 400 }),
+    );
+    await expect(rejected.send("x")).rejects.toThrow(
+      "Telegram menolak: Bad Request: chat not found",
+    );
+  });
+
+  it("recentChats: daftar chat unik dari getUpdates", async () => {
+    const telegram = createTelegram(FAKE_TOKEN, async () =>
+      Response.json({
+        ok: true,
+        result: [
+          { message: { chat: { id: 42, type: "private", first_name: "Admin" } } },
+          { message: { chat: { id: 42, type: "private", first_name: "Admin" } } },
+          { message: { chat: { id: -100, type: "group", title: "Tim" } } },
+          { edited_message: {} },
+        ],
+      }),
+    );
+    expect(await telegram.recentChats()).toEqual([
+      { id: "42", type: "private", name: "Admin" },
+      { id: "-100", type: "group", name: "Tim" },
+    ]);
+  });
+
+  it("heartbeat: URL ping tidak bocor di error", async () => {
+    const url = "https://hc-ping.example.test/rahasia-uuid";
+    const ping = createHeartbeat(url, async () => {
+      throw new TypeError(`connect failed ${url}`);
+    });
+    const error = await ping().catch((e: unknown) => e);
+    expect(String((error as Error).message)).not.toContain("rahasia-uuid");
+    await expect(
+      createHeartbeat(url, async () => new Response("", { status: 404 }))(),
+    ).rejects.toThrow("HTTP 404");
+  });
+});
+
+describe("teks pesan", () => {
+  it("jam lokal, durasi, uptime dibulatkan ke bawah", () => {
+    expect(localClock(Date.UTC(2026, 10, 25, 1, 5), "Asia/Jakarta")).toEqual({
+      date: "2026-11-25",
+      time: "08:05",
+      minutes: 485,
+    });
+    expect(durationText(30_000)).toBe("1 menit");
+    expect(durationText(125 * MINUTE)).toBe("2 jam 5 menit");
+    expect(durationText(3 * DAY)).toBe("3 hari");
+    expect(uptimeText(1)).toBe("100%");
+    expect(uptimeText(0.99999)).toBe("99.9%");
+    expect(
+      resolvedText({
+        id: 1,
+        key: "ram",
+        kind: "state",
+        level: "warning",
+        title: "RAM hampir habis",
+        detail: null,
+        openedAt: 0,
+        resolvedAt: 7 * MINUTE,
+      }),
+    ).toBe("✅ Pulih: RAM hampir habis (setelah 7 menit)");
+  });
+
+  it("ringkasan: agent bermasalah, update, reboot, peringatan aktif", () => {
+    const text = summaryText({
+      now: START,
+      timeZone: "Asia/Jakarta",
+      hostname: "vm",
+      memory: { totalBytes: 1024 ** 3, availableBytes: 512 * 1024 ** 2 },
+      swap: { totalBytes: 0, freeBytes: 0 },
+      disk: { totalBytes: 100, availableBytes: 40 },
+      updatesPending: 12,
+      rebootRequired: true,
+      apps: null,
+      certs: [],
+      openAlerts: [
+        {
+          id: 1,
+          key: "ram",
+          kind: "state",
+          level: "warning",
+          title: "RAM hampir habis",
+          detail: null,
+          openedAt: 0,
+          resolvedAt: null,
+        },
+      ],
+      link: `${ORIGIN}/`,
+    });
+    expect(text).toContain("RAM 512 MB / 1.0 GB · swap 0 B · disk 60% (sisa 40 B)");
+    expect(text).toContain("App: daftar tidak bisa diambil (agent bermasalah)");
+    expect(text).toContain("Sistem: 12 update menunggu · perlu reboot");
+    expect(text).toContain("Peringatan aktif (1): RAM hampir habis");
+  });
+});
+
+describe("config peringatan", () => {
+  const base = {
+    PANEL_ORIGIN: "https://panel.example.com",
+    CF_ACCESS_TEAM_DOMAIN: "tim",
+    CF_ACCESS_AUD: "aud",
+  };
+
+  it("Discord: URL webhook resmi diterima", () => {
+    const url = `https://discord.com/api/webhooks/123456/${"a".repeat(40)}`;
+    expect(parseConfig({ ...base, DISCORD_WEBHOOK_URL: url }).discordWebhookUrl).toBe(url);
+    expect(parseConfig(base).discordWebhookUrl).toBeNull();
+  });
+
+  it("default: tanpa Telegram/heartbeat, ringkasan 08:00 Asia/Jakarta", () => {
+    expect(parseConfig(base)).toMatchObject({
+      telegram: null,
+      heartbeatUrl: null,
+      timezone: "Asia/Jakarta",
+      summaryTime: "08:00",
+    });
+    expect(parseConfig({ ...base, DAILY_SUMMARY_TIME: "off" }).summaryTime).toBeNull();
+    // Baris kosong di .env = default, bukan error.
+    expect(
+      parseConfig({ ...base, ALERT_TIMEZONE: "", DAILY_SUMMARY_TIME: "", TELEGRAM_BOT_TOKEN: "" }),
+    ).toMatchObject({ timezone: "Asia/Jakarta", summaryTime: "08:00", telegram: null });
+  });
+
+  it("token saja boleh (cari chat ID); chat ID tanpa token, format salah → ditolak", () => {
+    expect(parseConfig({ ...base, TELEGRAM_BOT_TOKEN: FAKE_TOKEN }).telegram).toEqual({
+      token: FAKE_TOKEN,
+      chatId: null,
+    });
+    expect(
+      parseConfig({ ...base, TELEGRAM_BOT_TOKEN: FAKE_TOKEN, TELEGRAM_CHAT_ID: "-100123" }).telegram
+        ?.chatId,
+    ).toBe("-100123");
+    for (const env of [
+      { TELEGRAM_CHAT_ID: "42" },
+      { TELEGRAM_BOT_TOKEN: "bukan-token" },
+      { TELEGRAM_BOT_TOKEN: FAKE_TOKEN, TELEGRAM_CHAT_ID: "@saya" },
+      { HEALTHCHECKS_PING_URL: "http://hc-ping.com/x" },
+      { ALERT_TIMEZONE: "Mars/Olympus" },
+      { DAILY_SUMMARY_TIME: "8 pagi" },
+      { DISCORD_WEBHOOK_URL: "https://contoh.com/api/webhooks/1/abc" },
+      { DISCORD_WEBHOOK_URL: "http://discord.com/api/webhooks/1/abc" },
+    ]) {
+      expect(() => parseConfig({ ...base, ...env }), JSON.stringify(env)).toThrow(ConfigError);
+    }
+  });
+
+  it("pesan error config tidak memuat token", () => {
+    const error = (() => {
+      try {
+        parseConfig({ ...base, TELEGRAM_BOT_TOKEN: "rahasia:pendek" });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    })();
+    expect(String((error as Error).message)).not.toContain("rahasia");
+  });
+});

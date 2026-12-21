@@ -1,0 +1,120 @@
+# Workflow bersama Shiplite: build di GitHub (bukan di server), bungkus isi "package"
+# dari deploy.json, kirim ke server lewat SSH (key khusus app), lalu shiplite-deploy di server
+# memasang release baru + Caddy + systemd. Dipanggil dari repo app; contoh di
+# engine/templates/caller-workflow.yml.
+name: Shiplite deploy
+
+on:
+  workflow_call:
+    secrets:
+      DEPLOY_SSH_KEY:
+        description: Private key dari `sudo shiplite register <nama>`
+        required: true
+      DEPLOY_HOST:
+        description: IP publik server
+        required: true
+      DEPLOY_HOST_KEY:
+        description: Host key server (ssh-ed25519 AAAA...), dari `sudo shiplite register <nama>`
+        required: true
+      DEPLOY_PORT:
+        description: Port SSH (default 22)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build & deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Satu deploy per repo pada satu waktu; deploy berikutnya menunggu, tidak membatalkan.
+    concurrency:
+      group: shiplite-deploy-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baca deploy.json
+        id: manifest
+        run: |
+          # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const m = JSON.parse(fs.readFileSync("deploy.json", "utf8"));
+            if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw new Error("deploy.json node: versi mayor, mis. \"24\"");
+            if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw new Error("deploy.json python: mis. \"3.12\"");
+            if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw new Error("deploy.json php: mis. \"8.6\"");
+            if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw new Error("deploy.json go: mis. \"1.27\"");
+            if (!Array.isArray(m.package) || m.package.length === 0) throw new Error("deploy.json package wajib diisi");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\n`);
+            console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);
+          '
+
+      - uses: actions/setup-node@v4
+        if: steps.manifest.outputs.node != ''
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          cache: ${{ hashFiles('package-lock.json') != '' && 'npm' || '' }}
+
+      # App python: versi harus sama dengan Python di server (wheel di vendor/ hanya cocok untuk versi itu).
+      # Runner ubuntu-24.04 x86_64 = sama dengan server, jadi wheel manylinux-nya bisa langsung dipakai.
+      - uses: actions/setup-python@v5
+        if: steps.manifest.outputs.python != ''
+        with:
+          python-version: ${{ steps.manifest.outputs.python }}
+
+      # App php: versi dari deploy.json (untuk `composer install`); samakan dengan PHP FrankenPHP di server.
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.manifest.outputs.php != ''
+        with:
+          php-version: ${{ steps.manifest.outputs.php }}
+          tools: composer
+          coverage: none
+
+      # Versi Go untuk build saja (hasilnya satu file program, server tidak butuh Go).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.manifest.outputs.go != ''
+        with:
+          go-version: ${{ steps.manifest.outputs.go }}
+
+      - name: Build
+        run: |
+          BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+          if [ -n "$BUILD" ]; then
+            echo "$ $BUILD"
+            bash -euo pipefail -c "$BUILD"
+          else
+            echo "(tanpa langkah build)"
+          fi
+
+      - name: Bungkus paket
+        run: |
+          mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+          for p in "${PATHS[@]}"; do
+            [ -e "$p" ] || { echo "::error::path \"$p\" di package tidak ada setelah build"; exit 1; }
+          done
+          tar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}"
+          ls -lh "$RUNNER_TEMP/release.tgz"
+
+      - name: Kirim ke server dan deploy ${{ github.sha }}
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          PORT="${DEPLOY_PORT:-22}"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ "$PORT" = "22" ]; then HOST_ENTRY="$DEPLOY_HOST"; else HOST_ENTRY="[$DEPLOY_HOST]:$PORT"; fi
+          printf '%s %s\n' "$HOST_ENTRY" "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -p "$PORT" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 \
+            "deploy@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_REPOSITORY" < "$RUNNER_TEMP/release.tgz"
+
+      - name: Hapus key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -1,0 +1,21 @@
+import { createContext, type ReactNode, useContext } from "react";
+import type { Overview } from "./api";
+import { useRemote } from "./chart";
+
+// Data overview dipakai bersama sidebar (status app, jumlah peringatan), topbar, dan Ringkasan:
+// satu permintaan tiap 15 detik untuk semuanya.
+
+type OverviewState = ReturnType<typeof useRemote<Overview>>;
+
+const OverviewContext = createContext<OverviewState | null>(null);
+
+export function OverviewProvider({ children }: { children: ReactNode }) {
+  const state = useRemote<Overview>("/api/overview", 15_000);
+  return <OverviewContext.Provider value={state}>{children}</OverviewContext.Provider>;
+}
+
+export function useOverview(): OverviewState {
+  const state = useContext(OverviewContext);
+  if (!state) throw new Error("useOverview di luar OverviewProvider");
+  return state;
+}

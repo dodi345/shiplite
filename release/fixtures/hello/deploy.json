@@ -1,0 +1,10 @@
+{
+  "name": "hello",
+  "type": "node",
+  "node": "24",
+  "domains": ["hello.example.test"],
+  "package": ["server.js"],
+  "port": 4900,
+  "start": ["node", "server.js"],
+  "health": "/health"
+}
