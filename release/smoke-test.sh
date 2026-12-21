@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Uji asap Shiplite di server yang sudah terpasang (dipakai CI dan alur rilis): app uji "hello" dari
 # release/fixtures/hello didaftarkan → deploy sha 1111111 → sehat → deploy 2222222 → rollback → versi aktif 1111111
-# → dihapus (--purge). Lalu RAM saat diam: PSS (/proc/<pid>/smaps_rollup) proses utama Caddy + panel, diukur setelah
-# panel hidup ≥ 60 detik; gagal kalau jumlahnya ≥ 100 MB. Panel tidak aktif = hanya Caddy (dengan catatan).
+# → dihapus (--purge). Lalu RAM saat diam proses utama Caddy + panel, diukur setelah panel hidup ≥ 60 detik; gagal
+# kalau memori terpakai ≥ 100 MB. Memori terpakai = Pss_Anon + Pss_Shmem dari /proc/<pid>/smaps_rollup: memori milik
+# proses, tanpa halaman file program (binary Node/Caddy) yang dibagi dengan proses lain dan bisa dilepas kernel.
+# PSS penuh ikut dicetak sebagai pembanding. Panel tidak aktif = hanya Caddy (dengan catatan).
 #
 # Tidak menyentuh app lain. Berhenti tanpa mengubah apa pun kalau app "hello" (atau foldernya) sudah ada, atau kalau
 # DNS otomatis sudah diatur (domain uji hello.example.test pasti ditolak Cloudflare). Gagal di tengah jalan: status
@@ -108,9 +110,10 @@ main_pid() {
   systemctl show -p MainPID --value "$1" 2> /dev/null || true
 }
 
-# PSS satu proses dalam kB.
-pss_kb() {
-  awk '$1 == "Pss:" { print $2; found = 1 } END { exit !found }' "/proc/$1/smaps_rollup"
+# Satu proses, dalam kB: "<terpakai> <pss>". Terpakai = Pss_Anon + Pss_Shmem (lihat kepala file).
+mem_kb() {
+  awk '$1 == "Pss:" { pss = $2; n++ } $1 == "Pss_Anon:" { used += $2; n++ } $1 == "Pss_Shmem:" { used += $2; n++ }
+    END { if (n != 3) exit 1; print used, pss }' "/proc/$1/smaps_rollup"
 }
 
 # kB → MB dengan satu desimal (dibulatkan ke bawah, supaya angka yang tampil tidak melewati batas padahal lolos).
@@ -136,27 +139,32 @@ wait_panel() {
 }
 
 measure_ram() {
-  local caddy_pid caddy_kb panel_kb=0 total line note=""
-  step "RAM saat diam (PSS Caddy + panel)"
+  local caddy_pid caddy_mem panel_mem="0 0" caddy_kb panel_kb caddy_pss panel_pss total pss line pss_line note=""
+  step "RAM saat diam (memori terpakai Caddy + panel)"
   if systemctl is-active --quiet app@panel; then
     wait_panel
-    panel_kb="$(pss_kb "$PANEL_PID")" || die "PSS panel (pid $PANEL_PID) tidak terbaca"
+    panel_mem="$(mem_kb "$PANEL_PID")" || die "memori panel (pid $PANEL_PID) tidak terbaca"
   fi
   caddy_pid="$(main_pid caddy)"
   if [[ ! "$caddy_pid" =~ ^[1-9][0-9]*$ ]]; then die "Caddy tidak jalan"; fi
-  caddy_kb="$(pss_kb "$caddy_pid")" || die "PSS Caddy (pid $caddy_pid) tidak terbaca"
+  caddy_mem="$(mem_kb "$caddy_pid")" || die "memori Caddy (pid $caddy_pid) tidak terbaca"
+  read -r caddy_kb caddy_pss <<< "$caddy_mem"
+  read -r panel_kb panel_pss <<< "$panel_mem"
 
   total=$((caddy_kb + panel_kb))
+  pss=$((caddy_pss + panel_pss))
   if [[ -n "$PANEL_PID" ]]; then
-    line="RAM saat diam: $(mb "$total") MB (Caddy $(mb "$caddy_kb"), panel $(mb "$panel_kb"))"
+    line="RAM saat diam: $(mb "$total") MB terpakai (Caddy $(mb "$caddy_kb"), panel $(mb "$panel_kb"))"
+    pss_line="PSS termasuk file program: $(mb "$pss") MB (Caddy $(mb "$caddy_pss"), panel $(mb "$panel_pss"))"
   else
-    line="RAM saat diam: $(mb "$total") MB (Caddy $(mb "$caddy_kb"))"
+    line="RAM saat diam: $(mb "$total") MB terpakai (Caddy $(mb "$caddy_kb"))"
+    pss_line="PSS termasuk file program: $(mb "$pss") MB (Caddy $(mb "$caddy_pss"))"
     note="Catatan: panel tidak aktif di server ini; yang diukur hanya Caddy."
   fi
-  printf '%s\n' "$line"
+  printf '%s\n' "$line" "$pss_line"
   if [[ -n "$note" ]]; then printf '%s\n' "$note"; fi
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    printf '%s\n' "$line" ${note:+"$note"} >> "$GITHUB_STEP_SUMMARY"
+    printf '%s\n' "$line" "$pss_line" ${note:+"$note"} >> "$GITHUB_STEP_SUMMARY"
   fi
   if ((total >= RAM_LIMIT_MB * 1024)); then die "RAM saat diam ≥ $RAM_LIMIT_MB MB (batas: di bawah $RAM_LIMIT_MB MB)"; fi
   ok "RAM saat diam di bawah $RAM_LIMIT_MB MB"

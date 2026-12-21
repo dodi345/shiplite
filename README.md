@@ -8,7 +8,8 @@ Status: Fase 0 (belum diumumkan).
 
 ## Syarat
 
-- Server Ubuntu 24.04 x86_64, minimal 1 GB RAM.
+- Server Ubuntu 24.04 x86_64, minimal 1 GB RAM. Shiplite sendiri (Caddy + panel) memakai di bawah 100 MB saat
+  diam; diuji otomatis tiap push. Yang dihitung memori terpakai, tanpa file program yang bisa dilepas kernel.
 - Akses root (atau sudo) ke server, dan domain di Cloudflare.
 
 ## Pasang

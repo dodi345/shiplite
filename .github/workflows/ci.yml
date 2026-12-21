@@ -1,6 +1,6 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer → panel → uji asap → install kedua kali = update → uji asap lagi), termasuk batas
-# RAM saat diam Caddy + panel (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
+# RAM terpakai saat diam Caddy + panel (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
 on:
