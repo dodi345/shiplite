@@ -2,6 +2,7 @@
 // Semua efek samping (perintah, HTTP, waktu, log) lewat objek System, supaya test bisa
 // menggantinya tanpa menyentuh systemd/Caddy sungguhan.
 import { spawn, spawnSync } from "node:child_process";
+import net from "node:net";
 import path from "node:path";
 
 /** @typedef {{ status: number, stdout: string, stderr: string }} RunResult */
@@ -46,6 +47,8 @@ export function realStream(cmd, args, onData) {
 
 /** @returns {System} */
 export function realSystem() {
+  // Bawaan Node memutus setiap percobaan sambungan setelah 250 ms: terlalu singkat untuk server yang jauh dari tujuannya.
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
   return {
     run: realRun,
     httpStatus: async (url, timeoutMs) => {

@@ -70,6 +70,11 @@ export type Env = {
 export type PanelApp = Hono<Env>;
 export type PanelContext = Context<Env>;
 
+/**
+ * Penolakan agent, Telegram, atau Discord yang diteruskan ke peramban. Bukan 502: Cloudflare mengganti isi jawaban 502
+ * dan 504 dengan halamannya sendiri, sehingga alasannya tidak pernah sampai.
+ */
+export const REFUSED = 424;
 export const BAD_APP_NAME = "Nama aplikasi tidak valid.";
 export const BAD_USERNAME =
   "Nama pengguna terdiri dari 3–32 huruf, angka, titik, garis bawah, atau tanda hubung.";

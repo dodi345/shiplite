@@ -27,6 +27,7 @@ import {
   type Env,
   type PanelContext,
   type PanelDeps,
+  REFUSED,
   SESSION_COOKIE,
 } from "./context.js";
 import { mountInfra } from "./infra.js";
@@ -560,7 +561,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     } catch (error) {
       const message = error instanceof Error ? error.message : "gagal";
       audit(c, `${channel}-test`, null, false, message);
-      return c.json({ error: message }, 502);
+      return c.json({ error: message }, REFUSED);
     }
   });
 
@@ -769,7 +770,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   });
 
   app.onError((error, c) => {
-    if (error instanceof AgentError) return c.json({ error: error.message }, 502);
+    if (error instanceof AgentError) return c.json({ error: error.message }, REFUSED);
     log(`error: ${error instanceof Error ? error.message : String(error)}`);
     return c.json({ error: "Terjadi kesalahan pada server." }, 500);
   });

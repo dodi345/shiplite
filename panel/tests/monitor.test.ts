@@ -1,3 +1,4 @@
+import net from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Agent, AgentError } from "../src/agent.js";
@@ -13,6 +14,7 @@ import {
 import { createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
 import {
+  allowSlowConnect,
   type Channel,
   createChannels,
   createDiscordNotifier,
@@ -1111,6 +1113,26 @@ describe("Discord (fetch palsu)", () => {
 });
 
 describe("Telegram dan heartbeat (fetch palsu)", () => {
+  it("server yang jauh diberi waktu tersambung: bawaan Node 250 ms memutus Telegram dari sebagian VPS", () => {
+    allowSlowConnect();
+    expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(3000);
+  });
+
+  it("alasan koneksi gagal dan token yang ditolak disebut, tanpa isi token", async () => {
+    const offline = createTelegramNotifier(FAKE_TOKEN, "42", async () => {
+      throw new TypeError("fetch failed", { cause: { code: "ETIMEDOUT" } });
+    });
+    await expect(offline.send("x")).rejects.toThrow(
+      "Telegram tidak dapat dihubungi: fetch failed (ETIMEDOUT)",
+    );
+    const refused = createTelegramNotifier(FAKE_TOKEN, "42", async () =>
+      Response.json({ ok: false, description: "Unauthorized" }, { status: 401 }),
+    );
+    await expect(refused.send("x")).rejects.toThrow(
+      "Telegram menolak token bot. Salin ulang token dari @BotFather.",
+    );
+  });
+
   it("sendMessage ke chat; token tidak pernah muncul di error", async () => {
     const requests: { url: string; body: unknown }[] = [];
     const notifier = createTelegramNotifier(FAKE_TOKEN, "42", async (url, init) => {
@@ -1132,7 +1154,7 @@ describe("Telegram dan heartbeat (fetch palsu)", () => {
       Response.json({ ok: false, description: "Bad Request: chat not found" }, { status: 400 }),
     );
     await expect(rejected.send("x")).rejects.toThrow(
-      "Telegram menolak: Bad Request: chat not found",
+      "Telegram tidak menemukan chat ID itu. Buka bot Anda di Telegram, tekan Start, lalu periksa chat ID-nya.",
     );
   });
 

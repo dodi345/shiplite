@@ -614,7 +614,7 @@ describe("pantau dan aksi", () => {
     expect(await res.json()).toEqual({ keys: ["TOKEN"], required: ["TOKEN"], missing: [] });
   });
 
-  it("rollback wajib mengetik nama app; error agent → 502 + audit gagal", async () => {
+  it("rollback wajib mengetik nama app; error agent → 424 + audit gagal", async () => {
     const { app, cookie } = await login();
     expect(
       (await app.request("/api/apps/grammar/rollback", json({ confirm: "salah" }, { cookie })))
@@ -625,7 +625,7 @@ describe("pantau dan aksi", () => {
       "/api/apps/grammar/rollback",
       json({ confirm: "grammar" }, { cookie }),
     );
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(424);
     expect(await res.json()).toEqual({ error: "tidak ada release sebelumnya untuk rollback" });
     expect(store.listAudit(1)[0]).toMatchObject({
       action: "rollback",
@@ -798,7 +798,7 @@ describe("metrik dan peringatan (fase 2)", () => {
 
     telegramFailure = "Telegram menolak: Bad Request: chat not found";
     const failed = await app.request("/api/alerts/test", json({}, { cookie }));
-    expect(failed.status).toBe(502);
+    expect(failed.status).toBe(424);
     expect(await failed.json()).toEqual({ error: telegramFailure });
     expect(store.listAudit(1)[0]).toMatchObject({ action: "telegram-test", ok: false });
 
@@ -1245,7 +1245,7 @@ describe("pintu masuk (fase 1)", () => {
     expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: true, actor: "admin" });
     expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "dibuka" });
     agentFailures["panel-tunnel"] = "cloudflared belum terpasang";
-    expect((await post({ open: true })).status).toBe(502);
+    expect((await post({ open: true })).status).toBe(424);
     expect(auditOf("pintu-tunnel")).toMatchObject({
       ok: false,
       detail: "dibuka — cloudflared belum terpasang",
@@ -1270,10 +1270,10 @@ describe("pintu masuk (fase 1)", () => {
     expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "ditutup" });
   });
 
-  it("GET /api/doors: jawaban agent yang bentuknya salah → 502", async () => {
+  it("GET /api/doors: jawaban agent yang bentuknya salah → 424", async () => {
     agentResponses["panel-doors"] = { ip: 5 };
     const { app, cookie } = await login();
-    expect((await app.request("/api/doors", { headers: { ...CF, cookie } })).status).toBe(502);
+    expect((await app.request("/api/doors", { headers: { ...CF, cookie } })).status).toBe(424);
   });
 
   it("POST /api/doors/domain: payload agent dan audit; null = lepas", async () => {
@@ -1374,7 +1374,7 @@ describe("pintu masuk (fase 1)", () => {
 
     // Aksi yang gagal tetapi mengubah sesuatu: perubahannya tidak disembunyikan.
     agentFailures["panel-ip"] = "gagal";
-    expect((await open(false)).status).toBe(502);
+    expect((await open(false)).status).toBe(424);
     await app.request("/api/health");
     expect(rows()).toHaveLength(2);
   });
@@ -1552,7 +1552,7 @@ describe("pintu masuk (fase 1)", () => {
     expect((await get("Bukan Domain")).status).toBe(400);
   });
 
-  it("galat agent pada aksi pintu: 502 dengan pesan agent, audit ok=false", async () => {
+  it("galat agent pada aksi pintu: 424 dengan pesan agent, audit ok=false", async () => {
     doors = { ...doors, access: null };
     const { app, cookie } = await login();
     agentFailures["panel-domain"] = "Caddy menolak konfigurasi";
@@ -1560,7 +1560,7 @@ describe("pintu masuk (fase 1)", () => {
       "/api/doors/domain",
       json({ domain: "x.example.com", confirmSsh: true }, { cookie }),
     );
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(424);
     expect(await res.json()).toEqual({ error: "Caddy menolak konfigurasi" });
     expect(auditOf("pintu-domain")).toMatchObject({
       ok: false,

@@ -23,8 +23,8 @@ describe("answerLost", () => {
 
   it("penolakan panel atau engine adalah bukti", () => {
     expect(answerLost(new ApiError(403, "Kode 2FA salah."))).toBe(false);
-    expect(answerLost(new ApiError(502, "R2 menolak PUT (403 AccessDenied)"))).toBe(false);
-    expect(answerLost(new ApiError(502, "agent menolak permintaan"))).toBe(false);
+    expect(answerLost(new ApiError(424, "R2 menolak PUT (403 AccessDenied)"))).toBe(false);
+    expect(answerLost(new ApiError(424, "agent menolak permintaan"))).toBe(false);
   });
 
   it("panel yang kehilangan agent tidak mengetahui hasilnya: semua pesan di src/agent.ts", () => {
@@ -32,7 +32,7 @@ describe("answerLost", () => {
       ([, text]) => text as string,
     );
     expect(texts.length).toBeGreaterThanOrEqual(4);
-    for (const text of texts) expect(answerLost(new ApiError(502, text)), text).toBe(true);
+    for (const text of texts) expect(answerLost(new ApiError(424, text)), text).toBe(true);
     // Kesalahan tak terduga di panel: permintaannya bisa saja sudah diteruskan.
     expect(answerLost(new ApiError(500, "Terjadi kesalahan di panel."))).toBe(true);
   });

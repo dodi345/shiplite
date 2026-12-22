@@ -301,7 +301,7 @@ describe("notifikasi", () => {
 
     sendTest.mockRejectedValueOnce(new Error("Discord menolak: HTTP 404"));
     expect(await test("discord", { DISCORD_WEBHOOK_URL: WEBHOOK })).toEqual({
-      status: 502,
+      status: 424,
       body: { error: "Discord menolak: HTTP 404" },
     });
     expect(panel.audits()[0]).toMatchObject({ action: "discord-test", ok: false });

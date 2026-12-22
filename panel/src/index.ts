@@ -10,11 +10,13 @@ import { createApp } from "./http/app.js";
 import { webRootIfBuilt } from "./http/static.js";
 import { createMonitor } from "./monitor/monitor.js";
 import { createMonitorStore } from "./monitor/store.js";
-import { createChannels, createHeartbeat } from "./notify.js";
+import { allowSlowConnect, createChannels, createHeartbeat } from "./notify.js";
 import { checkCert, checkHealth, probeSite, readCpuTimes } from "./probe.js";
 import { openStore } from "./store.js";
 import { readServerStats } from "./system.js";
 import { createTunnelReader } from "./tunnel.js";
+
+allowSlowConnect();
 
 let config: Config;
 try {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import net from "node:net";
 import type { Config } from "./config.js";
 
 // Pengiriman keluar: pesan Telegram (Bot API) dan heartbeat ke Healthchecks.io.
@@ -7,6 +8,25 @@ import type { Config } from "./config.js";
 export class NotifyError extends Error {}
 
 type FetchFn = typeof fetch;
+
+/** Node memutus setiap percobaan sambungan setelah 250 ms, terlalu singkat untuk server yang jauh dari tujuannya. */
+export const allowSlowConnect = () => net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+
+/** `fetch` hanya mengatakan "fetch failed"; sebabnya ada di `cause`. */
+function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? `${error.message} (${code})` : error.message;
+}
+
+/** Penolakan Telegram yang dapat diperbaiki sendiri oleh pengguna. */
+const TELEGRAM_HELP: [RegExp, string][] = [
+  [
+    /chat not found/i,
+    "Telegram tidak menemukan chat ID itu. Buka bot Anda di Telegram, tekan Start, lalu periksa chat ID-nya.",
+  ],
+  [/^unauthorized$/i, "Telegram menolak token bot. Salin ulang token dari @BotFather."],
+];
 
 export type Notifier = { send(text: string): Promise<void> };
 export type ChannelName = "telegram" | "discord";
@@ -35,8 +55,7 @@ export function createTelegram(token: string, fetchFn: FetchFn = fetch, timeoutM
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new NotifyError(`Telegram tidak dapat dihubungi: ${hide(reason, [token])}`);
+      throw new NotifyError(`Telegram tidak dapat dihubungi: ${hide(reasonOf(error), [token])}`);
     }
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
@@ -45,7 +64,8 @@ export function createTelegram(token: string, fetchFn: FetchFn = fetch, timeoutM
     } | null;
     if (!res.ok || !data?.ok) {
       const description = data?.description ?? `HTTP ${res.status}`;
-      throw new NotifyError(`Telegram menolak: ${hide(description, [token])}`);
+      const help = TELEGRAM_HELP.find(([pattern]) => pattern.test(description))?.[1];
+      throw new NotifyError(help ?? `Telegram menolak: ${hide(description, [token])}`);
     }
     return data.result;
   };
@@ -122,8 +142,7 @@ export function createDiscordNotifier(
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new NotifyError(`Discord tidak dapat dihubungi: ${hide(reason, secrets)}`);
+        throw new NotifyError(`Discord tidak dapat dihubungi: ${hide(reasonOf(error), secrets)}`);
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { message?: string } | null;

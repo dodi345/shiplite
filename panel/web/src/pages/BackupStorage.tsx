@@ -676,7 +676,7 @@ function StorageForm({
           if (!answerLost(error)) {
             // Penolakan ini tidak membuktikan nasib simpanan sebelumnya.
             if (!unknown) sentKey.write(null);
-            if (!(error instanceof ApiError && error.status === 502 && now?.configured))
+            if (!(error instanceof ApiError && error.status === 424 && now?.configured))
               throw error;
             throw new Error(
               `${error.message.replace(/\.$/, "")}. Kunci yang aktif saat ini: ${shortKey(now.publicKey)}`,

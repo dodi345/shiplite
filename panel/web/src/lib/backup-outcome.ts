@@ -15,9 +15,9 @@ const AGENT_SILENT = [
 /** true = kegagalannya tidak membuktikan bahwa server menolak; perubahannya mungkin sudah atau akan tersimpan. */
 export function answerLost(error: unknown): boolean {
   if (!(error instanceof ApiError) || error.dropped) return true;
-  if (error.status < 500) return false;
-  // 502 = penolakan engine yang diteruskan panel.
-  return error.status !== 502 || AGENT_SILENT.includes(error.message);
+  // 424 = penolakan engine yang diteruskan panel.
+  if (error.status === 424) return AGENT_SILENT.includes(error.message);
+  return error.status >= 500;
 }
 
 /** Panjang terbesar pesan kegagalan pekerjaan di engine; lebih dari itu dipotong. */

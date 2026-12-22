@@ -376,7 +376,7 @@ for ((i = 0; i < 20; i++)); do
   sleep 0.5
 done
 equals "unit perintah" "$(systemctl is-active "shiplite-exec-$JOB")" "active"
-expect 502 POST /api/dns/sync
+expect 424 POST /api/dns/sync
 if [[ "$(body .error)" != *"Pekerjaan lain sedang berjalan"* ]]; then fail "pekerjaan kedua ditolak dengan pesan lain: $(body .error)"; fi
 expect 200 POST "/api/jobs/$JOB/stop"
 wait_job 45
@@ -567,7 +567,7 @@ equals "kunci $A di authorized_keys" "$(authorized_lines "$A")" "1"
 cp "$WORK/kunci-$A" "$WORK/kunci-lama"
 expect_with_code 200 POST "/api/apps/$A/remove" "{\"confirm\":\"$A\",\"purge\":false}"
 job_ends "penghapusan $A" ok
-expect 502 GET "/api/apps/$A"
+expect 424 GET "/api/apps/$A"
 if systemctl is-active --quiet "app@$A"; then fail "app@$A masih jalan setelah dihapus"; fi
 if sudo test -e "/etc/caddy/sites/$A.caddy"; then fail "situs Caddy $A masih ada setelah dihapus"; fi
 equals "authorized_keys" "$(sudo stat -c '%U:%G %a' /home/deploy/.ssh/authorized_keys)" "deploy:deploy 600"

@@ -271,7 +271,7 @@ describe("mendaftar dan membuka aplikasi", () => {
       port: 4500,
       code: panel.code(),
     });
-    expect(failed).toEqual({ status: 502, body: { error: "port 4500 sudah dipakai" } });
+    expect(failed).toEqual({ status: 424, body: { error: "port 4500 sudah dipakai" } });
     expect(panel.store.isUnlocked(panel.token, "baru")).toBe(false);
     expect(panel.audits("app-register")[0]).toMatchObject({ target: "baru", ok: false });
 

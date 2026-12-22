@@ -9,6 +9,7 @@ import {
   type PanelApp,
   type PanelContext,
   type PanelDeps,
+  REFUSED,
   readBody,
   reservedNameProblem,
   type Tools,
@@ -131,7 +132,7 @@ export function mountSettings(app: PanelApp, deps: PanelDeps, tools: Tools): voi
     } catch (error) {
       const message = error instanceof Error ? error.message : "gagal";
       audit(c, `${channel}-test`, null, false, message);
-      return c.json({ error: message }, 502);
+      return c.json({ error: message }, REFUSED);
     }
     audit(c, `${channel}-test`, null, true);
     return c.json({ ok: true });

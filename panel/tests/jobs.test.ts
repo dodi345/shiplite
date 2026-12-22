@@ -31,7 +31,7 @@ describe("perintah sekali jalan", () => {
     expect(panel.store.ownsExecJob(panel.token, ID)).toBe(true);
 
     panel.state.failures["job-start"] = "Pekerjaan lain sedang berjalan: backup-now";
-    expect((await panel.send("POST", "/api/apps/tools/exec", { command })).status).toBe(502);
+    expect((await panel.send("POST", "/api/apps/tools/exec", { command })).status).toBe(424);
     expect(panel.audits()[0]).toMatchObject({ ok: false });
     expect(panel.audits()[0]?.detail).toContain(command);
     expect(panel.audits()[0]?.detail).toContain("Pekerjaan lain sedang berjalan");
@@ -83,7 +83,7 @@ describe("log pekerjaan", () => {
     const panel = makePanel();
     panel.state.answers["job-get"] = { text: "isi-log" };
     const res = await panel.send("GET", `/api/jobs/${ID}`);
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(424);
     expect(JSON.stringify(res.body)).not.toContain("isi-log");
   });
 
@@ -127,7 +127,7 @@ describe("log pekerjaan", () => {
   it("kegagalan agent tidak disimpan: permintaan berikutnya mencoba lagi", async () => {
     const panel = makePanel();
     panel.state.failures["job-get"] = "pekerjaan tidak ditemukan";
-    expect((await panel.send("GET", `/api/jobs/${ID}`)).status).toBe(502);
+    expect((await panel.send("GET", `/api/jobs/${ID}`)).status).toBe(424);
     panel.state.failures = {};
     panel.state.answers["job-get"] = chunk(jobView());
     expect((await panel.send("GET", `/api/jobs/${ID}`)).status).toBe(200);
@@ -148,7 +148,7 @@ describe("log pekerjaan", () => {
 
     panel.state.now += 2000;
     panel.state.failures["job-list"] = "agent tidak menjawab";
-    expect((await list()).status).toBe(502);
+    expect((await list()).status).toBe(424);
     panel.state.failures = {};
     expect((await list()).status).toBe(200);
   });

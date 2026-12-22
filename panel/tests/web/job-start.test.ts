@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../../web/src/api";
 import { startProblem } from "../../web/src/lib/job-start";
 
-const refused = (text: string) => new ApiError(502, text);
+const refused = (text: string) => new ApiError(424, text);
 
 describe("startProblem", () => {
   it("jawaban yang hilang bukan bukti bahwa proses tidak dimulai", () => {
