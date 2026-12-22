@@ -267,7 +267,20 @@ Flask, FastAPI, Express, NestJS, Bun, dan Rust (0.5.1: Java, Spring, .NET) jika 
    diamnya diukur di server 1 GB.
 7. Batas panjang nama App, dan bahwa App yang tidak publik hanya dapat dipasang di akun pemiliknya.
 
-Uji ini memerlukan satu GitHub App dan satu repositori percobaan di akun pemilik.
+**Hasil 2026-12-22** (GitHub App dan repositori percobaan di akun pemilik, dari `http://localhost`):
+- Nomor 1 terbukti: manifest tanpa `hook_attributes` diterima, dan App tidak memiliki webhook.
+- Nomor 2 terbukti untuk `localhost`. Permintaan kembali bertanda `sec-fetch-site: cross-site`, jadi cookie `Strict` memang
+  tidak ikut. Pintu lain diuji saat halamannya dibuat.
+- Nomor 3 terbukti: dengan izin Workflows berkasnya dibuat, tanpa izin itu GitHub menjawab 403.
+- Nomor 4 terbukti: secret beberapa baris terbaca sama persis di workflow. Dipakai `tweetnacl` 1.0.3 dan BLAKE2b dari
+  `@noble/hashes` 2.5.1; 300 pesan acak juga dapat dibuka `libsodium-wrappers`.
+- Nomor 5 terbukti di container Ubuntu 24.04 dengan 0.4.0-rc.1, tanpa mengubah pengamanannya: deploy, `release`, perintah
+  sekali jalan, restart, dan kembali ke versi sebelumnya berhasil. Satu-satunya yang kurang adalah `PORT`. RAM diam program
+  kecil: Rust 0,2 MB, Bun 2,1 MB. Bun berukuran sekitar 150 MB per rilis (Rust 1,4 MB), jadi formulir memperingatkannya.
+  Programnya dibuat di image resmi Rust dan Bun, belum di runner GitHub; itu diuji di Gate B.
+- Nilai `PORT` kosong di variabel juga menang atas `PORT` otomatis. Pesan cek sehat yang gagal akan menyebutnya.
+- Nomor 6 dikerjakan sebelum `v0.5.1`. Dari nomor 7, nama App 17 huruf diterima; batas panjangnya belum diuji.
+- Token pemasangan sekarang sepanjang 390 huruf, jadi panjangnya tidak boleh dianggap tetap.
 
 ## Pengujian dan selesai kalau
 
