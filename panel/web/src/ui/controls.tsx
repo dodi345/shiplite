@@ -2,6 +2,7 @@ import { type InputHTMLAttributes, type ReactNode, type Ref, useLayoutEffect, us
 import { Link, NavLink, useLocation } from "react-router";
 import type { AppType } from "../api";
 import { IconAlert, IconCross, IconDash, IconTick } from "../icons";
+import { LOGOS } from "./logos";
 
 // Potongan tampilan bersama. Warna hanya ada di titik/ikon status dan selalu disertai teks.
 
@@ -241,19 +242,17 @@ export function Meter({ value, max, label }: { value: number; max: number; label
   );
 }
 
-const MARKS: Record<AppType, string> = {
-  node: "JS",
-  php: "PHP",
-  python: "PY",
-  binary: "GO",
-  static: "</>",
-};
-
-/** Kotak bahasa pemrograman di samping nama aplikasi; null = belum pernah di-deploy. */
+/** Logo bahasa pemrograman di samping nama aplikasi; null = belum pernah di-deploy. */
 export function LangMark({ type, big }: { type: AppType | null; big?: boolean }) {
   return (
     <span className={big ? "av big" : "av"} aria-hidden="true">
-      {type === null ? "?" : MARKS[type]}
+      {type === null ? (
+        "?"
+      ) : (
+        <svg viewBox="0 0 24 24" fill={LOGOS[type].color} aria-hidden="true" focusable="false">
+          <path d={LOGOS[type].path} />
+        </svg>
+      )}
     </span>
   );
 }

@@ -568,6 +568,10 @@ main:focus {
   border-radius: 10px;
   font-size: 14px;
 }
+.av svg {
+  width: 60%;
+  height: 60%;
+}
 .id {
   display: flex;
   gap: 14px;

@@ -1,0 +1,11 @@
+Logo bahasa pemrograman di panel (web/src/ui/logos.ts)
+
+Bentuknya diambil dari Simple Icons (https://simpleicons.org, CC0-1.0) dan ditampilkan satu warna. Logo dan namanya
+adalah merek pemiliknya masing-masing; pemakaiannya di sini hanya untuk menunjukkan bahasa sebuah aplikasi, bukan tanda
+kerja sama atau dukungan.
+
+Node.js  https://nodejs.org/en/about/branding
+PHP      https://www.php.net/download-logos.php (Colin Viebrock, CC BY-SA 4.0)
+Python   https://www.python.org/community/logos/
+Go       https://go.dev/blog/go-brand
+HTML5    https://www.w3.org/html/logo/ (W3C, CC BY 3.0)

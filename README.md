@@ -19,7 +19,8 @@ Status: Fase 2a (semua pekerjaan sehari-hari dari panel; belum diumumkan).
   bisa dilepas kernel.
 - Akses root (atau user dengan sudo yang punya password atau key SSH) ke server. Port 80 dan 443 harus terbuka dari
   internet (firewall penyedia VPS juga), supaya sertifikat HTTPS bisa terbit.
-- Domain tidak wajib untuk memasang dan membuka panel. Untuk app, domainnya di Cloudflare.
+- Domain tidak wajib untuk memasang dan membuka panel. Untuk aplikasi, domainnya boleh di
+  penyedia mana pun; dengan Cloudflare, catatan DNS-nya dapat dibuat otomatis.
 
 ## Pasang
 
