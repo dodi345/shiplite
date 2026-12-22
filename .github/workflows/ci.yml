@@ -430,8 +430,8 @@ jobs:
       MINIO_VERSION: v0.0.0-20251015172955-9e49d5e7a648
       MINIO_SUM: h1:6TdolSCLSs2nwm8i0PpWDqf9iX2Ty9WQK8wmr7dCnUM=
       GO_VERSION: 1.24.8
-      # sha256 program hasil build itu. Kosong = belum dipin: langkah "Periksa program MinIO" mencetak nilainya.
-      MINIO_BINARY_SHA256: ""
+      # sha256 program hasil build itu. Kosongkan saat ganti versi: langkah "Periksa program MinIO" mencetak nilainya.
+      MINIO_BINARY_SHA256: "2e2ab03d0ee801ed37af5439f8039eaeceae25c14b5b37fd52ebd6f7cc7ed2ab"
     steps:
       - uses: actions/checkout@v7
 
