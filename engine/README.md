@@ -42,9 +42,15 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 Ubuntu 24.04 x86_64, setelah install ulang:
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh
-sudo bash shiplite-install.sh bootstrap --user <nama-user>
+curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash
 ```
+
+Tanpa perintah, installer memilih sendiri: `bootstrap` di server baru (atau bootstrap yang terputus, supaya
+dilanjutkan), `install` (update) kalau Shiplite sudah terpasang. Lewat `sudo`, user yang menjalankan jadi user harian
+(harus sudah punya password atau key SSH). Dari root langsung, pakai `--user <nama>` untuk membuat user harian dan
+mematikan login root. Perintah eksplisit tetap bisa: `sudo bash shiplite-install.sh bootstrap --user <nama-user>`.
+Di akhir bootstrap, panel sudah terpasang di `https://<ip-server>` dan installer mencetak kode setup admin pertama
+(`Buka https://<ip> — kode setup: XXXX-XXXX (berlaku 60 menit)`).
 
 Installer mengunduh paket rilis (`shiplite.tar.gz`) dan `SHA256SUMS` dari rilis yang sama, berhenti kalau checksum
 tidak cocok, membuka paket ke `/var/lib/shiplite/src/<versi>/`, lalu menjalankan `bootstrap.sh` dari situ. Opsi
@@ -337,7 +343,16 @@ sudo shiplite rollback <nama>        kembali ke release sebelumnya (app dan work
 sudo shiplite env-set <nama> <VAR>   isi/ganti satu variabel (nilai dari stdin, tidak tampil di layar/history)
 sudo shiplite env-unset <nama> <VAR> hapus satu variabel
 sudo shiplite agent-access <nama>    izinkan app ini memakai agent (untuk panel monitoring)
-sudo shiplite panel-deploy [--domain <domain>]   pasang/perbarui panel dari paket terpasang (tanpa --domain: domain tersimpan)
+sudo shiplite panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>] [--access-team <tim> --access-aud <aud> | --no-access]
+                                     pasang/perbarui panel dari paket terpasang; tanpa opsi: pintu tersimpan di
+                                     /etc/shiplite/panel.json dipakai, IP publik dideteksi ulang. Access aktif = pintu
+                                     IP ditutup. Server baru: panel di https://<ip> (SHIPLITE_PANEL_IP_TLS=internal =
+                                     sertifikat CA lokal Caddy, hanya untuk uji)
+sudo shiplite panel-ip on|off        buka/tutup pintu IP panel; `on` tetap bisa walau Access aktif (darurat)
+sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) + alamat membukanya
+sudo shiplite panel-user add|reset <nama>   kode setup untuk pengguna panel baru / reset password + 2FA-nya
+sudo shiplite periksa                kesehatan server (layanan, sertifikat panel, port, firewall, IP publik, disk, RAM);
+                                     hanya membaca, kode keluar 1 kalau ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
 sudo shiplite register <nama> --rotate-key   key deploy baru (key lama langsung tidak berlaku)
 sudo shiplite remove <nama> [--purge]        cabut app (--purge: termasuk data)
@@ -386,8 +401,12 @@ Panel ([panel](../panel)) tidak jalan sebagai root. Aksinya lewat **agent**:
 - **Akses:** socket `/run/shiplite/agent.sock` (`root:platform-agent`, 660), diaktifkan systemd per
   permintaan (`shiplite-agent.socket`). Tidak ada proses yang jalan saat idle.
 - **Operasi yang ada:** `list`, `status`, `logs`, `restart`, `rollback`, `env-keys` (nama variabel saja), `env-set`,
-  dan `env-unset`. Tidak ada register/remove/exec, tidak ada perintah bebas, dan tidak ada operasi yang
-  mengembalikan nilai env.
+  `env-unset`, lalu empat operasi pintu masuk panel: `panel-doors` (status pintu: IP, domain, Access, `dnsAuto`),
+  `panel-domain` (`domain`: teks atau `null`), `panel-access` (`off: true`, atau `teamDomain` + `aud`), dan
+  `panel-ip` (`open`: true/false). Ketiga yang mengubah dicatat ke journald dengan nama pelakunya dan mengembalikan
+  status pintu terbaru; aturan pengunci (Access aktif menolak ganti domain dan buka pintu IP dari panel, tutup
+  pintu IP tanpa domain ditolak) sama dengan di terminal. Tidak ada register/remove/exec, tidak ada perintah bebas,
+  dan tidak ada operasi yang mengembalikan nilai env.
 - **`env-set` / `env-unset` dengan `"restart": true` (dipakai panel):** app langsung di-restart + health check.
   Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
   membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, error, reverted }`.

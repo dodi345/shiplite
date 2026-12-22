@@ -296,12 +296,36 @@ sp_count_keys() {
   sp_usable_keys "${files[@]}" | sort -u | wc -l | tr -d ' '
 }
 
-# sp_preflight USER IS_TTY PASSWD_STATUS KEY_COUNT SSH_PASSWORD: cetak pesan dan return 1 kalau harus berhenti.
+# sp_preflight USER HAS_TTY PASSWD_STATUS KEY_COUNT SSH_PASSWORD USER_FROM_SUDO ROOT_MODE [ROOT_LOGIN]: cetak pesan dan
+# return 1 kalau harus berhenti (dipanggil sebelum ada yang diubah). HAS_TTY: /dev/tty bisa dibuka (password bisa
+# dibuat). USER_FROM_SUDO=1: user harian = yang menjalankan sudo; password tidak diminta, jadi harus sudah punya
+# password atau key. ROOT_MODE=1: root langsung tanpa user harian; login root tidak diubah, KEY_COUNT = key root saja,
+# SSH_PASSWORD "keep" = PasswordAuthentication tidak diubah. ROOT_LOGIN: PermitRootLogin yang berlaku (no = key root
+# tidak bisa dipakai masuk).
 sp_preflight() {
-  local user="$1" is_tty="$2" passwd_status="$3" key_count="$4" ssh_password="$5" stop=0
-  if [[ "$is_tty" == "0" && "$passwd_status" != "P" ]]; then
-    echo "user $user belum punya password: buat user dan passwordnya dulu, atau jalankan dari terminal"
-    stop=1
+  local user="$1" has_tty="$2" passwd_status="$3" key_count="$4" ssh_password="$5" from_sudo="$6" root_mode="$7" stop=0
+  local root_login="${8:-}"
+  if [[ "$root_mode" == "1" ]]; then
+    if [[ "$ssh_password" == "no" && "$root_login" == "no" ]]; then
+      echo "--ssh-password no butuh key SSH yang bisa login: login root lewat SSH sudah dimatikan (PermitRootLogin no), jadi key root tidak bisa dipakai; buat user harian dulu (--user <nama>) supaya tidak terkunci"
+      return 1
+    fi
+    if [[ "$ssh_password" == "no" && "$key_count" == "0" ]]; then
+      echo "--ssh-password no butuh key SSH: tidak ada key di /root/.ssh/authorized_keys; tambahkan key dulu supaya tidak terkunci"
+      return 1
+    fi
+    return 0
+  fi
+  if [[ "$passwd_status" != "P" ]]; then
+    if [[ "$from_sudo" == "1" ]]; then
+      if [[ "$key_count" == "0" ]]; then
+        echo "user $user tidak punya password maupun key SSH: setelah login root dimatikan kamu tidak bisa masuk lagi. Tambahkan key SSH atau buat password dulu (sudo passwd $user)"
+        stop=1
+      fi
+    elif [[ "$has_tty" != "1" ]]; then
+      echo "user $user belum punya password dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat password dulu (sudo passwd $user)"
+      stop=1
+    fi
   fi
   if [[ "$ssh_password" == "no" && "$key_count" == "0" ]]; then
     echo "--ssh-password no butuh key SSH: tidak ada key di /root/.ssh/authorized_keys atau milik $user; tambahkan key dulu supaya tidak terkunci"

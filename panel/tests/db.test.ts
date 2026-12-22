@@ -42,10 +42,11 @@ describe("db", () => {
     db.close();
   });
 
-  it("openDatabase: journal_mode wal dan foreign_keys aktif", () => {
+  it("openDatabase: journal_mode wal, foreign_keys aktif, busy_timeout 5 detik (CLI dan panel menulis file yang sama)", () => {
     const db = openDatabase(path.join(dir, "c.db"));
     expect(db.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(db.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+    expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
     db.close();
   });
 });

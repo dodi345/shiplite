@@ -19,6 +19,7 @@ import {
 } from "./backup.js";
 import { BackupKeyError, generateBackupKeys, parsePublic } from "./backup-crypto.js";
 import { CloudflareError, createCloudflare, detectPublicIp } from "./cloudflare.js";
+import { formatChecks, runChecks } from "./doctor.js";
 import { DeployError, restartApp, rollback } from "./deploy.js";
 import {
   dnsStatusLines,
@@ -36,8 +37,8 @@ import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue }
 import { RuntimeError } from "./errors.js";
 import { authorizedKeyLine, hostKeyValue, withoutAppKey } from "./keys.js";
 import { isService, NAME_RE } from "./manifest.js";
-import { panelDeploy } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
+import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor } from "./panel.js";
+import { appPaths, createAppAccount, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
 import { DEFAULT_RETENTION } from "./retention.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
@@ -64,9 +65,13 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
   env-unset <nama> <NAMA_VAR>     hapus satu variabel .env
   agent-access <nama>             izinkan app ini memakai agent (untuk panel monitoring)
   rollback <nama>                 kembali ke release sebelumnya
-  panel-deploy [--domain <domain>]
-                                  pasang/perbarui panel dari paket Shiplite (app "panel" harus sudah di-register;
-                                  tanpa --domain: pakai domain tersimpan di /etc/shiplite/panel.json)
+  panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>]
+               [--access-team <team> --access-aud <aud> | --no-access]
+                                  pasang/perbarui panel dari paket Shiplite (server baru: panel di https://<ip>);
+                                  tanpa opsi: pintu tersimpan di /etc/shiplite/panel.json, IP dideteksi ulang
+  panel-ip on|off                 buka/tutup pintu IP panel (darurat: on tetap bisa walau Access aktif)
+  panel-setup-code                cetak kode setup admin pertama panel (sekali pakai, berlaku 60 menit)
+  panel-user add|reset <nama>     kode setup untuk pengguna panel baru, atau reset password + 2FA-nya
   remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
 
 Backup off-site (Cloudflare R2, terenkripsi; otomatis tiap hari 03:00 WIB):
@@ -95,12 +100,8 @@ Runtime app (/opt/runtimes; versi yang didukung ada di lib/runtimes.txt):
   runtime ensure [--runtime <daftar>]
                                   pasang runtime di setup.json (+ daftar); dipakai install.sh
 
+  periksa                         periksa kesehatan server (hanya membaca; keluar 1 kalau ada masalah ✗)
   version                         versi Shiplite yang terpasang
-`;
-
-const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang bisa membaca.
-# Format: NAMA=nilai, satu per baris, tanpa spasi di sekitar "=". Baris diawali # diabaikan.
-# Setelah diubah: sudo shiplite restart <nama>
 `;
 
 /**
@@ -114,7 +115,10 @@ const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile
  * @property {import("./backup.js").BackupContext["snapshot"]} [snapshot] snapshot SQLite (diganti di test)
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
  * @property {() => Promise<string>} [detectIp] deteksi IP publik server (diganti di test)
- * @property {typeof fetch} [fetch] unduhan runtime (diganti di test)
+ * @property {typeof fetch} [fetch] unduhan runtime dan deteksi IP (diganti di test)
+ * @property {Record<string, string | undefined>} [env] default process.env (panel-deploy: SHIPLITE_PANEL_IP_TLS)
+ * @property {(args: string[]) => { status: number, stdout: string, stderr: string }} [panelCli] CLI panel setup-code (diganti di test)
+ * @property {number} [certWaitMs] batas tunggu sertifikat IP di panel-setup-code (default 90000; test: 0)
  */
 
 /**
@@ -184,30 +188,7 @@ function register(ctx, name, opts) {
     fail(`app "${appName}" sudah terdaftar. Buat key deploy baru: sudo shiplite register ${appName} --rotate-key`);
   }
 
-  if (!exists) {
-    if (sys.run("id", ["-u", app.user]).status !== 0) {
-      must(sys.run, "useradd", [
-        "--system",
-        "--user-group",
-        "--no-create-home",
-        "--home-dir",
-        "/nonexistent",
-        "--shell",
-        "/usr/sbin/nologin",
-        app.user,
-      ]);
-    }
-    fs.mkdirSync(app.releases, { recursive: true });
-    fs.mkdirSync(app.shared, { recursive: true });
-    fs.chmodSync(app.dir, 0o755);
-    must(sys.run, "chown", [`root:${app.user}`, app.shared]);
-    fs.chmodSync(app.shared, 0o750);
-    if (!fs.existsSync(app.env)) writeSecure(ctx, app.env, ENV_TEMPLATE.replace("<nama>", appName), 0o600);
-    fs.writeFileSync(
-      app.registration,
-      `${JSON.stringify({ name: appName, created_at: sys.now().toISOString() }, null, 2)}\n`,
-    );
-  }
+  if (!exists) createAppAccount(ctx, appName);
 
   // Key deploy khusus app ini. Private key hanya dicetak sekali, lalu dihapus dari server.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "app-key-"));
@@ -307,7 +288,7 @@ function appInfo(ctx, name) {
     name,
     type: manifest?.type ?? null,
     status,
-    domains: manifest?.domains ?? [],
+    domains: name === PANEL_NAME ? panelDomains(paths) : (manifest?.domains ?? []),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,
     sha: state.current?.sha ?? null,
@@ -432,6 +413,97 @@ async function remove(ctx, name, opts) {
  */
 export function execArgs(paths, name, command, tty) {
   return appRunArgs(paths, name, readActiveManifest(paths, name), appPaths(paths, name).current, command, { tty, exec: true });
+}
+
+/**
+ * Jalankan CLI panel (dist/cli/setup-code.js) sebagai user panel, di folder release aktif dengan .env-nya
+ * (DATABASE_PATH). Path relatif dipakai karena CLI itu diam saja kalau dipanggil lewat path absolut/symlink.
+ * @param {CliContext} ctx
+ * @param {string[]} args
+ */
+function runPanelCli(ctx, args) {
+  if (ctx.panelCli) return ctx.panelCli(args);
+  if (readActiveManifest(ctx.paths, PANEL_NAME) === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
+  const result = spawnSync("systemd-run", execArgs(ctx.paths, PANEL_NAME, ["node", "dist/cli/setup-code.js", ...args], false), { encoding: "utf8" });
+  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/**
+ * Kode setup dari CLI panel. Gagal (exit ≠ 0, atau keluaran bukan tepat satu objek JSON berkode) = DeployError.
+ * @param {CliContext} ctx
+ * @param {string[]} args
+ * @returns {string}
+ */
+function panelSetupCode(ctx, args) {
+  const result = runPanelCli(ctx, args);
+  if (result.status !== 0) throw new DeployError(result.stderr.trim() || "CLI panel gagal");
+  const lines = result.stdout.trim().split("\n");
+  /** @type {any} */
+  let parsed = null;
+  try {
+    if (lines.length === 1) parsed = JSON.parse(lines[0] ?? "");
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.code !== "string" || parsed.code === "") {
+    throw new DeployError("CLI panel tidak mengeluarkan kode setup");
+  }
+  return parsed.code;
+}
+
+/** @param {PlatformPaths} paths @param {string} ip */
+function hasIpCertificate(paths, ip) {
+  let issuers = [];
+  try {
+    issuers = fs.readdirSync(paths.caddyCertificates);
+  } catch {
+    issuers = [];
+  }
+  return issuers.some((issuer) => fs.existsSync(path.join(paths.caddyCertificates, issuer, ip, `${ip}.crt`)));
+}
+
+/**
+ * `shiplite panel-setup-code`: kode untuk admin pertama + alamat membukanya.
+ * @param {CliContext} ctx
+ */
+async function panelSetupCodeCommand(ctx) {
+  const state = readPanelState(ctx.paths);
+  if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
+  const ip = state.ipOpen ? state.ip : null;
+  if (ip !== null) {
+    // Sertifikat IP baru terbit beberapa detik setelah situsnya dimuat Caddy.
+    const limit = ctx.certWaitMs ?? 90_000;
+    for (let waited = 0; waited < limit && !hasIpCertificate(ctx.paths, ip); waited += 3000) await ctx.sys.sleep(3000);
+  }
+  const code = panelSetupCode(ctx, ["first"]);
+  const valid = `kode setup: ${code} (berlaku 60 menit)`;
+  if (ip !== null && hasIpCertificate(ctx.paths, ip)) {
+    ctx.sys.log(`Buka https://${ip} — ${valid}`);
+  } else if (!state.ipOpen && state.domain !== null) {
+    ctx.sys.log(`Buka https://${state.domain} — ${valid}`);
+  } else {
+    ctx.sys.log(`Kode setup: ${code} (berlaku 60 menit)`);
+    if (state.ipOpen) {
+      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip ?? "<ip-server>"} (sertifikat belum terbit). Cek: sudo shiplite periksa`);
+      ctx.sys.log("  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600");
+    }
+  }
+}
+
+/**
+ * `shiplite panel-user add|reset <nama>`.
+ * @param {CliContext} ctx
+ * @param {string | undefined} action
+ * @param {string | undefined} user
+ */
+async function panelUserCommand(ctx, action, user) {
+  if ((action !== "add" && action !== "reset") || !user) fail("pemakaian: sudo shiplite panel-user add|reset <nama>");
+  const state = readPanelState(ctx.paths);
+  if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
+  const code = panelSetupCode(ctx, [action, user]);
+  const url = state.domain !== null ? `https://${state.domain}` : state.ip !== null ? `https://${state.ip}` : "http://localhost:4600";
+  ctx.sys.log(`Kode untuk ${user}: ${code} (berlaku 60 menit). Buka ${url}/setup`);
+  if (action === "reset") ctx.sys.log(`Password dan 2FA lama ${user} tidak berlaku lagi setelah kode dipakai.`);
 }
 
 /**
@@ -609,8 +681,16 @@ async function dnsSync(ctx, name) {
       continue;
     }
     try {
-      const applied = await ensureAppDns(ctx, appName, manifest.domains);
-      const pruned = applied && (await pruneAppDns(ctx, appName, manifest.domains));
+      // Panel: domain dari panel.json (deploy.json panel tanpa domain; situsnya _panel.caddy).
+      const domains =
+        appName === PANEL_NAME ? [readPanelState(ctx.paths)?.domain ?? null].filter((d) => d !== null) : manifest.domains;
+      if (domains.length === 0) {
+        // App tanpa domain: tidak ada yang disinkronkan; prune dengan daftar kosong akan menghapus record-nya.
+        ctx.sys.log(`[dns] ${appName}: tanpa domain, dilewati`);
+        continue;
+      }
+      const applied = await ensureAppDns(ctx, appName, domains);
+      const pruned = applied && (await pruneAppDns(ctx, appName, domains));
       if (!pruned) ok = false;
     } catch (error) {
       if (!(error instanceof DeployError)) throw error;
@@ -846,7 +926,7 @@ async function askLine() {
 export async function main(argv, ctx) {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith("-")));
-  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain"];
+  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud"];
   const positional = rest.filter((a, i) => !a.startsWith("-") && !valueFlags.includes(rest[i - 1] ?? ""));
   /** @param {string} flag */
   const flagValue = (flag) => (rest.includes(flag) ? (rest[rest.indexOf(flag) + 1] ?? null) : null);
@@ -900,8 +980,32 @@ export async function main(argv, ctx) {
         return 0;
       }
       case "panel-deploy": {
-        const domain = rest.includes("--domain") ? (flagValue("--domain") ?? "") : undefined;
-        await panelDeploy(ctx, domain === undefined ? {} : { domain });
+        if (rest.includes("--domain") && flags.has("--no-domain")) fail("pilih salah satu: --domain atau --no-domain");
+        /** @type {Parameters<typeof panelDeploy>[1]} */
+        const panelOpts = {};
+        if (rest.includes("--domain")) panelOpts.domain = flagValue("--domain") ?? "";
+        if (flags.has("--no-domain")) panelOpts.domain = null;
+        if (rest.includes("--ip")) panelOpts.ip = flagValue("--ip") ?? "";
+        if (rest.includes("--access-team")) panelOpts.accessTeam = flagValue("--access-team") ?? "";
+        if (rest.includes("--access-aud")) panelOpts.accessAud = flagValue("--access-aud") ?? "";
+        if (flags.has("--no-access")) panelOpts.noAccess = true;
+        await panelDeploy(ctx, panelOpts);
+        return 0;
+      }
+      case "panel-setup-code":
+        await panelSetupCodeCommand(ctx);
+        return 0;
+      case "panel-user":
+        await panelUserCommand(ctx, name, positional[1]);
+        return 0;
+      case "panel-ip": {
+        if (name !== "on" && name !== "off") fail("pemakaian: sudo shiplite panel-ip on|off");
+        const state = await setPanelIpDoor(ctx, name === "on");
+        if (!state.ipOpen) ctx.sys.log("Pintu IP panel tertutup.");
+        else if (state.ip !== null) ctx.sys.log(`Pintu IP panel terbuka: https://${state.ip}`);
+        if (state.ipOpen && state.access !== null) {
+          ctx.sys.log("! Access aktif, tapi lewat pintu IP Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-ip off");
+        }
         return 0;
       }
       case "restart":
@@ -999,6 +1103,11 @@ export async function main(argv, ctx) {
           ctx.sys.log(`${appName} jalan lagi dan sehat ✅`);
         }
         return 0;
+      }
+      case "periksa": {
+        const checks = await runChecks(ctx);
+        ctx.sys.log(formatChecks(checks));
+        return checks.some((c) => c.status === "fail") ? 1 : 0;
       }
       case "version":
         ctx.sys.log(versionLine(ctx.paths));

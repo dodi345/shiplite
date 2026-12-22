@@ -611,6 +611,26 @@ describe("deploy + DNS Cloudflare", () => {
     assert.deepEqual(cf.calls, []);
   });
 
+  it("deploy dengan dns:false tidak memanggil Cloudflare sama sekali", async () => {
+    await register("words");
+    const cf = setupDns();
+    const archive = makeArchive(env.root, nodeManifest("words", { domains: [] }), NODE_FILES);
+    const fake = fakeSystem();
+    await deploy({ paths: env.paths, sys: fake.sys, name: "words", sha: SHA1, archive, healthTimeoutMs: 5_000, stableMs: 0, cloudflare: cf.factory, dns: false });
+    assert.deepEqual(cf.calls, []);
+    assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA1);
+    assert.ok(fake.logs.some((l) => l.includes("(node, tanpa domain)")));
+  });
+
+  it("deploy tanpa domain menghapus file situs lama app itu", async () => {
+    await register("words");
+    const site = appPaths(env.paths, "words").site;
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA1, archive: makeArchive(env.root, nodeManifest("words", { domains: ["words.example.com"] }), NODE_FILES), stableMs: 0 });
+    assert.ok(fs.existsSync(site));
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA2, archive: makeArchive(env.root, nodeManifest("words", { domains: [] }), NODE_FILES), stableMs: 0, dns: false });
+    assert.ok(!fs.existsSync(site));
+  });
+
   it("domain yang dibuang dari deploy.json: record-nya dihapus setelah deploy berhasil", async () => {
     await register("words");
     const cf = setupDns();

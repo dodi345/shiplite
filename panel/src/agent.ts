@@ -14,6 +14,14 @@ export type AgentRequest = {
   /** env-set/env-unset: agent me-restart app, dan mengembalikan nilai lama kalau gagal (engine lama tidak). */
   restart?: boolean;
   actor?: string;
+  /** panel-domain: null = lepas domain. */
+  domain?: string | null;
+  /** panel-access */
+  teamDomain?: string;
+  aud?: string;
+  off?: boolean;
+  /** panel-ip */
+  open?: boolean;
 };
 export type Agent = { call<T = unknown>(request: AgentRequest): Promise<T> };
 
@@ -107,3 +115,13 @@ export type AgentApp = z.infer<typeof agentAppSchema>;
 /** App yang jalan sebagai service systemd (port + health check), bukan situs statis. */
 export const isServiceType = (type: AgentApp["type"]) => type === "node" || type === "python";
 export const agentAppListSchema = z.array(agentAppSchema);
+
+/** Jawaban operasi `panel-doors` (engine). */
+export const panelDoorsSchema = z.object({
+  ip: z.string().nullable(),
+  ipOpen: z.boolean(),
+  domain: z.string().nullable(),
+  access: z.object({ teamDomain: z.string(), aud: z.string() }).nullable(),
+  dnsAuto: z.boolean(),
+});
+export type PanelDoorsView = z.infer<typeof panelDoorsSchema>;

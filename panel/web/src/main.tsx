@@ -1,13 +1,14 @@
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, NavLink, Route, Routes, useLocation } from "react-router";
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
 import { api, type Session } from "./api";
-import { appStatus, useNow } from "./components";
+import { appStatus, Callout, useNow } from "./components";
 import {
   IconAudit,
   IconBell,
   IconCheck,
   IconClose,
+  IconLock,
   IconLogout,
   IconMenu,
   IconMoon,
@@ -22,7 +23,9 @@ import { AlertsPage } from "./pages/Alerts";
 import { AppDetailPage } from "./pages/AppDetail";
 import { AuditPage } from "./pages/Audit";
 import { DashboardPage } from "./pages/Dashboard";
+import { DoorsPage } from "./pages/Doors";
 import { LoginPage } from "./pages/Login";
+import { SetupPage } from "./pages/Setup";
 import { applyStoredTheme, effectiveTheme, setTheme, type Theme } from "./theme";
 import { ToastProvider } from "./toast";
 import "./styles.css";
@@ -31,16 +34,38 @@ applyStoredTheme();
 
 function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [firstAdmin, setFirstAdmin] = useState(false);
+  const { pathname } = useLocation();
 
-  const load = useCallback(() => {
+  // Sesi lengkap (termasuk entry dan doorWarning) selalu dari GET /api/session: saat halaman dibuka, setelah
+  // login, dan setelah setup. Jawaban POST /api/login dan /api/setup/finish tidak memuat peringatan pintu.
+  const load = useCallback(async () => {
+    try {
+      setSession(await api<Session>("GET", "/api/session"));
+      setFirstAdmin(false);
+    } catch {
+      const status = await api<{ firstAdmin: boolean }>("GET", "/api/setup/status").catch(
+        () => null,
+      );
+      setFirstAdmin(status?.firstAdmin === true);
+      setSession(null);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  // Setelah aksi pintu: perbarui peringatan pintu; gagal memuat tidak mengeluarkan user dari dashboard.
+  const refreshSession = useCallback(() => {
     api<Session>("GET", "/api/session")
       .then(setSession)
-      .catch(() => setSession(null));
+      .catch(() => {});
   }, []);
-  useEffect(load, [load]);
 
   if (session === undefined) return <p className="page-state">Memuat…</p>;
-  if (session === null) return <LoginPage onLogin={setSession} />;
+  if (session === null) {
+    if (pathname === "/setup" || firstAdmin) return <SetupPage onDone={load} />;
+    return <LoginPage onLogin={load} firstAdmin={firstAdmin} />;
+  }
 
   const logout = async () => {
     await api("POST", "/api/logout", {}).catch(() => {});
@@ -49,12 +74,20 @@ function App() {
 
   return (
     <OverviewProvider>
-      <Shell session={session} onLogout={logout} />
+      <Shell session={session} onLogout={logout} onDoorsChanged={refreshSession} />
     </OverviewProvider>
   );
 }
 
-function Shell({ session, onLogout }: { session: Session; onLogout: () => void }) {
+function Shell({
+  session,
+  onLogout,
+  onDoorsChanged,
+}: {
+  session: Session;
+  onLogout: () => void;
+  onDoorsChanged: () => void;
+}) {
   const [navOpen, setNavOpen] = useState(false);
   const location = useLocation();
 
@@ -83,11 +116,19 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
       <div className="main">
         <Topbar onMenu={() => setNavOpen(true)} />
         <main className="content">
+          {session.doorWarning && (
+            <div className="door-warning">
+              <Callout tone="warn">{session.doorWarning}</Callout>
+            </div>
+          )}
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/apps/:name" element={<AppDetailPage />} />
             <Route path="/alerts" element={<AlertsPage />} />
             <Route path="/audit" element={<AuditPage />} />
+            <Route path="/settings/doors" element={<DoorsPage onDoorsChanged={onDoorsChanged} />} />
+            {/* Setelah setup selesai: dari /setup langsung ke ringkasan. */}
+            <Route path="/setup" element={<Navigate to="/" replace />} />
             <Route path="*" element={<p className="page-state">Halaman tidak ditemukan.</p>} />
           </Routes>
         </main>
@@ -149,6 +190,10 @@ function Sidebar({
           <NavLink to="/audit" className="nav-link">
             <IconAudit />
             <span className="nav-name">Audit</span>
+          </NavLink>
+          <NavLink to="/settings/doors" className="nav-link">
+            <IconLock />
+            <span className="nav-name">Pintu masuk</span>
           </NavLink>
         </div>
 
@@ -224,6 +269,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/": "Ringkasan",
   "/alerts": "Peringatan",
   "/audit": "Audit",
+  "/settings/doors": "Pintu masuk",
 };
 
 function Topbar({ onMenu }: { onMenu: () => void }) {

@@ -3,8 +3,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NAME_RE, parseManifest } from "./manifest.js";
+import { must } from "./system.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
+/** @typedef {import("./system.js").System} System */
 /** @typedef {import("./manifest.js").Manifest} Manifest */
 
 /**
@@ -48,6 +50,50 @@ export function appPaths(paths, name) {
 }
 
 /** @typedef {ReturnType<typeof appPaths>} AppPaths */
+
+const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang bisa membaca.
+# Format: NAMA=nilai, satu per baris, tanpa spasi di sekitar "=". Baris diawali # diabaikan.
+# Setelah diubah: sudo shiplite restart <nama>
+`;
+
+/**
+ * Akun app: user sistem app-<nama>, folder releases/ dan shared/ (root:app-<nama> 750), .env dari template (600),
+ * dan app.json. Tidak membuat key deploy GitHub (itu `shiplite register`).
+ * @param {{ paths: PlatformPaths, sys: System }} ctx
+ * @param {string} name nama app yang sudah divalidasi (NAME_RE)
+ * @returns {boolean} true kalau baru dibuat; false kalau sudah terdaftar (tidak ada yang diubah)
+ */
+export function createAppAccount(ctx, name) {
+  const { paths, sys } = ctx;
+  if (!NAME_RE.test(name)) throw new Error(`nama app tidak valid: ${name}`);
+  const app = appPaths(paths, name);
+  if (fs.existsSync(app.registration)) return false;
+  if (sys.run("id", ["-u", app.user]).status !== 0) {
+    must(sys.run, "useradd", [
+      "--system",
+      "--user-group",
+      "--no-create-home",
+      "--home-dir",
+      "/nonexistent",
+      "--shell",
+      "/usr/sbin/nologin",
+      app.user,
+    ]);
+  }
+  fs.mkdirSync(app.releases, { recursive: true });
+  fs.mkdirSync(app.shared, { recursive: true });
+  fs.chmodSync(app.dir, 0o755);
+  must(sys.run, "chown", [`root:${app.user}`, app.shared]);
+  fs.chmodSync(app.shared, 0o750);
+  if (!fs.existsSync(app.env)) {
+    const tmp = `${app.env}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, ENV_TEMPLATE.replace("<nama>", name), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, app.env);
+  }
+  fs.writeFileSync(app.registration, `${JSON.stringify({ name, created_at: sys.now().toISOString() }, null, 2)}\n`);
+  return true;
+}
 
 /**
  * @param {PlatformPaths} paths

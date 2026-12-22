@@ -4,12 +4,15 @@ import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { handleRequest, OPERATIONS } from "../lib/agent.js";
 import { main } from "../lib/cli.js";
+import { writeDnsConfig } from "../lib/dns.js";
+import { readPanelState } from "../lib/panel.js";
 import { deploy } from "../lib/deploy.js";
 import { envValueProblem, formatEnvLine, missingEnv, setEnvValue, unsetEnvValue } from "../lib/envfile.js";
 import { appPaths } from "../lib/registry.js";
 import {
   createTestEnv,
   fakeSystem,
+  installPanelBundle,
   makeArchive,
   NODE_FILES,
   nodeManifest,
@@ -48,13 +51,33 @@ async function call(request, options) {
 
 describe("agent: permintaan yang ditolak", () => {
   it("operasi di luar daftar, bukan objek, atau app tidak terdaftar", async () => {
-    assert.deepEqual(OPERATIONS, ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset"]);
+    assert.deepEqual(OPERATIONS, [
+      "list",
+      "status",
+      "logs",
+      "restart",
+      "rollback",
+      "env-keys",
+      "env-set",
+      "env-unset",
+      "panel-doors",
+      "panel-domain",
+      "panel-access",
+      "panel-ip",
+    ]);
     for (const request of [null, [], "list", { op: "exec", name: "words" }, { op: "register", name: "x" }, { op: "env-get" }]) {
       const { response } = await call(request);
       assert.equal(response.ok, false, JSON.stringify(request));
     }
     const { response } = await call({ op: "status", name: "hantu" });
     assert.deepEqual(response, { ok: false, error: "app tidak terdaftar" });
+  });
+
+  it("komentar kepala shiplite-agent@.service menyebut semua operasi agent", () => {
+    const text = fs.readFileSync(new URL("../systemd/shiplite-agent@.service", import.meta.url), "utf8");
+    const header = text.split("[Unit]")[0] ?? "";
+    const listed = [...header.matchAll(/[a-z]+(?:-[a-z]+)*/g)].map((m) => m[0]);
+    assert.deepEqual(OPERATIONS.filter((op) => !listed.includes(op)), []);
   });
 
   it("nama variabel dan nilai env divalidasi", async () => {
@@ -261,5 +284,112 @@ describe("CLI: env-set, env-unset, agent-access", () => {
     assert.equal(await main(["agent-access", "words"], { paths: env.paths, sys: fake.sys }), 0);
     assert.ok(fake.calls.includes("usermod -aG platform-agent app-words"));
     assert.equal(await main(["agent-access", "hantu"], { paths: env.paths, sys: fakeSystem().sys }), 1);
+  });
+});
+
+describe("agent: pintu masuk panel", () => {
+  const IP = "203.0.113.10";
+  const AUD = "aud-uji-0123456789abcdef";
+
+  /** @param {string[]} args */
+  async function deployPanel(args = ["--ip", IP]) {
+    installPanelBundle(env.paths);
+    const fake = fakeSystem();
+    const code = await main(["panel-deploy", ...args], { paths: env.paths, sys: fake.sys, env: {}, detectIp: async () => IP });
+    assert.equal(code, 0, fake.logs.join("\n"));
+  }
+
+  it("agent panel-doors memuat dnsAuto", async () => {
+    assert.deepEqual((await call({ op: "panel-doors" })).response, {
+      ok: true,
+      data: { ip: null, ipOpen: false, domain: null, access: null, dnsAuto: false },
+    });
+    await deployPanel();
+    assert.deepEqual((await call({ op: "panel-doors" })).response, {
+      ok: true,
+      data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false },
+    });
+    writeDnsConfig(env.paths, { apiToken: "cf-token", originIp: IP });
+    const { response } = await call({ op: "panel-doors" });
+    assert.equal(response.ok && response.data.dnsAuto, true);
+  });
+
+  it("list: panel memakai domain dari panel.json (manifest aktif panel tanpa domain)", async () => {
+    await deployPanel(["--ip", IP, "--domain", "panel.example.com"]);
+    const panelOf = async () => /** @type {any[]} */ ((await call({ op: "list" })).response.data).find((a) => a.name === "panel");
+    assert.deepEqual((await panelOf()).domains, ["panel.example.com"]);
+    await call({ op: "panel-domain", domain: null });
+    assert.deepEqual((await panelOf()).domains, []);
+  });
+
+  it("panel-domain: pasang, lepas, input salah", async () => {
+    await deployPanel();
+    const set = await call({ op: "panel-domain", domain: "Panel.Example.com", actor: "budi" });
+    assert.deepEqual(set.response, { ok: true, data: { ip: IP, ipOpen: true, domain: "panel.example.com", access: null, dnsAuto: false } });
+    assert.ok(set.fake.logs.some((line) => line.includes("[agent] panel-domain") && line.includes("oleh budi")), set.fake.logs.join("\n"));
+    const gone = await call({ op: "panel-domain", domain: null });
+    assert.deepEqual(gone.response, { ok: true, data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false } });
+    for (const domain of [undefined, 5, true, "bukan domain"]) {
+      const { response } = await call({ op: "panel-domain", domain });
+      assert.equal(response.ok, false, String(domain));
+    }
+    assert.deepEqual((await call({ op: "panel-domain" })).response, { ok: false, error: "domain harus berupa teks atau null" });
+  });
+
+  it("agent panel-domain saat Access aktif ditolak; panel-access tanpa aud ditolak", async () => {
+    await deployPanel(["--ip", IP, "--domain", "panel.example.com"]);
+    for (const bad of [{}, { teamDomain: "tim" }, { aud: AUD }, { teamDomain: "tim", aud: "pendek" }, { teamDomain: 1, aud: AUD }, { off: false }, { off: "true" }]) {
+      const { response } = await call({ op: "panel-access", ...bad });
+      assert.equal(response.ok, false, JSON.stringify(bad));
+    }
+    assert.deepEqual((await call({ op: "panel-access", teamDomain: "tim" })).response, {
+      ok: false,
+      error: "aud wajib diisi (8–128 karakter: huruf, angka, - atau _)",
+    });
+    assert.equal(readPanelState(env.paths)?.access, null);
+
+    const on = await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
+    assert.deepEqual(on.response, {
+      ok: true,
+      data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: { teamDomain: "tim.cloudflareaccess.com", aud: AUD }, dnsAuto: false },
+    });
+    const moved = await call({ op: "panel-domain", domain: "baru.example.com" });
+    assert.equal(moved.response.ok, false);
+    assert.match(String(!moved.response.ok && moved.response.error), /Access/);
+
+    const off = await call({ op: "panel-access", off: true });
+    assert.deepEqual(off.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, dnsAuto: false } });
+  });
+
+  it("agent panel-ip open saat Access aktif ditolak; tutup tanpa domain ditolak", async () => {
+    await deployPanel();
+    const noDomain = await call({ op: "panel-ip", open: false });
+    assert.deepEqual(noDomain.response, {
+      ok: false,
+      error: "pintu IP tidak bisa ditutup dari panel selama belum ada domain panel (panel akan terkunci)",
+    });
+    for (const open of [undefined, "ya", 1, null]) assert.equal((await call({ op: "panel-ip", open })).response.ok, false, String(open));
+    assert.deepEqual((await call({ op: "panel-ip", open: true })).response, {
+      ok: true,
+      data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false },
+    });
+
+    await call({ op: "panel-domain", domain: "panel.example.com" });
+    const closed = await call({ op: "panel-ip", open: false, actor: "budi" });
+    assert.deepEqual(closed.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, dnsAuto: false } });
+    assert.ok(closed.fake.logs.some((line) => line.includes("[agent] panel-ip")));
+
+    await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
+    const open = await call({ op: "panel-ip", open: true });
+    assert.deepEqual(open.response, {
+      ok: false,
+      error: "Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on)",
+    });
+  });
+
+  it("panel belum dipasang: panel-domain/-access/-ip ditolak dengan petunjuk", async () => {
+    for (const request of [{ op: "panel-domain", domain: null }, { op: "panel-access", off: true }, { op: "panel-ip", open: true }]) {
+      assert.deepEqual((await call(request)).response, { ok: false, error: "panel belum dipasang: sudo shiplite panel-deploy" });
+    }
   });
 });

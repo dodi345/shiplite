@@ -146,7 +146,7 @@ function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
       pings += 1;
     },
     now: () => now,
-    origin: ORIGIN,
+    panelUrl: () => ORIGIN,
     timeZone: "Asia/Jakarta",
     summaryTime: "08:00",
     log: (message) => logs.push(message),
@@ -855,11 +855,7 @@ describe("teks pesan", () => {
 });
 
 describe("config peringatan", () => {
-  const base = {
-    PANEL_ORIGIN: "https://panel.example.com",
-    CF_ACCESS_TEAM_DOMAIN: "tim",
-    CF_ACCESS_AUD: "aud",
-  };
+  const base = {};
 
   it("Discord: URL webhook resmi diterima", () => {
     const url = `https://discord.com/api/webhooks/123456/${"a".repeat(40)}`;

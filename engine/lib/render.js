@@ -12,9 +12,10 @@ const HEADER = (/** @type {string} */ name) =>
 /**
  * @param {Manifest} manifest
  * @param {string} currentDir path absolut ke /srv/apps/<name>/current
- * @returns {string}
+ * @returns {string | null} null = app tanpa domain (tidak punya situs Caddy)
  */
 export function renderCaddySite(manifest, currentDir) {
+  if (manifest.domains.length === 0) return null;
   const redirects = manifest.redirect_www ? manifest.domains.filter((d) => d.startsWith("www.")) : [];
   const primary = manifest.domains.filter((d) => !redirects.includes(d));
   const lines = [HEADER(manifest.name).trimEnd(), `${primary.join(", ")} {`, "\tencode zstd gzip", "\theader -Server"];

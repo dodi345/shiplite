@@ -10,14 +10,15 @@ import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
 import { DeployError, restartApp, rollback } from "./deploy.js";
 import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
+import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor } from "./panel.js";
 import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 
-export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset"];
+export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset", "panel-doors", "panel-domain", "panel-access", "panel-ip"];
 /** Operasi yang mengubah sesuatu: selalu dicatat ke journald. */
-const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset"]);
+const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset", "panel-domain", "panel-access", "panel-ip"]);
 const ACTOR_RE = /^[A-Za-z0-9 ._@+-]{1,80}$/;
 const MAX_LOG_LINES = 1000;
 
@@ -107,7 +108,7 @@ function appSummary(ctx, name) {
   return {
     name,
     type: manifest?.type ?? null,
-    domains: manifest?.domains ?? [],
+    domains: name === PANEL_NAME ? panelDomains(ctx.paths) : (manifest?.domains ?? []),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,
     memoryLimit: isService(manifest) ? manifest.memory : null,
@@ -197,6 +198,20 @@ async function changeEnv(ctx, op, name, key, restart, change) {
 }
 
 /**
+ * Jalankan aksi pintu panel; kegagalan aturan (DeployError dari panel.js) menjadi AgentError dengan pesan yang sama.
+ * @template T
+ * @param {() => Promise<T>} action
+ */
+async function panelAction(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof DeployError) throw new AgentError(error.message);
+    throw error;
+  }
+}
+
+/**
  * Jalankan satu permintaan. Mengembalikan { ok: true, data } atau { ok: false, error }.
  * @param {unknown} request
  * @param {AgentContext} ctx
@@ -210,8 +225,9 @@ export async function handleRequest(request, ctx) {
     const actor = typeof req.actor === "string" && ACTOR_RE.test(req.actor) ? req.actor : "tanpa-nama";
     const data = await dispatch(op, req, ctx);
     if (MUTATING.has(op)) {
+      const target = typeof req.name === "string" || !op.startsWith("panel-") ? ` ${String(req.name)}` : "";
       const key = typeof req.key === "string" ? ` ${req.key}` : "";
-      ctx.sys.log(`[agent] ${op} ${String(req.name)}${key} oleh ${actor}`);
+      ctx.sys.log(`[agent] ${op}${target}${key} oleh ${actor}`);
     }
     return { ok: true, data };
   } catch (error) {
@@ -298,6 +314,29 @@ async function dispatch(op, req, ctx) {
       const name = requireApp(ctx, req.name);
       const key = typeof req.key === "string" ? req.key : "";
       return changeEnv(ctx, op, name, key, req.restart === true, (text) => unsetEnvValue(text, key));
+    }
+
+    case "panel-doors":
+      return panelDoorsView(paths, await panelAction(async () => readPanelState(paths)));
+
+    case "panel-domain": {
+      if (req.domain !== null && typeof req.domain !== "string") throw new AgentError("domain harus berupa teks atau null");
+      const domain = req.domain;
+      return panelDoorsView(paths, await panelAction(() => setPanelDomain(ctx, domain)));
+    }
+
+    case "panel-access": {
+      if (req.off === true) return panelDoorsView(paths, await panelAction(() => setPanelAccess(ctx, null)));
+      if (typeof req.teamDomain !== "string" || req.teamDomain.trim() === "") throw new AgentError("teamDomain wajib diisi (mis. tim.cloudflareaccess.com), atau off: true untuk mematikan Access");
+      if (typeof req.aud !== "string" || !AUD_RE.test(req.aud)) throw new AgentError("aud wajib diisi (8–128 karakter: huruf, angka, - atau _)");
+      const access = { teamDomain: req.teamDomain, aud: req.aud };
+      return panelDoorsView(paths, await panelAction(() => setPanelAccess(ctx, access)));
+    }
+
+    case "panel-ip": {
+      if (typeof req.open !== "boolean") throw new AgentError("open harus true atau false");
+      const open = req.open;
+      return panelDoorsView(paths, await panelAction(() => setPanelIpDoor(ctx, open, { fromPanel: true })));
     }
 
     default:

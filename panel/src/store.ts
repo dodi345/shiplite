@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { generateSetupCode, normalizeSetupCode, SETUP_CODE_MINUTES } from "./auth/setup-code.js";
 import { inTransaction, openDatabase } from "./db.js";
 
 // Data panel sendiri (SQLite): admin, sesi login, audit. Tidak berisi data app lain.
@@ -32,6 +33,21 @@ CREATE TABLE IF NOT EXISTS audit (
   detail   TEXT
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  token_hash   TEXT    NOT NULL UNIQUE,
+  created_at   TEXT    NOT NULL,
+  last_used_at TEXT    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS setup_codes (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash      TEXT    NOT NULL UNIQUE,
+  purpose        TEXT    NOT NULL,
+  username       TEXT    COLLATE NOCASE,
+  pending_secret TEXT,
+  expires_at     TEXT    NOT NULL
+);
 `;
 
 export type User = {
@@ -53,7 +69,20 @@ export type AuditEntry = {
   detail: string | null;
 };
 
+export type SetupPurpose = "first" | "add" | "reset";
+export type SetupCode = {
+  id: number;
+  purpose: SetupPurpose;
+  username: string | null;
+  pendingSecret: string | null;
+  expiresAt: string;
+};
+
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** Perangkat tepercaya berlaku 180 hari sejak terakhir dipakai login; maksimal 20 per user. */
+export const TRUSTED_DEVICE_DAYS = 180;
+const MAX_TRUSTED_DEVICES = 20;
 
 export function openStore(file: string, now: () => Date = () => new Date()) {
   if (file !== ":memory:") mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -85,7 +114,7 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
       );
     },
 
-    /** Buat admin baru, atau ganti password + secret 2FA admin yang sudah ada (semua sesinya dihapus). */
+    /** Buat admin baru, atau ganti password + secret 2FA admin yang sudah ada (semua sesi dan perangkat tepercayanya dihapus). */
     upsertUser(username: string, passwordHash: string, totpSecret: string): void {
       inTransaction(db, () => {
         const existing = db.prepare("SELECT id FROM users WHERE username = ?").get(username) as
@@ -96,12 +125,70 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
             "UPDATE users SET password_hash = ?, totp_secret = ?, totp_last_step = NULL WHERE id = ?",
           ).run(passwordHash, totpSecret, existing.id);
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(existing.id);
+          db.prepare("DELETE FROM trusted_devices WHERE user_id = ?").run(existing.id);
         } else {
           db.prepare(
             "INSERT INTO users (username, password_hash, totp_secret, created_at) VALUES (?, ?, ?, ?)",
           ).run(username, passwordHash, totpSecret, iso());
         }
       });
+    },
+
+    countUsers(): number {
+      return Number((db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n);
+    },
+
+    /** Kode setup baru; kode lama dengan tujuan + username sama dihapus. Database hanya menyimpan hash-nya. */
+    createSetupCode(
+      purpose: SetupPurpose,
+      username: string | null,
+    ): { code: string; expiresAt: string } {
+      const code = generateSetupCode();
+      const expiresAt = new Date(now().getTime() + SETUP_CODE_MINUTES * 60_000).toISOString();
+      inTransaction(db, () => {
+        db.prepare("DELETE FROM setup_codes WHERE expires_at <= ?").run(iso());
+        db.prepare("DELETE FROM setup_codes WHERE purpose = ? AND username IS ?").run(
+          purpose,
+          username,
+        );
+        db.prepare(
+          "INSERT INTO setup_codes (code_hash, purpose, username, expires_at) VALUES (?, ?, ?, ?)",
+        ).run(sha256(normalizeSetupCode(code) ?? code), purpose, username, expiresAt);
+      });
+      return { code, expiresAt };
+    },
+
+    /** Cari kode (huruf kecil, spasi, tanpa strip boleh). Yang kedaluwarsa dihapus dan dianggap tidak ada. */
+    findSetupCode(input: string): SetupCode | null {
+      const normalized = normalizeSetupCode(input);
+      if (normalized === null) return null;
+      const row = db
+        .prepare("SELECT * FROM setup_codes WHERE code_hash = ?")
+        .get(sha256(normalized)) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      if (String(row.expires_at) <= iso()) {
+        db.prepare("DELETE FROM setup_codes WHERE id = ?").run(Number(row.id));
+        return null;
+      }
+      return {
+        id: Number(row.id),
+        purpose: String(row.purpose) as SetupPurpose,
+        username: row.username === null ? null : String(row.username),
+        pendingSecret: row.pending_secret === null ? null : String(row.pending_secret),
+        expiresAt: String(row.expires_at),
+      };
+    },
+
+    setPendingSecret(id: number, secret: string): void {
+      db.prepare("UPDATE setup_codes SET pending_secret = ? WHERE id = ?").run(secret, id);
+    },
+
+    deleteSetupCode(id: number): void {
+      db.prepare("DELETE FROM setup_codes WHERE id = ?").run(id);
+    },
+
+    deleteSetupCodes(purpose: SetupPurpose): void {
+      db.prepare("DELETE FROM setup_codes WHERE purpose = ?").run(purpose);
     },
 
     /** Catat langkah TOTP yang dipakai (hanya kalau lebih baru), supaya kode tidak bisa dipakai ulang. */
@@ -136,6 +223,43 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
 
     deleteSession(token: string): void {
       db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token));
+    },
+
+    /**
+     * Perangkat tepercaya baru (browser yang berhasil login atau menyelesaikan setup): token acak 32 byte, database
+     * hanya menyimpan hash SHA-256-nya. Lebih dari 20 per user: yang paling lama tidak dipakai dihapus.
+     */
+    createTrustedDevice(userId: number): string {
+      const token = randomBytes(32).toString("base64url");
+      inTransaction(db, () => {
+        db.prepare(
+          "INSERT INTO trusted_devices (user_id, token_hash, created_at, last_used_at) VALUES (?, ?, ?, ?)",
+        ).run(userId, sha256(token), iso(), iso());
+        db.prepare(
+          `DELETE FROM trusted_devices WHERE user_id = ? AND id NOT IN (
+             SELECT id FROM trusted_devices WHERE user_id = ? ORDER BY last_used_at DESC, id DESC LIMIT ?
+           )`,
+        ).run(userId, userId, MAX_TRUSTED_DEVICES);
+      });
+      return token;
+    },
+
+    /** Perangkat tepercaya dari token cookie; null kalau tidak ada atau 180 hari tidak dipakai. */
+    findTrustedDevice(token: string): { id: number; userId: number; username: string } | null {
+      if (token === "") return null;
+      const since = new Date(now().getTime() - TRUSTED_DEVICE_DAYS * 86_400_000).toISOString();
+      const row = db
+        .prepare(
+          "SELECT d.id, d.user_id AS userId, u.username FROM trusted_devices d JOIN users u ON u.id = d.user_id WHERE d.token_hash = ? AND d.last_used_at > ?",
+        )
+        .get(sha256(token), since) as { id: number; userId: number; username: string } | undefined;
+      return row
+        ? { id: Number(row.id), userId: Number(row.userId), username: row.username }
+        : null;
+    },
+
+    touchTrustedDevice(id: number): void {
+      db.prepare("UPDATE trusted_devices SET last_used_at = ? WHERE id = ?").run(iso(), id);
     },
 
     audit(entry: Omit<AuditEntry, "id" | "at">): void {

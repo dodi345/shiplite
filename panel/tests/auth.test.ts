@@ -24,6 +24,7 @@ describe("TOTP (RFC 6238)", () => {
     expect(verifyTotp(secret, codeAt(secret, step), now, step)).toBeNull();
     expect(verifyTotp(secret, "12345", now, null)).toBeNull();
     expect(otpauthUri(secret, "admin")).toContain(`secret=${secret}`);
+    expect(otpauthUri(secret, "admin")).toContain("issuer=Shiplite");
   });
 });
 
@@ -102,22 +103,38 @@ describe("Cloudflare Access JWT", () => {
 });
 
 describe("config", () => {
-  const base = { PANEL_ORIGIN: "https://panel.example.com" };
-
-  it("produksi wajib Cloudflare Access; nama tim pendek dilengkapi", () => {
-    expect(() => parseConfig(base)).toThrow(ConfigError);
-    const config = parseConfig({ ...base, CF_ACCESS_TEAM_DOMAIN: "admin", CF_ACCESS_AUD: "aud" });
-    expect(config.access).toEqual({ teamDomain: "admin.cloudflareaccess.com", aud: "aud" });
+  it("config tanpa CF_ACCESS_* dan tanpa PANEL_ORIGIN diterima", () => {
+    const config = parseConfig({});
     expect(config.port).toBe(4600);
-    expect(() =>
-      parseConfig({ ...base, CF_ACCESS_TEAM_DOMAIN: "evil.com", CF_ACCESS_AUD: "aud" }),
-    ).toThrow(ConfigError);
+    expect(config.doorsFile).toBe("data/doors.json");
+    expect(config.devOrigin).toBeNull();
+    expect(parseConfig({ PANEL_DOORS_FILE: "/x/doors.json" }).doorsFile).toBe("/x/doors.json");
   });
 
-  it("tanpa Access hanya boleh di localhost dengan PANEL_INSECURE_DEV=true", () => {
-    expect(() => parseConfig({ ...base, PANEL_INSECURE_DEV: "true" })).toThrow(ConfigError);
-    expect(
-      parseConfig({ PANEL_ORIGIN: "http://localhost:5174", PANEL_INSECURE_DEV: "true" }).access,
-    ).toBeNull();
+  it("PANEL_ORIGIN, CF_ACCESS_*, dan PANEL_INSECURE_DEV lama diabaikan tanpa error", () => {
+    expect(() =>
+      parseConfig({
+        PANEL_ORIGIN: "https://panel.example.com",
+        CF_ACCESS_TEAM_DOMAIN: "evil.com",
+        CF_ACCESS_AUD: "aud",
+        PANEL_INSECURE_DEV: "true",
+      }),
+    ).not.toThrow();
+  });
+
+  it("PANEL_DEV_ORIGIN selain http://localhost:<port> atau http://127.0.0.1:<port> ditolak", () => {
+    expect(parseConfig({ PANEL_DEV_ORIGIN: "http://localhost:5174" }).devOrigin).toBe(
+      "http://localhost:5174",
+    );
+    expect(parseConfig({ PANEL_DEV_ORIGIN: "http://127.0.0.1:5174" }).devOrigin).toBe(
+      "http://127.0.0.1:5174",
+    );
+    for (const bad of [
+      "https://localhost:5174",
+      "http://localhost",
+      "http://example.com:5174",
+      "http://localhost:5174/x",
+    ])
+      expect(() => parseConfig({ PANEL_DEV_ORIGIN: bad })).toThrow(ConfigError);
   });
 });

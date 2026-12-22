@@ -1,5 +1,6 @@
 # Shiplite: satu permintaan agent (lib/agent.js). Operasi terbatas: list, status, logs,
-# restart, rollback, env-keys, env-set, env-unset. Setiap perubahan dicatat ke journald.
+# restart, rollback, env-keys, env-set, env-unset, panel-doors, panel-domain, panel-access,
+# panel-ip. Setiap perubahan dicatat ke journald.
 [Unit]
 Description=Shiplite agent (satu permintaan)
 

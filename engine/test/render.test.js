@@ -30,6 +30,11 @@ describe("renderCaddySite", () => {
     );
   });
 
+  it("renderCaddySite null untuk app tanpa domain", () => {
+    const m = parseManifest(nodeManifest("panel", { domains: [], port: 4600 }));
+    assert.equal(renderCaddySite(m, "/srv/apps/panel/current"), null);
+  });
+
   it("situs statis: root, SPA, halaman 404, redirect www", () => {
     const m = parseManifest({
       name: "situs",

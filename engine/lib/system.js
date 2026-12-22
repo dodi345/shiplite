@@ -73,13 +73,20 @@ export function platformPaths(root = "/") {
     apps: at("srv", "apps"),
     caddyfile: at("etc", "caddy", "Caddyfile"),
     caddySites: at("etc", "caddy", "sites"),
+    /** Potongan blok global Caddyfile (`import global.d/*.caddy`), mis. default_sni pintu IP panel. */
+    caddyGlobalDir: at("etc", "caddy", "global.d"),
+    /** Situs pintu masuk panel (pintu domain + pintu IP), ditulis `shiplite panel-deploy` dari panel.json. */
+    panelSite: at("etc", "caddy", "sites", "_panel.caddy"),
+    /** `default_sni <ip>` untuk pintu IP panel (klien tidak mengirim SNI saat membuka alamat IP). */
+    panelGlobal: at("etc", "caddy", "global.d", "panel.caddy"),
     systemdDir: at("etc", "systemd", "system"),
     deployAuthorizedKeys: at("home", "deploy", ".ssh", "authorized_keys"),
     hostKey: at("etc", "ssh", "ssh_host_ed25519_key.pub"),
     backupConfig: at("etc", "shiplite", "backup.json"),
     dnsConfig: at("etc", "shiplite", "dns.json"),
     setupConfig: at("etc", "shiplite", "setup.json"),
-    /** Domain panel ({"domain": …}); ada setelah sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */
+    /** Status pintu panel ({"version": 2, ip, ipOpen, domain, access, ipTls}; versi lama: {"domain": …}); ada setelah
+     * sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */
     panelConfig: at("etc", "shiplite", "panel.json"),
     /** Kode Shiplite terpasang (bin/, lib/); perintah di /usr/local/bin adalah symlink ke sini. */
     libDir: at("usr", "local", "lib", "shiplite"),

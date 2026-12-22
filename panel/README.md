@@ -20,51 +20,54 @@ Stack: Hono + React (Vite) + SQLite bawaan Node (`node:sqlite`), satu proses Nod
 
 Panel ini bisa merestart app dan mengubah env, jadi dijaga berlapis:
 
-1. **Cloudflare Access** di depan `panel.example.com`. Selain itu, panel memverifikasi token Access
-   (`Cf-Access-Jwt-Assertion`, RS256: tanda tangan, `aud`, `iss`, `exp`) di **setiap** request. Akses langsung ke IP
-   server yang melewati Cloudflare tetap ditolak (403). Tanpa `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, panel menolak
-   jalan.
-2. **Login panel:** password (scrypt) + **2FA TOTP**. Kode 2FA tidak bisa dipakai ulang, dan 5 kali gagal per IP
-   dalam 15 menit = diblokir. Akun dibuat lewat CLI di server, tidak lewat web.
-3. **Sesi:** token acak di cookie `HttpOnly`, `Secure`, `SameSite=Strict`; database hanya menyimpan hash-nya; berlaku 12 jam.
-4. **Request yang mengubah data** wajib `Origin` yang sama dan body JSON. Rollback wajib mengetik nama app.
-5. **Panel tidak jalan sebagai root.** Aksi lewat agent Shiplite (socket `/run/shiplite/agent.sock`,
-   grup `platform-agent`) yang hanya mengenal: list, status, logs, restart, rollback, env-keys, env-set, env-unset.
+1. **Pintu masuk.** Panel hanya mendengar di `127.0.0.1:4600`; yang membukanya ke internet adalah Caddy, lewat
+   **pintu IP** (`https://<ip-server>`, ada sejak dipasang) dan **pintu domain** (opsional). Tiap situs Caddy menimpa
+   header `X-Shiplite-Entry`, dan panel menentukan pintu dari header itu, bukan dari `Host`, jadi pengunjung tidak
+   bisa memalsukannya. Request tanpa header (terowongan SSH, proses lain di server) dianggap lewat pintu IP dan
+   ditolak (403) saat pintu IP tertutup.
+2. **Cloudflare Access** (opsional) di depan pintu domain. Kalau dinyalakan, panel memverifikasi token Access
+   (`Cf-Access-Jwt-Assertion`, RS256: tanda tangan, `aud`, `iss`, `exp`) di **setiap** request lewat pintu domain,
+   dan **pintu IP ditutup**. Darurat: `sudo shiplite panel-ip on` membukanya lagi (tetap wajib password dan 2FA;
+   dashboard menampilkan peringatan).
+3. **Login panel:** password (scrypt) + **2FA TOTP**. Kode 2FA tidak bisa dipakai ulang, dan 5 kali gagal per IP
+   dalam 15 menit = diblokir (IPv6 dihitung per prefiks /64). Gagal berulang untuk satu username memberi jeda (maks 30
+   detik); browser yang pernah berhasil login (cookie perangkat `shiplite_device`, 180 hari) dan terowongan SSH dihitung
+   terpisah, jadi penebak password dari internet tidak bisa mengunci pemilik. Browser baru lewat internet tetap ikut jeda.
+   Body request API maksimal 64 KB. Admin pertama dibuat dengan kode setup sekali pakai dari CLI di server (halaman `/setup` hanya aktif selama belum ada admin).
+4. **Sesi:** token acak di cookie `HttpOnly`, `Secure`, `SameSite=Strict`; database hanya menyimpan hash-nya; berlaku 12 jam.
+5. **Request yang mengubah data** wajib `Origin` salah satu pintu yang terbuka (`https://<ip>`, `https://<domain>`) dan body JSON. Rollback wajib mengetik nama app.
+6. **Panel tidak jalan sebagai root.** Aksi lewat agent Shiplite (socket `/run/shiplite/agent.sock`,
+   grup `platform-agent`) yang hanya mengenal: list, status, logs, restart, rollback, env-keys, env-set, env-unset, panel-doors, panel-domain, panel-access, panel-ip.
    Tidak ada perintah bebas, dan tidak ada operasi yang membaca nilai env.
-6. **CSP ketat** (`default-src 'self'`, tanpa inline script/style), `X-Frame-Options: DENY`, `Cache-Control: no-store`
+7. **CSP ketat** (`default-src 'self'`, tanpa inline script/style), `X-Frame-Options: DENY`, `Cache-Control: no-store`
    untuk API.
 
-## Setup di server (sekali)
+## Setup di server
 
-Panel ikut paket Shiplite dan dipasang dari server, bukan lewat GitHub. Pasang Shiplite dulu (lihat
-[../README.md](../README.md)), lalu:
+Panel ikut paket Shiplite dan dipasang otomatis oleh installer satu baris (lihat [../README.md](../README.md)): panel
+terdaftar, diberi akses agent, dan dibuka di `https://<ip-server>`. Tidak ada `.env` yang harus diisi untuk pintu
+masuk. Pengaturan pintu (IP, domain, Access) disimpan engine di `/etc/shiplite/panel.json`, lalu diturunkan ke situs
+Caddy dan ke `doors.json` yang dibaca panel (`PANEL_DOORS_FILE`; dibaca ulang tiap isinya berubah, tanpa restart).
 
-1. **Daftarkan app** dan beri akses agent:
+1. **Admin + 2FA:** installer mencetak alamat dan kode setup sekali pakai (berlaku 60 menit). Buka alamat itu di
+   browser, masukkan kode, pilih username dan password (min. 12 karakter), pindai QR di aplikasi authenticator, dan
+   konfirmasi satu kode 2FA. Kode hilang atau kedaluwarsa:
    ```bash
-   sudo shiplite register panel
-   sudo shiplite agent-access panel
+   sudo shiplite panel-setup-code
    ```
-2. **Cloudflare Zero Trust** (gratis) → Access → Applications → Add → **Self-hosted**:
-   - Domain `panel.example.com`.
-   - Policy **Allow**, Include → Emails → email kamu. Login: One-time PIN (atau Google).
-   - Salin **Application Audience (AUD) Tag** dan nama tim (Settings → Custom Pages / team domain).
-3. **Env:** isi tiga nilai, satu per satu (nilai dibaca dari stdin):
+   (mencetak alamat dan kodenya; kalau sertifikat IP belum terbit, menunggu sampai 90 detik). Tambah atau atur ulang
+   user: `sudo shiplite panel-user add <nama>` / `sudo shiplite panel-user reset <nama>` (mencetak kode dan alamat `/setup`-nya).
+   Di balik layar semuanya memanggil CLI panel: `node dist/cli/setup-code.js first | add <nama> | reset <nama>`.
+2. **Domain dan Cloudflare Access (opsional):** dari **Pengaturan → Pintu masuk** di dashboard, atau lewat terminal:
    ```bash
-   sudo shiplite env-set panel PANEL_ORIGIN              # https://panel.example.com
-   sudo shiplite env-set panel CF_ACCESS_TEAM_DOMAIN     # <tim>
-   sudo shiplite env-set panel CF_ACCESS_AUD             # <AUD tag>
+   sudo shiplite panel-deploy --domain panel.example.com --access-team <tim> --access-aud <AUD tag>
    ```
-4. **Pasang panel:**
-   ```bash
-   sudo shiplite panel-deploy --domain panel.example.com
-   ```
-   Perintah yang sama memperbarui panel (domain tersimpan di `/etc/shiplite/panel.json`, jadi `--domain` boleh
-   dilewati). Menjalankan `shiplite-install.sh install` juga memasang ulang panel.
-5. **Admin + 2FA:**
-   ```bash
-   sudo shiplite exec panel node dist/cli/user.js --username <nama>
-   ```
-   Masukkan secret yang dicetak ke aplikasi authenticator, lalu buka `https://panel.example.com`.
+   Buat dulu aplikasi Access (Zero Trust → Access → Applications → Self-hosted, domain panel, policy Allow untuk email
+   kamu) dan salin **Application Audience (AUD) Tag** serta nama tim. Setelah Access aktif pintu IP ditutup.
+3. **Memperbarui panel:** `sudo shiplite panel-deploy` (pengaturan pintu tersimpan), atau jalankan lagi perintah
+   installer satu baris; keduanya memasang ulang panel dari paket terpasang.
+4. **Darurat:** `sudo shiplite panel-ip on` membuka pintu IP lagi (`off` menutupnya). Jalan cadangan lain: terowongan
+   SSH, `ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>`, lalu buka `http://localhost:4600`.
 
 ## Peringatan (fase 2)
 
@@ -113,5 +116,16 @@ npm run typecheck
 npm run lint
 npm run build
 ```
-Lokal tanpa server: `PANEL_ORIGIN=http://localhost:5174 PANEL_INSECURE_DEV=true npm run dev` + `npm run dev:web`
-(tanpa agent, halaman app akan menampilkan "agent tidak bisa dihubungi").
+
+Lokal tanpa server tidak ada Caddy, jadi request datang lewat pintu lokal (tanpa header `X-Shiplite-Entry`), yang hanya
+diterima kalau pintu IP terbuka di `doors.json`. Buat file itu, arahkan `PANEL_DOORS_FILE` ke sana, dan izinkan origin
+dev server Vite dengan `PANEL_DEV_ORIGIN`:
+
+```bash
+mkdir -p data && echo '{"ip":"127.0.0.1","ipOpen":true,"domain":null,"access":null}' > data/doors.json   # data/ tidak masuk git
+PANEL_DOORS_FILE=data/doors.json PANEL_DEV_ORIGIN=http://localhost:5174 npm run dev     # API di 127.0.0.1:4600
+npm run dev:web                                                                          # Vite di localhost:5174
+```
+
+Buat kode setup admin lokal dengan `npx tsx src/cli/setup-code.ts first` (satu baris JSON), lalu buka
+`http://localhost:5174/setup`. Tanpa agent, halaman app akan menampilkan "agent tidak bisa dihubungi".

@@ -8,6 +8,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseManifest } from "../lib/manifest.js";
+import { renderPanelGlobal, renderPanelSite } from "../lib/panel.js";
 import { renderCaddySite } from "../lib/render.js";
 import { realRun } from "../lib/system.js";
 import { nodeManifest } from "./helpers.js";
@@ -16,13 +17,20 @@ const CADDY_IMAGE = "caddy:2";
 const BASE_CADDYFILE = fileURLToPath(new URL("../caddy/Caddyfile", import.meta.url));
 const hasDocker = realRun("docker", ["info", "--format", "{{.ServerVersion}}"]).status === 0;
 
-/** @param {Record<string, string>} sites nama file → isi */
-function validate(sites) {
+/**
+ * @param {Record<string, string>} sites nama file → isi
+ * @param {Record<string, string> | null} [globals] isi global.d/ (null = folder tidak ada)
+ */
+function validate(sites, globals = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "caddy-validate-"));
   try {
     fs.copyFileSync(BASE_CADDYFILE, path.join(dir, "Caddyfile"));
     fs.mkdirSync(path.join(dir, "sites"));
     for (const [file, content] of Object.entries(sites)) fs.writeFileSync(path.join(dir, "sites", file), content);
+    if (globals !== null) {
+      fs.mkdirSync(path.join(dir, "global.d"));
+      for (const [file, content] of Object.entries(globals)) fs.writeFileSync(path.join(dir, "global.d", file), content);
+    }
     fs.chmodSync(dir, 0o755);
     return realRun("docker", [
       "run",
@@ -67,6 +75,31 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
       "situs.caddy": renderCaddySite(site, "/srv/apps/situs/current"),
     });
     assert.equal(result.status, 0, result.stderr);
+  });
+
+  it("Caddyfile dengan global.d kosong valid", () => {
+    const result = validate({}, {});
+    assert.equal(result.status, 0, result.stderr);
+    // Isi global.d benar-benar dibaca di blok global: opsi yang tidak dikenal ditolak.
+    const broken = validate({}, { "rusak.caddy": "opsi_tidak_dikenal on\n" });
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /opsi_tidak_dikenal/);
+  });
+
+  it("situs panel domain + IP shortlived + default_sni valid", () => {
+    /** @type {import("../lib/panel.js").PanelState} */
+    const state = { ip: "203.0.113.10", ipOpen: true, domain: "panel.example.com", access: null, ipTls: "acme" };
+    const words = parseManifest(nodeManifest("words", { domains: ["words.example.com"] }));
+    for (const ipTls of /** @type {const} */ (["acme", "internal"])) {
+      const site = renderPanelSite({ ...state, ipTls });
+      const global = renderPanelGlobal({ ...state, ipTls });
+      assert.ok(site !== null && global !== null);
+      const result = validate(
+        { "_panel.caddy": site, "words.caddy": renderCaddySite(words, "/srv/apps/words/current") ?? "" },
+        { "panel.caddy": global },
+      );
+      assert.equal(result.status, 0, `${ipTls}: ${result.stderr}`);
+    }
   });
 
   it("config rusak memang ditolak (validasi bekerja)", () => {

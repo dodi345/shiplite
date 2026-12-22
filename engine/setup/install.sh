@@ -44,8 +44,8 @@ die() {
 # dbus dibutuhkan systemd-run untuk sudo shiplite exec.
 step_dbus() {
   if ! dpkg -s dbus > /dev/null 2>&1; then
-    apt-get update -q
-    apt-get -y -q install dbus
+    apt-get -o DPkg::Lock::Timeout=600 update -q
+    apt-get -o DPkg::Lock::Timeout=600 -y -q install dbus
   fi
   systemctl start dbus.socket dbus.service 2> /dev/null || true
 }
@@ -53,15 +53,15 @@ step_dbus() {
 # Caddy dari repo resmi caddyserver.com.
 step_caddy() {
   if ! command -v caddy > /dev/null; then
-    apt-get update -q
-    apt-get -y -q install debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    apt-get -o DPkg::Lock::Timeout=600 update -q
+    apt-get -o DPkg::Lock::Timeout=600 -y -q install debian-keyring debian-archive-keyring apt-transport-https curl gnupg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
       | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
       > /etc/apt/sources.list.d/caddy-stable.list
     chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update -q
-    apt-get -y -q install caddy
+    apt-get -o DPkg::Lock::Timeout=600 update -q
+    apt-get -o DPkg::Lock::Timeout=600 -y -q install caddy
   fi
   caddy version
 }
@@ -75,8 +75,8 @@ step_node() {
       | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
     echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
       > /etc/apt/sources.list.d/nodesource.list
-    apt-get update -q
-    apt-get -y -q install nodejs
+    apt-get -o DPkg::Lock::Timeout=600 update -q
+    apt-get -o DPkg::Lock::Timeout=600 -y -q install nodejs
   fi
   if [[ "$(command -v node)" != /usr/bin/node ]]; then
     echo "node harus di /usr/bin/node (dipakai template systemd)"
@@ -181,7 +181,7 @@ step_backup() {
 }
 
 step_caddy_config() {
-  install -d -m 755 /etc/caddy/sites /srv/apps
+  install -d -m 755 /etc/caddy/sites /etc/caddy/global.d /srv/apps
   if ! cmp -s "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile; then
     if [[ -f /etc/caddy/Caddyfile ]]; then cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak-$(date +%Y%m%d%H%M%S)"; fi
     install -m 644 "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile

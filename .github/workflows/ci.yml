@@ -1,6 +1,7 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
-# runner (paket rilis → installer → panel → uji asap → install kedua kali = update → uji asap lagi), termasuk batas
-# RAM terpakai saat diam Caddy + panel (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
+# runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
+# uji asap → install kedua kali = update → uji asap lagi), termasuk batas RAM terpakai saat diam Caddy + panel
+# (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
 on:
@@ -121,7 +122,7 @@ jobs:
     name: Uji pasang (installer, panel, uji asap, update, RAM)
     needs: [engine, panel]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       COMMIT: ${{ github.sha }}
       PACKAGE: release-out/shiplite.tar.gz
@@ -150,22 +151,37 @@ jobs:
           if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
           # `shiplite register` membaca host key SSH; server selalu punya (sshd), runner belum tentu.
           sudo ssh-keygen -A
+          # Installer yang dijalankan lewat sudo menjadikan user ini (runner) user harian dan berhenti kalau user itu
+          # tidak punya password maupun key SSH (login root dimatikan, jadi bisa terkunci). Runner GitHub belum tentu
+          # punya salah satunya, jadi beri satu key, seperti pemilik server yang memasang dengan key SSH.
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/ci_key -q
+          cat ~/.ssh/ci_key.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
 
-      - name: Install pertama
-        run: sudo bash release-out/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
-
-      - name: Daftarkan panel dan isi .env (nilai uji, bukan rahasia)
+      # Persis perintah di README, dari paket yang baru dibangun. SHIPLITE_PANEL_IP_TLS ditaruh setelah sudo (sudo
+      # mereset environment): sertifikat IP dari CA lokal Caddy, karena Let's Encrypt tidak bisa menerbitkan untuk
+      # IP runner. Tanpa perintah, installer memilih bootstrap (server baru).
+      - name: Pasang satu baris
         run: |
-          # Output register memuat private key deploy (sekali tampil); tidak dicetak ke log.
-          sudo shiplite register panel \
-            | sed '/BEGIN [A-Z ]*PRIVATE KEY/,/END [A-Z ]*PRIVATE KEY/c\(private key disembunyikan dari log CI)'
-          sudo shiplite agent-access panel
-          printf '%s\n' "https://panel.example.test" | sudo shiplite env-set panel PANEL_ORIGIN
-          printf '%s\n' "uji-ci" | sudo shiplite env-set panel CF_ACCESS_TEAM_DOMAIN
-          printf '%s\n' "aud-uji-ci-bukan-rahasia" | sudo shiplite env-set panel CF_ACCESS_AUD
+          start="$(date +%s)"
+          cat release-out/shiplite-install.sh | sudo SHIPLITE_PANEL_IP_TLS=internal bash -s -- --file "$PACKAGE" | tee install-1.txt
+          seconds=$(( $(date +%s) - start ))
+          echo "Waktu pasang: $seconds detik"
+          echo "Waktu pasang: $seconds detik" >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -q 'Perintah: bootstrap' install-1.txt; then
+            echo "::error::installer tanpa perintah seharusnya memilih bootstrap di server baru"
+            exit 1
+          fi
+          if ! grep -q 'kode setup:' install-1.txt; then
+            echo "::error::keluaran installer tidak memuat \"kode setup:\" (panel tidak terpasang atau kode tidak dicetak)"
+            exit 1
+          fi
 
-      - name: Pasang panel
-        run: sudo shiplite panel-deploy --domain panel.example.test
+      # Admin pertama lewat kode setup + TOTP, pintu IP dan domain, Access, panel-ip on/off, periksa.
+      - name: Uji ujung ke ujung panel
+        run: bash release/e2e-panel.sh
 
       - name: Uji asap
         run: |
@@ -202,7 +218,12 @@ jobs:
             exit 1
           fi
           echo "PANEL_DEPLOYED_BEFORE=$before" >> "$GITHUB_ENV"
-          sudo bash release-out/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          # Perintah yang sama dengan pasang pertama: kali ini Shiplite sudah terpasang, jadi installer memilih update.
+          cat release-out/shiplite-install.sh | sudo bash -s -- --file "$PACKAGE" | tee install-2.txt
+          if ! grep -q 'install (update' install-2.txt; then
+            echo "::error::install kedua seharusnya memilih update (\"install (update\" tidak ada di keluaran)"
+            exit 1
+          fi
 
       - name: Panel masih sehat dan versinya sama dengan COMMIT
         run: |
@@ -216,6 +237,13 @@ jobs:
           if [[ "$(jq -r .sha <<< "$panel")" != "$COMMIT" ]]; then fail "versi panel bukan $COMMIT"; fi
           if [[ "$(jq -r '.domains | join(",")' <<< "$panel")" != "panel.example.test" ]]; then
             fail "domain panel tersimpan tidak dipakai saat update"
+          fi
+          # Pengaturan pintu dari e2e (domain uji, pintu IP ditutup lagi) bertahan lewat update.
+          if [[ "$(sudo jq -r '.domain // empty' /etc/shiplite/panel.json)" != "panel.example.test" ]]; then
+            fail "panel.json .domain bukan panel.example.test setelah update"
+          fi
+          if [[ "$(sudo jq -r '.ipOpen' /etc/shiplite/panel.json)" != "false" ]]; then
+            fail "panel.json .ipOpen bukan false setelah update (update tidak boleh membuka pintu IP)"
           fi
           if [[ "$(jq -r .deployed_at <<< "$panel")" == "$PANEL_DEPLOYED_BEFORE" ]]; then
             fail "panel tidak dipasang ulang oleh install kedua"
@@ -269,4 +297,6 @@ jobs:
         run: |
           sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
           sudo shiplite list || true
+          sudo shiplite periksa || true
+          sudo cat /etc/caddy/sites/_panel.caddy || true
           sudo tail -n 100 /var/log/shiplite/setup.log || true

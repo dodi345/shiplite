@@ -137,6 +137,19 @@ export type AuditEntry = {
   ok: boolean;
   detail: string | null;
 };
-export type Session = { username: string; cfEmail: string | null };
+export type Session = {
+  username: string;
+  cfEmail: string | null;
+  entry: "ip" | "domain" | "local";
+  doorWarning: string | null;
+};
+export type DoorsView = {
+  ip: string | null;
+  ipOpen: boolean;
+  domain: string | null;
+  access: { teamDomain: string; aud: string } | null;
+  dnsAuto: boolean;
+  entry: "ip" | "domain" | "local";
+};
 /** reverted: agent engine yang baru sudah mengembalikan nilai env lama karena restart gagal. */
 export type RestartResult = { ok: true } | { ok: false; error: string; reverted?: boolean };

@@ -85,6 +85,15 @@ describe("parseManifest", () => {
     );
   });
 
+  it("app node tanpa domain lolos validasi; static tanpa domain ditolak", () => {
+    assert.deepEqual(parseManifest(nodeManifest("panel", { domains: [] })).domains, []);
+    assert.deepEqual(problems({ ...nodeManifest("panel"), domains: [], redirect_www: true }).filter((p) => p.startsWith("redirect_www")).length > 0, true);
+    assert.ok(problems({ ...nodeManifest("api"), domains: Array.from({ length: 11 }, (_, i) => `a${i}.example.com`) }).includes("domains: daftar 0–10 domain"));
+    const staticBase = { name: "situs", type: "static", package: ["dist"] };
+    assert.ok(problems({ ...staticBase, domains: [] }).includes("domains: daftar 1–10 domain"));
+    assert.ok(problems(staticBase).includes("domains: daftar 1–10 domain"));
+  });
+
   it("redirect_www butuh domain utama dan pasangan www-nya", () => {
     const base = { name: "situs", type: "static", package: ["dist"], redirect_www: true };
     assert.ok(problems({ ...base, domains: ["contoh.com"] }).some((p) => p.startsWith("redirect_www")));

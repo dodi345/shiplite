@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Setup awal server baru (Ubuntu 24.04 x86_64). Jalankan sebagai root setelah install ulang, lewat installer (unduh
-# paket rilis, cocokkan checksum, buka ke /var/lib/shiplite/src/<versi>/, lalu jalankan skrip ini dari situ):
+# Setup awal server baru (Ubuntu 24.04 x86_64), lalu pasang Shiplite dan panel. Jalankan sebagai root lewat installer
+# (unduh paket rilis, cocokkan checksum, buka ke /var/lib/shiplite/src/<versi>/, lalu jalankan skrip ini dari situ):
 #
-#   curl -fsSLO https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh
-#   sudo bash shiplite-install.sh bootstrap --user <nama-user>
+#   curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash
 #
-# Opsi (yang tidak diberikan ditanyakan lewat menu kalau dijalankan di terminal; tanpa terminal atau dengan --yes
-# dipakai default, tanpa pertanyaan):
-#   --user <nama>              user harian (sudo, login SSH); wajib
+# User harian (sudo, login SSH), dengan aturan utama: tidak pernah mengunci pemilik.
+#   --user <nama>              user itu (dibuat kalau belum ada; password dibuat lewat /dev/tty, jadi tetap bisa walaupun
+#                              skrip datang dari pipa). Login root lewat SSH dimatikan.
+#   tanpa --user, lewat sudo   user yang menjalankan sudo (SUDO_USER: bukan root, UID >= 1000, punya shell login).
+#                              Password tidak diminta: user itu sudah terbukti bisa sudo. Login root lewat SSH dimatikan.
+#   tanpa --user, root         tanpa user harian (root mode): tidak membuat user dan login root tidak diubah.
+# Opsi (yang tidak diberikan ditanyakan lewat menu kalau stdin terminal; tanpa terminal atau dengan --yes dipakai
+# default, tanpa pertanyaan):
+#   --user <nama>              user harian (lihat di atas)
 #   --runtime <daftar>         bahasa untuk app, mis. node:24,php:8.6,go, atau none (default node:24,python:3.12)
 #   --swap <ukuran>|none       mis. 2G atau 512M (default: saran dari RAM; dilewati kalau server sudah punya swap)
 #   --ssh-password yes|no      no = login SSH hanya dengan key (default yes)
@@ -16,8 +21,11 @@
 #   --auto-updates yes|no      update keamanan otomatis (default yes)
 #   --timezone <zona>|keep     (default Asia/Jakarta)
 #   --yes                      tanpa pertanyaan
-# Pilihan disimpan di /etc/shiplite/bootstrap.conf dan jadi default kalau dijalankan ulang. Aman dijalankan
-# ulang. Isi: update sistem, user sudo, SSH tanpa root, pengamanan yang dipilih, swap, batas log, lalu install.sh.
+# Pilihan disimpan di /etc/shiplite/bootstrap.conf dan jadi default kalau dijalankan ulang. Aman dijalankan ulang.
+# Langkah yang selesai dicatat di /var/lib/shiplite/bootstrap.state: perintah yang sama dijalankan lagi setelah terputus
+# melanjutkan dari langkah yang belum selesai; file itu dihapus setelah semuanya selesai. Isi: update sistem, user
+# sudo, SSH, pengamanan yang dipilih, swap, batas log, install.sh, panel (shiplite panel-deploy), lalu kode setup admin
+# pertama (shiplite panel-setup-code).
 # shellcheck source-path=SCRIPTDIR
 set -Eeuo pipefail
 
@@ -37,7 +45,19 @@ KEY_SOURCES="${SP_KEY_SOURCES-/root/.ssh/authorized_keys /home/ubuntu/.ssh/autho
 NODE_PLATFORM=24 # sama dengan NODE_MAJOR di install.sh
 SSHD_CONF="${SP_SSHD_CONF:-/etc/ssh/sshd_config.d/00-hardening.conf}"
 SSHD_RUN_DIR="${SP_SSHD_RUN_DIR:-/run/sshd}"
+# Seam test: file status langkah, authorized_keys root (root mode), dan perintah shiplite (panel). Installer melihat
+# file status yang sama (shiplite-install.sh: ada file ini = perintah default bootstrap).
+STATE_FILE="${SP_BOOTSTRAP_STATE:-$SL_VAR_LIB/bootstrap.state}"
+ROOT_KEYS="${SP_ROOT_KEYS:-/root/.ssh/authorized_keys}"
+SHIPLITE_CMD="${SP_SHIPLITE_BIN:-$SL_BIN/shiplite}"
 export DEBIAN_FRONTEND=noninteractive
+
+# Diisi main (choose_user, pemeriksaan awal); dibaca fungsi langkah.
+USER_NAME="" USER_FROM_SUDO=0 ROOT_MODE=0 USER_EXISTED=0 START=0
+# 1 kalau login SSH dengan password diubah lewat menu (ask_security); lihat ssh_password_chosen.
+SSH_PASSWORD_MENU=0
+# 1 selama langkah berjalan: keluar dengan kode bukan 0 = terputus (on_exit).
+STEPS_RUNNING=0
 
 die() {
   printf '%s✗ %s%s\n' "$UI_RED" "$*" "$UI_RESET" >&2
@@ -59,18 +79,100 @@ lang_label() {
 
 user_home() { { getent passwd "$1" || true; } | cut -d: -f6; }
 
-# Akun yang sudah ada harus akun login biasa: UID >= 1000 dan shell bukan nologin/false. Akun sistem (www-data dsb.)
-# tidak bisa login SSH, jadi setelah root diblokir pemilik terkunci. SP_PASSWD_ENTRY (test): baris passwd pengganti
-# getent; kosong = user belum ada.
+# Baris passwd user. SP_PASSWD_ENTRY (test): baris pengganti getent; kosong = user belum ada.
+passwd_entry() { printf '%s' "${SP_PASSWD_ENTRY-$(getent passwd "$1" || true)}"; }
+
+# Baris passwd ini akun login biasa: UID >= 1000 dan shell bukan nologin/false.
+login_account() {
+  local uid shell
+  IFS=: read -r _ _ uid _ _ _ shell <<< "$1"
+  [[ "$uid" =~ ^[0-9]+$ ]] && (( 10#$uid >= 1000 )) && [[ "$shell" != */nologin && "$shell" != */false ]]
+}
+
+# Akun yang sudah ada harus akun login biasa. Akun sistem (www-data dsb.) tidak bisa login SSH, jadi setelah root
+# diblokir pemilik terkunci.
 user_account_problem() {
   local user="$1" entry uid shell
-  entry="${SP_PASSWD_ENTRY-$(getent passwd "$user" || true)}"
-  if [[ -z "$entry" ]]; then return 0; fi
+  entry="$(passwd_entry "$user")"
+  if [[ -z "$entry" ]] || login_account "$entry"; then return 0; fi
   IFS=: read -r _ _ uid _ _ _ shell <<< "$entry"
-  if [[ "$uid" =~ ^[0-9]+$ ]] && (( 10#$uid >= 1000 )) && [[ "$shell" != */nologin && "$shell" != */false ]]; then
+  echo "user $user sudah ada sebagai akun sistem atau tanpa shell login (UID $uid, shell ${shell:-/bin/sh}): tidak bisa jadi user login harian; pakai nama user lain"
+}
+
+# User harian (lihat kepala file): USER_NAME, dan USER_FROM_SUDO=1 (dari sudo) atau ROOT_MODE=1 (USER_NAME=root, tanpa
+# user harian). SUDO_USER yang bukan akun login biasa (root, akun sistem) dianggap root langsung: tidak ada user yang
+# dibuat dan login root tidak diubah.
+choose_user() {
+  local problem entry
+  USER_FROM_SUDO=0 ROOT_MODE=0
+  if [[ -n "$OPT_USER" ]]; then
+    if [[ "$OPT_USER" == "root" ]]; then
+      die "--user root tidak bisa: setelah bootstrap root tidak bisa login lewat SSH; pakai user lain (mis. --user budi)"
+    fi
+    USER_NAME="$OPT_USER"
+    problem="$(user_account_problem "$USER_NAME")"
+    [[ -z "$problem" ]] || die "$problem"
     return 0
   fi
-  echo "user $user sudah ada sebagai akun sistem atau tanpa shell login (UID $uid, shell ${shell:-/bin/sh}): tidak bisa jadi user login harian; pakai nama user lain"
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    entry="$(passwd_entry "$SUDO_USER")"
+    if [[ -n "$entry" ]] && login_account "$entry"; then
+      USER_NAME="$SUDO_USER"
+      USER_FROM_SUDO=1
+      return 0
+    fi
+  fi
+  USER_NAME="root"
+  ROOT_MODE=1
+}
+
+# Baris KEYWORD (huruf kecil, mis. permitrootlogin) di config sshd FILE, apa adanya (yang pertama, sebelum blok Match
+# pertama); kosong kalau tidak ada.
+sshd_line() {
+  awk -v key="$2" '{ l = tolower($0) }
+    l ~ /^[ \t]*match([ \t]|$)/ { exit }
+    l ~ "^[ \t]*" key "([ \t=]|$)" { print; exit }' "$1"
+}
+
+# Nilai PermitRootLogin yang berlaku (huruf kecil): dari sshd -T; kalau sshd -T gagal (mis. /run/sshd belum ada, dan
+# pemeriksaan awal tidak boleh mengubah apa pun), dari baris di $SSHD_CONF (ditulis bootstrap sebelumnya). Kosong
+# kalau tidak diketahui.
+root_login_state() {
+  local value
+  value="$(sshd -T 2> /dev/null | awk '$1 == "permitrootlogin" { print tolower($2); exit }')" || value=""
+  if [[ -z "$value" && -f "$SSHD_CONF" ]]; then
+    value="$(sshd_line "$SSHD_CONF" permitrootlogin | awk '{ sub(/^[ \t]*[A-Za-z]+[ \t]*=?[ \t]*/, ""); print tolower($1) }')"
+  fi
+  printf '%s' "$value"
+}
+
+# Jumlah key SSH root yang bisa dipakai login (root mode). 0 kalau login root lewat SSH sudah dimatikan
+# (PermitRootLogin no): key root tidak bisa dipakai masuk.
+root_key_count() {
+  if [[ "$(root_login_state)" == "no" ]]; then
+    echo 0
+    return 0
+  fi
+  sp_usable_keys "$ROOT_KEYS" | sort -u | wc -l | tr -d ' '
+}
+
+# Login SSH dengan password dipilih sendiri: lewat --ssh-password atau diubah di menu. Root mode hanya mengubah
+# PasswordAuthentication kalau dipilih sendiri (step_ssh): menulis "yes" bawaan bisa membuka login password root di
+# server yang penyedianya hanya mengizinkan key.
+ssh_password_chosen() { [[ -n "${OPT_SSH_PASSWORD:-}" || "$SSH_PASSWORD_MENU" == "1" ]]; }
+
+# Pilihan SSH untuk pemeriksaan awal: "keep" kalau root mode tidak mengubah PasswordAuthentication.
+preflight_ssh_password() {
+  if [[ "$ROOT_MODE" == "1" ]] && ! ssh_password_chosen; then echo keep; else echo "$CH_SSH_PASSWORD"; fi
+}
+
+# 1 kalau /dev/tty bisa dibuka (password bisa dibuat walaupun stdin pipa), selain itu 0. SP_HAS_TTY (test): 1 atau 0.
+detect_has_tty() {
+  if [[ -n "${SP_HAS_TTY:-}" ]]; then
+    if [[ "$SP_HAS_TTY" == "1" ]]; then echo 1; else echo 0; fi
+    return 0
+  fi
+  if (: < /dev/tty) 2> /dev/null; then echo 1; else echo 0; fi
 }
 
 # Key akan disalin: sumber punya key, dan user belum ada atau belum punya key yang bisa dipakai login.
@@ -193,7 +295,7 @@ ask_swap() {
 }
 
 ask_security() {
-  local picked keys hint
+  local picked keys hint before
   local -a items=()
   if [[ -z "$OPT_SSH_PASSWORD" ]]; then
     keys="$(sp_count_keys "$USER_NAME")"
@@ -207,7 +309,9 @@ ask_security() {
   if [[ ${#items[@]} -eq 0 ]]; then return 0; fi
   ui_multiselect picked "Pengamanan" "${items[@]}"
   if [[ -z "$OPT_SSH_PASSWORD" ]]; then
+    before="$CH_SSH_PASSWORD"
     if in_list ssh-key "$picked"; then CH_SSH_PASSWORD=no; else CH_SSH_PASSWORD=yes; fi
+    if [[ "$CH_SSH_PASSWORD" != "$before" ]]; then SSH_PASSWORD_MENU=1; fi
   fi
   if [[ -z "$OPT_FIREWALL" ]]; then
     if in_list firewall "$picked"; then CH_FIREWALL=yes; else CH_FIREWALL=no; fi
@@ -241,8 +345,12 @@ show_summary() {
     swap="$CH_SWAP"
   fi
   if [[ "$CH_SSH_PASSWORD" == "no" ]]; then ssh="key saja"; else ssh="password atau key"; fi
-  ssh+=" · root tidak bisa login"
-  if keys_to_copy; then ssh+=" · key disalin ke $USER_NAME"; fi
+  if [[ "$ROOT_MODE" == "1" ]]; then
+    ssh+=" · login root tidak diubah"
+  else
+    ssh+=" · root tidak bisa login"
+    if keys_to_copy; then ssh+=" · key disalin ke $USER_NAME"; fi
+  fi
   if [[ "$CH_FIREWALL" == "yes" ]]; then security+="${security:+ · }ufw"; fi
   if [[ "$CH_FAIL2BAN" == "yes" ]]; then security+="${security:+ · }fail2ban"; fi
   if [[ "$CH_AUTO_UPDATES" == "yes" ]]; then security+="${security:+ · }update otomatis"; fi
@@ -262,9 +370,9 @@ show_summary() {
 # Fungsi langkah hanya membaca variabel global; yang diubah di dalamnya tidak kembali ke skrip ini.
 
 step_update() {
-  apt-get update -q
-  apt-get -y -q -o Dpkg::Options::=--force-confold full-upgrade
-  apt-get -y -q install curl ca-certificates gnupg
+  apt-get -o DPkg::Lock::Timeout=600 update -q
+  apt-get -o DPkg::Lock::Timeout=600 -y -q -o Dpkg::Options::=--force-confold full-upgrade
+  apt-get -o DPkg::Lock::Timeout=600 -y -q install curl ca-certificates gnupg
 }
 
 step_timezone() {
@@ -288,25 +396,35 @@ ensure_sshd_run_dir() {
 }
 
 step_ssh() {
-  local home
+  local keys root_line="PermitRootLogin no" password_line="PasswordAuthentication $CH_SSH_PASSWORD" key_only=0
+  if [[ "$CH_SSH_PASSWORD" == "no" ]]; then key_only=1; fi
   rm -f "$SSHD_CONF.prev" "$SSHD_CONF.new"
-  if [[ "$CH_SSH_PASSWORD" == "no" ]]; then
-    home="$(user_home "$USER_NAME")"
-    if [[ -z "$(sp_usable_keys "$home/.ssh/authorized_keys")" ]]; then
-      echo "PasswordAuthentication no butuh key SSH di $home/.ssh/authorized_keys, tapi tidak ada; SSH tidak diubah supaya tidak terkunci"
+  # Root mode: login root tidak diubah. Baris PermitRootLogin yang sudah ada di file ini (mis. dari bootstrap dengan
+  # user harian) disalin apa adanya, jadi login root yang sudah dimatikan tetap mati; tanpa baris itu tidak ditulis.
+  # PasswordAuthentication sama, kecuali dipilih sendiri (ssh_password_chosen).
+  if [[ "$ROOT_MODE" == "1" ]]; then
+    root_line=""
+    if [[ -f "$SSHD_CONF" ]]; then root_line="$(sshd_line "$SSHD_CONF" permitrootlogin)"; fi
+    if ! ssh_password_chosen; then
+      password_line="" key_only=0
+      if [[ -f "$SSHD_CONF" ]]; then password_line="$(sshd_line "$SSHD_CONF" passwordauthentication)"; fi
+    fi
+  fi
+  if [[ "$key_only" == "1" ]]; then
+    if [[ "$ROOT_MODE" == "1" ]]; then keys="$ROOT_KEYS"; else keys="$(user_home "$USER_NAME")/.ssh/authorized_keys"; fi
+    if [[ -z "$(sp_usable_keys "$keys")" ]]; then
+      echo "PasswordAuthentication no butuh key SSH di $keys, tapi tidak ada; SSH tidak diubah supaya tidak terkunci"
       return 1
     fi
   fi
   if [[ -f "$SSHD_CONF" ]]; then cp -p "$SSHD_CONF" "$SSHD_CONF.prev"; fi
   # File sementara tanpa akhiran .conf (tidak ikut dibaca sshd) lalu diganti sekaligus.
-  cat > "$SSHD_CONF.new" << EOF
-# Shiplite (bootstrap.sh). Nama 00- supaya dibaca sebelum file bawaan (50-cloud-init.conf).
-PermitRootLogin no
-PasswordAuthentication $CH_SSH_PASSWORD
-KbdInteractiveAuthentication no
-MaxAuthTries 3
-LoginGraceTime 30
-EOF
+  {
+    echo "# Shiplite (bootstrap.sh). Nama 00- supaya dibaca sebelum file bawaan (50-cloud-init.conf)."
+    if [[ -n "$root_line" ]]; then printf '%s\n' "$root_line"; fi
+    if [[ -n "$password_line" ]]; then printf '%s\n' "$password_line"; fi
+    printf '%s\n' "KbdInteractiveAuthentication no" "MaxAuthTries 3" "LoginGraceTime 30"
+  } > "$SSHD_CONF.new"
   chmod 644 "$SSHD_CONF.new"
   mv -f "$SSHD_CONF.new" "$SSHD_CONF"
   ensure_sshd_run_dir
@@ -320,7 +438,7 @@ EOF
 }
 
 step_fail2ban() {
-  dpkg -s fail2ban > /dev/null 2>&1 || apt-get -y -q install fail2ban
+  dpkg -s fail2ban > /dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 -y -q install fail2ban
   cat > /etc/fail2ban/jail.local << 'EOF'
 [sshd]
 enabled  = true
@@ -346,7 +464,7 @@ ssh_ports() {
 
 step_firewall() {
   local port
-  dpkg -s ufw > /dev/null 2>&1 || apt-get -y -q install ufw
+  dpkg -s ufw > /dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 -y -q install ufw
   ufw allow OpenSSH > /dev/null
   ensure_sshd_run_dir
   # Semua port SSH dibuka sebelum ufw diaktifkan, supaya sesi dan login SSH berikutnya tidak terkunci.
@@ -359,7 +477,7 @@ step_firewall() {
 }
 
 step_auto_updates() {
-  dpkg -s unattended-upgrades > /dev/null 2>&1 || apt-get -y -q install unattended-upgrades
+  dpkg -s unattended-upgrades > /dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 -y -q install unattended-upgrades
   cat > /etc/apt/apt.conf.d/20auto-upgrades << 'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -389,14 +507,16 @@ add_step() {
 }
 
 plan_steps() {
+  local root="tanpa login root"
   STEP_LABELS=() STEP_FUNCS=()
+  if [[ "$ROOT_MODE" == "1" ]]; then root="login root tidak diubah"; fi
   add_step "Update sistem" step_update
   if [[ "$CH_TIMEZONE" != "keep" ]]; then add_step "Zona waktu $CH_TIMEZONE" step_timezone; fi
-  add_step "User $USER_NAME (sudo, key SSH)" step_user
+  if [[ "$ROOT_MODE" != "1" ]]; then add_step "User $USER_NAME (sudo, key SSH)" step_user; fi
   if [[ "$CH_SSH_PASSWORD" == "no" ]]; then
-    add_step "SSH: key saja, tanpa login root" step_ssh
+    add_step "SSH: key saja, $root" step_ssh
   else
-    add_step "SSH: password/key, tanpa login root" step_ssh
+    add_step "SSH: password/key, $root" step_ssh
   fi
   if [[ "$CH_FAIL2BAN" == "yes" ]]; then add_step "fail2ban (5 gagal = blokir 1 jam)" step_fail2ban; fi
   if [[ "$CH_FIREWALL" == "yes" ]]; then add_step "Firewall ufw (SSH, 80, 443)" step_firewall; fi
@@ -406,68 +526,237 @@ plan_steps() {
 }
 
 # Password user (untuk sudo, dan login SSH kalau dipilih) langsung di terminal: tidak lewat ui_step, tidak masuk log.
+# Dibaca dari /dev/tty, jadi tetap bisa walaupun skrip datang dari pipa (curl … | sudo bash). User dari sudo tidak
+# ditanya (sudah terbukti bisa sudo; pemeriksaan awal memastikan punya password atau key); root mode tanpa user.
 set_password() {
   local why="sudo"
+  if [[ "$USER_FROM_SUDO" == "1" || "$ROOT_MODE" == "1" ]]; then return 0; fi
   if [[ "$(sp_passwd_status "$USER_NAME")" == "P" ]]; then return 0; fi
   if [[ "$CH_SSH_PASSWORD" == "yes" ]]; then why="sudo dan login SSH"; fi
   printf '\nUser %s belum punya password (untuk %s):\n' "$USER_NAME" "$why"
-  passwd "$USER_NAME" || die "password $USER_NAME belum dibuat; jalankan bootstrap.sh lagi"
+  passwd "$USER_NAME" < /dev/tty || die "password $USER_NAME belum dibuat"
+}
+
+# Shiplite: install.sh dengan runtime pilihan (tampilannya sendiri, bukan lewat ui_step).
+step_install() {
+  bash "$HERE/install.sh" --runtime "$CH_RUNTIME"
+}
+
+# Panel: server baru = pintu IP dibuka (SHIPLITE_PANEL_IP_TLS diteruskan lewat environment). Satu perintah saja, tidak
+# bergantung pada set -e, jadi ui_step-nya boleh dicek di if (gagal = peringatan, bukan berhenti).
+step_panel() {
+  "$SHIPLITE_CMD" panel-deploy
+}
+
+# ---------------------------------------------------------------- file status (melanjutkan setelah terputus)
+
+# Baris pertama file status: versi paket yang mencatatnya. Catatan dari versi lain tidak dipakai, supaya langkah yang
+# dicatat versi lama (mis. install.sh lama) tidak membuat versi baru melewatinya.
+state_header() { printf 'version=%s' "$SP_VERSION"; }
+
+# File status dicatat oleh versi paket ini.
+state_current() { [[ "$(head -n 1 -- "$STATE_FILE" 2> /dev/null)" == "$(state_header)" ]]; }
+
+# Langkah FUNC sudah tercatat selesai (oleh versi paket ini).
+step_done() { [[ -f "$STATE_FILE" ]] && state_current && grep -qxF -- "$1" "$STATE_FILE"; }
+
+# Catat langkah FUNC selesai: satu nama fungsi per baris, sesudah baris versi. Hanya dipanggil setelah langkahnya
+# selesai seluruhnya.
+mark_done() {
+  local dir
+  dir="$(dirname "$STATE_FILE")"
+  if [[ ! -d "$dir" ]]; then install -d -m 700 "$dir"; fi
+  (
+    umask 077
+    if [[ ! -s "$STATE_FILE" ]]; then printf '%s\n' "$(state_header)" >> "$STATE_FILE"; fi
+    printf '%s\n' "$1" >> "$STATE_FILE"
+  )
+}
+
+# File status dari versi paket lain (atau tanpa baris versi): dibuang, semua langkah dijalankan dari awal.
+drop_stale_state() {
+  if [[ -f "$STATE_FILE" ]] && ! state_current; then
+    printf '! Catatan langkah bootstrap dari versi lain dibuang; semua langkah dijalankan dari awal.\n'
+    rm -f -- "$STATE_FILE"
+  fi
+}
+
+# Langkah yang dilewati karena sudah tercatat.
+show_done() {
+  if [[ "$UI_FANCY" == "1" ]]; then
+    printf '  %s✓ %s (sudah)%s\n' "$UI_DIM" "$1" "$UI_RESET"
+  else
+    printf '==> %s (sudah)\n' "$1"
+  fi
+}
+
+# Baris rencana dry-run: LABEL, ditandai "(sudah)" kalau FUNC sudah tercatat.
+plan_line() {
+  if step_done "$2"; then printf '%s (sudah)\n' "$1"; else printf '%s\n' "$1"; fi
+}
+
+# Baris tidak kosong terakhir dari TEKS, tanpa awalan "✗ " (pesan gagal perintah shiplite).
+last_line() {
+  local line
+  line="$(printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -n 1)"
+  printf '%s' "${line#✗ }"
+}
+
+# Saat keluar: kursor kembali, log dry-run dihapus, dan kalau langkah sudah mulai tapi belum selesai (gagal, Ctrl-C,
+# TERM, SSH putus): cara melanjutkan. Menggantikan trap EXIT dari ui_init.
+on_exit() {
+  local rc=$?
+  ui__restore
+  if [[ -n "${DRY_TMP:-}" ]]; then rm -rf -- "$DRY_TMP"; fi
+  if [[ "$rc" != "0" && "$STEPS_RUNNING" == "1" ]]; then
+    printf '\n%sTerputus. Jalankan lagi perintah yang sama untuk melanjutkan.%s\n' "$UI_RED" "$UI_RESET" >&2
+  fi
+}
+
+# ---------------------------------------------------------------- langkah dan penutup
+
+# Penutup: kode setup panel (kalau panel terpasang) sebagai langkah 1, uji SSH dari terminal lain (kalau ada user
+# harian) atau saran membuat user harian (root mode), reboot, daftarkan app.
+finish() {
+  local panel_ok="$1" out="" rc=0 line first=1 n=1 reboot
+  local -a next=()
+  if [[ "$panel_ok" == "1" ]]; then
+    # Bisa menunggu sertifikat IP (paling lama 90 detik): dikatakan, supaya layar yang diam tidak di-Ctrl-C. Kode setup
+    # tidak ditulis ke log.
+    if [[ "$UI_FANCY" == "1" ]]; then
+      printf '\n  %s›%s Kode setup panel\n' "$UI_CYAN" "$UI_RESET"
+      printf '    %smenunggu sertifikat IP (maks 90 detik)…%s\n' "$UI_DIM" "$UI_RESET"
+    else
+      printf '\n==> Kode setup panel\n'
+      printf 'menunggu sertifikat IP (maks 90 detik)…\n'
+    fi
+    out="$("$SHIPLITE_CMD" panel-setup-code < /dev/null 2>&1)" || rc=$?
+    if [[ "$rc" == "0" && -n "$out" ]]; then
+      while IFS= read -r line; do
+        if [[ "$first" == "1" ]]; then next+=("$n. $line"); else next+=("   $line"); fi
+        first=0
+      done <<< "$out"
+    else
+      line="$(last_line "$out")"
+      next+=("$n. ! Kode setup panel belum bisa dibuat${line:+: $line}. Ulangi: sudo shiplite panel-setup-code")
+    fi
+    n=$(( n + 1 ))
+  fi
+  if [[ "$ROOT_MODE" == "1" ]]; then
+    next+=("$n. Saran: buat user harian dan matikan login root: curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user <nama>")
+  else
+    next+=("$n. Dari terminal LAIN di laptop, tes: ssh $USER_NAME@<ip-server>  lalu  sudo -v")
+    next+=("   (root sudah tidak bisa login lewat SSH; jangan tutup sesi ini sebelum tes berhasil)")
+  fi
+  n=$(( n + 1 ))
+  reboot="Tidak perlu reboot."
+  if [[ -f /var/run/reboot-required ]]; then reboot="Server minta reboot: sudo reboot"; fi
+  next+=("$n. $reboot")
+  n=$(( n + 1 ))
+  next+=("$n. Daftarkan app: sudo shiplite register <nama-app>")
+  ui_done "$START" "${next[@]}"
+}
+
+# Langkah sistem (STEP_FUNCS), simpan pilihan, install.sh, panel, lalu penutup. Langkah yang tercatat di STATE_FILE
+# dilewati; langkah dicatat setelah selesai seluruhnya; file status dihapus setelah semuanya selesai.
+run_steps() {
+  local i rc line offset panel_ok=0
+  STEPS_RUNNING=1
+  trap on_exit EXIT
+  printf '\n'
+  drop_stale_state
+  for i in "${!STEP_FUNCS[@]}"; do
+    if step_done "${STEP_FUNCS[i]}"; then
+      show_done "${STEP_LABELS[i]}"
+      continue
+    fi
+    # ui_step tidak boleh dipanggil di dalam if/||/&& (set -e di fungsi langkah jadi tidak berlaku).
+    ui_step "${STEP_LABELS[i]}" -- "${STEP_FUNCS[i]}"
+    # Langkah user baru selesai setelah password dibuat: kalau dicatat lebih dulu, saat dilanjutkan password tidak
+    # ditanya lagi dan login root tetap dimatikan untuk user tanpa password.
+    if [[ "${STEP_FUNCS[i]}" == "step_user" ]]; then set_password; fi
+    mark_done "${STEP_FUNCS[i]}"
+  done
+
+  if [[ ! -d "$(dirname "$BOOTSTRAP_CONF")" ]]; then install -d -m 700 "$(dirname "$BOOTSTRAP_CONF")"; fi
+  sp_save_choices "$BOOTSTRAP_CONF"
+  if step_done step_install; then
+    show_done "Pasang Shiplite"
+  else
+    step_install
+    mark_done step_install
+  fi
+
+  if step_done step_panel; then
+    show_done "Panel"
+    panel_ok=1
+  else
+    offset="$(stat -c %s "$UI_LOG")"
+    if ui_step "Panel" -- step_panel; then
+      mark_done step_panel
+      panel_ok=1
+    else
+      rc=$?
+      # Keluaran langkah ini di log, sesudah judul "### Panel" (dua baris) yang ditulis ui_step.
+      line="$(last_line "$(tail -c "+$(( offset + 1 ))" "$UI_LOG" | tail -n +3)")"
+      printf '%s! Panel gagal dipasang: %s. Ulangi: sudo shiplite panel-deploy%s\n' "$UI_YELLOW" "${line:-kode $rc}" "$UI_RESET"
+    fi
+  fi
+
+  finish "$panel_ok"
+  rm -f -- "$STATE_FILE"
+  STEPS_RUNNING=0
 }
 
 # ---------------------------------------------------------------- utama
 
 main() {
-  local start title problem problems line reboot i
+  local title problems line key_count root_login i
 
-  # 1. Tampilan. Dry-run tanpa SP_LOG: log di folder sementara (tidak butuh root), dihapus saat keluar.
+  # 1. Tampilan. Dry-run tanpa SP_LOG: log di folder sementara (tidak butuh root), dihapus saat keluar (on_exit).
   if [[ "$DRY_RUN" == "1" && -z "${SP_LOG:-}" ]]; then
     DRY_TMP="$(mktemp -d)"
     SP_LOG="$DRY_TMP/setup.log"
   fi
   ui_init
-  if [[ -n "${DRY_TMP:-}" ]]; then
-    # Rantai dengan trap EXIT dari ui_init (pemulihan kursor), jangan diganti.
-    trap 'ui__restore; rm -rf -- "$DRY_TMP"' EXIT
-  fi
+  trap on_exit EXIT
 
-  # 2–3. Opsi dan sistem. Sistem yang tidak didukung berhenti di sini, sebelum apa pun.
+  # 2–3. Opsi, sistem, user harian. Sistem yang tidak didukung berhenti di sini, sebelum apa pun.
   sp_parse_args "$@"
   sp_detect_system
   title="Setup server baru"
   if [[ -e "$SETUP_JSON" ]]; then title="Update platform"; fi
   ui_header "$title" "${SYS_OS_PRETTY:-?} · $SYS_CPUS CPU · $(sp_ram_label "$SYS_RAM_MB") RAM"
   sp_check_supported || exit 1
-  [[ -n "$OPT_USER" ]] || die "wajib: --user <nama-user> (user untuk login harian)"
-  if [[ "$OPT_USER" == "root" ]]; then
-    die "--user root tidak bisa: setelah bootstrap root tidak bisa login lewat SSH; pakai user lain (mis. --user budi)"
-  fi
-  USER_NAME="$OPT_USER"
-  problem="$(user_account_problem "$USER_NAME")"
-  [[ -z "$problem" ]] || die "$problem"
+  choose_user
 
   # 4. Root.
   if [[ "$DRY_RUN" != "1" && $EUID -ne 0 ]]; then die "jalankan sebagai root"; fi
 
-  # 5–7. Pilihan, menu, ringkasan.
+  # 5–7. Pilihan, menu, ringkasan. Menu dan "Lanjut?" hanya kalau stdin terminal (bukan dari pipa curl … | bash).
   sp_load_defaults
   SWAP_ACTIVE="$(swapon --show --noheadings 2> /dev/null || true)"
   IS_TTY=0
   if [[ -t 0 ]]; then IS_TTY=1; fi
-  if [[ "$UI_FANCY" == "1" && -z "$OPT_YES" ]]; then ask_choices; fi
+  HAS_TTY="$(detect_has_tty)"
+  if [[ "$IS_TTY" == "1" && "$UI_FANCY" == "1" && -z "$OPT_YES" ]]; then ask_choices; fi
   show_summary
   if [[ "$IS_TTY" == "1" && -z "$OPT_YES" ]]; then
     printf '\n'
     ui_confirm "Lanjut?" || die "dibatalkan; tidak ada yang diubah"
   fi
-  start="$(date +%s)"
 
-  # 8. Key SSH untuk user yang sudah ada (satu-satunya perubahan sebelum pemeriksaan awal), supaya jumlah key benar.
-  USER_EXISTED=0
-  if id "$USER_NAME" > /dev/null 2>&1; then USER_EXISTED=1; fi
-  if [[ "$DRY_RUN" != "1" && "$USER_EXISTED" == "1" ]]; then copy_keys "$USER_NAME"; fi
-
-  # 9. Pemeriksaan awal: berhenti sebelum mengubah sistem kalau bisa macet atau mengunci.
-  if ! problems="$(sp_preflight "$USER_NAME" "$IS_TTY" "$(sp_passwd_status "$USER_NAME")" "$(sp_count_keys "$USER_NAME")" "$CH_SSH_PASSWORD")"; then
+  # 8. Pemeriksaan awal: berhenti sebelum mengubah apa pun kalau bisa macet atau mengunci. Jumlah key = key user
+  # ditambah sumber yang akan disalin ke user (sama dengan sesudah langkah 9); root mode: key root saja (0 kalau login
+  # root lewat SSH sudah dimatikan).
+  root_login=""
+  if [[ "$ROOT_MODE" == "1" ]]; then
+    key_count="$(root_key_count)"
+    root_login="$(root_login_state)"
+  else
+    key_count="$(sp_count_keys "$USER_NAME")"
+  fi
+  if ! problems="$(sp_preflight "$USER_NAME" "$HAS_TTY" "$(sp_passwd_status "$USER_NAME")" "$key_count" "$(preflight_ssh_password)" "$USER_FROM_SUDO" "$ROOT_MODE" "$root_login")"; then
     while IFS= read -r line; do
       if [[ -n "$line" ]]; then printf '%s✗ %s%s\n' "$UI_RED" "$line" "$UI_RESET" >&2; fi
     done <<< "$problems"
@@ -477,31 +766,20 @@ main() {
   plan_steps
   if [[ "$DRY_RUN" == "1" ]]; then
     ui_rule "Langkah"
-    printf '%s\n' "${STEP_LABELS[@]}"
-    printf 'install.sh --runtime %s\n' "$CH_RUNTIME"
+    for i in "${!STEP_FUNCS[@]}"; do plan_line "${STEP_LABELS[i]}" "${STEP_FUNCS[i]}"; done
+    plan_line "install.sh --runtime $CH_RUNTIME" step_install
+    plan_line "shiplite panel-deploy" step_panel
+    printf 'shiplite panel-setup-code\n'
     exit 0
   fi
 
-  # 10. Langkah. ui_step tidak boleh dipanggil di dalam if/||/&& (set -e di fungsi langkah jadi tidak berlaku).
-  printf '\n'
-  for i in "${!STEP_FUNCS[@]}"; do
-    ui_step "${STEP_LABELS[i]}" -- "${STEP_FUNCS[i]}"
-    if [[ "${STEP_FUNCS[i]}" == "step_user" ]]; then set_password; fi
-  done
+  # 9. Key SSH untuk user yang sudah ada: perubahan pertama, sesudah pemeriksaan awal. User baru: di step_user.
+  if [[ "$ROOT_MODE" != "1" ]] && id "$USER_NAME" > /dev/null 2>&1; then USER_EXISTED=1; fi
+  if [[ "$USER_EXISTED" == "1" ]]; then copy_keys "$USER_NAME"; fi
 
-  # 11–12. Simpan pilihan, lalu pasang platform.
-  if [[ ! -d "$(dirname "$BOOTSTRAP_CONF")" ]]; then install -d -m 700 "$(dirname "$BOOTSTRAP_CONF")"; fi
-  sp_save_choices "$BOOTSTRAP_CONF"
-  bash "$HERE/install.sh" --runtime "$CH_RUNTIME"
-
-  # 13. Selesai.
-  reboot="Tidak perlu reboot."
-  if [[ -f /var/run/reboot-required ]]; then reboot="Server minta reboot: sudo reboot"; fi
-  ui_done "$start" \
-    "1. Dari terminal LAIN di laptop, tes: ssh $USER_NAME@<ip-server>  lalu  sudo -v" \
-    "   (root sudah tidak bisa login lewat SSH; jangan tutup sesi ini sebelum tes berhasil)" \
-    "2. $reboot" \
-    "3. Daftarkan app: sudo shiplite register <nama-app>"
+  # 10–13. Langkah, Shiplite, panel, penutup.
+  START="$(date +%s)"
+  run_steps
 }
 
 # Di-source (test fungsi langkah dengan perintah palsu): hanya definisi, main tidak jalan.

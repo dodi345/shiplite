@@ -290,8 +290,10 @@ export function parseManifest(value) {
 
   /** @type {string[]} */
   let domains = [];
-  if (!Array.isArray(raw.domains) || raw.domains.length === 0 || raw.domains.length > 10) {
-    problems.push("domains: daftar 1–10 domain");
+  // App service boleh tanpa domain (app internal, mis. panel); situs statis wajib punya domain.
+  const minDomains = service ? 0 : 1;
+  if (!Array.isArray(raw.domains) || raw.domains.length < minDomains || raw.domains.length > 10) {
+    problems.push(`domains: daftar ${minDomains}–10 domain`);
   } else {
     domains = raw.domains.map((d) => (typeof d === "string" ? d.trim().toLowerCase() : ""));
     domains.forEach((d, i) => {
@@ -310,7 +312,7 @@ export function parseManifest(value) {
         problems.push(`redirect_www: ${d} butuh ${d.slice(4)} juga di domains`);
       }
     }
-    if (domains.every((d) => d.startsWith("www."))) {
+    if (domains.length > 0 && domains.every((d) => d.startsWith("www."))) {
       problems.push("redirect_www: harus ada domain utama selain www.*");
     }
   }

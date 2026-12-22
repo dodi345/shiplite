@@ -49,6 +49,7 @@ export { DeployError };
  * @property {number} [stableMs] jeda cek ulang setelah sehat (default 5 detik)
  * @property {number} [releaseTimeoutSec] batas waktu perintah release (default 600 detik)
  * @property {number} [workerStableMs] jeda cek ulang worker setelah start (default 10 detik)
+ * @property {boolean} [dns] false = lewati DNS Cloudflare sama sekali (ensure maupun prune); default true
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
  */
 
@@ -584,14 +585,14 @@ export async function deploy(opts) {
       must(sys.run, "tar", ["-xzf", archive, "-C", tmp, "--no-same-owner", "--no-same-permissions"]);
       manifest = prepareRelease({ ...ctx, dir: tmp });
       // DNS sebelum app disentuh: bentrok = deploy ditolak; Cloudflare bermasalah = peringatan saja.
-      await ensureAppDns(ctx, name, manifest.domains);
+      if (opts.dns !== false) await ensureAppDns(ctx, name, manifest.domains);
       must(sys.run, "chown", ["-R", "-h", "root:root", tmp]);
       fs.renameSync(tmp, dir);
     } catch (error) {
       fs.rmSync(tmp, { recursive: true, force: true });
       throw error;
     }
-    sys.log(`[deploy] ${name}: release ${release} (${manifest.type}, ${manifest.domains.join(", ")})`);
+    sys.log(`[deploy] ${name}: release ${release} (${manifest.type}, ${manifest.domains.length > 0 ? manifest.domains.join(", ") : "tanpa domain"})`);
 
     const state = readState(app, name);
     const ref = { release, sha, at: sys.now().toISOString(), ...(opts.repository ? { repository: opts.repository } : {}) };
@@ -623,7 +624,7 @@ export async function deploy(opts) {
       previous: before.release === null ? state.previous : state.current,
       history: [...state.history, { ...ref, result: "ok" }],
     });
-    await pruneAppDns(ctx, name, manifest.domains);
+    if (opts.dns !== false) await pruneAppDns(ctx, name, manifest.domains);
     const after = readState(app, name);
     pruneReleases(app, [release, after.previous?.release ?? ""].filter(Boolean));
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);

@@ -88,7 +88,7 @@ export type SummaryInput = {
   /** App dengan backup off-site; null = daftar app tidak terbaca, [] = backup belum diatur. */
   backups?: { name: string; ok: boolean | null; bytes: number | null }[] | null;
   openAlerts: Alert[];
-  link: string;
+  link: string | null;
 };
 
 export function summaryText(input: SummaryInput): string {
@@ -134,7 +134,7 @@ export function summaryText(input: SummaryInput): string {
       ? "Peringatan aktif: tidak ada"
       : `Peringatan aktif (${input.openAlerts.length}): ${input.openAlerts.map((a) => a.title).join("; ")}`,
   );
-  lines.push(input.link);
+  if (input.link !== null) lines.push(input.link);
   return lines.join("\n");
 }
 

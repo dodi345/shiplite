@@ -1,7 +1,10 @@
 # Shiplite: config utama Caddy (/etc/caddy/Caddyfile).
-# Situs tiap app dibuat otomatis oleh shiplite-deploy di /etc/caddy/sites/<nama>.caddy;
-# jangan menulis situs app di file ini.
+# Situs tiap app dibuat otomatis oleh shiplite-deploy di /etc/caddy/sites/<nama>.caddy, dan pintu masuk panel oleh
+# shiplite panel-deploy di /etc/caddy/sites/_panel.caddy; jangan menulis situs app di file ini.
+# Opsi global yang ditulis Shiplite ada di /etc/caddy/global.d/*.caddy (mis. default_sni untuk pintu IP panel).
 {
+	import global.d/*.caddy
+
 	# Opsional: email untuk pemberitahuan sertifikat (Let's Encrypt/ZeroSSL).
 	# email kamu@contoh.com
 

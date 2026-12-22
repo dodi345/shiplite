@@ -1,9 +1,16 @@
 import { type FormEvent, useState } from "react";
-import { api, type Session } from "../api";
+import { api } from "../api";
 import { Callout } from "../components";
 import { IconServer } from "../icons";
 
-export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) {
+/** onLogin: dipanggil setelah login berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session. */
+export function LoginPage({
+  onLogin,
+  firstAdmin,
+}: {
+  onLogin: () => Promise<void>;
+  firstAdmin?: boolean;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -13,13 +20,12 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
     setBusy(true);
     setError(null);
     try {
-      onLogin(
-        await api<Session>("POST", "/api/login", {
-          username: String(form.get("username") ?? ""),
-          password: String(form.get("password") ?? ""),
-          code: String(form.get("code") ?? ""),
-        }),
-      );
+      await api("POST", "/api/login", {
+        username: String(form.get("username") ?? ""),
+        password: String(form.get("password") ?? ""),
+        code: String(form.get("code") ?? ""),
+      });
+      await onLogin();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal masuk");
     } finally {
@@ -59,6 +65,12 @@ export function LoginPage({ onLogin }: { onLogin: (session: Session) => void }) 
             required
           />
         </label>
+        {firstAdmin && (
+          <Callout tone="info">
+            Belum ada admin. Buka halaman setup dan masukkan kode dari terminal.{" "}
+            <a href="/setup">Ke halaman setup</a>
+          </Callout>
+        )}
         {error && <Callout tone="bad">{error}</Callout>}
         <button type="submit" className="btn primary" disabled={busy}>
           {busy ? "Memeriksa…" : "Masuk"}

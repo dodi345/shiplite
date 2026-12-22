@@ -60,7 +60,8 @@ export type MonitorDeps = {
   channels: Channel[];
   heartbeat: (() => Promise<void>) | null;
   now: () => number;
-  origin: string;
+  /** URL panel untuk tautan di pesan; null = tidak ada pintu terbuka (tautan dihilangkan). */
+  panelUrl: () => string | null;
   timeZone: string;
   summaryTime: string | null;
   log: (message: string) => void;
@@ -94,8 +95,12 @@ export function createMonitor(deps: MonitorDeps) {
   const notify = (text: string, at: number) => {
     for (const channel of deps.channels) store.enqueue(channel.name, text, at);
   };
-  const appLink = (name: string) => `${deps.origin}/apps/${name}`;
-  const alertsLink = () => `${deps.origin}/alerts`;
+  const panelLink = (path: string) => {
+    const base = deps.panelUrl();
+    return base === null ? null : `${base}${path}`;
+  };
+  const appLink = (name: string) => panelLink(`/apps/${name}`);
+  const alertsLink = () => panelLink("/alerts");
 
   const open = (
     at: number,
@@ -103,7 +108,7 @@ export function createMonitor(deps: MonitorDeps) {
     level: AlertLevel,
     title: string,
     detail: string | null,
-    link: string,
+    link: string | null,
   ) => {
     const alert = store.openAlert(key, level, title, detail, at);
     if (alert) notify(alertText(alert, link), at);
@@ -118,7 +123,7 @@ export function createMonitor(deps: MonitorDeps) {
     level: AlertLevel,
     title: string,
     detail: string | null,
-    link: string,
+    link: string | null,
   ) => {
     store.recordEvent(key, level, title, detail, at);
     notify(alertText({ level, title, detail }, link), at);
@@ -162,7 +167,7 @@ export function createMonitor(deps: MonitorDeps) {
         "warning",
         "RAM hampir habis",
         `Tersedia ${bytes(latest.memAvailable)} dari ${bytes(latest.memTotal)} (${percent(availableFraction(latest))}) selama ${RULES.ramLowSamples} menit`,
-        `${deps.origin}/`,
+        panelLink("/"),
       );
     } else if (availableFraction(latest) >= RULES.ramOk) {
       resolve(now, "ram");
@@ -176,7 +181,7 @@ export function createMonitor(deps: MonitorDeps) {
         diskUsed >= RULES.diskCritical ? "critical" : "warning",
         "Disk hampir penuh",
         `Terpakai ${percent(diskUsed)}, sisa ${bytes(latest.diskAvailable)}`,
-        `${deps.origin}/`,
+        panelLink("/"),
       );
     } else if (diskUsed < RULES.diskOk) {
       resolve(now, "disk");
@@ -202,7 +207,7 @@ export function createMonitor(deps: MonitorDeps) {
           "critical",
           "Agent Shiplite tidak bisa dihubungi",
           `${errorText(error)} (${agentFailures} menit berturut-turut). Status app tidak terpantau.`,
-          `${deps.origin}/`,
+          panelLink("/"),
         );
       }
       return null;
@@ -452,7 +457,7 @@ export function createMonitor(deps: MonitorDeps) {
                   bytes: a.backup?.bytes ?? null,
                 })),
         openAlerts: store.listOpenAlerts(),
-        link: `${deps.origin}/`,
+        link: panelLink("/"),
       }),
       now,
     );
@@ -528,7 +533,7 @@ export function createMonitor(deps: MonitorDeps) {
       const channel = deps.channels.find((c) => c.name === name);
       if (!channel) throw new Error(`${CHANNEL_LABEL[name]} belum diatur`);
       await channel.notifier.send(
-        `🔔 Tes notifikasi panel server (dikirim oleh ${username}). Peringatan akan masuk ke ${CHANNEL_LABEL[name]} ini.\n${alertsLink()}`,
+        `🔔 Tes notifikasi panel server (dikirim oleh ${username}). Peringatan akan masuk ke ${CHANNEL_LABEL[name]} ini.${alertsLink() === null ? "" : `\n${alertsLink()}`}`,
       );
     },
 

@@ -1,0 +1,491 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { main } from "../lib/cli.js";
+import { CloudflareError } from "../lib/cloudflare.js";
+import { formatChecks, runChecks } from "../lib/doctor.js";
+import { createTestEnv, fakeCloudflare, fakeSystem } from "./helpers.js";
+
+/** @type {ReturnType<typeof createTestEnv>} */
+let env;
+beforeEach(() => {
+  env = createTestEnv();
+});
+afterEach(() => env.cleanup());
+
+const IP = "203.0.113.10";
+const OTHER_IP = "198.51.100.20";
+const DOMAIN = "panel.example.com";
+
+/** @param {string} rel @param {string} content */
+const put = (rel, content) => {
+  const file = path.join(env.root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  return file;
+};
+
+/** @param {string} name @param {number} days @param {string} [issuer] */
+function putCert(name, days, issuer = "acme-v02.api.letsencrypt.org-directory") {
+  const dir = path.join(env.paths.caddyCertificates, issuer, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const san = /^[\d.]+$/.test(name) ? `IP:${name}` : `DNS:${name}`;
+  execFileSync(
+    "openssl",
+    ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", String(days), "-subj", `/CN=${name}`, "-addext", `subjectAltName=${san}`, "-keyout", path.join(dir, `${name}.key`), "-out", path.join(dir, `${name}.crt`)],
+    { stdio: "ignore" },
+  );
+}
+
+const MEMINFO = (/** @type {number} */ total, /** @type {number} */ available, /** @type {number} */ swap) =>
+  `MemTotal: ${total} kB\nMemFree: 1000 kB\nMemAvailable: ${available} kB\nSwapTotal: ${swap} kB\n`;
+
+/**
+ * @typedef {object} Scenario
+ * @property {Record<string, import("../lib/system.js").RunResult>} [cmd] hasil per "perintah argumen"
+ * @property {(unit: string) => string} [activeState]
+ * @property {typeof fetch} [fetch]
+ * @property {() => Promise<string>} [detectIp]
+ * @property {(apiToken: string) => import("../lib/cloudflare.js").CloudflareClient} [cloudflare]
+ */
+
+const ok = (/** @type {string} */ stdout) => ({ status: 0, stdout, stderr: "" });
+const SS = ok("LISTEN 0 4096 0.0.0.0:80 0.0.0.0:*\nLISTEN 0 4096 0.0.0.0:443 0.0.0.0:*\nLISTEN 0 4096 127.0.0.1:4600 0.0.0.0:*\n");
+const DF = ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41152812 20000000 19000000 52% /\n");
+const HEALTHY_CMD = {
+  "uname -m": ok("x86_64\n"),
+  "sshd -T": ok("port 22\npermitrootlogin no\n"),
+  "ss -H -ltn": SS,
+  "ufw status": ok("Status: inactive\n"),
+  "df -P /": DF,
+  "timedatectl show -p NTPSynchronized --value": ok("yes\n"),
+};
+const LATEST = (/** @type {string} */ tag) => /** @type {typeof fetch} */ (async () => new Response(JSON.stringify({ tag_name: tag }), { status: 200 }));
+
+/** Server sehat penuh: panel terpasang (pintu IP), semua file ada. */
+function healthyFiles() {
+  put("etc/os-release", 'NAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\n');
+  put("proc/meminfo", MEMINFO(2_000_000, 900_000, 1_000_000));
+  put("etc/shiplite/panel.json", JSON.stringify({ version: 2, ip: IP, ipOpen: true, domain: null, access: null, ipTls: "acme" }));
+  putCert(IP, 6);
+  put("etc/shiplite/backup.json", JSON.stringify({ endpoint: "https://example.r2.test", bucket: "b", accessKeyId: "k", secretAccessKey: "s", publicKey: "spb-pub-x" }));
+  put("var/lib/shiplite/backup-state.json", JSON.stringify({ lastRun: { at: new Date(Date.now() - 3_600_000).toISOString(), ok: true }, apps: {} }));
+  put("usr/local/lib/shiplite/VERSION", "0.1.0\n");
+}
+
+/** @param {Scenario} [s] */
+async function run(s = {}) {
+  const fake = fakeSystem({
+    activeState: s.activeState,
+    runHook: (cmd, args) => s.cmd?.[[cmd, ...args].join(" ")] ?? HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))],
+  });
+  const sys = { ...fake.sys, now: () => new Date() };
+  const checks = await runChecks({
+    paths: env.paths,
+    sys,
+    fetch: s.fetch ?? LATEST("v0.1.0"),
+    detectIp: s.detectIp ?? (async () => IP),
+    cloudflare: s.cloudflare,
+  });
+  return { checks, fake, sys };
+}
+
+/** @param {import("../lib/doctor.js").Check[]} checks @param {RegExp} re */
+const find = (checks, re) => {
+  const hit = checks.filter((c) => re.test(c.label));
+  assert.ok(hit.length > 0, `tidak ada cek ${re}: ${checks.map((c) => c.label).join(" | ")}`);
+  return hit;
+};
+/** @param {import("../lib/doctor.js").Check[]} checks @param {RegExp} re */
+const one = (checks, re) => /** @type {import("../lib/doctor.js").Check} */ (find(checks, re)[0]);
+
+const INSTALL = "curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash";
+
+describe("periksa: server sehat", () => {
+  it("semua baik, tanpa ✗ dan !", async () => {
+    healthyFiles();
+    const { checks } = await run();
+    assert.deepEqual(checks.filter((c) => c.status !== "ok" && c.status !== "skip"), []);
+    // DNS tidak diatur → – (bukan ✗)
+    assert.equal(one(checks, /Token DNS/).status, "skip");
+  });
+});
+
+describe("periksa: OS", () => {
+  it("Ubuntu 24.04 x86_64 lolos", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Sistem/).status, "ok");
+  });
+  it("arsitektur lain ✗ tanpa perbaikan", async () => {
+    healthyFiles();
+    const c = one((await run({ cmd: { "uname -m": ok("aarch64\n") } })).checks, /Sistem/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, undefined);
+  });
+  it("Ubuntu versi lain ✗", async () => {
+    healthyFiles();
+    put("etc/os-release", 'VERSION_ID="22.04"\nID=ubuntu\n');
+    assert.equal(one((await run()).checks, /Sistem/).status, "fail");
+  });
+});
+
+describe("periksa: login root SSH", () => {
+  it("permitrootlogin no ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Login root SSH/).status, "ok");
+  });
+  it("selain no → ! dengan perintah bootstrap", async () => {
+    healthyFiles();
+    const c = one((await run({ cmd: { "sshd -T": ok("permitrootlogin yes\n") } })).checks, /Login root SSH/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, `${INSTALL} -s -- bootstrap --user <nama>`);
+  });
+});
+
+describe("periksa: port 80 dan 443", () => {
+  it("keduanya didengarkan ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Port 80/).status, "ok");
+  });
+  it("443 tidak didengarkan ✗", async () => {
+    healthyFiles();
+    const c = one((await run({ cmd: { "ss -H -ltn": ok("LISTEN 0 4096 0.0.0.0:80 0.0.0.0:*\n") } })).checks, /Port 443/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo systemctl restart caddy");
+  });
+});
+
+describe("periksa: firewall", () => {
+  it("ufw mati ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Firewall/).status, "ok");
+  });
+  it("aktif dengan 80 dan 443 diizinkan ✓", async () => {
+    healthyFiles();
+    const out = "Status: active\n\nTo Action From\n-- ------ ----\n22/tcp ALLOW Anywhere\n80,443/tcp ALLOW Anywhere\n80,443/tcp (v6) ALLOW Anywhere (v6)\n";
+    assert.equal(one((await run({ cmd: { "ufw status": ok(out) } })).checks, /Firewall/).status, "ok");
+  });
+  it("aktif tanpa 443 → !", async () => {
+    healthyFiles();
+    const out = "Status: active\n\nTo Action From\n22/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n";
+    const c = one((await run({ cmd: { "ufw status": ok(out) } })).checks, /Firewall/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, "sudo ufw allow 80,443/tcp");
+  });
+});
+
+describe("periksa: layanan", () => {
+  it("semua aktif ✓ (termasuk app@panel)", async () => {
+    healthyFiles();
+    const { checks } = await run();
+    assert.deepEqual(find(checks, /Layanan/).map((c) => c.status), ["ok", "ok", "ok"]);
+    assert.ok(find(checks, /app@panel/));
+  });
+  it("tanpa panel terpasang tidak ada baris app@panel, sertifikat, dan IP", async () => {
+    healthyFiles();
+    fs.rmSync(path.join(env.root, "etc/shiplite/panel.json"));
+    const { checks } = await run();
+    assert.equal(checks.some((c) => /app@panel|Sertifikat|IP publik/.test(c.label)), false);
+  });
+  it("caddy mati ✗ dengan restart unit", async () => {
+    healthyFiles();
+    const c = one((await run({ activeState: (u) => (u === "caddy" ? "failed" : "active") })).checks, /Layanan caddy/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo systemctl restart caddy");
+  });
+  it("app@panel mati ✗ dengan panel-deploy", async () => {
+    healthyFiles();
+    const c = one((await run({ activeState: (u) => (u === "app@panel" ? "inactive" : "active") })).checks, /Layanan app@panel/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo shiplite panel-deploy");
+  });
+});
+
+describe("periksa: sertifikat pintu panel", () => {
+  it("IP: sertifikat 6 hari ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, new RegExp(`Sertifikat ${IP}`)).status, "ok");
+  });
+  it("IP: sertifikat 1 hari ✗ (batas > 2 hari)", async () => {
+    healthyFiles();
+    fs.rmSync(env.paths.caddyCertificates, { recursive: true });
+    putCert(IP, 1);
+    const c = one((await run()).checks, new RegExp(`Sertifikat ${IP}`));
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "pastikan port 80 terbuka dari internet, lalu: sudo systemctl reload caddy");
+  });
+  it("IP: tanpa sertifikat ✗", async () => {
+    healthyFiles();
+    fs.rmSync(env.paths.caddyCertificates, { recursive: true });
+    assert.equal(one((await run()).checks, new RegExp(`Sertifikat ${IP}`)).status, "fail");
+  });
+  it("beberapa issuer: yang paling lama berlaku dipakai", async () => {
+    healthyFiles();
+    fs.rmSync(env.paths.caddyCertificates, { recursive: true });
+    putCert(IP, 1, "issuer-a");
+    putCert(IP, 6, "issuer-b");
+    assert.equal(one((await run()).checks, new RegExp(`Sertifikat ${IP}`)).status, "ok");
+  });
+  it("pintu IP tertutup: tidak ada cek sertifikat IP", async () => {
+    healthyFiles();
+    put("etc/shiplite/panel.json", JSON.stringify({ version: 2, ip: IP, ipOpen: false, domain: DOMAIN, access: null, ipTls: "acme" }));
+    const { checks } = await run();
+    assert.equal(checks.some((c) => c.label.includes(`Sertifikat ${IP}`)), false);
+    assert.equal(one(checks, new RegExp(`Sertifikat ${DOMAIN}`)).status, "fail");
+  });
+  it("domain: sertifikat 60 hari ✓, tanpa → ✗ dengan perbaikan DNS", async () => {
+    healthyFiles();
+    put("etc/shiplite/panel.json", JSON.stringify({ version: 2, ip: IP, ipOpen: true, domain: DOMAIN, access: null, ipTls: "acme" }));
+    putCert(DOMAIN, 60);
+    assert.equal(one((await run()).checks, new RegExp(`Sertifikat ${DOMAIN}`)).status, "ok");
+    fs.rmSync(path.join(env.paths.caddyCertificates, "acme-v02.api.letsencrypt.org-directory", DOMAIN), { recursive: true });
+    const c = one((await run()).checks, new RegExp(`Sertifikat ${DOMAIN}`));
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "pastikan DNS domain mengarah ke server");
+  });
+});
+
+describe("periksa: IP publik", () => {
+  it("sama dengan panel.json ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /IP publik/).status, "ok");
+  });
+  it("beda ✗ dengan panel-deploy", async () => {
+    healthyFiles();
+    const c = one((await run({ detectIp: async () => OTHER_IP })).checks, /IP publik/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo shiplite panel-deploy");
+  });
+  it("tidak bisa dideteksi (offline) → –", async () => {
+    healthyFiles();
+    const c = one((await run({ detectIp: async () => { throw new CloudflareError("offline", 0); } })).checks, /IP publik/);
+    assert.equal(c.status, "skip");
+  });
+});
+
+describe("periksa: disk", () => {
+  it("sisa 48% ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Disk/).status, "ok");
+  });
+  it("sisa 8% ✗", async () => {
+    healthyFiles();
+    const full = ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 100 92 8 92% /\n");
+    const c = one((await run({ cmd: { "df -P /": full } })).checks, /Disk/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo du -xh / --max-depth=2 | sort -h | tail");
+  });
+  it("sisa tepat 10% ✗ (harus > 10%)", async () => {
+    healthyFiles();
+    const edge = ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 100 90 10 90% /\n");
+    assert.equal(one((await run({ cmd: { "df -P /": edge } })).checks, /Disk/).status, "fail");
+  });
+});
+
+describe("periksa: RAM dan swap", () => {
+  const SWAP_FIX = "sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile";
+  it("RAM cukup dan ada swap ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /RAM/).status, "ok");
+  });
+  it("tanpa swap tapi RAM 2 GB ✓", async () => {
+    healthyFiles();
+    put("proc/meminfo", MEMINFO(2_000_000, 900_000, 0));
+    assert.equal(one((await run()).checks, /RAM/).status, "ok");
+  });
+  it("tanpa swap dan RAM 1 GB → !", async () => {
+    healthyFiles();
+    put("proc/meminfo", MEMINFO(1_000_000, 500_000, 0));
+    const c = one((await run()).checks, /swap/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, SWAP_FIX);
+  });
+  it("MemAvailable < 100 MB → !", async () => {
+    healthyFiles();
+    put("proc/meminfo", MEMINFO(2_000_000, 50_000, 1_000_000));
+    assert.equal(one((await run()).checks, /RAM tersedia tinggal/).status, "warn");
+  });
+});
+
+describe("periksa: jam server", () => {
+  it("NTP tersinkron ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Jam server/).status, "ok");
+  });
+  it("belum tersinkron → !", async () => {
+    healthyFiles();
+    const c = one((await run({ cmd: { "timedatectl show -p NTPSynchronized --value": ok("no\n") } })).checks, /Jam server/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, "sudo timedatectl set-ntp true");
+  });
+});
+
+describe("periksa: backup", () => {
+  it("backup terakhir 1 jam lalu ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Backup/).status, "ok");
+  });
+  it("belum diatur → ! backup-setup", async () => {
+    healthyFiles();
+    fs.rmSync(path.join(env.root, "etc/shiplite/backup.json"));
+    const c = one((await run()).checks, /Backup/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, "sudo shiplite backup-setup");
+  });
+  it("terakhir 50 jam lalu → ! backup-now", async () => {
+    healthyFiles();
+    put("var/lib/shiplite/backup-state.json", JSON.stringify({ lastRun: { at: new Date(Date.now() - 50 * 3_600_000).toISOString(), ok: true }, apps: {} }));
+    const c = one((await run()).checks, /Backup/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, "sudo shiplite backup-now");
+  });
+  it("terakhir gagal → !", async () => {
+    healthyFiles();
+    put("var/lib/shiplite/backup-state.json", JSON.stringify({ lastRun: { at: new Date().toISOString(), ok: false }, apps: {} }));
+    assert.equal(one((await run()).checks, /Backup/).status, "warn");
+  });
+});
+
+describe("periksa: token DNS", () => {
+  const dns = () => put("etc/shiplite/dns.json", JSON.stringify({ apiToken: "tok", originIp: IP }));
+  it("tidak diatur → –", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Token DNS/).status, "skip");
+  });
+  it("token masih melihat zone ✓ (hanya GET listZones)", async () => {
+    healthyFiles();
+    dns();
+    const cf = fakeCloudflare();
+    assert.equal(one((await run({ cloudflare: cf.factory })).checks, /Token DNS/).status, "ok");
+    assert.deepEqual(cf.calls, ["listZones"]);
+  });
+  it("token ditolak ✗", async () => {
+    healthyFiles();
+    dns();
+    const cf = fakeCloudflare({ down: true, downMessage: "Cloudflare menolak GET (403)" });
+    const c = one((await run({ cloudflare: cf.factory })).checks, /Token DNS/);
+    assert.equal(c.status, "fail");
+    assert.equal(c.fix, "sudo shiplite dns-setup");
+  });
+  it("tidak ada zone ✗", async () => {
+    healthyFiles();
+    dns();
+    const cf = fakeCloudflare({ zones: [] });
+    assert.equal(one((await run({ cloudflare: cf.factory })).checks, /Token DNS/).status, "fail");
+  });
+});
+
+describe("periksa: versi", () => {
+  it("rilis terbaru sama ✓", async () => {
+    healthyFiles();
+    assert.equal(one((await run()).checks, /Versi/).status, "ok");
+  });
+  it("rilis lebih baru → ! dengan installer", async () => {
+    healthyFiles();
+    const c = one((await run({ fetch: LATEST("v0.2.0") })).checks, /Versi|versi baru/);
+    assert.equal(c.status, "warn");
+    assert.equal(c.fix, INSTALL);
+  });
+  it("0.10.0 lebih baru dari 0.9.0 (bandingkan angka)", async () => {
+    healthyFiles();
+    put("usr/local/lib/shiplite/VERSION", "0.9.0\n");
+    assert.equal(one((await run({ fetch: LATEST("v0.10.0") })).checks, /Versi|versi baru/).status, "warn");
+  });
+  it("offline → – bukan ✗; HTTP 403 juga –", async () => {
+    healthyFiles();
+    const offline = /** @type {typeof fetch} */ (async () => { throw new TypeError("fetch failed"); });
+    assert.equal(one((await run({ fetch: offline })).checks, /Versi/).status, "skip");
+    const limited = /** @type {typeof fetch} */ (async () => new Response("{}", { status: 403 }));
+    assert.equal(one((await run({ fetch: limited })).checks, /Versi/).status, "skip");
+  });
+  it("hanya GET ke GitHub", async () => {
+    healthyFiles();
+    /** @type {string[]} */
+    const seen = [];
+    const spy = /** @type {typeof fetch} */ (async (url, init) => {
+      seen.push(`${init?.method} ${String(url)}`);
+      return new Response(JSON.stringify({ tag_name: "v0.1.0" }));
+    });
+    await run({ fetch: spy });
+    assert.deepEqual(seen, ["GET https://api.github.com/repos/dodi345/shiplite/releases/latest"]);
+  });
+});
+
+describe("periksa: ketahanan dan baca-saja", () => {
+  it("satu cek yang melempar tidak menghentikan cek lain", async () => {
+    healthyFiles();
+    const { checks } = await run({ cmd: { "df -P /": /** @type {any} */ ({ status: 0, get stdout() { throw new Error("df meledak"); } }) } });
+    assert.ok(checks.length > 10);
+    assert.equal(one(checks, /Disk/).status, "skip");
+    assert.equal(one(checks, /Port 80/).status, "ok");
+  });
+  it("panel.json rusak → ✗ tanpa stack trace, cek lain tetap jalan", async () => {
+    healthyFiles();
+    put("etc/shiplite/panel.json", "{bukan json");
+    const { checks } = await run();
+    assert.equal(one(checks, /Panel:/).status, "fail");
+    assert.equal(one(checks, /Disk/).status, "ok");
+  });
+  it("hanya perintah baca-saja yang dijalankan, file tidak berubah", async () => {
+    healthyFiles();
+    const snapshot = () => execFileSync("find", [env.root, "-type", "f", "-printf", "%p %s %T@\\n"]).toString();
+    const before = snapshot();
+    const { fake } = await run();
+    const allowed = [/^sshd -T$/, /^ss -H -ltn$/, /^ufw status$/, /^systemctl is-active [\w@.-]+$/, /^df -P \/$/, /^timedatectl show -p NTPSynchronized --value$/, /^uname -m$/];
+    for (const call of fake.calls) assert.ok(allowed.some((re) => re.test(call)), `perintah tidak diizinkan: ${call}`);
+    assert.equal(snapshot(), before);
+  });
+});
+
+describe("formatChecks", () => {
+  it("persis: judul, indentasi, baris perbaiki, baris kosong, ringkasan", () => {
+    const out = formatChecks([
+      { status: "ok", label: "Disk sisa 48%" },
+      { status: "warn", label: "Jam server belum tersinkron", fix: "sudo timedatectl set-ntp true" },
+      { status: "fail", label: "Port 443 tidak didengarkan", fix: "sudo systemctl restart caddy" },
+      { status: "skip", label: "Token DNS tidak diatur" },
+      { status: "ok", label: "Layanan caddy aktif" },
+    ]);
+    assert.equal(
+      out,
+      [
+        "Periksa server",
+        "  ✓ Disk sisa 48%",
+        "  ! Jam server belum tersinkron",
+        "      perbaiki: sudo timedatectl set-ntp true",
+        "  ✗ Port 443 tidak didengarkan",
+        "      perbaiki: sudo systemctl restart caddy",
+        "  – Token DNS tidak diatur",
+        "  ✓ Layanan caddy aktif",
+        "",
+        "2 baik · 1 perlu perhatian · 1 masalah",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("shiplite periksa (CLI)", () => {
+  /** @param {Scenario} s */
+  const cli = async (s = {}) => {
+    const fake = fakeSystem({ runHook: (cmd, args) => s.cmd?.[[cmd, ...args].join(" ")] ?? HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))] });
+    const sys = { ...fake.sys, now: () => new Date() };
+    const code = await main(["periksa"], { paths: env.paths, sys, fetch: s.fetch ?? LATEST("v0.1.0"), detectIp: async () => IP });
+    return { code, out: fake.logs.join("\n") };
+  };
+  it("exit 0 kalau tidak ada ✗ (! dan – tidak menggagalkan)", async () => {
+    healthyFiles();
+    const { code, out } = await cli({ cmd: { "sshd -T": ok("permitrootlogin yes\n") } });
+    assert.equal(code, 0);
+    assert.match(out, /^Periksa server\n/);
+    assert.match(out, /\n\d+ baik · 1 perlu perhatian · 0 masalah$/);
+  });
+  it("exit 1 kalau ada ✗", async () => {
+    healthyFiles();
+    const { code, out } = await cli({ cmd: { "ss -H -ltn": ok("") } });
+    assert.equal(code, 1);
+    assert.match(out, /  ✗ Port 80 dan 443 tidak didengarkan\n      perbaiki: sudo systemctl restart caddy/);
+  });
+});

@@ -9,21 +9,15 @@ const optional = z
   .optional();
 
 const schema = z.object({
-  PANEL_ORIGIN: z
-    .string()
-    .trim()
-    .pipe(z.url())
-    .refine((v) => /^https?:\/\/[^/]+$/.test(v), "origin tanpa path"),
   WEB_HOST: z.string().trim().default("127.0.0.1"),
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(4600),
   DATABASE_PATH: z.string().trim().min(1).default("data/panel.db"),
   AGENT_SOCKET: z.string().trim().min(1).default("/run/shiplite/agent.sock"),
-  // Cloudflare Access: tim (mis. "admin" atau "admin.cloudflareaccess.com") dan Application Audience (AUD) tag.
-  CF_ACCESS_TEAM_DOMAIN: optional,
-  CF_ACCESS_AUD: optional,
+  // Status pintu masuk, ditulis engine (sudo shiplite panel-*). Hilang/rusak = semua pintu tertutup.
+  PANEL_DOORS_FILE: z.string().trim().min(1).default("data/doors.json"),
+  // Hanya development: origin dev server Vite yang boleh memanggil API lewat pintu lokal.
+  PANEL_DEV_ORIGIN: optional,
   SESSION_HOURS: z.coerce.number().int().min(1).max(72).default(12),
-  // Hanya untuk development di localhost: tanpa Cloudflare Access.
-  PANEL_INSECURE_DEV: optional,
   // Peringatan Telegram (opsional). Token saja = boleh (untuk mencari chat ID lewat CLI), belum mengirim.
   TELEGRAM_BOT_TOKEN: optional,
   TELEGRAM_CHAT_ID: optional,
@@ -37,13 +31,13 @@ const schema = z.object({
 });
 
 export type Config = {
-  origin: string;
   host: string;
   port: number;
   databasePath: string;
   agentSocket: string;
-  /** null = tanpa Cloudflare Access (hanya development di localhost). */
-  access: { teamDomain: string; aud: string } | null;
+  doorsFile: string;
+  /** Origin dev server (http://localhost:<port>); null = tidak ada. */
+  devOrigin: string | null;
   sessionHours: number;
   /** null = tanpa Telegram; chatId null = token sudah ada, chat belum diatur (belum mengirim). */
   telegram: { token: string; chatId: string | null } | null;
@@ -65,21 +59,10 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
     );
   }
   const e = result.data;
-  const team = e.CF_ACCESS_TEAM_DOMAIN?.replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  let access: Config["access"] = null;
-  if (team && e.CF_ACCESS_AUD) {
-    const host = team.includes(".") ? team : `${team}.cloudflareaccess.com`;
-    if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/i.test(host))
-      throw new ConfigError("CF_ACCESS_TEAM_DOMAIN tidak valid");
-    access = { teamDomain: host.toLowerCase(), aud: e.CF_ACCESS_AUD };
-  } else {
-    const localhost = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(e.PANEL_ORIGIN);
-    if (e.PANEL_INSECURE_DEV !== "true" || !localhost) {
-      throw new ConfigError(
-        "CF_ACCESS_TEAM_DOMAIN dan CF_ACCESS_AUD wajib diisi (tanpa Cloudflare Access panel tidak mau jalan)",
-      );
-    }
-  }
+  if (e.PANEL_DEV_ORIGIN && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(e.PANEL_DEV_ORIGIN))
+    throw new ConfigError(
+      "PANEL_DEV_ORIGIN harus http://localhost:<port> atau http://127.0.0.1:<port>",
+    );
   if (e.TELEGRAM_BOT_TOKEN && !/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(e.TELEGRAM_BOT_TOKEN))
     throw new ConfigError("TELEGRAM_BOT_TOKEN tidak valid (format dari @BotFather: angka:huruf)");
   if (e.TELEGRAM_CHAT_ID && !/^-?\d{1,20}$/.test(e.TELEGRAM_CHAT_ID))
@@ -109,12 +92,12 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
     throw new ConfigError('DAILY_SUMMARY_TIME harus HH:MM (mis. 08:00) atau "off"');
 
   return {
-    origin: e.PANEL_ORIGIN,
     host: e.WEB_HOST,
     port: e.WEB_PORT,
     databasePath: e.DATABASE_PATH,
     agentSocket: e.AGENT_SOCKET,
-    access,
+    doorsFile: e.PANEL_DOORS_FILE,
+    devOrigin: e.PANEL_DEV_ORIGIN ?? null,
     sessionHours: e.SESSION_HOURS,
     telegram: e.TELEGRAM_BOT_TOKEN
       ? { token: e.TELEGRAM_BOT_TOKEN, chatId: e.TELEGRAM_CHAT_ID ?? null }

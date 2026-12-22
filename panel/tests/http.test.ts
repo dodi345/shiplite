@@ -4,21 +4,28 @@ import { AccessError } from "../src/auth/cf-access.js";
 import { hashPassword } from "../src/auth/password.js";
 import { codeAt, generateSecret } from "../src/auth/totp.js";
 import type { Config } from "../src/config.js";
+import type { Doors } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
 import { openStore, type Store } from "../src/store.js";
 
 const ORIGIN = "https://panel.example.com";
-const CF = { "cf-access-jwt-assertion": "token-sah", "x-real-ip": "203.0.113.9" };
+const CF = {
+  "cf-access-jwt-assertion": "token-sah",
+  "x-real-ip": "203.0.113.9",
+  "x-shiplite-entry": "domain",
+};
+const ACCESS = { teamDomain: "admin.cloudflareaccess.com", aud: "aud" };
 const PASSWORD = "kata-sandi-panjang-123";
+const MINUTE_MS = 60_000;
 
 const config: Config = {
-  origin: ORIGIN,
   host: "127.0.0.1",
   port: 4600,
   databasePath: ":memory:",
   agentSocket: "/tmp/x.sock",
-  access: { teamDomain: "admin.cloudflareaccess.com", aud: "aud" },
+  doorsFile: "/tmp/doors.json",
+  devOrigin: null,
   sessionHours: 12,
   telegram: null,
   discordWebhookUrl: null,
@@ -38,6 +45,8 @@ let agentResponses: Record<string, unknown>;
 let agentFailures: Record<string, string>;
 let now: number;
 let secret: string;
+let doors: Doors;
+let resolved: Record<string, string[]>;
 
 function makeApp() {
   const agent: Agent = {
@@ -52,9 +61,18 @@ function makeApp() {
     config,
     store,
     agent,
-    verifyAccess: async (token) => {
-      if (token !== "token-sah") throw new AccessError("ditolak");
+    doors: () => doors,
+    accessVerifier: (access) => async (token) => {
+      const valid =
+        (token === "token-sah" && access.aud === ACCESS.aud) ||
+        (token === "token-baru" && access.aud === "aud-baru");
+      if (!valid) throw new AccessError("ditolak");
       return { email: "admin@example.test" };
+    },
+    resolve4: async (domain) => {
+      const found = resolved[domain];
+      if (!found) throw new Error("ENOTFOUND");
+      return found;
     },
     readStats: () => ({
       hostname: "vm",
@@ -105,6 +123,8 @@ beforeEach(async () => {
     "env-keys": { keys: ["TOKEN"], required: ["TOKEN"], missing: [] },
   };
   now = 1_795_600_000_000;
+  doors = { ip: "203.0.113.10", ipOpen: false, domain: "panel.example.com", access: ACCESS };
+  resolved = {};
   secret = generateSecret();
   store.upsertUser("admin", await hashPassword(PASSWORD), secret);
 });
@@ -133,23 +153,27 @@ async function login(app = makeApp()) {
 }
 
 describe("lapis 1: Cloudflare Access", () => {
-  it("health check tanpa apa pun; semua yang lain butuh token Access", async () => {
+  it("pintu domain dengan Access: health terbuka; token hilang atau palsu ditolak di halaman, API, dan login", async () => {
     const app = makeApp();
-    expect((await app.request("/api/health")).status).toBe(200);
-    for (const path of ["/", "/apps/grammar", "/api/overview", "/api/session"]) {
-      expect((await app.request(path)).status).toBe(403);
-      expect(
-        (await app.request(path, { headers: { "cf-access-jwt-assertion": "palsu" } })).status,
-      ).toBe(403);
-    }
-    expect(
-      (
+    const entry = { "x-shiplite-entry": "domain" };
+    expect((await app.request("/api/health", { headers: entry })).status).toBe(200);
+    const denied = async (res: Response) => {
+      expect(res.status).toBe(403);
+      expect(await res.text()).toBe("Akses ditolak (Cloudflare Access).");
+    };
+    for (const token of [undefined, "palsu"]) {
+      const headers: Record<string, string> = { ...entry };
+      if (token) headers["cf-access-jwt-assertion"] = token;
+      for (const path of ["/", "/apps/grammar", "/api/overview", "/api/session"])
+        await denied(await app.request(path, { headers }));
+      await denied(
         await app.request("/api/login", {
-          ...json({}),
-          headers: { origin: ORIGIN, "content-type": "application/json" },
-        })
-      ).status,
-    ).toBe(403);
+          method: "POST",
+          headers: { ...headers, origin: ORIGIN, "content-type": "application/json" },
+          body: "{}",
+        }),
+      );
+    }
   });
 
   it("header keamanan di setiap respons", async () => {
@@ -189,15 +213,19 @@ describe("lapis 2: login password + 2FA", () => {
     expect(replay.status).toBe(401);
   });
 
-  it("5 kali gagal dari IP yang sama → 429, walau kemudian benar", async () => {
+  it("5 gagal dari satu IP tetap 429 seperti sebelumnya", async () => {
     const app = makeApp();
     for (let i = 0; i < 5; i += 1)
-      await app.request("/api/login", json({ username: "admin", password: "salah", code: code() }));
+      await app.request(
+        "/api/login",
+        json({ username: `user${i}`, password: "salah", code: code() }),
+      );
     const res = await app.request(
       "/api/login",
       json({ username: "admin", password: PASSWORD, code: code() }),
     );
     expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "Terlalu banyak percobaan. Coba lagi nanti." });
     now += 16 * 60 * 1000;
     expect(
       (
@@ -207,6 +235,138 @@ describe("lapis 2: login password + 2FA", () => {
         )
       ).status,
     ).toBe(200);
+  });
+
+  it("3 gagal untuk budi dari IP berbeda: percobaan < 1 detik kemudian 429, setelah 1 detik diproses", async () => {
+    const app = makeApp();
+    const from = (n: number) => ({ "x-real-ip": `198.51.100.${n}` });
+    for (let i = 1; i <= 3; i += 1)
+      await app.request(
+        "/api/login",
+        json({ username: "Budi", password: "salah", code: code() }, from(i)),
+      );
+    now += 500;
+    const res = await app.request(
+      "/api/login",
+      json({ username: "budi", password: "salah", code: code() }, from(4)),
+    );
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({
+      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 1 detik.",
+    });
+    now += 500;
+    const after = await app.request(
+      "/api/login",
+      json({ username: "budi", password: "salah", code: code() }, from(4)),
+    );
+    expect(after.status).toBe(401);
+  });
+
+  it("jeda per username tidak pernah lebih dari 30 detik; login sukses mengosongkan hitungan", async () => {
+    const app = makeApp();
+    let n = 0;
+    const nextIp = () => {
+      n += 1;
+      return n;
+    };
+    const attempt = (password: string) =>
+      app.request(
+        "/api/login",
+        json(
+          { username: "admin", password, code: code() },
+          { "x-real-ip": `198.51.100.${nextIp()}` },
+        ),
+      );
+    for (let i = 0; i < 12; i += 1) {
+      await attempt("salah");
+      now += 30_000;
+    }
+    await attempt("salah");
+    const blocked = await attempt(PASSWORD);
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({
+      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 30 detik.",
+    });
+    now += 30_000;
+    expect((await attempt(PASSWORD)).status).toBe(200);
+    // hitungan kosong: dua gagal baru belum memicu jeda
+    expect((await attempt("salah")).status).toBe(401);
+    expect((await attempt("salah")).status).toBe(401);
+    expect((await attempt("salah")).status).toBe(401);
+  });
+
+  it("15 menit tanpa gagal: hitungan username kembali 0", async () => {
+    const app = makeApp();
+    for (let i = 1; i <= 3; i += 1)
+      await app.request(
+        "/api/login",
+        json(
+          { username: "admin", password: "salah", code: code() },
+          { "x-real-ip": `198.51.100.${i}` },
+        ),
+      );
+    now += 15 * 60 * 1000;
+    const res = await app.request(
+      "/api/login",
+      json(
+        { username: "admin", password: PASSWORD, code: code() },
+        { "x-real-ip": "198.51.100.9" },
+      ),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("20 login salah bersamaan dari satu IP: tepat 5 diproses (401), 15 ditolak (429)", async () => {
+    const app = makeApp();
+    const statuses = (
+      await Promise.all(
+        Array.from({ length: 20 }, (_, i) =>
+          app.request(
+            "/api/login",
+            json({ username: `user${i}`, password: "salah", code: code() }),
+          ),
+        ),
+      )
+    ).map((res) => res.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(15);
+  });
+
+  it("20 login salah bersamaan untuk satu user dari 20 IP: tepat 3 diproses, sisanya kena jeda", async () => {
+    const app = makeApp();
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        app.request(
+          "/api/login",
+          json(
+            { username: "admin", password: "salah", code: code() },
+            { "x-real-ip": `198.51.100.${i + 1}` },
+          ),
+        ),
+      ),
+    );
+    const statuses = responses.map((res) => res.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(3);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(17);
+    const blocked = responses.find((res) => res.status === 429);
+    expect(await blocked?.json()).toEqual({
+      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 1 detik.",
+    });
+  });
+
+  it("limiter IP: satu prefiks IPv6 /64 dihitung satu; IPv4-mapped sama dengan IPv4", async () => {
+    const app = makeApp();
+    const from = (ip: string, username: string) =>
+      app.request(
+        "/api/login",
+        json({ username, password: "salah", code: code() }, { "x-real-ip": ip }),
+      );
+    for (let i = 1; i <= 5; i += 1) await from(`2001:db8:1:2::${i}`, `user${i}`);
+    expect((await from("2001:db8:1:2:ffff::99", "lain")).status).toBe(429);
+    expect((await from("2001:db8:1:3::1", "lain")).status).toBe(401);
+
+    for (let i = 1; i <= 5; i += 1) await from("::ffff:198.51.100.77", `v4user${i}`);
+    expect((await from("198.51.100.77", "lain")).status).toBe(429);
   });
 
   it("sesi kedaluwarsa dan logout → 401", async () => {
@@ -242,6 +402,148 @@ describe("lapis 2: login password + 2FA", () => {
     });
     expect(form.status).toBe(415);
     expect(calls.filter((c) => c.op === "restart")).toHaveLength(0);
+  });
+});
+
+describe("lapis 2: penyerang tidak bisa mengunci pemilik", () => {
+  const IP_DOOR = { "x-shiplite-entry": "ip" };
+  const IP_ORIGIN = "https://203.0.113.10";
+  const LOCAL_ORIGIN = "http://localhost:4600";
+  const DEVICE_MAX_AGE = 180 * 24 * 3600;
+  const request = (headers: Record<string, string>, body: unknown) => ({
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  const deviceToken = (res: Response) =>
+    /shiplite_device=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1] ?? null;
+  const ownerLogin = (
+    app: ReturnType<typeof makeApp>,
+    headers: Record<string, string>,
+    password = PASSWORD,
+    username = "admin",
+  ) => app.request("/api/login", request(headers, { username, password, code: code() }));
+  const viaIp = (ip: string, cookie?: string): Record<string, string> => ({
+    ...IP_DOOR,
+    origin: IP_ORIGIN,
+    "x-real-ip": ip,
+    ...(cookie ? { cookie: `shiplite_device=${cookie}` } : {}),
+  });
+
+  /** Penyerang menebak password tiap 250 ms dari 8 alamat bergantian (di bawah batas per IP). */
+  async function attack(app: ReturnType<typeof makeApp>, ms: number, username = "admin") {
+    for (let t = 0; t < ms; t += 250) {
+      now += 250;
+      await app.request(
+        "/api/login",
+        request(viaIp(`198.51.100.${((t / 250) % 8) + 1}`), {
+          username,
+          password: "tebakan-salah",
+          code: "123456",
+        }),
+      );
+    }
+  }
+
+  beforeEach(() => {
+    doors = { ...doors, ipOpen: true };
+  });
+
+  it("perangkat tepercaya dan terowongan SSH tetap bisa masuk; browser baru lewat internet tetap kena jeda", async () => {
+    const app = makeApp();
+    const first = await ownerLogin(app, viaIp("203.0.113.50"));
+    expect(first.status).toBe(200);
+    const cookie = (first.headers.get("set-cookie") ?? "")
+      .split(/,(?=\s*\w+=)/)
+      .find((part) => part.trim().startsWith("shiplite_device="));
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Strict/i);
+    expect(cookie).toMatch(/;\s*Secure/i);
+    expect(cookie).toMatch(/Path=\//);
+    expect(cookie).toMatch(new RegExp(`Max-Age=${DEVICE_MAX_AGE}`));
+    const token = deviceToken(first);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    await attack(app, 2 * MINUTE_MS);
+    // Browser baru lewat internet: tetap kena jeda per username (perilaku yang didokumentasikan).
+    const fresh = await ownerLogin(app, viaIp("203.0.113.60"));
+    expect(fresh.status).toBe(429);
+    expect(((await fresh.json()) as { error: string }).error).toMatch(
+      /^Terlalu banyak percobaan untuk user ini\. Coba lagi dalam \d+ detik\.$/,
+    );
+    // Perangkat tepercaya: langsung masuk, tetap butuh password + 2FA.
+    const trusted = await ownerLogin(app, viaIp("203.0.113.61", token ?? ""));
+    expect(trusted.status).toBe(200);
+    expect(deviceToken(trusted)).toBe(token);
+
+    await attack(app, 30_000);
+    // Terowongan SSH (pintu lokal, tanpa cookie perangkat): dihitung terpisah dari internet.
+    const local = await ownerLogin(app, { origin: LOCAL_ORIGIN });
+    expect(local.status).toBe(200);
+    expect(local.headers.get("set-cookie") ?? "").not.toMatch(/shiplite_device=[^;]+;[^,]*Secure/i);
+
+    // Masih diserang: browser baru tetap 429.
+    await attack(app, 30_000);
+    expect((await ownerLogin(app, viaIp("203.0.113.62"))).status).toBe(429);
+  });
+
+  it("cookie perangkat: password salah dihitung per perangkat; cookie user lain atau palsu tidak melewati jeda", async () => {
+    const app = makeApp();
+    const owner = await ownerLogin(app, viaIp("203.0.113.50"));
+    const token = deviceToken(owner) ?? "";
+    // 3 gagal lewat perangkat → perangkat itu kena jeda; jeda bersama user admin tidak ikut naik.
+    for (let i = 1; i <= 3; i += 1)
+      expect((await ownerLogin(app, viaIp(`203.0.113.7${i}`, token), "salah")).status).toBe(401);
+    expect((await ownerLogin(app, viaIp("203.0.113.74", token), "salah")).status).toBe(429);
+    expect((await ownerLogin(app, viaIp("203.0.113.75"), "salah")).status).toBe(401);
+
+    store.upsertUser("budi", await hashPassword(PASSWORD), secret);
+    await attack(app, 2 * MINUTE_MS, "budi");
+    for (const cookie of [token, "palsu"]) {
+      const res = await ownerLogin(app, viaIp("203.0.113.80", cookie), PASSWORD, "budi");
+      expect(res.status).toBe(429);
+    }
+  });
+
+  it("atur ulang user (upsertUser) menghapus semua perangkat tepercayanya", async () => {
+    const app = makeApp();
+    const token = deviceToken(await ownerLogin(app, viaIp("203.0.113.50"))) ?? "";
+    expect(store.findTrustedDevice(token)?.username).toBe("admin");
+    store.upsertUser("admin", await hashPassword(PASSWORD), secret);
+    expect(store.findTrustedDevice(token)).toBeNull();
+    await attack(app, 2 * MINUTE_MS);
+    expect((await ownerLogin(app, viaIp("203.0.113.61", token))).status).toBe(429);
+  });
+});
+
+describe("batas ukuran body", () => {
+  it("body > 64 KiB ke /api/login dan /api/setup/check → 413; limiter login dan kode tidak tersentuh", async () => {
+    const app = makeApp();
+    const big = JSON.stringify({
+      username: "admin",
+      password: "x".repeat(65 * 1024),
+      code: "123456",
+    });
+    for (const path of ["/api/login", "/api/setup/check"]) {
+      for (let i = 0; i < 6; i += 1) {
+        // Dengan Content-Length dan tanpa (body dibaca sebagai stream).
+        const length: Record<string, string> =
+          i % 2 === 0 ? {} : { "content-length": String(Buffer.byteLength(big)) };
+        const res = await app.request(path, {
+          method: "POST",
+          headers: { ...CF, origin: ORIGIN, "content-type": "application/json", ...length },
+          body: big,
+        });
+        expect(res.status).toBe(413);
+        expect(await res.json()).toEqual({ error: "Permintaan terlalu besar." });
+      }
+    }
+    const ok = await app.request(
+      "/api/login",
+      json({ username: "admin", password: PASSWORD, code: code() }),
+    );
+    expect(ok.status).toBe(200);
+    expect((await app.request("/api/setup/check", json({ code: "AAAA-BBBB" }))).status).toBe(400);
   });
 });
 
@@ -569,5 +871,353 @@ describe("metrik dan peringatan (fase 2)", () => {
       await second.app.request("/api/alerts", { headers: { ...CF, cookie: second.cookie } })
     ).json()) as { discord: string };
     expect(info.discord).toBe("on");
+  });
+});
+
+describe("pintu masuk", () => {
+  const IP = { "x-real-ip": "203.0.113.9", "x-shiplite-entry": "ip" };
+  const LOCAL = { "x-real-ip": "203.0.113.9" };
+  const ipOrigin = "https://203.0.113.10";
+  const loginBody = () => ({ username: "admin", password: PASSWORD, code: code() });
+  const post = (headers: Record<string, string>, body: unknown) => ({
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+  it("entry=domain dengan Access: tanpa token 403, token sah lolos", async () => {
+    const app = makeApp();
+    const noToken = await app.request("/api/session", {
+      headers: { "x-shiplite-entry": "domain" },
+    });
+    expect(noToken.status).toBe(403);
+    expect(await noToken.text()).toBe("Akses ditolak (Cloudflare Access).");
+    expect((await app.request("/api/session", { headers: CF })).status).toBe(401);
+  });
+
+  it("entry=domain tanpa Access terpasang: tidak butuh token, tetap butuh login", async () => {
+    doors = { ...doors, access: null };
+    const app = makeApp();
+    const headers = { "x-shiplite-entry": "domain" };
+    expect((await app.request("/api/session", { headers })).status).toBe(401);
+  });
+
+  it("entry=domain saat domain belum dipasang: 403 'Pintu domain tidak aktif.'", async () => {
+    doors = { ...doors, domain: null };
+    const res = await makeApp().request("/api/session", { headers: CF });
+    expect(res.status).toBe(403);
+    expect(await res.text()).toBe("Pintu domain tidak aktif.");
+  });
+
+  it("entry=ip saat pintu IP tertutup: 403 untuk /api/session dan halaman, /api/health tetap 200", async () => {
+    const app = makeApp();
+    for (const path of ["/api/session", "/"]) {
+      const res = await app.request(path, { headers: IP });
+      expect(res.status).toBe(403);
+      expect(await res.text()).toBe(
+        "Pintu IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on",
+      );
+    }
+    expect((await app.request("/api/health", { headers: IP })).status).toBe(200);
+  });
+
+  it("tanpa X-Shiplite-Entry diperlakukan seperti pintu IP: ditolak saat tertutup; saat terbuka origin http://localhost:4600 diterima, https://203.0.113.10 ditolak", async () => {
+    const app = makeApp();
+    expect((await app.request("/api/session", { headers: LOCAL })).status).toBe(403);
+    expect((await app.request("/api/health", { headers: LOCAL })).status).toBe(200);
+    doors = { ...doors, ipOpen: true };
+    const ok = await app.request(
+      "/api/login",
+      post({ ...LOCAL, origin: "http://localhost:4600" }, loginBody()),
+    );
+    expect(ok.status).toBe(200);
+    const bad = await app.request(
+      "/api/login",
+      post({ ...LOCAL, origin: ipOrigin }, { ...loginBody(), code: code(1) }),
+    );
+    expect(bad.status).toBe(403);
+  });
+
+  it("entry=ip tidak dicek Access walaupun Access aktif, tetap butuh login", async () => {
+    doors = { ...doors, ipOpen: true };
+    const app = makeApp();
+    expect((await app.request("/api/session", { headers: IP })).status).toBe(401);
+    const res = await app.request("/api/login", post({ ...IP, origin: ipOrigin }, loginBody()));
+    expect(res.status).toBe(200);
+    // Origin pintu domain tidak berlaku di pintu IP.
+    const wrong = await app.request(
+      "/api/login",
+      post({ ...IP, origin: ORIGIN }, { ...loginBody(), code: code(1) }),
+    );
+    expect(wrong.status).toBe(403);
+  });
+
+  it("X-Shiplite-Entry selain 'ip'/'domain' (mis. 'DOMAIN', 'admin') = local", async () => {
+    const app = makeApp();
+    for (const value of ["DOMAIN", "admin"]) {
+      const closed = await app.request("/api/session", {
+        headers: { ...LOCAL, "x-shiplite-entry": value, "cf-access-jwt-assertion": "token-sah" },
+      });
+      expect(closed.status).toBe(403);
+      expect(await closed.text()).toMatch(/^Pintu IP tertutup/);
+    }
+    doors = { ...doors, ipOpen: true };
+    const res = await app.request("/api/session", {
+      headers: { ...LOCAL, "x-shiplite-entry": "DOMAIN" },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("cookie sesi: Secure lewat ip dan domain, tanpa Secure lewat local; selalu HttpOnly dan SameSite=Strict", async () => {
+    doors = { ...doors, ipOpen: true };
+    const cases: [Record<string, string>, string, boolean][] = [
+      [CF, ORIGIN, true],
+      [IP, ipOrigin, true],
+      [LOCAL, "http://localhost:4600", false],
+    ];
+    let step = -1;
+    for (const [headers, origin, secure] of cases) {
+      const res = await makeApp().request(
+        "/api/login",
+        post({ ...headers, origin }, { ...loginBody(), code: code(step) }),
+      );
+      step += 1;
+      expect(res.status).toBe(200);
+      const cookie = res.headers.get("set-cookie") ?? "";
+      expect(/;\s*Secure/i.test(cookie)).toBe(secure);
+      expect(cookie).toMatch(/HttpOnly/i);
+      expect(cookie).toMatch(/SameSite=Strict/i);
+      expect(cookie).not.toMatch(/Domain=/i);
+    }
+  });
+
+  it("GET /api/session memuat entry dan doorWarning saat ipOpen + access", async () => {
+    const { app, cookie } = await login();
+    const plain = await (await app.request("/api/session", { headers: { ...CF, cookie } })).json();
+    expect(plain).toEqual({
+      username: "admin",
+      cfEmail: "admin@example.test",
+      entry: "domain",
+      doorWarning: null,
+    });
+    doors = { ...doors, ipOpen: true };
+    const warned = (await (
+      await app.request("/api/session", { headers: { ...CF, cookie } })
+    ).json()) as { doorWarning: string | null };
+    expect(warned.doorWarning).toBe(
+      "Pintu IP terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-ip off",
+    );
+  });
+
+  it("perubahan doors tercatat satu kali di audit 'pintu'", async () => {
+    const app = makeApp();
+    await app.request("/api/health");
+    expect(store.listAudit(50).filter((a) => a.action === "pintu")).toHaveLength(0);
+    doors = { ...doors, ipOpen: true };
+    await app.request("/api/health");
+    await app.request("/api/health");
+    const rows = store.listAudit(50).filter((a) => a.action === "pintu");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.detail).toBe("ip: tertutup → terbuka");
+  });
+});
+
+describe("pintu masuk (fase 1)", () => {
+  const DOORS_VIEW = {
+    ip: "203.0.113.10",
+    ipOpen: false,
+    domain: "panel.example.com",
+    access: ACCESS,
+    dnsAuto: true,
+  };
+  const IP_ENTRY = { "x-shiplite-entry": "ip", origin: "https://203.0.113.10" };
+  const auditOf = (action: string) => store.listAudit(20).find((a) => a.action === action);
+
+  it("GET /api/doors: data panel-doors + entry", async () => {
+    agentResponses["panel-doors"] = DOORS_VIEW;
+    const { app, cookie } = await login();
+    const res = await app.request("/api/doors", { headers: { ...CF, cookie } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ...DOORS_VIEW, entry: "domain" });
+    expect(calls.at(-1)).toEqual({ op: "panel-doors", actor: "admin" });
+  });
+
+  it("GET /api/doors: jawaban agent yang bentuknya salah → 502", async () => {
+    agentResponses["panel-doors"] = { ip: 5 };
+    const { app, cookie } = await login();
+    expect((await app.request("/api/doors", { headers: { ...CF, cookie } })).status).toBe(502);
+  });
+
+  it("POST /api/doors/domain: payload agent dan audit; null = lepas", async () => {
+    const { app, cookie } = await login();
+    const res = await app.request(
+      "/api/doors/domain",
+      json({ domain: "baru.example.com" }, { cookie }),
+    );
+    expect(res.status).toBe(200);
+    expect(calls.at(-1)).toEqual({
+      op: "panel-domain",
+      domain: "baru.example.com",
+      actor: "admin",
+    });
+    expect(auditOf("pintu-domain")).toMatchObject({ target: "baru.example.com", ok: true });
+    await app.request("/api/doors/domain", json({ domain: null }, { cookie }));
+    expect(calls.at(-1)).toEqual({ op: "panel-domain", domain: null, actor: "admin" });
+    expect(auditOf("pintu-domain")).toMatchObject({ ok: true });
+    const bad = await app.request(
+      "/api/doors/domain",
+      json({ domain: "bukan domain" }, { cookie }),
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  it("POST /api/doors/access lewat entry ip: 409", async () => {
+    doors = { ...doors, ipOpen: true };
+    const { app, cookie } = await login();
+    const res = await app.request(
+      "/api/doors/access",
+      json({ teamDomain: "tim", aud: "aud-baru" }, { cookie, ...IP_ENTRY }),
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "Nyalakan Access saat membuka panel lewat domainnya.",
+    });
+  });
+
+  it("POST /api/doors/access dengan team tidak valid: 400, agent tidak dipanggil", async () => {
+    const { app, cookie } = await login();
+    const before = calls.length;
+    const res = await app.request(
+      "/api/doors/access",
+      json({ teamDomain: "evil.example.com", aud: "aud-baru" }, { cookie }),
+    );
+    expect(res.status).toBe(400);
+    expect(calls.length).toBe(before);
+  });
+
+  it("POST /api/doors/access tanpa token atau token untuk AUD lain: 409, agent tidak dipanggil", async () => {
+    doors = { ...doors, access: null };
+    const { app, cookie } = await login();
+    const before = calls.length;
+    for (const headers of [
+      { "cf-access-jwt-assertion": "" },
+      { "cf-access-jwt-assertion": "token-sah" },
+    ]) {
+      const res = await app.request(
+        "/api/doors/access",
+        json({ teamDomain: "tim", aud: "aud-baru" }, { cookie, ...headers }),
+      );
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        error:
+          "Request ini belum lewat Cloudflare Access dengan team dan AUD itu. Buat aplikasi Access untuk domain panel, buka panel lewat Access, lalu coba lagi.",
+      });
+    }
+    expect(calls.length).toBe(before);
+  });
+
+  it("POST /api/doors/access token sah: payload persis, audit 'nyala'", async () => {
+    doors = { ...doors, access: null };
+    const { app, cookie } = await login();
+    const res = await app.request(
+      "/api/doors/access",
+      json(
+        { teamDomain: "https://tim.cloudflareaccess.com/", aud: "aud-baru" },
+        { cookie, "cf-access-jwt-assertion": "token-baru" },
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(calls.at(-1)).toEqual({
+      op: "panel-access",
+      teamDomain: "tim.cloudflareaccess.com",
+      aud: "aud-baru",
+      actor: "admin",
+    });
+    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "nyala" });
+  });
+
+  it("DELETE /api/doors/access: payload off, audit 'mati'", async () => {
+    const { app, cookie } = await login();
+    const res = await app.request("/api/doors/access", {
+      method: "DELETE",
+      headers: { ...CF, origin: ORIGIN, "content-type": "application/json", cookie },
+    });
+    expect(res.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ op: "panel-access", off: true, actor: "admin" });
+    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "mati" });
+  });
+
+  it("POST /api/doors/ip: buka saat Access aktif 409; tutup lewat entry ip 409; tutup lewat domain ok", async () => {
+    doors = { ...doors, ipOpen: true };
+    const { app, cookie } = await login();
+    const open = await app.request("/api/doors/ip", json({ open: true }, { cookie }));
+    expect(open.status).toBe(409);
+    expect(await open.json()).toEqual({
+      error: "Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on).",
+    });
+    const viaIp = await app.request(
+      "/api/doors/ip",
+      json({ open: false }, { cookie, ...IP_ENTRY }),
+    );
+    expect(viaIp.status).toBe(409);
+    expect(await viaIp.json()).toEqual({
+      error: "Tutup pintu IP saat membuka panel lewat domain, supaya tidak terkunci.",
+    });
+    expect(calls.some((c) => c.op === "panel-ip")).toBe(false);
+    const ok = await app.request("/api/doors/ip", json({ open: false }, { cookie }));
+    expect(ok.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ op: "panel-ip", open: false, actor: "admin" });
+    expect(auditOf("pintu-ip")).toMatchObject({ ok: true });
+  });
+
+  it("GET /api/doors/check: pointsHere; domain tidak valid 400", async () => {
+    resolved["panel.example.com"] = ["198.51.100.1", "203.0.113.10"];
+    resolved["lain.example.com"] = ["198.51.100.1"];
+    const { app, cookie } = await login();
+    const get = (d: string) =>
+      app.request(`/api/doors/check?domain=${encodeURIComponent(d)}`, {
+        headers: { ...CF, cookie },
+      });
+    expect(await (await get("panel.example.com")).json()).toEqual({
+      addresses: ["198.51.100.1", "203.0.113.10"],
+      pointsHere: true,
+    });
+    expect(await (await get("lain.example.com")).json()).toEqual({
+      addresses: ["198.51.100.1"],
+      pointsHere: false,
+    });
+    expect(await (await get("belum.example.com")).json()).toEqual({
+      addresses: [],
+      pointsHere: false,
+    });
+    expect((await get("Bukan Domain")).status).toBe(400);
+  });
+
+  it("galat agent pada aksi pintu: 502 dengan pesan agent, audit ok=false", async () => {
+    doors = { ...doors, access: null };
+    const { app, cookie } = await login();
+    agentFailures["panel-domain"] = "Caddy menolak konfigurasi";
+    const res = await app.request(
+      "/api/doors/domain",
+      json({ domain: "x.example.com" }, { cookie }),
+    );
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "Caddy menolak konfigurasi" });
+    expect(auditOf("pintu-domain")).toMatchObject({
+      ok: false,
+      detail: "Caddy menolak konfigurasi",
+    });
+    agentFailures["panel-access"] = "gagal";
+    await app.request(
+      "/api/doors/access",
+      json(
+        { teamDomain: "tim", aud: "aud-baru" },
+        { cookie, "cf-access-jwt-assertion": "token-baru" },
+      ),
+    );
+    expect(auditOf("pintu-access")).toMatchObject({ ok: false });
+    agentFailures["panel-ip"] = "gagal";
+    await app.request("/api/doors/ip", json({ open: false }, { cookie }));
+    expect(auditOf("pintu-ip")).toMatchObject({ ok: false });
   });
 });

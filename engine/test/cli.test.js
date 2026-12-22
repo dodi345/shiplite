@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { execArgs, logsArgs, main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
-import { appPaths } from "../lib/registry.js";
+import { appPaths, readActiveManifest } from "../lib/registry.js";
 import { PHP_BUILDS } from "../lib/runtime-sources.js";
 import { platformPaths } from "../lib/system.js";
 import {
@@ -15,6 +15,7 @@ import {
   createTestEnv,
   fakeCloudflare,
   fakeSystem,
+  installPanelBundle,
   makeArchive,
   NODE_FILES,
   nodeManifest,
@@ -67,6 +68,41 @@ describe("app list", () => {
       ["baru", "words"],
     );
     assert.equal(apps[1].sha, "abcdef1");
+  });
+});
+
+describe("app list tanpa domain", () => {
+  it("shiplite list --json untuk app tanpa domain: domains []", async () => {
+    await main(["register", "panel"], ctx().context);
+    const archive = makeArchive(env.root, nodeManifest("panel", { domains: [], port: 4600 }), NODE_FILES);
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "panel", sha: "abcdef1", archive, stableMs: 0, dns: false });
+    const json = ctx();
+    await main(["list", "--json"], json.context);
+    const apps = JSON.parse(json.fake.logs.join("\n"));
+    assert.deepEqual(apps[0].domains, []);
+    const table = ctx();
+    await main(["list"], table.context);
+    assert.match(table.fake.logs.join("\n"), /^panel\s+node\s+active\s+4600.*-$/m);
+  });
+});
+
+describe("app list untuk panel", () => {
+  it("shiplite list --json: panel memakai domain dari panel.json, tanpa domain → []", async () => {
+    installPanelBundle(env.paths);
+    const deployCtx = { paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => "203.0.113.10" };
+    assert.equal(await main(["panel-deploy", "--ip", "203.0.113.10", "--domain", "panel.example.com"], deployCtx), 0);
+    assert.deepEqual(readActiveManifest(env.paths, "panel")?.domains, []);
+    const listed = async () => {
+      const json = ctx();
+      await main(["list", "--json"], json.context);
+      return JSON.parse(json.fake.logs.join("\n")).find((/** @type {{ name: string }} */ a) => a.name === "panel");
+    };
+    assert.deepEqual((await listed()).domains, ["panel.example.com"]);
+    assert.equal(await main(["panel-deploy", "--no-domain"], deployCtx), 0);
+    assert.deepEqual((await listed()).domains, []);
+    // panel.json rusak tidak menggagalkan daftar app
+    fs.writeFileSync(env.paths.panelConfig, "{rusak");
+    assert.deepEqual((await listed()).domains, []);
   });
 });
 
@@ -373,6 +409,41 @@ describe("perintah DNS (dns-setup, dns-status, dns-sync, dns-origin, remove)", (
     assert.equal(named(cf, "words.example.com")[0]?.type, "CNAME");
   });
 
+  it("dns-sync untuk panel memakai domain dari panel.json", async () => {
+    installPanelBundle(env.paths);
+    // Satu jam untuk semua deploy panel di test ini (nama release memuat cap waktu).
+    const clock = fakeSystem().sys.now;
+    /** @param {ReturnType<typeof fakeCloudflare>} cf */
+    const panelCtx = (cf) => {
+      const made = dnsCtx(cf);
+      made.fake.sys.now = clock;
+      return made;
+    };
+    assert.equal(await main(["panel-deploy", "--domain", "panel.example.com"], { ...panelCtx(fakeCloudflare()).context, env: {} }), 0);
+    assert.deepEqual(readActiveManifest(env.paths, "panel")?.domains, []);
+
+    writeDnsConfig(env.paths, { apiToken: TOKEN, originIp: SERVER_IP });
+    const cf = fakeCloudflare({ records: [...exampleZoneRecords(), ownOrigin(SERVER_IP), zr("a1", "A", "panel.example.com", SERVER_IP, null)] });
+    const all = dnsCtx(cf);
+    assert.equal(await main(["dns-sync"], all.context), 0, all.fake.logs.join("\n"));
+    assert.equal(named(cf, "panel.example.com")[0]?.type, "CNAME");
+    assert.equal(named(cf, "panel.example.com")[0]?.comment, "shiplite: app panel");
+    assert.ok(!all.fake.logs.some((l) => l.includes("tanpa domain")), all.fake.logs.join("\n"));
+
+    // Satu app: record yang terhapus dibuat lagi.
+    cf.records.splice(cf.records.findIndex((r) => r.name === "panel.example.com"), 1);
+    const one = dnsCtx(cf);
+    assert.equal(await main(["dns-sync", "panel"], one.context), 0, one.fake.logs.join("\n"));
+    assert.equal(named(cf, "panel.example.com")[0]?.comment, "shiplite: app panel");
+
+    // Domain panel dilepas: record dihapus oleh panel-deploy, dns-sync melewati panel.
+    assert.equal(await main(["panel-deploy", "--no-domain"], { ...panelCtx(cf).context, env: {} }), 0);
+    assert.deepEqual(named(cf, "panel.example.com"), []);
+    const none = dnsCtx(cf);
+    assert.equal(await main(["dns-sync"], none.context), 0);
+    assert.ok(none.fake.logs.includes("[dns] panel: tanpa domain, dilewati"), none.fake.logs.join("\n"));
+  });
+
   it("dns-origin: origin dipindah ke server ini setelah PINDAH, lalu Caddy di-reload", async () => {
     await deployApp("words", 4300);
     writeDnsConfig(env.paths, { apiToken: TOKEN, originIp: SERVER_IP });
@@ -614,5 +685,145 @@ describe("app runtime", () => {
       "python  3.12   3.12.3     -",
       "go      -      -          -",
     ]);
+  });
+});
+
+describe("panel-setup-code dan panel-user", () => {
+  const IP = "203.0.113.10";
+  const CODE = JSON.stringify({ code: "7KQM-2XPA", expiresAt: "2026-12-22T11:00:00.000Z", username: null });
+
+  /** @param {string[]} deployArgs */
+  async function installPanel(deployArgs) {
+    installPanelBundle(env.paths);
+    const fake = fakeSystem();
+    const code = await main(["panel-deploy", ...deployArgs], { paths: env.paths, sys: fake.sys, env: {}, detectIp: async () => IP });
+    assert.equal(code, 0, fake.logs.join("\n"));
+  }
+
+  function issueCert() {
+    const dir = path.join(env.paths.caddyCertificates, "acme-v02.api.letsencrypt.org-directory", IP);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${IP}.crt`), "cert\n");
+  }
+
+  /** @param {{ status?: number, stdout?: string, stderr?: string }} [result] */
+  function panelRun(result = {}) {
+    const fake = fakeSystem();
+    /** @type {string[][]} */
+    const cliCalls = [];
+    /** @type {number[]} */
+    const sleeps = [];
+    fake.sys.sleep = async (ms) => {
+      sleeps.push(ms);
+    };
+    const context = {
+      paths: env.paths,
+      sys: fake.sys,
+      certWaitMs: 0,
+      panelCli: (/** @type {string[]} */ args) => {
+        cliCalls.push(args);
+        return { status: result.status ?? 0, stdout: result.stdout ?? `${CODE}\n`, stderr: result.stderr ?? "" };
+      },
+    };
+    return { fake, context, cliCalls, sleeps };
+  }
+
+  it("panel-setup-code: sertifikat IP ada => 'Buka https://203.0.113.10 — kode setup: 7KQM-2XPA (berlaku 60 menit)'", async () => {
+    await installPanel(["--ip", IP]);
+    issueCert();
+    const { fake, context, cliCalls } = panelRun();
+    assert.equal(await main(["panel-setup-code"], context), 0);
+    assert.deepEqual(cliCalls, [["first"]]);
+    assert.deepEqual(fake.logs, ["Buka https://203.0.113.10 — kode setup: 7KQM-2XPA (berlaku 60 menit)"]);
+  });
+
+  it("panel-setup-code: sertifikat tidak ada setelah menunggu => baris kode + peringatan + jalan cadangan", async () => {
+    await installPanel(["--ip", IP]);
+    const { fake, context, sleeps } = panelRun();
+    assert.equal(await main(["panel-setup-code"], { ...context, certWaitMs: 7000 }), 0);
+    assert.deepEqual(sleeps, [3000, 3000, 3000], "cek tiap 3 detik lewat sys.sleep sampai certWaitMs lewat");
+    assert.deepEqual(fake.logs, [
+      "Kode setup: 7KQM-2XPA (berlaku 60 menit)",
+      "! Panel belum bisa dibuka lewat https://203.0.113.10 (sertifikat belum terbit). Cek: sudo shiplite periksa",
+      "  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600",
+    ]);
+  });
+
+  it("panel-setup-code: sertifikat terbit saat menunggu => tidak menunggu lagi", async () => {
+    await installPanel(["--ip", IP]);
+    const { fake, context } = panelRun();
+    let waits = 0;
+    fake.sys.sleep = async () => {
+      waits += 1;
+      issueCert();
+    };
+    assert.equal(await main(["panel-setup-code"], { ...context, certWaitMs: 90_000 }), 0);
+    assert.equal(waits, 1);
+    assert.equal(fake.logs[0], "Buka https://203.0.113.10 — kode setup: 7KQM-2XPA (berlaku 60 menit)");
+  });
+
+  it("panel-setup-code: pintu IP tertutup, ada domain => URL domain", async () => {
+    await installPanel(["--ip", IP, "--domain", "panel.example.com"]);
+    assert.equal(await main(["panel-ip", "off"], { paths: env.paths, sys: fakeSystem().sys, env: {} }), 0);
+    const { fake, context, sleeps } = panelRun();
+    assert.equal(await main(["panel-setup-code"], context), 0);
+    assert.deepEqual(sleeps, []);
+    assert.deepEqual(fake.logs, ["Buka https://panel.example.com — kode setup: 7KQM-2XPA (berlaku 60 menit)"]);
+  });
+
+  it("panel-setup-code: CLI panel exit 1 => pesan stderr diteruskan, exit 1", async () => {
+    await installPanel(["--ip", IP]);
+    issueCert();
+    const { fake, context } = panelRun({ status: 1, stdout: "", stderr: "admin pertama sudah ada\n" });
+    assert.equal(await main(["panel-setup-code"], context), 1);
+    assert.deepEqual(fake.logs, ["✗ admin pertama sudah ada"]);
+  });
+
+  it("panel-setup-code: exit 0 tanpa satu objek JSON berkode => gagal; panel belum dipasang => gagal", async () => {
+    await installPanel(["--ip", IP]);
+    issueCert();
+    for (const stdout of ["", "bukan json\n", '{"expiresAt":"x"}\n', `${CODE}\n${CODE}\n`, '{"code":7}\n']) {
+      const { fake, context } = panelRun({ stdout });
+      assert.equal(await main(["panel-setup-code"], context), 1, stdout);
+      assert.deepEqual(fake.logs, ["✗ CLI panel tidak mengeluarkan kode setup"]);
+    }
+    fs.rmSync(env.paths.panelConfig);
+    const { fake, context, cliCalls } = panelRun();
+    assert.equal(await main(["panel-setup-code"], context), 1);
+    assert.deepEqual(fake.logs, ["✗ panel belum dipasang: sudo shiplite panel-deploy"]);
+    assert.deepEqual(cliCalls, []);
+  });
+
+  it("panel-user add/reset: argumen ke panelCli dan teks keluaran persis", async () => {
+    await installPanel(["--ip", IP]);
+    const add = panelRun({ stdout: `${JSON.stringify({ code: "7KQM-2XPA", expiresAt: "x", username: "budi" })}\n` });
+    assert.equal(await main(["panel-user", "add", "budi"], add.context), 0);
+    assert.deepEqual(add.cliCalls, [["add", "budi"]]);
+    assert.deepEqual(add.fake.logs, ["Kode untuk budi: 7KQM-2XPA (berlaku 60 menit). Buka https://203.0.113.10/setup"]);
+
+    await main(["panel-deploy", "--domain", "panel.example.com"], { paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => IP });
+    const reset = panelRun({ stdout: `${JSON.stringify({ code: "ABCD-2345", expiresAt: "x", username: "budi" })}\n` });
+    assert.equal(await main(["panel-user", "reset", "budi"], reset.context), 0);
+    assert.deepEqual(reset.cliCalls, [["reset", "budi"]]);
+    assert.deepEqual(reset.fake.logs, [
+      "Kode untuk budi: ABCD-2345 (berlaku 60 menit). Buka https://panel.example.com/setup",
+      "Password dan 2FA lama budi tidak berlaku lagi setelah kode dipakai.",
+    ]);
+
+    const bad = panelRun();
+    assert.equal(await main(["panel-user", "hapus", "budi"], bad.context), 1);
+    assert.equal(await main(["panel-user", "add"], bad.context), 1);
+    assert.deepEqual(bad.cliCalls, []);
+  });
+
+  it("panelCli bawaan: panel belum ter-deploy ditolak sebelum spawn", async () => {
+    fs.mkdirSync(path.dirname(env.paths.panelConfig), { recursive: true });
+    fs.writeFileSync(
+      env.paths.panelConfig,
+      JSON.stringify({ version: 2, ip: IP, ipOpen: true, domain: null, access: null, ipTls: "acme" }),
+    );
+    const fake = fakeSystem();
+    assert.equal(await main(["panel-user", "add", "budi"], { paths: env.paths, sys: fake.sys, certWaitMs: 0 }), 1);
+    assert.deepEqual(fake.logs, ["✗ panel belum dipasang: sudo shiplite panel-deploy"]);
   });
 });

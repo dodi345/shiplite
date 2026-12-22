@@ -9,5 +9,5 @@
   "shared": ["data"],
   "backup": ["data/panel.db"],
   "memory": "200M",
-  "required_env": ["PANEL_ORIGIN", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"]
+  "required_env": ["PANEL_DOORS_FILE"]
 }

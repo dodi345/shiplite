@@ -1494,3 +1494,38 @@ input[type="checkbox"] {
     transition: none;
   }
 }
+
+/* ---- Setup dan Pintu masuk ------------------------------------------------------------- */
+
+.login.setup {
+  max-width: 420px;
+}
+.qr {
+  width: 200px;
+  height: 200px;
+  image-rendering: pixelated;
+  justify-self: center;
+  background: #fff;
+  border-radius: var(--radius-sm);
+}
+.secret {
+  text-align: center;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+.door-warning {
+  margin-bottom: 16px;
+}
+.field.grow {
+  flex: 1 1 240px;
+}
+.row .field {
+  align-self: flex-end;
+}
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  color: var(--text-2);
+}

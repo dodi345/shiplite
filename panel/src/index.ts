@@ -1,9 +1,11 @@
+import dns from "node:dns";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAgent } from "./agent.js";
-import { createAccessVerifier } from "./auth/cf-access.js";
+import { type AccessVerifier, createAccessVerifier } from "./auth/cf-access.js";
 import { type Config, ConfigError, parseConfig } from "./config.js";
+import { type Access, createDoorsReader, panelUrl } from "./doors.js";
 import { createApp } from "./http/app.js";
 import { webRootIfBuilt } from "./http/static.js";
 import { type Channel, createMonitor } from "./monitor/monitor.js";
@@ -20,6 +22,20 @@ try {
   console.error(error instanceof ConfigError ? error.message : error);
   process.exit(1);
 }
+
+const readDoors = createDoorsReader(config.doorsFile, (message) =>
+  console.warn(`[panel] ${message}`),
+);
+const verifiers = new Map<string, AccessVerifier>();
+const accessVerifier = (access: Access): AccessVerifier => {
+  const key = `${access.teamDomain}|${access.aud}`;
+  let verifier = verifiers.get(key);
+  if (!verifier) {
+    verifier = createAccessVerifier(access);
+    verifiers.set(key, verifier);
+  }
+  return verifier;
+};
 
 const store = openStore(config.databasePath);
 const metrics = createMonitorStore(store.db);
@@ -45,7 +61,7 @@ const monitor = createMonitor({
   channels,
   heartbeat: config.heartbeatUrl ? createHeartbeat(config.heartbeatUrl) : null,
   now: () => Date.now(),
-  origin: config.origin,
+  panelUrl: () => panelUrl(readDoors()),
   timeZone: config.timezone,
   summaryTime: config.summaryTime,
   log: (message) => console.log(message),
@@ -55,7 +71,9 @@ const app = createApp({
   config,
   store,
   agent,
-  verifyAccess: config.access ? createAccessVerifier(config.access) : null,
+  doors: readDoors,
+  accessVerifier,
+  resolve4: (domain) => dns.promises.resolve4(domain),
   readStats: readServerStats,
   checkHealth: (port, path) => checkHealth(port, path),
   metrics,
@@ -70,8 +88,6 @@ const app = createApp({
   webRoot: webRootIfBuilt(fileURLToPath(new URL("./web", import.meta.url))),
 });
 
-if (config.access === null)
-  console.warn("[panel] PERINGATAN: tanpa Cloudflare Access (hanya untuk development lokal)");
 const telegramState = channels.some((c) => c.name === "telegram")
   ? "aktif"
   : telegram

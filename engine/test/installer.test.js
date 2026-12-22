@@ -150,7 +150,6 @@ describe("shiplite-install.sh", () => {
     const pkg = makePackage();
     for (const args of [
       ["upgrade"],
-      [],
       ["--file", pkg.tarball, "uninstall"],
       ["--version", "v0.1.0", "--file", pkg.tarball, "install"],
       ["--version", "terbaru", "install"],
@@ -195,6 +194,114 @@ describe("shiplite-install.sh", () => {
     assert.ok(fs.existsSync(path.join(dest, "engine", "baru.txt")));
     assert.ok(!fs.existsSync(path.join(dest, "engine", "lama.txt")));
     assert.deepEqual(srcEntries(r.src), ["0.1.0"]);
+  });
+
+  it("tanpa perintah di server baru => bootstrap, argumen diteruskan", () => {
+    const pkg = makePackage();
+    const r = install(["--file", pkg.tarball, "--runtime", "node:24,php:8.6", "--yes"]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /^Perintah: bootstrap \(server baru\)$/m);
+    assert.equal(lastLine(r.out), `bash ${path.join(r.src, "0.1.0")}/engine/setup/bootstrap.sh --runtime node:24,php:8.6 --yes`);
+
+    // Tanpa argumen sama sekali (curl … | sudo bash): bootstrap dengan default, tanpa opsi.
+    const bare = install([]);
+    assert.equal(bare.code, 0, bare.err + bare.out);
+    assert.match(bare.out, /^Perintah: bootstrap \(server baru\)$/m);
+    assert.match(lastLine(bare.out) ?? "", /^bash \S+\/engine\/setup\/bootstrap\.sh$/);
+
+    // Perintah yang ditulis sendiri tidak ditebak ulang.
+    const explicit = install(["--file", pkg.tarball, "install"]);
+    assert.equal(explicit.code, 0, explicit.err + explicit.out);
+    assert.ok(!explicit.out.includes("Perintah:"), explicit.out);
+  });
+
+  /** SL_INSTALL_ROOT baru dengan file-file (path relatif terhadap root) yang sudah ada. @param {string[]} files */
+  const rootWith = (files) => {
+    const root = freshDir("root");
+    for (const rel of files) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), "0.1.0\n");
+    }
+    return root;
+  };
+
+  it("tanpa perintah di server terpasang (ada usr/local/lib/shiplite/VERSION) => install", () => {
+    const pkg = makePackage();
+    const r = install(["--file", pkg.tarball], {}, rootWith(["usr/local/lib/shiplite/VERSION"]));
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /^Perintah: install \(update Shiplite yang sudah terpasang\)$/m);
+    assert.ok(!r.out.includes("bootstrap"), r.out);
+    assert.equal(lastLine(r.out), `bash ${path.join(r.src, "0.1.0")}/engine/setup/install.sh`);
+  });
+
+  it("bootstrap.state ada => bootstrap walaupun VERSION ada", () => {
+    const pkg = makePackage();
+    const root = rootWith(["usr/local/lib/shiplite/VERSION", "var/lib/shiplite/bootstrap.state"]);
+    const r = install(["--file", pkg.tarball, "--user", "budi"], {}, root);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /^Perintah: bootstrap \(server baru\)$/m);
+    assert.equal(lastLine(r.out), `bash ${path.join(r.src, "0.1.0")}/engine/setup/bootstrap.sh --user budi`);
+  });
+
+  it("--user budi tanpa perintah diteruskan ke bootstrap", () => {
+    const r = install(["--user", "budi"]);
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(r.out.includes(`${RELEASES}/latest/download/shiplite.tar.gz`), r.out);
+    assert.match(lastLine(r.out) ?? "", /^bash \S+\/engine\/setup\/bootstrap\.sh --user budi$/);
+    const pinned = install(["--version", "v0.1.0", "--user", "budi", "--ssh-password", "no"]);
+    assert.equal(pinned.code, 0, pinned.err + pinned.out);
+    assert.equal(lastLine(pinned.out), `bash ${path.join(pinned.src, "0.1.0")}/engine/setup/bootstrap.sh --user budi --ssh-password no`);
+  });
+
+  it("kata 'upgrade' => exit 2", () => {
+    const pkg = makePackage();
+    for (const args of [["upgrade"], ["--file", pkg.tarball, "upgrade", "--user", "budi"], ["--version", "v0.1.0", "budi"]]) {
+      const r = install(args);
+      assert.equal(r.code, 2, `${args.join(" ")}: ${r.err}${r.out}`);
+      assert.match(r.err, /perintah tidak dikenal/, args.join(" "));
+      assert.ok(!r.out.includes("Perintah:"), r.out);
+      assert.deepEqual(srcEntries(r.src), [], args.join(" "));
+    }
+  });
+
+  it("skrip terpotong di tengah tidak menjalankan apa pun", () => {
+    const full = fs.readFileSync(INSTALLER);
+    const text = full.toString("utf8");
+    assert.equal(text.trimEnd().split("\n").at(-1), 'main "$@"', "baris terakhir memanggil main");
+    const withoutLast = full.subarray(0, Buffer.byteLength(text.trimEnd().split("\n").slice(0, -1).join("\n")));
+    const pkg = makePackage();
+    const cuts = [0.1, 0.25, 0.5, 0.75, 0.9, 0.99].map((f) => full.subarray(0, Math.floor(full.length * f)));
+    for (const [i, part] of [...cuts, withoutLast].entries()) {
+      const file = path.join(freshDir("cut"), "shiplite-install.sh");
+      fs.writeFileSync(file, part);
+      const root = freshDir("root");
+      const r = spawnSync("bash", [file, "--file", pkg.tarball, "--user", "budi"], {
+        env: { PATH: process.env.PATH ?? "", SL_INSTALL_ROOT: root, SL_INSTALL_DRY_RUN: "1" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 20000,
+      });
+      assert.equal(r.stdout, "", `potongan ${i} (${part.length} byte): ${r.stdout}`);
+      assert.deepEqual(fs.readdirSync(root), [], `potongan ${i}: tidak ada yang ditulis`);
+    }
+  });
+
+  it("lewat pipa (cat installer | bash -s -- --file …) sama dengan bash installer --file …", () => {
+    const pkg = makePackage();
+    const args = ["--file", pkg.tarball, "--user", "budi", "--runtime", "node:24"];
+    const run = (/** @type {boolean} */ piped) => {
+      const root = freshDir("root");
+      const env = { PATH: process.env.PATH ?? "", SL_INSTALL_ROOT: root, SL_INSTALL_DRY_RUN: "0", TMPDIR: freshDir("tmpdir") };
+      const r = piped
+        ? spawnSync("bash", ["-c", `cat "${INSTALLER}" | bash -s -- "$@"`, "_", ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 })
+        : spawnSync("bash", [INSTALLER, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+      return { code: r.status, out: r.stdout.replaceAll(root, "<root>"), err: r.stderr.replaceAll(root, "<root>") };
+    };
+    const file = run(false);
+    assert.equal(file.code, 0, file.err + file.out);
+    assert.match(file.out, /^Perintah: bootstrap \(server baru\)$/m);
+    assert.match(file.out, /^bootstrap\.sh palsu --user budi --runtime node:24$/m);
+    assert.deepEqual(run(true), file);
   });
 
   it("tanpa SL_INSTALL_DRY_RUN, tanpa SL_INSTALL_ROOT, dan bukan root: ditolak sebelum mengubah apa pun", { skip: process.getuid?.() === 0 }, () => {
@@ -366,5 +473,21 @@ describe("check-package.sh", () => {
       assert.equal(r.code, 1, `${label}: ${r.out}`);
       assert.match(r.err, expected, label);
     }
+  });
+});
+
+describe("README: perintah pasang", () => {
+  const README = fs.readFileSync(path.resolve(import.meta.dirname, "../../README.md"), "utf8");
+
+  it("contoh opsi --user memakai perintah bootstrap (di server terpasang perintah default adalah install)", () => {
+    const examples = README.split("\n").filter((l) => l.includes("sudo bash -s --") && l.includes("--user"));
+    assert.ok(examples.length > 0, "contoh --user tidak ada");
+    for (const line of examples) assert.match(line, /sudo bash -s -- bootstrap --user /, line);
+  });
+
+  it("menu hanya dijanjikan untuk skrip yang dijalankan dari terminal, bukan curl … | sudo bash", () => {
+    const paragraph = README.split("\n\n").find((p) => p.includes("menu")) ?? "";
+    assert.ok(!paragraph.includes("Dari terminal ia menampilkan menu pilihan"), paragraph);
+    assert.match(paragraph.replace(/\s+/g, " "), /menu pilihan hanya muncul .*sudo bash shiplite-install\.sh/i, paragraph);
   });
 });

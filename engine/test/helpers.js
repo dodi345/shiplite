@@ -201,6 +201,27 @@ export function binaryManifest(name, overrides = {}) {
 
 export const BINARY_FILES = { api: "#!/bin/sh\n" };
 
+/** COMMIT paket rilis palsu untuk bundle panel. */
+export const PANEL_COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0";
+/** Template deploy.json panel yang asli (panel/deploy.template.json). */
+export const PANEL_TEMPLATE = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../panel/deploy.template.json"), "utf8"));
+
+/**
+ * Bundle panel palsu di paths.panelBundle + COMMIT, seperti isi paket rilis.
+ * @param {import("../lib/system.js").PlatformPaths} paths
+ * @param {string} [commit]
+ */
+export function installPanelBundle(paths, commit = PANEL_COMMIT) {
+  const bundle = paths.panelBundle;
+  fs.mkdirSync(path.join(bundle, "dist"), { recursive: true });
+  fs.mkdirSync(path.join(bundle, "node_modules", "hono"), { recursive: true });
+  fs.writeFileSync(path.join(bundle, "dist", "index.js"), "// panel\n");
+  fs.writeFileSync(path.join(bundle, "node_modules", "hono", "package.json"), "{}\n");
+  fs.writeFileSync(path.join(bundle, "package.json"), "{}\n");
+  fs.writeFileSync(path.join(bundle, "deploy.template.json"), JSON.stringify(PANEL_TEMPLATE));
+  fs.writeFileSync(paths.commitFile, `${commit}\n`);
+}
+
 /** @typedef {import("../lib/cloudflare.js").Zone} Zone */
 /** @typedef {import("../lib/cloudflare.js").DnsRecord & { zoneId: string }} ZoneRecord */
 

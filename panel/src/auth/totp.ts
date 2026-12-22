@@ -75,7 +75,7 @@ export function verifyTotp(
 }
 
 /** URI untuk aplikasi authenticator (bisa ditempel manual atau dijadikan QR). */
-export function otpauthUri(secret: string, account: string, issuer = "server-panel"): string {
+export function otpauthUri(secret: string, account: string, issuer = "Shiplite"): string {
   const label = encodeURIComponent(`${issuer}:${account}`);
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=${STEP_SECONDS}`;
 }
