@@ -40,8 +40,12 @@ trap 'rm -rf -- "$WORK"' EXIT
 JAR="$WORK/cookies.txt"
 CA="$WORK/caddy-root.crt"
 BODY="$WORK/body.json"
+CURL_ERROR="$WORK/curl-error.txt"   # pesan curl dari permintaan terakhir (kosong = tersambung)
+REMOTE_IP="$WORK/remote-ip.txt"     # IP yang menjawab permintaan terakhir
 PANEL_HOST=""     # alamat panel saat ini tanpa https:// (IP atau hostname tunnel)
 CURL_DOOR=()      # opsi curl khusus pintu yang diuji
+# Nama tunnel di-resolve langsung ke DNS Cloudflare (DoH), bukan cache DNS runner.
+TUNNEL_DNS=(-4 --doh-url https://cloudflare-dns.com/dns-query)
 SECRET=""         # secret 2FA admin uji
 TOTP=""           # hasil next_totp
 LAST_STEP=0       # langkah TOTP terakhir yang sudah dipakai
@@ -62,11 +66,13 @@ step() {
 # Request ke panel lewat pintu yang diuji. Argumen: path lalu opsi curl. Mencetak kode HTTP ke stdout dan menyimpan
 # body di $BODY; kode 000 = koneksi/TLS gagal (pintu tidak ada).
 panel_request() {
-  local path="$1" status="" rc=0
+  local path="$1" out="" status rc=0
   shift
   : > "$BODY"
-  status="$(curl -sS --max-time 15 "${CURL_DOOR[@]}" -o "$BODY" -w '%{http_code}' "$@" \
-    "https://$PANEL_HOST$path" 2> /dev/null)" || rc=$?
+  out="$(curl -sS --max-time 15 "${CURL_DOOR[@]}" -o "$BODY" -w '%{http_code} %{remote_ip}' "$@" \
+    "https://$PANEL_HOST$path" 2> "$CURL_ERROR")" || rc=$?
+  status="${out%% *}"
+  printf '%s' "${out#* }" > "$REMOTE_IP"
   if [[ "$rc" != "0" ]]; then status="000"; fi
   printf '%s' "$status"
 }
@@ -126,7 +132,7 @@ login() {
   next_totp
   code="$(panel_post /api/login "$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" --arg t "$TOTP" \
     '{username: $u, password: $p, code: $t}')")"
-  if [[ "$code" != "200" ]]; then fail "POST /api/login menjawab $code, seharusnya 200: $(cat "$BODY")"; fi
+  if [[ "$code" != "200" ]]; then fail "POST /api/login menjawab $code, seharusnya 200: $(cat "$BODY" "$CURL_ERROR")"; fi
   code="$(panel_request /api/overview -b "$JAR")"
   if [[ "$code" != "200" ]]; then fail "GET /api/overview setelah login menjawab $code, seharusnya 200"; fi
 }
@@ -179,11 +185,18 @@ wait_tunnel() {
 }
 
 # Alamat tunnel baru bisa dibuka dari internet, maksimal TUNNEL_DNS_SECONDS detik. DNS-nya muncul beberapa detik setelah
-# tunnel tersambung; jawaban "tidak ada" ikut di-cache resolver, jadi beri jeda sebelum percobaan pertama.
+# tunnel tersambung; jawaban "tidak ada" ikut di-cache resolver, jadi beri jeda sebelum percobaan pertama. Resolver
+# Cloudflare banyak dan cache-nya sendiri-sendiri: setelah satu menjawab, yang lain masih bisa bilang "tidak ada". Jadi
+# IP yang menjawab dipakai terus untuk alamat ini, seperti browser yang menyimpan hasil DNS.
 wait_tunnel_healthy() {
+  local ip
+  CURL_DOOR=("${TUNNEL_DNS[@]}")
   sleep 5
   WAIT_SECONDS="$TUNNEL_DNS_SECONDS" wait_panel_ok /api/health \
-    || fail "/api/health di https://$PANEL_HOST tidak menjawab 200 dalam $TUNNEL_DNS_SECONDS detik (kode terakhir: $(panel_request /api/health))"
+    || fail "/api/health di https://$PANEL_HOST tidak menjawab 200 dalam $TUNNEL_DNS_SECONDS detik (kode terakhir: $(panel_request /api/health) $(cat "$CURL_ERROR"))"
+  ip="$(cat "$REMOTE_IP")"
+  if [[ -z "$ip" ]]; then fail "curl tidak melaporkan IP untuk https://$PANEL_HOST"; fi
+  CURL_DOOR=(--resolve "$PANEL_HOST:443:$ip")
   ok "/api/health 200 di https://$PANEL_HOST"
 }
 
@@ -191,8 +204,8 @@ wait_tunnel_healthy() {
 
 open_tunnel_door() {
   step "1. Alamat tunnel"
-  # Lewat internet, dengan CA sistem. Nama di-resolve langsung ke DNS Cloudflare (DoH), bukan cache DNS runner.
-  CURL_DOOR=(--doh-url https://cloudflare-dns.com/dns-query)
+  # Lewat internet, dengan CA sistem.
+  CURL_DOOR=("${TUNNEL_DNS[@]}")
   if [[ "$(panel_state .tunnel)" != "true" ]]; then
     if [[ "$(panel_state .ipOpen)" != "true" ]]; then fail "pintu tunnel dan pintu IP sama-sama tertutup setelah pasang"; fi
     printf '::warning::installer memakai pintu IP (tunnel tidak hidup saat pasang); panel-tunnel on dicoba sekali\n'
