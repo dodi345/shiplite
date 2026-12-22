@@ -40,6 +40,7 @@ export function OverviewTab({
       </Notice>
     </div>
   );
+  const bound = app.repo != null;
   if (!current)
     return (
       <>
@@ -49,12 +50,23 @@ export function OverviewTab({
             title={failed ? "Belum ada versi yang berjalan" : "Siap menerima deployment pertama"}
             action={
               <Link className="btn go" to={setupPath(name)}>
-                Lanjutkan penyiapan
+                {bound ? "Lihat kemajuan" : "Lanjutkan penyiapan"}
               </Link>
             }
           >
-            {failed ? "Perbaiki penyebabnya, lalu lakukan" : "Lakukan"} push ke branch main di
-            GitHub. Jika GitHub belum terhubung atau secret hilang, lanjutkan penyiapannya.
+            {bound ? (
+              <>
+                {failed
+                  ? "Perbaiki penyebabnya, lalu lakukan push ke"
+                  : "Aplikasi berjalan setelah pull request dari Shiplite digabungkan di"}{" "}
+                {app.repo?.fullName}. Kemajuannya dapat diikuti langkah demi langkah.
+              </>
+            ) : (
+              <>
+                {failed ? "Perbaiki penyebabnya, lalu lakukan" : "Lakukan"} push ke branch main di
+                GitHub. Jika GitHub belum terhubung atau secret hilang, lanjutkan penyiapannya.
+              </>
+            )}
           </Empty>
         </Card>
       </>

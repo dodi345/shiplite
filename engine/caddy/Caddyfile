@@ -12,6 +12,21 @@
 	# Opsional: email untuk pemberitahuan sertifikat (Let's Encrypt/ZeroSSL).
 	# email kamu@contoh.com
 
+	# A request to an app that is down is logged with its full address. The codes that sign-in services put there
+	# (GitHub, OAuth) are removed first, and so is the referrer, which can repeat them.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+				}
+				request>headers>Referer delete
+			}
+		}
+	}
+
 	servers {
 		# IP asli pengunjung: header CF-Connecting-IP / X-Forwarded-For hanya dipercaya kalau
 		# koneksi datang dari rentang IP Cloudflare (https://www.cloudflare.com/ips). Dari alamat lain,

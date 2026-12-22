@@ -1,16 +1,18 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   ApiError,
   type AppInfo,
   errorText,
   getApp,
+  getGithub,
   getNotifications,
   type ReleaseRef,
   removeApp,
   restartApp,
   rollbackApp,
 } from "../../api";
+import { githubReady } from "../../lib/github-problem";
 import { waitForPanel } from "../../lib/restart";
 import { useOverview } from "../../overview";
 import { type ToastInput, useToast } from "../../toast";
@@ -20,6 +22,7 @@ import { FieldProblem, FormDialog } from "../../ui/form-dialog";
 import { useJob } from "../../ui/jobs";
 import { dropDraft } from "../new-app/draft";
 import { followPanelRollback } from "./panel-rollback";
+import { useLive } from "./use-live";
 
 /** Versi untuk dibaca: judul commit, atau kode versinya jika judulnya tidak ada. */
 export const versionTitle = (ref: ReleaseRef) => ref.title || `Versi ${ref.sha.slice(0, 7)}`;
@@ -197,13 +200,26 @@ export function useAppActions(onChanged?: () => void) {
   return { restart, rollback, busy };
 }
 
+/** Whether the server can change the secrets of this app at GitHub; null = no repository, or not known right now. */
+export function useGithubFor({ repo }: Pick<AppInfo, "repo">): boolean | null {
+  const bound = repo != null;
+  const { data } = useLive(
+    useCallback(() => (bound ? getGithub() : Promise.resolve(null)), [bound]),
+    null,
+  );
+  return githubReady(data);
+}
+
 /** Dialog Hapus aplikasi; penghapusannya berjalan sebagai proses di server. */
 export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () => void }) {
   const { name } = app;
   const [typed, setTyped] = useState("");
   const [purge, setPurge] = useState(false);
+  const [removeSecrets, setRemoveSecrets] = useState(true);
+  const repo = app.repo ?? null;
   const { begin } = useJob();
   const navigate = useNavigate();
+  const connected = useGithubFor(app);
   const choices = [
     {
       value: false,
@@ -235,12 +251,20 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
           throw new FieldProblem("confirm", `Teks harus sama persis: ${name}`);
       }}
       run={async ({ code }) => {
-        await begin(removeApp(name, { confirm: name, purge, code }), (job) => {
-          if (job.status === "ok") dropDraft(name);
-          // Halaman aplikasi yang sudah tidak ada tidak berguna; halaman lain dibiarkan.
-          const here = window.location.pathname.split("/");
-          if (job.status === "ok" && here[1] === "apps" && here[2] === name) navigate("/");
-        });
+        await begin(
+          removeApp(name, {
+            confirm: name,
+            purge,
+            removeSecrets: repo !== null && connected !== false && removeSecrets,
+            code,
+          }),
+          (job) => {
+            if (job.status === "ok") dropDraft(name);
+            // Halaman aplikasi yang sudah tidak ada tidak berguna; halaman lain dibiarkan.
+            const here = window.location.pathname.split("/");
+            if (job.status === "ok" && here[1] === "apps" && here[2] === name) navigate("/");
+          },
+        );
       }}
       onClose={onClose}
     >
@@ -263,6 +287,24 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
               </label>
             ))}
           </fieldset>
+          {repo && (
+            <label className="c app-secrets">
+              <input
+                type="checkbox"
+                checked={connected !== false && removeSecrets}
+                disabled={connected === false}
+                onChange={(event) => setRemoveSecrets(event.target.checked)}
+              />
+              <span>
+                Hapus juga secret deployment di {repo.fullName}
+                <small>
+                  {connected === false
+                    ? "GitHub sedang tidak terhubung, jadi secret tidak dapat dihapus dari sini. Hapus sendiri di GitHub: Settings › Secrets and variables › Actions."
+                    : "Kode dan berkas di repositori tidak diubah."}
+                </small>
+              </span>
+            </label>
+          )}
           <Field
             label={
               <span>

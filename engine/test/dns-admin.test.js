@@ -226,7 +226,7 @@ describe("originPlan dan moveOrigins", () => {
     const cf = fakeCloudflare({ records: records() });
     const plan = await originPlan(context(cf).ctx);
     assert.deepEqual(plan, {
-      moves: [{ zoneId: "z1", zone: "example.com", recordId: "o1", from: OTHER_IP, to: SERVER_IP, apps: ["lama", "words"] }],
+      moves: [{ zoneId: "z1", zone: "example.com", recordId: "o1", from: OTHER_IP, to: SERVER_IP, apps: ["lama", "words"], manual: [] }],
       notHere: ["lama"],
       missingCertificates: ["words.example.com"],
     });

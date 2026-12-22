@@ -41,6 +41,11 @@ export const IconBackup = icon(
 export const IconActivity = icon("M3 12h4l3-8 4 16 3-8h4");
 export const IconServer = icon("M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01");
 export const IconRuntime = icon("M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9");
+/** Two chain links. */
+export const IconConnections = icon(
+  "M10 14a4 4 0 005.7 0l3-3A4 4 0 0013 5.3l-1.2 1.2M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1.2-1.2",
+);
+export const IconShield = icon("M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z");
 export const IconSettings = icon("M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4");
 export const IconSun = icon(
   "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",

@@ -1,11 +1,66 @@
-Logo bahasa pemrograman di panel (web/src/ui/logos.ts)
+Logo bahasa pemrograman, framework, dan akun luar di panel (web/src/ui/logos.ts)
 
-Bentuknya diambil dari Simple Icons (https://simpleicons.org, CC0-1.0) dan ditampilkan satu warna. Logo dan namanya
-adalah merek pemiliknya masing-masing; pemakaiannya di sini hanya untuk menunjukkan bahasa sebuah aplikasi, bukan tanda
-kerja sama atau dukungan.
+Bentuknya diambil dari Simple Icons (https://simpleicons.org, CC0-1.0) dan ditampilkan satu warna, kecuali Bun. Logo dan
+namanya adalah merek pemiliknya masing-masing; pemakaiannya di sini hanya untuk menunjukkan bahasa atau framework sebuah
+aplikasi, atau akun yang dapat dihubungkan, bukan tanda kerja sama atau dukungan. Next.js is a trademark of Vercel, Inc.
+
+Bahasa (sejak 0.4)
 
 Node.js  https://nodejs.org/en/about/branding
 PHP      https://www.php.net/download-logos.php (Colin Viebrock, CC BY-SA 4.0)
 Python   https://www.python.org/community/logos/
 Go       https://go.dev/blog/go-brand
 HTML5    https://www.w3.org/html/logo/ (W3C, CC BY 3.0)
+
+Tambahan 0.5: Simple Icons 16.41.0, aturan merek dibaca 2026-12-22. CC0 milik Simple Icons tidak memberi hak atas merek.
+"Warna teks" = hitam di tema terang, putih di tema gelap.
+
+Rust     https://rustfoundation.org/policy/rust-trademark-policy/
+         https://rustfoundation.org/policies/logo-policy-and-media-guide/
+         Logo: Rust Foundation, CC BY (https://creativecommons.org/licenses/by/), diubah: satu warna mengikuti teks.
+         Merek dagang. Menyebut kata "Rust" diizinkan; pemakaian logo untuk itu tidak disebut.
+Bun      https://bun.com/press-kit
+         "Jangan diregangkan atau diwarnai ulang tanpa izin": dipakai https://bun.com/logo.svg dengan bentuk dan warna asli
+         (dua elips ditulis sebagai path yang sama). Lisensi berkas tidak disebut.
+Next.js  https://vercel.com/design/brands
+         Boleh untuk menyebut dengan benar teknologi Vercel; warna asli (hitam/putih sesuai latar), dengan pernyataan merek.
+Astro    https://astro.build/press
+         Boleh untuk menunjukkan dukungan Astro; dilarang mengubah warna. Versi satu warna (warna teks), minimal 24px.
+Nuxt     https://nuxt.com/design-kit
+         Ikon boleh berdiri sendiri; tidak ada aturan pemakaian oleh pihak lain.
+Svelte   https://github.com/sveltejs/branding
+         Boleh untuk menyatakan kecocokan secara akurat, tanpa kesan didukung proyek Svelte.
+Vite     https://github.com/voidzero-dev/community-design-resources
+         Komunitas non-komersial dipersilakan; dilarang untuk tujuan komersial, promosi, atau menyesatkan.
+Vue.js   https://github.com/vuejs/art (Evan You, CC BY-NC-SA 4.0 dengan ketentuan tambahan:
+         https://creativecommons.org/licenses/by-nc-sa/4.0/), diubah: disederhanakan menjadi satu warna.
+         Boleh untuk proyek open source atau nirlaba Vue.js dan untuk menunjukkan integrasi Vue.js pada produk.
+NestJS   https://nestjs.com
+         Aturan merek tidak ditemukan.
+Django   https://www.djangoproject.com/trademarks/
+         Boleh untuk menandai layanan terkait tanpa kesan resmi; diminta menaut ke https://www.djangoproject.com/ jika
+         memungkinkan. Warna teks.
+Flask    https://flask-fr.readthedocs.io/license/ (salinan lama Artwork License, Copyright 2010 Pallets)
+         Logo boleh dipakai siapa pun untuk merujuk ke proyek Flask. Proyek: https://palletsprojects.com/p/flask/
+FastAPI  https://github.com/fastapi/fastapi
+         Aturan merek tidak ditemukan.
+
+Akun luar di halaman Sambungan
+
+GitHub   https://brand.github.com/foundations/logo
+         Boleh untuk memberi tahu bahwa proyek terintegrasi dengan GitHub; hanya hitam atau putih. Warna teks.
+Discord  https://discord.com/branding
+         Boleh berwarna, hitam, atau putih; dilarang diubah. Warna aslinya.
+Telegram https://telegram.org/tour/screenshots
+         Boleh untuk ilustrasi, tombol, dan sejenisnya selama tidak terkesan mewakili Telegram.
+
+Tidak dimasukkan (memakai logo bahasanya, atau ikon netral untuk Cloudflare)
+
+Cloudflare
+         https://www.cloudflare.com/trademark/ mensyaratkan izin tertulis untuk pemakaian logonya.
+
+React    https://react.foundation/terms menyatakan merek milik Meta; https://opensource.fb.com/legal/trademark hanya
+         mengizinkan nama, bukan logo.
+Express  https://trademark-policy.openjsf.org: logo di luar pemakaian yang disebut memerlukan izin.
+Laravel  https://laravel.com/legal/trademark tidak dapat dibaca, jadi izinnya belum dipastikan.
+Fastify, Hono, Elysia: tidak termasuk daftar rilis ini.

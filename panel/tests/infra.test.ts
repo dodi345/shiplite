@@ -6,6 +6,20 @@ const FILE_KEY = randomBytes(32).toString("base64url");
 const KEY = "apps/tools/2026-12-20T20-00-03Z.tar.gz.spb";
 
 describe("rute baca", () => {
+  it("GET /api/dns passes on all zones of the token and the manual domains", async () => {
+    const panel = makePanel();
+    const answer = {
+      configured: true,
+      originIp: "203.0.113.10",
+      zones: [],
+      outside: [],
+      manual: [{ domain: "toko.example.net", app: "toko" }],
+      zoneNames: ["example.com"],
+    };
+    panel.state.answers["dns-status"] = answer;
+    expect(await panel.send("GET", "/api/dns")).toEqual({ status: 200, body: answer });
+  });
+
   it.each([
     ["/api/dns", { op: "dns-status" }],
     ["/api/dns/origin", { op: "dns-origin-plan" }],
@@ -130,6 +144,13 @@ describe("pekerjaan server", () => {
       publicKey: null,
       actor: "admin",
     });
+  });
+
+  it("disconnected storage: its old public key reaches the panel", async () => {
+    const panel = makePanel();
+    const answer = { configured: false, publicKey: `spb-pub-${"A".repeat(43)}` };
+    panel.state.answers["backup-status"] = answer;
+    expect(await panel.send("GET", "/api/backup")).toEqual({ status: 200, body: answer });
   });
 
   it("token DNS tanpa originIp: alamatnya ditentukan server", async () => {

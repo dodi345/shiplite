@@ -15,19 +15,21 @@ import { splitCommand } from "./argv.js";
 import { isBackupKey, removeWork, runBackup, verifyBackup } from "./backup.js";
 import { openStorage, restoreAndStart } from "./backup-admin.js";
 import { checkFileKey } from "./backup-crypto.js";
-import { originName, readDnsConfig } from "./dns.js";
+import { originMoveLines, readDnsConfig } from "./dns.js";
 import { moveOrigins, originPlan, syncDns } from "./dns-admin.js";
 import { DeployError } from "./errors.js";
+import { API_ENV } from "./github.js";
+import { removeRepoSecrets, setupRepo } from "./github-setup.js";
 import { withLock } from "./lock.js";
 import { isService } from "./manifest.js";
 import { PANEL_NAME } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest } from "./registry.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readSetupRecord } from "./registry.js";
 import { parseRuntime, runtimeLabel } from "./runtime.js";
 import { addRuntime, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { realStream } from "./system.js";
 import { appRunArgs, installedWorkers, workerUnit } from "./workers.js";
 
-/** @typedef {"app-remove"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"} JobType */
+/** @typedef {"app-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"} JobType */
 /** @typedef {{ id: string, type: JobType, target: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView */
 /** @typedef {JobView & { args: any }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan */
 /**
@@ -75,10 +77,20 @@ function attempt(step) {
 
 // ---- Jenis pekerjaan ----------------------------------------------------------------------
 
+const ARG_TYPES = {
+  boolean: { js: "boolean", text: "true atau false" },
+  flag: { js: "boolean", text: "true atau false" },
+  string: { js: "string", text: "teks" },
+  version: { js: "string", text: "teks" },
+  number: { js: "number", text: "angka" },
+  object: { js: "object", text: "objek" },
+};
+
 /**
- * Argumen dengan tepat field yang dikenal.
+ * Arguments with exactly the known fields.
  * @param {unknown} args
- * @param {Record<string, "boolean" | "string" | "version">} known version: teks, atau tidak ada (Go)
+ * @param {Record<string, "boolean" | "string" | "version" | "flag" | "number" | "object">} known version: text, or
+ *   absent (Go); flag: true or false, absent = false
  * @returns {Record<string, any>}
  */
 function fields(args, known) {
@@ -93,8 +105,9 @@ function fields(args, known) {
   for (const [key, type] of Object.entries(known)) {
     const value = raw[key];
     if (type === "version" && (value === undefined || value === null)) result[key] = null;
-    else if (typeof value === (type === "boolean" ? "boolean" : "string")) result[key] = value;
-    else throw new DeployError(`argumen ${key} wajib berupa ${type === "boolean" ? "true atau false" : "teks"}`);
+    else if (type === "flag" && value === undefined) result[key] = false;
+    else if (typeof value === ARG_TYPES[type].js && value !== null && !Array.isArray(value)) result[key] = value;
+    else throw new DeployError(`argumen ${key} wajib berupa ${ARG_TYPES[type].text}`);
   }
   return result;
 }
@@ -147,6 +160,7 @@ function runtimeArgs(args) {
  * @property {boolean} [noPanel] app panel ditolak
  * @property {boolean} [secret] butuh kunci berkas cadangan
  * @property {number} limitSec batas waktu unit pelaksana
+ * @property {boolean} [github] talks to GitHub: its unit gets this process's SHIPLITE_GITHUB_API, when root has set it
  * @property {(args: unknown, app: string) => any} args periksa dan rapikan argumen
  * @property {(ctx: JobContext, app: string) => unknown} [ready] syarat app; diperiksa saat dimulai dan sebelum dikerjakan
  * @property {(args: any) => string} [label] target yang ditampilkan untuk pekerjaan tanpa app
@@ -162,8 +176,19 @@ const KINDS = {
     app: "required",
     noPanel: true,
     limitSec: 1800,
-    args: (args) => fields(args, { purge: "boolean" }),
-    run: ({ ctx, app, job }) => removeApp(ctx, app, job.args),
+    github: true,
+    args: (args) => fields(args, { purge: "boolean", removeSecrets: "flag" }),
+    run: runRemove,
+  },
+  "github-setup": {
+    app: "required",
+    noPanel: true,
+    limitSec: 300,
+    github: true,
+    args: (args) => fields(args, { repo: "number", manifest: "object" }),
+    // Its commands only query the system or create a key, so their output stays out of the log.
+    run: ({ ctx, sys, app, job }) =>
+      setupRepo({ ctx: { ...ctx, sys: { ...ctx.sys, run: sys.run } }, opened: (repo) => auditRepo(sys, job, repo) }, app, job.args),
   },
   "app-exec": {
     app: "required",
@@ -252,6 +277,34 @@ const KINDS = {
 };
 
 /**
+ * The repository a job is about to change, in the journal: job logs are pruned, and the panel only sends an id.
+ * @param {import("./system.js").System} sys the job's original one
+ * @param {JobRecord} job
+ * @param {import("./registry.js").AppRepo} repo
+ * @param {string} [what]
+ */
+function auditRepo(sys, { id, type, target, actor }, repo, what = "") {
+  sys.log(`[job] ${id} ${type} ${target}: ${what}repositori ${repo.id} ${repo.fullName} oleh ${actor}`);
+}
+
+/** @param {Work} work */
+async function runRemove({ ctx, sys, app, job }) {
+  const { purge, removeSecrets } = job.args;
+  const { repo } = readAppOrigin(ctx.paths, app);
+  const stored = repo === null ? [] : readSetupRecord(ctx.paths, app, repo.id).stored;
+  await removeApp(ctx, app, { purge });
+  if (!removeSecrets || repo === null) return;
+  // The app is gone and its key revoked, so secrets left behind are useless.
+  try {
+    const { deleted, kept } = await removeRepoSecrets(ctx, repo, stored, (found, names) => auditRepo(sys, job, found, `menghapus secret ${names.join(", ")} di `));
+    ctx.sys.log(deleted.length > 0 ? `✓ Secret ${deleted.join(", ")} di ${repo.fullName} dihapus` : `Tidak ada secret DEPLOY_* yang dihapus di ${repo.fullName}.`);
+    if (kept.length > 0) ctx.sys.log(`! Secret ${kept.join(", ")} di ${repo.fullName} dibiarkan, karena tidak diisi oleh Shiplite atau kini dipakai aplikasi lain`);
+  } catch (error) {
+    ctx.sys.log(`! Secret DEPLOY_* di ${repo.fullName} tidak dapat dihapus: ${messageOf(error)}. Hapus di GitHub: Settings → Secrets and variables → Actions.`);
+  }
+}
+
+/**
  * @param {JobContext} ctx
  * @param {boolean} force lanjut walau ada app yang belum di sini atau sertifikat yang belum ada
  */
@@ -267,7 +320,7 @@ async function runOrigin(ctx, force) {
   if (!force && missingCertificates.length > 0) {
     throw new DeployError(`server ini belum memiliki sertifikat untuk: ${missingCertificates.join(", ")}`);
   }
-  for (const m of moves) ctx.sys.log(`${originName(m.zone)}: ${m.from} → ${m.to}`);
+  for (const line of originMoveLines(moves)) ctx.sys.log(line);
   await moveOrigins(ctx, moves);
 }
 
@@ -612,6 +665,26 @@ function writeSecret(ctx, id, secret) {
 }
 
 /**
+ * Jalankan fn selama tidak ada pekerjaan yang berjalan; pekerjaan baru menunggu sampai fn selesai.
+ * @template T
+ * @param {JobContext} ctx
+ * @param {JobType[] | null} types hanya jenis ini yang menghalangi; null = semua
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ * @throws {DeployError} ada pekerjaan yang berjalan
+ */
+export async function whileIdle(ctx, types, fn) {
+  const { paths, sys } = ctx;
+  fs.mkdirSync(paths.jobs, { recursive: true, mode: 0o700 });
+  const busy = () => "pekerjaan lain sedang dinyalakan; coba lagi";
+  return withLock(path.join(paths.jobs, ".lock"), "job", { sys, waitMs: 30_000, busy }, async () => {
+    const running = listJobs(ctx).find((job) => job.status === "running" && (types === null || types.includes(job.type)));
+    if (running) throw new DeployError(`Pekerjaan lain sedang berjalan: ${[running.type, running.target].filter(Boolean).join(" ")}`);
+    return fn();
+  });
+}
+
+/**
  * Periksa, catat, lalu nyalakan satu pekerjaan. Tidak menunggu pekerjaannya selesai.
  * @param {JobContext} ctx
  * @param {{ type: JobType, target: string | null, actor: string, args?: unknown, secret?: Buffer | null }} request
@@ -620,7 +693,7 @@ function writeSecret(ctx, id, secret) {
  * @throws {DeployError} permintaan ditolak; tidak ada yang ditulis
  */
 export async function startJob(ctx, request) {
-  const { paths, sys } = ctx;
+  const { sys } = ctx;
   const { type, actor, secret = null } = request;
   if (!Object.hasOwn(KINDS, type)) throw new DeployError("jenis pekerjaan tidak dikenal");
   const kind = KINDS[type];
@@ -632,11 +705,7 @@ export async function startJob(ctx, request) {
   const target = app === "" ? (kind.label?.(args) ?? null) : app;
 
   try {
-    fs.mkdirSync(paths.jobs, { recursive: true, mode: 0o700 });
-    const busy = () => "pekerjaan lain sedang dinyalakan; coba lagi";
-    return await withLock(path.join(paths.jobs, ".lock"), "job", { sys, waitMs: 30_000, busy }, async () => {
-      const running = listJobs(ctx).find((job) => job.status === "running");
-      if (running) throw new DeployError(`Pekerjaan lain sedang berjalan: ${[running.type, running.target].filter(Boolean).join(" ")}`);
+    return await whileIdle(ctx, null, async () => {
       const startedAt = sys.now().toISOString();
       const id = `${startedAt.replace(/\D/g, "").slice(0, 14)}-${crypto.randomBytes(3).toString("hex")}`;
       return launch(ctx, { id, type, target, actor, startedAt, finishedAt: null, status: "running", error: null, args }, secret);
@@ -665,18 +734,22 @@ function launch(ctx, record, secret) {
     throw error;
   }
   // JSON: baris baru di dalam perintah tidak boleh menjadi baris journald sendiri.
-  const command = type === "app-exec" ? `: ${JSON.stringify(args.command)}` : "";
-  sys.log(`[job] ${id} ${[type, target].filter(Boolean).join(" ")} oleh ${actor}${command}`);
+  let detail = "";
+  if (type === "app-exec") detail = `: ${JSON.stringify(args.command)}`;
+  if (type === "github-setup") detail = `: repositori ${args.repo}`; // its name follows once GitHub has given it (auditRepo)
+  sys.log(`[job] ${id} ${[type, target].filter(Boolean).join(" ")} oleh ${actor}${detail}`);
   try {
     if (secret !== null) writeSecret(ctx, id, secret);
     // Unit Type=simple dianggap menyala begitu prosesnya dibuat, jadi systemd-run langsung kembali tanpa --no-block
     // dan kegagalan menyalakannya tetap terlihat di sini.
+    const apiUrl = KINDS[type].github ? process.env[API_ENV] : undefined;
     const result = sys.run("systemd-run", [
       "--quiet",
       "--collect",
       `--unit=${jobUnit(id)}`,
       `--property=RuntimeMaxSec=${KINDS[type].limitSec}`,
       "--property=TimeoutStopSec=60",
+      ...(apiUrl ? [`--setenv=${API_ENV}=${apiUrl}`] : []),
       "--",
       paths.jobBin,
       id,
@@ -743,7 +816,7 @@ function stoppedAppHint(ctx, { type, target }) {
   if (type !== "backup-restore" || target === null || !isService(readActiveManifest(ctx.paths, target))) return "";
   const units = [appPaths(ctx.paths, target).unit, ...installedWorkers(ctx.paths, target).map((worker) => workerUnit(target, worker))];
   if (units.every((unit) => ctx.sys.run("systemctl", ["is-active", unit]).stdout.trim() === "active")) return "";
-  return `; aplikasi atau worker-nya mungkin berhenti, nyalakan lagi dengan Mulai ulang atau: sudo shiplite restart ${target}`;
+  return `; aplikasi atau worker-nya mungkin berhenti, nyalakan lagi dengan sudo shiplite restart ${target} atau tombol Mulai ulang`;
 }
 
 /** Satu putaran event loop. */

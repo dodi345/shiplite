@@ -3,16 +3,15 @@
 // terminal ada di cli.js. Private key hanya ada di nilai balik registerApp, tidak pernah dicatat di sini.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { activeManifestsOfOthers, APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
 import { pruneAppDns } from "./dns.js";
 import { listeningPorts } from "./doctor.js";
 import { DeployError } from "./errors.js";
-import { authorizedKeyLine, hostKeyValue, updateAuthorizedKeys, withoutAppKey } from "./keys.js";
+import { authorizedKeyLine, generateAppKey, hostKeyValue, updateAuthorizedKeys, withoutAppKey } from "./keys.js";
 import { conflicts, isService, ManifestError, NAME_RE, parseManifest } from "./manifest.js";
 import { detectIp, PANEL_NAME, readPanelState } from "./panel.js";
-import { appPaths, createAppAccount, isRegistered, listAppNames, readActiveManifest, reservedPort } from "./registry.js";
+import { appPaths, appsByRepo, createAppAccount, isRegistered, listAppNames, originProblem, readActiveManifest, reservedPort } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
 import { installedFull } from "./runtime-install.js";
 import { must } from "./system.js";
@@ -23,6 +22,23 @@ import { installedWorkers, workerUnit } from "./workers.js";
 /** @typedef {{ paths: PlatformPaths, sys: System }} Context */
 /** @typedef {Context & { cloudflare?: (apiToken: string) => import("./cloudflare.js").CloudflareClient }} RemoveContext */
 /** @typedef {{ port: number, app: string, how: "dipakai" | "dipesan" }} PortClaim */
+
+const CALLER_WORKFLOW = new URL("../templates/caller-workflow.yml", import.meta.url);
+
+/**
+ * Isi .github/workflows/deploy.yml untuk repositori yang branch utamanya `branch`. Nama branch ditulis sebagai teks YAML
+ * berkutip tunggal, dan karakter pola filter GitHub di dalamnya di-escape supaya dicocokkan apa adanya.
+ * @param {string} branch
+ * @returns {string}
+ */
+export function callerWorkflow(branch) {
+  // "${{" dibaca GitHub sebagai ekspresi di mana pun dalam workflow, juga di dalam kutipan.
+  if (branch === "" || branch.includes("${{") || /[\p{Cc}\u2028\u2029]/u.test(branch)) throw new DeployError("nama branch tidak valid");
+  const quoted = branch.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''");
+  // Komentar di awal templat hanya untuk yang menyalinnya dari repo Shiplite.
+  const template = fs.readFileSync(CALLER_WORKFLOW, "utf8").replace(/^(?:#.*\n)+/, "");
+  return template.replace("{branch}", () => quoted);
+}
 
 /** Usulan port dimulai dari sini. */
 const FIRST_PORT = 4500;
@@ -59,7 +75,7 @@ const claimText = (claim) => `port ${claim.port} sudah ${claim.how} app "${claim
  * @param {PlatformPaths} paths
  * @param {string} name
  */
-function appPort(paths, name) {
+export function appPort(paths, name) {
   const manifest = readActiveManifest(paths, name);
   if (manifest === null) return reservedPort(paths, name);
   return isService(manifest) ? manifest.port : null;
@@ -77,16 +93,15 @@ export function suggestPort(ctx) {
   return port;
 }
 
-/** Key deploy baru. Private key tidak disimpan di server. @param {System} sys @param {string} name */
-function generateKey(sys, name) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "app-key-"));
-  try {
-    const keyFile = path.join(tmp, "key");
-    must(sys.run, "ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `deploy-${name}`, "-f", keyFile]);
-    return { privateKey: fs.readFileSync(keyFile, "utf8"), publicKey: fs.readFileSync(`${keyFile}.pub`, "utf8") };
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+/**
+ * One repository serves one app; the caller holds the authorized_keys lock when it is going to write the result.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {import("./registry.js").AppRepo} repo
+ */
+export function checkRepoFree(paths, name, repo) {
+  const owner = appsByRepo(paths).get(repo.id);
+  if (owner !== undefined && owner !== name) throw new DeployError(`repositori ${repo.fullName} sudah dipakai aplikasi "${owner}"`);
 }
 
 /**
@@ -95,7 +110,9 @@ function generateKey(sys, name) {
  * tidak mendapat key lagi.
  * @param {Context} ctx
  * @param {string} name
- * @param {{ rotateKey?: boolean, port?: number }} opts port: dipesan sampai deploy pertama (hanya app baru)
+ * @param {{ rotateKey?: boolean, port?: number, key?: boolean, origin?: Partial<import("./registry.js").AppOrigin> }} opts
+ *   port: reserved until the first deployment; key false: no deployment key (privateKey ""), github-setup creates it later;
+ *   origin: the caller has verified its repo with GitHub. All three are for new apps only.
  * @returns {Promise<{ name: string, privateKey: string, hostKey: string, addresses: string[], port: number | null }>}
  */
 export async function registerApp(ctx, name, opts) {
@@ -106,6 +123,9 @@ export async function registerApp(ctx, name, opts) {
   if (name === PANEL_NAME && (wasRegistered || opts.rotateKey)) {
     throw new DeployError(`"${PANEL_NAME}" tidak memakai key deploy; pasang atau perbarui dengan: sudo shiplite panel-deploy`);
   }
+  const { origin = {} } = opts;
+  const problem = originProblem(origin);
+  if (problem !== null) throw new DeployError(problem);
   let privateKey = "";
   let hostKey = "";
   let created = false;
@@ -123,14 +143,18 @@ export async function registerApp(ctx, name, opts) {
         const claim = portClaims(paths, name).find((c) => c.port === opts.port);
         if (claim) throw new DeployError(claimText(claim));
       }
+      if (origin.repo) checkRepoFree(paths, name, origin.repo);
     }
     // Yang bisa gagal dikerjakan sebelum akun dibuat, supaya tidak tertinggal app tanpa key.
     hostKey = hostKeyValue(fs.readFileSync(paths.hostKey, "utf8"));
-    const key = generateKey(sys, name);
-    privateKey = key.privateKey;
-    const line = authorizedKeyLine(name, key.publicKey, paths.deploySsh);
-    if (!exists) created = createAppAccount(ctx, name, { reservedPort: opts.port });
-    return `${withoutAppKey(text, name)}${line}\n`;
+    let line = "";
+    if (exists || opts.key !== false) {
+      const key = generateAppKey(ctx, name);
+      privateKey = key.privateKey;
+      line = `${authorizedKeyLine(name, key.publicKey, paths.deploySsh)}\n`;
+    }
+    if (!exists) created = createAppAccount(ctx, name, { reservedPort: opts.port, origin });
+    return `${withoutAppKey(text, name)}${line}`;
   };
   await updateAuthorizedKeys(ctx, change, {
     // Pendaftaran baru tanpa key dibatalkan (data dan .env tetap), supaya bisa langsung dicoba lagi.
@@ -285,4 +309,23 @@ export async function deployHost(ctx) {
   } catch {
     return null;
   }
+}
+
+/**
+ * SSH port of the server for the DEPLOY_PORT secret: configured (sshd or ssh.socket) and actually listened on.
+ * `sshd -T` does not see ssh.socket on Ubuntu 24.04, so both are asked, as in setup/bootstrap.sh.
+ * @param {System} sys
+ * @returns {number} 22 when unknown
+ */
+export function sshPort(sys) {
+  const ports = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {RegExp} */ pattern) =>
+    [...sys.run(cmd, args).stdout.matchAll(pattern)].map((match) => Number(match[1]));
+  const configured = [
+    ...ports("sshd", ["-T"], /^port (\d+)$/gm),
+    ...ports("systemctl", ["show", "-p", "Listen", "--value", "ssh.socket"], /:(\d+) \(Stream\)/g),
+  ];
+  const open = new Set(ports("ss", ["-H", "-ltnp"], /^LISTEN\s+\d+\s+\d+\s+(?!127\.|\[::1\])\S+:(\d+)\s.*"(?:sshd|systemd)"/gm));
+  const listening = configured.filter((port) => open.has(port));
+  const choices = listening.length > 0 ? listening : configured;
+  return choices.length === 0 || choices.includes(22) ? 22 : Math.min(...choices);
 }

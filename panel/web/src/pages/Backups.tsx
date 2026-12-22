@@ -69,7 +69,7 @@ export const NotConfigured = () => (
     <Empty
       title="Cadangan belum diatur"
       action={
-        <Link className="btn go" to="/backups/storage">
+        <Link className="btn go" to="/connections/storage">
           Atur penyimpanan
         </Link>
       }
@@ -319,7 +319,7 @@ export function BackupsPage() {
         actions={
           ready && (
             <>
-              <Link className="btn" to="/backups/storage">
+              <Link className="btn" to="/connections/storage">
                 Ubah penyimpanan
               </Link>
               {ready.apps.some(({ planned }) => planned) && (

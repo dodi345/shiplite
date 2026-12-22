@@ -13,6 +13,11 @@ it("aksi di riwayat ditulis dengan kata, termasuk yang belum dikenal", () => {
   expect(auditTitle("login")).toBe("Masuk");
   expect(auditTitle("env-set")).toBe("Ubah variabel");
   expect(auditTitle("pintu-tunnel")).toBe("Ubah alamat sementara");
+  expect(auditTitle("github-setup")).toBe("Siapkan repositori");
+  for (const action of ["github-start", "github-finish", "github-disconnect", "domain-mode"])
+    expect(auditTitle(action)).not.toBe(action);
+  for (const action of ["dns-disconnect", "backup-disconnect"])
+    expect(auditTitle(action)).toMatch(/^Putuskan /);
   // Dari terminal atau dari aksi yang jawabannya tidak pernah tiba: asalnya tidak diketahui.
   expect(auditTitle("pintu")).toBe("Akses panel berubah");
   expect(auditTitle("sesuatu-baru")).toBe("sesuatu-baru");

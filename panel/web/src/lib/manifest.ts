@@ -1,10 +1,13 @@
-import type { AppType } from "../api";
+import type { AppType, Inspection } from "../api";
+import type { Language } from "../ui/logos";
 
 // Isian Tambah aplikasi menjadi deploy.json. Aturan lengkapnya ada di engine/lib/manifest.js dan diperiksa server lewat
 // manifest-check; di sini hanya yang perlu dijelaskan sebelum dikirim (nama dan domain).
 
 export type AppForm = {
   type: AppType;
+  /** What the user chose or the engine recognised; Go, Rust, Bun and other programs share the type "binary". */
+  language: Language;
   name: string;
   domain: string;
   /** Node, PHP, Python: runtime di server. Program dan situs statis: versi untuk build saja, boleh kosong. */
@@ -21,6 +24,13 @@ export type AppForm = {
   backup: boolean;
   /** Dijalankan sekali per deployment sebelum versi baru aktif; kosong = tidak ada. */
   release: string;
+  /**
+   * The deploy.json this form started from: the engine's proposal, or the file in the repository. Fields the form does
+   * not know, and those the user did not change, are taken from it as they are. null = the form alone.
+   */
+  base: Record<string, unknown> | null;
+  /** deploy.json is already in the repository: it is used unchanged, so nothing in the form can be edited. */
+  locked: boolean;
 };
 
 type Defaults = Omit<AppForm, "name" | "domain">;
@@ -31,11 +41,14 @@ const SERVICE = {
   shared: ["data"],
   backup: true,
   release: "",
+  base: null,
+  locked: false,
 };
-const DEFAULTS: Record<AppType, Defaults> = {
+const DEFAULTS: Record<Language, Defaults> = {
   node: {
     ...SERVICE,
     type: "node",
+    language: "node",
     version: "24",
     build: "npm ci && npm run build && npm prune --omit=dev",
     package: ["dist", "node_modules", "package.json"],
@@ -44,6 +57,7 @@ const DEFAULTS: Record<AppType, Defaults> = {
   php: {
     ...SERVICE,
     type: "php",
+    language: "php",
     version: "8.6",
     build: "composer install --no-dev --optimize-autoloader",
     // Sama dengan engine/templates/deploy.php.json. Tanpa resources dan database, Laravel tidak memiliki tampilan
@@ -59,21 +73,54 @@ const DEFAULTS: Record<AppType, Defaults> = {
   python: {
     ...SERVICE,
     type: "python",
+    language: "python",
     version: "3.12",
     build: "python -m pip install --no-cache-dir --target vendor -r requirements.txt",
     package: ["app", "vendor"],
     start: "python -m gunicorn --bind 127.0.0.1:{port} app:app",
   },
-  binary: {
+  go: {
     ...SERVICE,
     type: "binary",
+    language: "go",
     version: "1.27",
     build: "CGO_ENABLED=0 go build -o app .",
     package: ["app"],
     start: "./app",
   },
+  // Same build as engine/templates/deploy.rust.json and deploy.bun.json, with "app" as the name of the program.
+  rust: {
+    ...SERVICE,
+    type: "binary",
+    language: "rust",
+    version: "1.100",
+    build: "cargo build --release --locked && cp target/release/app app",
+    package: ["app"],
+    start: "./app",
+  },
+  bun: {
+    ...SERVICE,
+    type: "binary",
+    language: "bun",
+    version: "1.5",
+    build:
+      "bun install --frozen-lockfile && bun build --compile --minify --target=bun-linux-x64-baseline --outfile app src/index.ts",
+    package: ["app"],
+    start: "./app",
+  },
+  other: {
+    ...SERVICE,
+    type: "binary",
+    language: "other",
+    version: "",
+    build: "",
+    package: [],
+    start: "",
+    health: "/",
+  },
   static: {
     type: "static",
+    language: "static",
     version: "24",
     build: "npm ci && npm run build",
     package: ["dist"],
@@ -84,18 +131,25 @@ const DEFAULTS: Record<AppType, Defaults> = {
     shared: [],
     backup: false,
     release: "",
+    base: null,
+    locked: false,
   },
 };
 
-export const defaultsFor = (type: AppType): Defaults => DEFAULTS[type];
+export const defaultsFor = (language: Language): Defaults => DEFAULTS[language];
+export const isLanguage = (value: unknown): value is Language =>
+  typeof value === "string" && Object.hasOwn(DEFAULTS, value);
 
-/** Kolom deploy.json untuk versi setiap bahasa. */
-const VERSION_KEY: Record<AppType, string> = {
+/** deploy.json field with the version of each language; null = the language has none. */
+const VERSION_KEY: Record<Language, string | null> = {
   node: "node",
   php: "php",
   python: "python",
-  binary: "go",
+  go: "go",
+  rust: "rust",
+  bun: "bun",
   static: "node",
+  other: null,
 };
 
 /** PHP yang menjalankan servernya sendiri; tanpa ini `start` adalah folder publik. */
@@ -110,17 +164,18 @@ export const cleanDomain = (text: string) =>
     .replace(/[/?#].*$/, "")
     .replace(/\.$/, "");
 
-/** `port` tidak ditulis selama masih null, supaya server mengusulkannya. */
-export function buildManifest(form: AppForm): Record<string, unknown> {
+/** deploy.json from the form alone. `port` is left out while it is null, so that the server proposes one. */
+function fromInputs(form: AppForm): Record<string, unknown> {
   const { type, port, shared } = form;
   const version = form.version.trim();
+  const versionKey = VERSION_KEY[form.language];
   const build = form.build.trim();
   const domain = cleanDomain(form.domain);
   const start = form.start.trim();
   const manifest: Record<string, unknown> = {
     name: form.name.trim(),
     type,
-    ...(version && { [VERSION_KEY[type]]: version }),
+    ...(version && versionKey && { [versionKey]: version }),
     domains: domain ? [domain] : [],
     ...(build && { build }),
     package: form.package,
@@ -138,6 +193,186 @@ export function buildManifest(form: AppForm): Record<string, unknown> {
     ...(shared.length > 0 && form.backup && { backup: shared }),
     ...(release && { release: release.split(/\s+/) }),
   };
+}
+
+type Settings = Pick<
+  AppForm,
+  "version" | "build" | "package" | "start" | "health" | "memory" | "shared" | "backup" | "release"
+>;
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+const texts = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+/** The form's view of a deploy.json. */
+function settingsOf(manifest: Record<string, unknown>, language: Language): Settings {
+  const versionKey = VERSION_KEY[language];
+  const shared = texts(manifest.shared);
+  return {
+    version: versionKey === null ? "" : text(manifest[versionKey]),
+    build: text(manifest.build),
+    package: texts(manifest.package),
+    start: text(manifest.root) || texts(manifest.start).join(" "),
+    health: text(manifest.health),
+    memory: text(manifest.memory),
+    shared,
+    backup: shared.length > 0 && texts(manifest.backup).length > 0,
+    release: texts(manifest.release).join(" "),
+  };
+}
+
+/** Fields of deploy.json that each input writes. */
+const WRITES: Record<Exclude<keyof Settings, "version" | "backup">, string[]> = {
+  build: ["build"],
+  package: ["package"],
+  start: ["start", "root"],
+  health: ["health"],
+  memory: ["memory"],
+  shared: ["shared", "backup"],
+  release: ["release"],
+};
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The file for this form. Whatever the user did not change stays exactly as in `base`, including absent fields. */
+export function buildManifest(form: AppForm): Record<string, unknown> {
+  const { base, language, port } = form;
+  const made = fromInputs(form);
+  if (base === null) return made;
+  if (form.locked) return base;
+  const before = settingsOf(base, language);
+  const versionKey = VERSION_KEY[language];
+  const kept = new Set(
+    Object.keys(base).filter((key) => !["name", "domains", "port"].includes(key)),
+  );
+  if (versionKey !== null && !same(form.version, before.version)) kept.delete(versionKey);
+  const untouched = new Set<string>();
+  if (versionKey !== null && kept.has(versionKey)) untouched.add(versionKey);
+  for (const [input, keys] of Object.entries(WRITES) as [keyof typeof WRITES, string[]][]) {
+    const changed =
+      !same(form[input], before[input]) || (input === "shared" && form.backup !== before.backup);
+    for (const key of keys) {
+      if (changed) kept.delete(key);
+      else untouched.add(key);
+    }
+  }
+  if (made.backup !== undefined && before.backup && !kept.has("backup")) {
+    // A backup can be a single file inside a folder; adding another folder must not widen it.
+    const old = texts(base.backup).filter((path) => form.shared.includes(path.split("/")[0] ?? ""));
+    const added = form.shared.filter((folder) => !before.shared.includes(folder));
+    // The folder that was backed up is gone: another one must not take its place unasked.
+    if (old.length + added.length > 0) made.backup = [...old, ...added];
+    else delete made.backup;
+  }
+  const manifest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(made)) if (!untouched.has(key)) manifest[key] = value;
+  for (const key of kept) manifest[key] = base[key];
+  if (Array.isArray(manifest.start))
+    manifest.start = manifest.start.map((word) =>
+      typeof word === "string" ? word.replaceAll("{port}", String(port ?? 4500)) : word,
+    );
+  return inOrder(manifest);
+}
+
+/** The usual order of deploy.json, for people who read the pull request. */
+const ORDER = [
+  ...["name", "type", "node", "php", "python", "go", "rust", "bun", "domains", "build", "package"],
+  ...["start", "root", "port", "health", "memory", "shared", "backup", "release"],
+];
+const inOrder = (manifest: Record<string, unknown>) =>
+  Object.fromEntries(
+    [...ORDER, ...Object.keys(manifest)].flatMap((key) =>
+      key in manifest ? [[key, manifest[key]]] : [],
+    ),
+  );
+
+// ---- From a repository ---------------------------------------------------------------------------
+
+const RESERVED = ["panel", "new"];
+/** App name from "owner/Repo.Name"; a number is added while the name is taken. */
+export function suggestName(fullName: string, taken: string[]): string {
+  const words = (fullName.split("/").at(-1) ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const wanted = (/^[a-z]/.test(words) ? words : `app-${words}`).slice(0, 31).replace(/-+$/, "");
+  const base = wanted.length < 2 ? "app" : wanted;
+  const used = new Set([...RESERVED, ...taken]);
+  for (let n = 1; ; n += 1) {
+    const end = n === 1 ? "" : `-${n}`;
+    const name = `${base.slice(0, 31 - end.length)}${end}`;
+    if (!used.has(name)) return name;
+  }
+}
+
+const TYPES: AppType[] = ["node", "python", "php", "binary", "static"];
+
+/** Form for a repository, filled in by the engine. A valid deploy.json in the repository wins and locks the form. */
+export function formFrom({ language, manifest, existing, repo }: Inspection): AppForm {
+  const own = existing.deployJsonProblems.length === 0 ? existing.deployJson : null;
+  const known = isLanguage(language) ? language : "other";
+  const type = TYPES.find((name) => name === manifest.type) ?? "binary";
+  return {
+    ...settingsOf(manifest, known),
+    type,
+    language: known,
+    name: text(own?.name) || suggestName(repo.fullName, []),
+    domain: texts(own?.domains)[0] ?? "",
+    port: type !== "static" && typeof own?.port === "number" ? own.port : null,
+    base: own ?? manifest,
+    locked: own !== null,
+  };
+}
+
+/** The same content gives the same text, whatever the order of the fields: the file may be written by hand. */
+const content = (manifest: Record<string, unknown>) =>
+  JSON.stringify(manifest, (_, value) =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
+
+/** Whether both say the same; null = there is no valid deploy.json in the repository to compare with. */
+export function sameAsFile(
+  draft: AppForm,
+  { existing: { deployJson, deployJsonProblems } }: Inspection,
+): boolean | null {
+  if (deployJson === null || deployJsonProblems.length > 0) return null;
+  return content(buildManifest(draft)) === content(deployJson);
+}
+
+/**
+ * What was filled in in this browser, if the deploy.json in the repository says something else; null = no difference.
+ * That file is the one in use, so how the difference came about does not matter. A locked form only shows the file.
+ */
+export function ownSettings(draft: AppForm | null, inspection: Inspection | null): AppForm | null {
+  if (draft === null || draft.locked || inspection === null) return null;
+  return sameAsFile(draft, inspection) === false ? draft : null;
+}
+
+/** All domains of the app: of the file in the repository, or the one in the form. */
+export const domainsOf = ({ locked, base, domain }: AppForm): string[] =>
+  (locked && base ? texts(base.domains) : [domain]).map(cleanDomain).filter(Boolean);
+
+const FILE_LABELS: Partial<Record<keyof AppForm, string>> = {
+  name: "Nama aplikasi",
+  domain: "Domain",
+  version: "Versi bahasa",
+  build: "Perintah build",
+  package: "Daftar berkas yang dikirim ke server",
+  start: "Perintah menjalankan aplikasi",
+  port: "Port",
+  health: "Jalur pemeriksaan kesehatan",
+  memory: "Batas RAM",
+  shared: "Folder data",
+  release: "Perintah sebelum versi baru aktif",
+};
+/** One problem of a deploy.json written by the user: what is wrong in plain words, and the exact rule of the engine. */
+export function fileProblem(rule: string): { plain: string; rule: string } {
+  const [, key = ""] = /^([a-z_]+)(?:\[\d+\])?:/.exec(rule) ?? [];
+  if (/^[a-z_]+: field tidak dikenal/.test(rule))
+    return { plain: `Isian ${key} tidak dikenal.`, rule };
+  const field = Object.hasOwn(FIELDS, key) ? FIELDS[key] : undefined;
+  const label = (field && FILE_LABELS[field]) ?? (key === "" ? undefined : `Isian ${key}`);
+  return { plain: label ? `${label} belum benar.` : "Isi berkas belum dapat dipakai.", rule };
 }
 
 // ---- Masalah isian -------------------------------------------------------------------------
@@ -175,6 +410,8 @@ const FIELDS: Record<string, keyof AppForm> = {
   php: "version",
   python: "version",
   go: "version",
+  rust: "version",
+  bun: "version",
   build: "build",
   package: "package",
   start: "start",
@@ -204,14 +441,14 @@ const RELEASE_HINT: Record<AppType, string> = {
 };
 
 /** Bentuk isian yang benar, sebagai pengganti pesan engine yang memakai istilah deploy.json. */
-function hint(field: keyof AppForm, type: AppType): string {
+function hint(field: keyof AppForm, type: AppType, language: Language): string {
   switch (field) {
     case "name":
       return NAME_HINT;
     case "domain":
       return DOMAIN_HINT;
     case "version":
-      return `Versi ini tidak dikenal. Contoh yang benar: ${defaultsFor(type).version}.`;
+      return `Versi ini tidak dikenal. Contoh yang benar: ${defaultsFor(language).version}.`;
     case "build":
       return "Perintah build paling panjang 500 karakter.";
     case "package":
@@ -237,7 +474,7 @@ const asSentence = (text: string) =>
 /** Hasil manifest-check dibagi ke isiannya; `other` = masalah yang tidak memiliki isian. */
 export function problemsByField(
   problems: string[],
-  type: AppType,
+  { type, language }: Pick<AppForm, "type" | "language">,
 ): { fields: Partial<Record<keyof AppForm, string>>; other: string[] } {
   const fields: Partial<Record<keyof AppForm, string>> = {};
   const other: string[] = [];
@@ -249,7 +486,7 @@ export function problemsByField(
     else if (overlap)
       fields[field] ??=
         `Folder "${overlap[1]}" juga ada di Berkas yang dikirim ke server. Hapus dari salah satunya.`;
-    else fields[field] ??= mark ? hint(field, type) : asSentence(problem);
+    else fields[field] ??= mark ? hint(field, type, language) : asSentence(problem);
   }
   return { fields, other };
 }
@@ -283,6 +520,11 @@ function files({ type, build, start, package: sent }: AppForm): string[] {
   if (type === "binary")
     return [
       ...(/\bgo build\b/.test(build) ? ["`go.mod` dan kode program yang dibangun."] : []),
+      ...(/\bcargo build\b/.test(build) ? ["`Cargo.toml` dan `Cargo.lock`."] : []),
+      ...(/\bbun install\b/.test(build) ? ["`package.json` dan `bun.lock`."] : []),
+      ...(/\bbun build\b.*\.[jt]s\b/.test(build)
+        ? [`\`${/\S+\.[jt]s\b/.exec(build)?.[0]}\`, berkas utama aplikasi.`]
+        : []),
       `Program \`${words[0]}\` ada${built}.`,
     ];
   if (type === "python") {
@@ -350,29 +592,6 @@ export function requirements(form: AppForm): string[] {
   ];
 }
 
-// ---- DNS domain ---------------------------------------------------------------------------------
-
-type Dns =
-  | { configured: false }
-  | { configured: true; originIp: string; zones: { name: string }[] };
-
-/**
- * Yang perlu diketahui sebelum deployment pertama, sesuai ensureAppDns di engine/lib/dns.js. refused = deployment
- * ditolak sampai domain ada di Cloudflare dan token; manual = catatan DNS dibuat sendiri (`ip` null = tidak diketahui).
- */
-export function dnsNote(
-  domain: string,
-  dns: Dns | null,
-  serverIp: string | null,
-): { kind: "refused" } | { kind: "manual"; ip: string | null } | null {
-  if (domain === "" || dns === null) return null;
-  if (!dns.configured) return { kind: "manual", ip: serverIp };
-  // Token yang tidak melihat zona apa pun: engine melewati DNS, tidak menolak.
-  if (dns.zones.length === 0) return { kind: "manual", ip: dns.originIp };
-  const known = dns.zones.some(({ name }) => domain === name || domain.endsWith(`.${name}`));
-  return known ? null : { kind: "refused" };
-}
-
 // ---- Alamat server -------------------------------------------------------------------------------
 
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/;
@@ -397,19 +616,19 @@ export const needsRuntime = (type: AppType) => type !== "binary" && type !== "st
 const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });
 
 /** Versi yang dapat dipilih, terbaru dulu: yang terpasang dan yang dapat dipasang. */
-export function versionsOf(type: AppType, { installed, available }: KnownRuntimes): string[] {
+export function versionsOf(language: Language, { installed, available }: KnownRuntimes): string[] {
   const versions = [...installed, ...available].flatMap(({ lang, version }) =>
-    lang === type && version !== null ? [version] : [],
+    lang === language && version !== null ? [version] : [],
   );
   return [...new Set(versions)].sort(newestFirst);
 }
 
 /** Versi yang terisi sendiri: yang sudah terpasang didahulukan. null = daftar runtime belum diketahui. */
-export function defaultVersion(type: AppType, runtimes: KnownRuntimes | null): string {
-  const usual = defaultsFor(type).version;
+export function defaultVersion(language: Language, runtimes: KnownRuntimes | null): string {
+  const { type, version: usual } = defaultsFor(language);
   if (runtimes === null || !needsRuntime(type)) return usual;
-  const installed = versionsOf(type, { ...runtimes, available: [] });
-  const choices = installed.length > 0 ? installed : versionsOf(type, runtimes);
+  const installed = versionsOf(language, { ...runtimes, available: [] });
+  const choices = installed.length > 0 ? installed : versionsOf(language, runtimes);
   return choices.includes(usual) ? usual : (choices[0] ?? usual);
 }
 
@@ -420,15 +639,23 @@ export const WORKFLOW = `name: Deploy
 
 on:
   push:
-    branches: [main]
+    branches: ['main']
 
 jobs:
   deploy:
-    uses: dodi345/shiplite/.github/workflows/deploy.yml@main
+    uses: dodi345/shiplite/.github/workflows/deploy.yml@v0
     secrets:
       DEPLOY_SSH_KEY: \${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_HOST: \${{ secrets.DEPLOY_HOST }}
       DEPLOY_HOST_KEY: \${{ secrets.DEPLOY_HOST_KEY }}
+      DEPLOY_PORT: \${{ secrets.DEPLOY_PORT }}
 `;
+
+/** For another default branch, escaped as in callerWorkflow (engine/lib/app-admin.js): `on.push.branches` is a filter. */
+export const workflowFor = (branch: string) =>
+  WORKFLOW.replace(
+    "['main']",
+    () => `['${branch.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''")}']`,
+  );
 
 export const manifestText = (form: AppForm) => `${JSON.stringify(buildManifest(form), null, 2)}\n`;

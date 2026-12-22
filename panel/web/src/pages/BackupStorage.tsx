@@ -6,15 +6,21 @@ import {
   type BackupStatus,
   type BackupStorage,
   errorText,
+  getConnections,
   saveBackupStorage,
 } from "../api";
 import { generateKeys, isPublicKey, readBackupKey, sameKey } from "../lib/backup-key";
 import { answerLost, endpointHost } from "../lib/backup-outcome";
+import { connectionWords, type Words } from "../lib/connection-words";
 import { useToast } from "../toast";
 import { Card, Crumb, Field, Notice, PageHead } from "../ui/controls";
 import { useConfirm } from "../ui/dialog";
 import { KeyField, useKeySupport } from "./AppBackups";
+import { useLive } from "./app/use-live";
 import { type Configured, RetryNotice, useBackupStatus } from "./Backups";
+import { ACCOUNT, RemoveButton, TestButton, useAccounts } from "./connections/account";
+import { R2Guide } from "./connections/Guide";
+import { ConnectionRow } from "./connections/Row";
 
 type Keys = { publicKey: string; privateKey: string };
 
@@ -144,6 +150,7 @@ type OwnedKey = Awaited<ReturnType<typeof readBackupKey>>;
 /** Kunci yang sudah dimiliki pengguna. Dari kunci privat hanya kunci publiknya yang keluar dari sini. */
 function ExistingKey({
   current,
+  disconnected,
   supported,
   text,
   read,
@@ -155,6 +162,7 @@ function ExistingKey({
   onProblem,
 }: {
   current: string | null;
+  disconnected: boolean;
   supported: boolean;
   text: string;
   /** null = isiannya belum berupa kunci yang utuh. */
@@ -187,7 +195,7 @@ function ExistingKey({
         <p className="backup-found" role="status">
           Kunci publik: <code translate="no">{shortKey(read.publicKey)}</code>{" "}
           {sameKey(read.publicKey, current) &&
-            "Kunci ini sama dengan kunci yang sedang dipakai, jadi kuncinya tidak berubah."}
+            `Kunci ini sama dengan kunci ${disconnected ? "cadangan yang lama" : "yang sedang dipakai"}, jadi kuncinya tidak berubah.`}
         </p>
       )}
       {read && !read.proven && (
@@ -213,9 +221,10 @@ function ExistingKey({
 
 type KeyChoice = "keep" | "existing" | "new";
 
-/** Pilihan kunci. Pengaturan yang sudah ada mempertahankan kuncinya, kecuali sengaja diganti. */
+/** Key choices. A key already on the server is kept unless it is replaced on purpose. */
 function KeyCard({
   current,
+  disconnected,
   supported,
   choice,
   changes,
@@ -223,8 +232,10 @@ function KeyCard({
   onChoice,
   children,
 }: {
-  /** Kunci publik yang sedang dipakai; null = belum ada. */
+  /** Public key on the server; null = none yet. */
   current: string | null;
+  /** That key belongs to a storage that has been disconnected. */
+  disconnected: boolean;
   supported: boolean;
   choice: KeyChoice;
   /** Kunci yang dipakai akan berbeda dari yang sekarang. */
@@ -237,7 +248,10 @@ function KeyCard({
   const options: { value: KeyChoice; label: string; note: ReactNode }[] = [
     {
       value: "existing",
-      label: "Pakai kunci yang sudah ada",
+      label:
+        disconnected && current !== null
+          ? "Pakai kunci lain yang Anda miliki"
+          : "Pakai kunci yang sudah ada",
       note:
         current === null
           ? "Misalnya setelah pindah server, agar cadangan lama tetap dapat dibuka."
@@ -256,9 +270,10 @@ function KeyCard({
   if (current !== null) {
     options.unshift({
       value: "keep",
-      label: "Tetap memakai kunci saat ini",
+      label: disconnected ? "Gunakan kunci cadangan yang lama" : "Tetap memakai kunci saat ini",
       note: (
         <>
+          {disconnected && "Cadangan lama hanya dapat dibuka dengan kunci ini. "}
           Kunci publik <span translate="no">{shortKey(current)}</span>
         </>
       ),
@@ -457,12 +472,18 @@ const fieldsOf = ({ endpointHost, bucket, region }: Place) => ({
   region,
 });
 
+const keptKey = (status: BackupStatus): string | null =>
+  status.configured ? null : (status.publicKey ?? null);
+
 function StorageForm({
   status,
+  kept,
   supported,
   reload,
 }: {
   status: Configured | null;
+  /** Public key of the disconnected storage; null = none. */
+  kept: string | null;
   supported: boolean;
   reload: () => Promise<BackupStatus | null>;
 }) {
@@ -481,7 +502,7 @@ function StorageForm({
   const settled = lost !== null && landed(lost, status);
   const [choice, setChoice] = useState<KeyChoice>(() => {
     if (lost !== null && !settled) return "existing";
-    return status ? "keep" : supported ? "new" : "existing";
+    return status || kept !== null ? "keep" : supported ? "new" : "existing";
   });
   const [ownedText, setOwnedText] = useState("");
   const [owned, setOwned] = useState<OwnedKey | null>(null);
@@ -517,7 +538,7 @@ function StorageForm({
     };
   }, [ownedText]);
 
-  const current = status?.publicKey ?? null;
+  const current = status?.publicKey ?? kept;
   // Simpanan yang belum pasti dapat tiba setelah simpanan berikutnya, jadi kuncinya tidak boleh diganti dahulu.
   const unknown = lost !== null && !settled;
   const locked = saving || unknown;
@@ -581,7 +602,11 @@ function StorageForm({
     const fresh = now.configured ? now : null;
     const waited = lost && { ...lost, unread: false };
     if (waited) setLost(waited);
-    const change = changeBetween(status, fresh);
+    const freshKept = keptKey(now);
+    const change =
+      status === null && fresh === null && kept !== freshKept
+        ? "Kunci cadangan yang lama di server telah berganti."
+        : changeBetween(status, fresh);
     if (change === null) return true;
     // Isian yang belum diubah pengguna mengikuti keadaan yang baru.
     const before = status ? fieldsOf(status) : null;
@@ -594,7 +619,8 @@ function StorageForm({
         region: typed.region === before.region ? after.region : typed.region,
       }));
     }
-    if (fresh === null && choice === "keep") setChoice(supported ? "new" : "existing");
+    if (fresh === null && freshKept === null && choice === "keep")
+      setChoice(supported ? "new" : "existing");
     // Simpanan yang ditunggu ternyata sudah tiba: LostNotice yang menyebutkannya.
     if (waited && landed(waited, fresh)) return false;
     setNews({
@@ -744,6 +770,10 @@ function StorageForm({
             ))}
           </dl>
         </details>
+        <details className="backup-providers">
+          <summary>Cara membuat bucket dan kunci akses di Cloudflare R2</summary>
+          <R2Guide />
+        </details>
         <Field label="Bucket">
           <input type="text" {...field("bucket")} />
         </Field>
@@ -772,6 +802,7 @@ function StorageForm({
       </Card>
       <KeyCard
         current={current}
+        disconnected={status === null}
         supported={supported}
         choice={choice}
         changes={choice === "new" ? current !== null : !sameKey(owned?.publicKey ?? null, current)}
@@ -793,6 +824,7 @@ function StorageForm({
         ) : (
           <ExistingKey
             current={current}
+            disconnected={status === null}
             supported={supported}
             text={ownedText}
             read={owned}
@@ -823,7 +855,7 @@ function StorageForm({
         )}
         <div className="acts">
           {missing !== null && <p className="dim">{missing}</p>}
-          <Link className="btn" to="/backups">
+          <Link className="btn" to="/connections">
             Batal
           </Link>
           <button type="submit" className="btn go" disabled={missing !== null}>
@@ -838,10 +870,28 @@ function StorageForm({
 export function BackupStoragePage() {
   const { status, error, reload } = useBackupStatus();
   const supported = useKeySupport();
+  const connection = useLive(getConnections, null);
+  const { test, remove, reasonOf } = useAccounts(() => {
+    void reload();
+    connection.reload();
+  });
+  const row = connection.data?.storage;
+  // The row is there from the start: reading every account can take seconds, and the form must not move meanwhile.
+  const words: Words =
+    row && row.state !== "none"
+      ? connectionWords("storage", row, reasonOf("storage", row.lastTest))
+      : {
+          status: "off",
+          label: "Tersimpan",
+          text:
+            connection.error === null
+              ? "Memuat hasil tes terakhir…"
+              : "Hasil tes terakhir tidak dapat dibaca.",
+        };
   const ready = status !== null && supported !== null;
   return (
     <div className="wiz">
-      <Crumb to="/backups" label="Cadangan" current="Penyimpanan" />
+      <Crumb to="/connections" label="Sambungan" current="Penyimpanan cadangan" />
       <PageHead
         title="Penyimpanan cadangan"
         text="Mendukung Cloudflare R2, Backblaze B2, AWS S3, MinIO, dan layanan lain yang kompatibel dengan S3."
@@ -850,9 +900,20 @@ export function BackupStoragePage() {
         <RetryNotice title="Pengaturan tidak dapat dibaca" reason={error} onRetry={reload} />
       )}
       {!ready && error === null && <p className="page-state">Memuat…</p>}
+      {ready && status.configured && (
+        <Card>
+          <ul className="list">
+            <ConnectionRow mark="storage" name={ACCOUNT.storage} words={words}>
+              <TestButton kind="storage" onTest={test} />
+              <RemoveButton kind="storage" onRemove={remove} />
+            </ConnectionRow>
+          </ul>
+        </Card>
+      )}
       {ready && (
         <StorageForm
           status={status.configured ? status : null}
+          kept={keptKey(status)}
           supported={supported}
           reload={reload}
         />

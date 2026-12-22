@@ -16,7 +16,7 @@ import { useLive } from "../app/use-live";
 import { setupPath } from "./draft";
 
 /** Satu berkas untuk repositori: tempatnya, tombol Salin, dan isinya. */
-function RepoFile({ name, place, text }: { name: string; place: ReactNode; text: string }) {
+export function RepoFile({ name, place, text }: { name: string; place: ReactNode; text: string }) {
   return (
     <>
       <div className="sec">
@@ -57,7 +57,7 @@ function ManifestFile({ app, form }: { app: string; form: AppForm }) {
       </p>
     );
   if (data && data.problems.length > 0) {
-    const { fields, other } = problemsByField(data.problems, form.type);
+    const { fields, other } = problemsByField(data.problems, form);
     return (
       <div className="pad app-key">
         <Notice
@@ -120,6 +120,12 @@ export function ConnectStep({
       <Card
         title="Tambahkan 3 secret"
         text="Di repositori GitHub, buka Settings › Secrets and variables › Actions, lalu New repository secret. Gunakan nama yang sama persis."
+        footer={
+          <span>
+            Jika SSH server tidak memakai port 22, tambahkan juga secret <code>DEPLOY_PORT</code>{" "}
+            berisi nomor portnya.
+          </span>
+        }
       >
         {deployKey ? (
           <>

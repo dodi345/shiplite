@@ -9,12 +9,21 @@ import {
   useState,
 } from "react";
 import { Link, useLocation } from "react-router";
-import { ApiError, errorText, findJob, getJobs, type JobStarted, type JobView } from "../api";
+import {
+  ApiError,
+  errorText,
+  findJob,
+  getJobLog,
+  getJobs,
+  type JobStarted,
+  type JobView,
+} from "../api";
 import { jobTitle } from "../format";
 import { ActionProblem } from "../lib/action-problem";
-import { jobResult } from "../lib/job-result";
+import { hasNotes, jobResult } from "../lib/job-result";
 import { startProblem } from "../lib/job-start";
 import { watchJobs } from "../lib/job-watch";
+import { followsSetup } from "../lib/repo-setup";
 import { useOverview } from "../overview";
 import { useToast } from "../toast";
 import { Spinner } from "./controls";
@@ -53,6 +62,11 @@ export function JobProvider({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
+    /** Some jobs end well with something left to do, which is only in their log. */
+    const announce = async (job: JobView) => {
+      const log = hasNotes(job) ? await getJobLog(job, 0).catch(() => null) : null;
+      toast.show(jobResult(job, log?.text));
+    };
     const jobs = watchJobs({
       list: getJobs,
       find: findJob,
@@ -61,7 +75,7 @@ export function JobProvider({ children }: { children: ReactNode }) {
       finished: (job) => {
         const seen = asked.current?.id === job.id && asked.current.onDone?.(job) === true;
         asked.current = null;
-        if (!seen) toast.show(jobResult(job));
+        if (!seen && !followsSetup(job, window.location)) void announce(job);
         reloadRef.current();
       },
     });
@@ -124,10 +138,10 @@ export function problemText(error: unknown): ReactNode {
 }
 
 function JobMark({ job }: { job: JobView | null }) {
-  const { pathname } = useLocation();
+  const page = useLocation();
   return (
     <div className="job" role="status">
-      {job && pathname !== JOBS_PATH && (
+      {job && page.pathname !== JOBS_PATH && !followsSetup(job, page) && (
         <>
           <Spinner />
           <span className="cut">{jobTitle(job)}</span>

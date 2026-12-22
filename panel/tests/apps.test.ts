@@ -37,6 +37,15 @@ function acceptAll(panel: Panel) {
     "env-unset": { key: "A", restart: { ok: true } },
     "dns-setup": { zones: [{ name: "example.com", status: "active" }], originIp: "203.0.113.10" },
     "backup-setup": { ok: true },
+    "github-start": {
+      action: "https://github.com/settings/apps/new",
+      manifest: {},
+      state: "state-rahasia-0123456789",
+    },
+    "github-disconnect": { settingsUrl: null },
+    "dns-disconnect": { ok: true, affected: [] },
+    "backup-disconnect": { ok: true },
+    "domain-mode": { domain: "toko.example.com", mode: "manual" },
   });
 }
 
@@ -147,6 +156,62 @@ const CODE_ROUTES: CodeRoute[] = [
     bad: { values: { DAILY_SUMMARY_TIME: "25:00" } },
     action: "notifications",
     op: "env-set-many",
+  },
+  {
+    method: "POST",
+    path: "/api/github/start",
+    body: { owner: "toko-budi" },
+    bad: { owner: "toko/budi" },
+    action: "github-start",
+    op: "github-start",
+  },
+  {
+    method: "POST",
+    path: "/api/apps/tools/github",
+    body: { repo: 42, manifest: { name: "tools" } },
+    bad: { repo: -1 },
+    action: "github-setup",
+    op: "job-start",
+  },
+  {
+    method: "DELETE",
+    path: "/api/connections/github",
+    body: {},
+    bad: {},
+    action: "github-disconnect",
+    op: "github-disconnect",
+  },
+  {
+    method: "DELETE",
+    path: "/api/connections/cloudflare",
+    body: {},
+    bad: {},
+    action: "dns-disconnect",
+    op: "dns-disconnect",
+  },
+  {
+    method: "DELETE",
+    path: "/api/connections/storage",
+    body: {},
+    bad: {},
+    action: "backup-disconnect",
+    op: "backup-disconnect",
+  },
+  {
+    method: "PUT",
+    path: "/api/domains/toko.example.com/mode",
+    body: { mode: "manual" },
+    bad: { mode: "" },
+    action: "domain-mode",
+    op: "domain-mode",
+  },
+  {
+    method: "PUT",
+    path: "/api/domains/modes",
+    body: { modes: [{ domain: "toko.example.com", mode: "manual" }] },
+    bad: { modes: [{ domain: "toko", mode: "manual" }] },
+    action: "domain-mode",
+    op: "domain-mode",
   },
 ];
 
@@ -281,6 +346,132 @@ describe("mendaftar dan membuka aplikasi", () => {
     expect(panel.state.calls.at(-1)).toEqual({ op: "app-register", name: "baru", actor: "admin" });
     expect(panel.store.isUnlocked(panel.token, "baru")).toBe(true);
     expect(panel.store.isUnlocked(panel.token, "tools")).toBe(false);
+  });
+
+  it("registering with a domain stores its mode first, with the same code", async () => {
+    const panel = readyPanel();
+    const dns = { domain: "toko.example.com", mode: "manual" };
+    const code = panel.code();
+    for (const bad of [{ ...dns, domain: "toko" }, { ...dns, mode: "otomatis" }, "manual"])
+      expect(await panel.send("POST", "/api/apps", { name: "baru", dns: bad, code })).toEqual({
+        status: 400,
+        body: { error: "Domain atau modenya tidak valid." },
+      });
+    expect(panel.state.calls).toEqual([]);
+
+    expect(await panel.send("POST", "/api/apps", { name: "baru", dns, code })).toEqual({
+      status: 200,
+      body: REGISTERED,
+    });
+    expect(panel.state.calls).toEqual([
+      { op: "domain-mode", ...dns, actor: "admin" },
+      { op: "app-register", name: "baru", actor: "admin" },
+    ]);
+    expect(panel.audits("domain-mode")[0]).toMatchObject({ target: dns.domain, ok: true });
+  });
+
+  it("several domains of one app: every mode with the same code, before registering", async () => {
+    const panel = readyPanel();
+    const dns = [
+      { domain: "toko.example.com", mode: "auto" },
+      { domain: "toko.example.net", mode: "manual" },
+    ];
+    const code = panel.code();
+    const twice = [dns[0], { domain: "toko.example.com", mode: "manual" }];
+    const many = Array.from({ length: 11 }, (_, i) => ({
+      domain: `d${i}.example.com`,
+      mode: "auto",
+    }));
+    for (const bad of [[], twice, many, [dns[0], { domain: "toko", mode: "auto" }]])
+      expect((await panel.send("POST", "/api/apps", { name: "baru", dns: bad, code })).status).toBe(
+        400,
+      );
+    expect(panel.state.calls).toEqual([]);
+
+    expect((await panel.send("POST", "/api/apps", { name: "baru", dns, code })).status).toBe(200);
+    expect(panel.state.calls).toEqual([
+      ...dns.map((mode) => ({ op: "domain-mode", ...mode, actor: "admin" })),
+      { op: "app-register", name: "baru", actor: "admin" },
+    ]);
+    expect(panel.audits("domain-mode").map(({ target }) => target)).toEqual([
+      "toko.example.net",
+      "toko.example.com",
+    ]);
+  });
+
+  it("the modes of several domains can be stored with one code", async () => {
+    const panel = readyPanel();
+    const modes = [
+      { domain: "toko.example.com", mode: "auto" },
+      { domain: "toko.example.net", mode: "manual" },
+    ];
+    const code = panel.code();
+    expect((await panel.send("PUT", "/api/domains/modes", { modes: [], code })).status).toBe(400);
+    expect(
+      (await panel.send("PUT", "/api/domains/modes", { modes, code: panel.wrongCode() })).status,
+    ).toBe(403);
+    expect(panel.state.calls).toEqual([]);
+    expect(await panel.send("PUT", "/api/domains/modes", { modes, code })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(panel.state.calls).toEqual(
+      modes.map((mode) => ({ op: "domain-mode", ...mode, actor: "admin" })),
+    );
+  });
+
+  it("several modes: a refusal at the second domain is reported, and what came before it is audited", async () => {
+    const panel = readyPanel();
+    const modes = [
+      { domain: "toko.example.com", mode: "auto" },
+      { domain: "toko.example.net", mode: "auto" },
+      { domain: "www.example.net", mode: "manual" },
+    ];
+    panel.state.answers["domain-mode"] = ({ domain, mode }: { domain: string; mode: string }) => {
+      if (domain === "toko.example.net") throw new AgentError("zona tidak ada");
+      return { domain, mode };
+    };
+    const code = panel.code();
+    const refused = await panel.send("PUT", "/api/domains/modes", { modes, code });
+    expect(refused).toEqual({ status: 424, body: { error: "zona tidak ada" } });
+    expect(panel.state.calls.map(({ domain }) => domain)).toEqual([
+      "toko.example.com",
+      "toko.example.net",
+    ]);
+    expect(panel.audits("domain-mode")).toMatchObject([
+      { target: "toko.example.net", ok: false },
+      { target: "toko.example.com", ok: true },
+    ]);
+    // The code belongs to the first attempt, whatever came of it.
+    expect((await panel.send("PUT", "/api/domains/modes", { modes, code })).status).toBe(403);
+    expect(panel.state.calls).toHaveLength(2);
+  });
+
+  it("registering stops before the app exists if the mode cannot be stored", async () => {
+    const panel = readyPanel();
+    panel.state.failures["domain-mode"] = "mode DNS sedang diubah proses lain; coba lagi nanti";
+    const dns = { domain: "toko.example.com", mode: "auto" };
+    const res = await panel.send("POST", "/api/apps", { name: "baru", dns, code: panel.code() });
+    expect(res.status).toBe(424);
+    expect(panel.state.calls.map(({ op }) => op)).toEqual(["domain-mode"]);
+  });
+
+  it("mode stored, registration refused: the same request succeeds when repeated", async () => {
+    const panel = readyPanel();
+    const dns = { domain: "toko.example.com", mode: "manual" };
+    const send = () =>
+      panel.send("POST", "/api/apps", { name: "baru", port: 4500, dns, code: panel.code() });
+    panel.state.failures["app-register"] = "port 4500 sudah dipakai";
+    expect(await send()).toEqual({ status: 424, body: { error: "port 4500 sudah dipakai" } });
+    expect(panel.store.isUnlocked(panel.token, "baru")).toBe(false);
+
+    panel.state.failures = {};
+    expect(await send()).toEqual({ status: 200, body: REGISTERED });
+    const mode = { op: "domain-mode", ...dns, actor: "admin" };
+    const register = { op: "app-register", name: "baru", port: 4500, actor: "admin" };
+    expect(panel.state.calls).toEqual([mode, register, mode, register]);
+    expect(panel.audits("app-register").map(({ ok }) => ok)).toEqual([true, false]);
+    expect(panel.store.isUnlocked(panel.token, "baru")).toBe(true);
   });
 
   it("unlock: menjawab waktu berakhirnya, berlaku untuk satu aplikasi di sesi itu", async () => {
@@ -488,7 +679,7 @@ describe("variabel lingkungan", () => {
   it("variabel panel hanya lewat Pengaturan; PUT per variabel sudah tidak ada", async () => {
     const panel = unlocked();
     panel.store.unlock(panel.token, "panel");
-    const refused = { status: 400, body: { error: "Ubah di Pengaturan › Notifikasi." } };
+    const refused = { status: 400, body: { error: "Ubah di Sambungan › Notifikasi." } };
     expect(
       await panel.send("PUT", "/api/apps/panel/env", { values: { NODE_OPTIONS: "x" } }),
     ).toEqual(refused);

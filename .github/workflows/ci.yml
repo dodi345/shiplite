@@ -1,8 +1,9 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
 # uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
-# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Dua uji lain di runner bersih: seluruh umur
-# aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Tiga uji lain di runner bersih: seluruh umur
+# aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), hubungkan GitHub dengan GitHub tiruan dan tujuh proyek
+# contoh (github-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
 # Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
@@ -123,8 +124,10 @@ jobs:
           node-version: "24"
 
       # Node 24 tidak menerima folder sebagai argumen --test (`node --test release/`), jadi pakai pola file.
-      - name: Test pemeriksa isi publik
-        run: node --test 'release/*.test.mjs'
+      - name: Test pemeriksa isi publik dan alat uji GitHub
+        run: |
+          python3 -c 'import yaml' 2> /dev/null || sudo apt-get install -y -q python3-yaml
+          node --test 'release/*.test.mjs'
 
       - name: check-public
         run: node release/check-public.mjs
@@ -147,7 +150,8 @@ jobs:
     name: Uji pasang lewat ${{ matrix.door }} (installer, panel, uji asap, update, RAM)
     needs: [engine, panel]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The tunnel test waits for three new addresses, each up to 30 minutes (TUNNEL_DNS_SECONDS in release/e2e-panel.sh).
+    timeout-minutes: ${{ matrix.door == 'tunnel' && 135 || 45 }}
     strategy:
       # Jalur yang satu tetap selesai walau yang lain gagal (mis. Cloudflare tidak memberi alamat).
       fail-fast: false
@@ -518,6 +522,57 @@ jobs:
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u ci-s3 -u caddy -u ssh --no-pager -n 60 || true
 
+  github-test:
+    name: Connect GitHub (fake GitHub, seven starter projects, no Cloudflare)
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      # Its containers stand in for GitHub's build machines. Nothing from this job is cached: they see deploy keys.
+      - name: Start building the image of the build machine
+        run: docker build -q -t shiplite-e2e-runner release/e2e/runner > "$RUNNER_TEMP/image.txt" 2>&1 &
+
+      - name: Build and check the release package
+        run: |
+          bash release/build.sh
+          bash release/check-package.sh "$PACKAGE"
+
+      - name: Prepare the runner like a new server
+        run: |
+          # Same as apps-test.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          sudo ssh-keygen -A
+          sudo systemctl start ssh
+          python3 -c 'import yaml' 2> /dev/null || sudo apt-get install -y -q python3-yaml
+
+      # RFC 5737 address: the test adds it to the loopback interface, so deploys never leave this machine.
+      - name: Install Shiplite and the panel
+        run: |
+          sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
+            | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
+
+      - name: End-to-end test of connecting GitHub
+        run: |
+          docker build -q -t shiplite-e2e-runner release/e2e/runner || { cat "$RUNNER_TEMP/image.txt"; exit 1; }
+          E2E_RUNNER_IMAGE=shiplite-e2e-runner bash release/e2e-github.sh
+
+      - name: Diagnosis of the installation
+        if: failure()
+        run: |
+          sudo tail -n 60 /var/log/shiplite/setup.log || true
+          sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
+
   upgrade-test:
     name: Uji pembaruan dari ${{ matrix.from }}
     needs: [engine, panel]
@@ -526,7 +581,7 @@ jobs:
     strategy:
       matrix:
         # Rilis terbitan terakhir sebelum VERSION ini; ganti setiap ada rilis baru.
-        from: [v0.3.0-rc.1]
+        from: [v0.4.0-rc.1]
     steps:
       - uses: actions/checkout@v7
 

@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS exec_jobs (
   job_id       TEXT PRIMARY KEY,
   session_hash TEXT NOT NULL REFERENCES sessions (token_hash) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS github_states (
+  state_hash   TEXT PRIMARY KEY,
+  session_hash TEXT NOT NULL REFERENCES sessions (token_hash) ON DELETE CASCADE,
+  expires_at   TEXT NOT NULL
+);
 `;
 
 export type User = {
@@ -104,6 +109,8 @@ const MAX_TRUSTED_DEVICES = 20;
 const CODE_FAILURE_WINDOW_MS = 15 * 60_000;
 /** Lama satu kode 2FA membuka Variabel dan Perintah satu app. */
 const UNLOCK_MS = 10 * 60_000;
+/** Batas GitHub untuk menyelesaikan pembuatan App. */
+const GITHUB_STATE_MS = 60 * 60_000;
 
 export function openStore(file: string, now: () => Date = () => new Date()) {
   if (file !== ":memory:") mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -342,6 +349,27 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
         )
         .get(jobId, sha256(sessionToken), iso());
       return row !== undefined;
+    },
+
+    /** Sambungan GitHub yang dimulai sesi ini; database hanya menyimpan hash `state`-nya (hilang bersama sesi). */
+    rememberGithubState(sessionToken: string, state: string): void {
+      const expiresAt = new Date(now().getTime() + GITHUB_STATE_MS).toISOString();
+      inTransaction(db, () => {
+        db.prepare("DELETE FROM github_states WHERE expires_at <= ?").run(iso());
+        db.prepare(
+          "INSERT OR REPLACE INTO github_states (state_hash, session_hash, expires_at) SELECT ?, token_hash, ? FROM sessions WHERE token_hash = ?",
+        ).run(sha256(state), expiresAt, sha256(sessionToken));
+      });
+    },
+
+    /** true = `state` milik sesi ini dan masih berlaku; sekaligus dihapus, jadi hanya sekali pakai. */
+    takeGithubState(sessionToken: string, state: string): boolean {
+      const result = db
+        .prepare(
+          "DELETE FROM github_states WHERE state_hash = ? AND session_hash = ? AND expires_at > ?",
+        )
+        .run(sha256(state), sha256(sessionToken), iso());
+      return result.changes === 1;
     },
 
     /**

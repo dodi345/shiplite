@@ -1,15 +1,18 @@
 import type { ReactNode } from "react";
 import type { AppType } from "../../api";
+import type { PlacedWarning } from "../../lib/inspection";
 import { type AppForm, isPhpCommand, needsRuntime } from "../../lib/manifest";
 import { Field } from "../../ui/controls";
+import type { Language } from "../../ui/logos";
 import { type FieldKey, fieldProps, PLAIN, Problem, type Problems } from "./fields";
+import { Hints } from "./Hints";
 
 /** Isian lanjutan sebagai teks, persis seperti yang diketik. */
 export type Inputs = Record<
   "version" | "build" | "package" | "start" | "port" | "health" | "memory" | "shared" | "release",
   string
 > & { backup: boolean };
-type TextKey = Exclude<keyof Inputs, "backup">;
+export type TextKey = Exclude<keyof Inputs, "backup">;
 
 export const toInputs = (form: Omit<AppForm, "name" | "domain">): Inputs => ({
   version: form.version,
@@ -45,54 +48,66 @@ const RELEASE: Record<AppType, string> = {
   binary: "./app migrate",
   static: "",
 };
+const BUILD_VERSION: Partial<Record<Language, string>> = {
+  static: "Versi Node untuk build",
+  go: "Versi Go untuk build",
+  rust: "Versi Rust untuk build",
+  bun: "Versi Bun untuk build",
+};
 
-/** Pengaturan lanjutan: terisi sendiri menurut bahasanya. `reserved` = port yang sudah dipesan aplikasi ini. */
-export function AdvancedSettings({
-  type,
-  inputs,
-  problems,
-  versions,
-  reserved,
-  open,
-  onOpen,
-  onChange,
-}: {
+export type SettingsProps = {
   type: AppType;
+  language: Language;
   inputs: Inputs;
   problems: Problems;
   /** Versi yang dapat dipilih; kosong = diketik. */
   versions: string[];
+  /** Port yang sudah dipesan aplikasi ini. */
   reserved: number | null;
-  open: boolean;
-  onOpen: (open: boolean) => void;
+  /** Warnings of the engine, shown at their input. */
+  hints: PlacedWarning[];
+  /** The file in the repository decides; nothing can be changed here. */
+  locked: boolean;
   onChange: (values: Partial<Inputs>, field: FieldKey) => void;
-}) {
-  const input = (key: TextKey, label: string, hint?: ReactNode, readOnly = false) => (
+};
+
+/** Settings that apply to this language, in the order of the page. */
+export function settingsFor(type: AppType, language: Language): TextKey[] {
+  if (type === "static") return ["version", "build", "package", "start"];
+  return [
+    ...(language === "other" ? [] : (["version"] as const)),
+    ...(["build", "package", "start", "health", "release", "memory", "port", "shared"] as const),
+  ];
+}
+
+/** One setting with its label, explanation, warnings and problem. */
+export function Setting({ field, ...props }: SettingsProps & { field: TextKey }) {
+  const { type, language, inputs, problems, versions, reserved, hints, locked, onChange } = props;
+  const input = (label: string, hint?: ReactNode, readOnly = locked) => (
     <div>
       <Field label={label} hint={hint}>
         <input
           {...PLAIN}
-          {...fieldProps(key, problems)}
-          value={inputs[key]}
+          {...fieldProps(field, problems)}
+          value={inputs[field]}
           readOnly={readOnly}
-          onChange={(event) => onChange({ [key]: event.target.value }, key)}
+          onChange={(event) => onChange({ [field]: event.target.value }, field)}
         />
       </Field>
-      <Problem field={key} problems={problems} />
+      <Problem field={field} problems={problems} />
+      <Hints items={hints.filter((hint) => hint.field === field)} />
     </div>
   );
-  const isReserved = reserved !== null && inputs.port === String(reserved);
-  const portHint = isReserved
-    ? "Sudah dipesan untuk aplikasi ini."
-    : type !== "php" || isPhpCommand(inputs.start)
-      ? "Aplikasi harus menerima koneksi di port ini. Kosongkan agar dipilih otomatis."
-      : "Kosongkan agar dipilih otomatis.";
-
-  return (
-    <details open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
-      <summary>Pengaturan lanjutan</summary>
-      <p className="dim">Terisi otomatis sesuai bahasa yang dipilih. Sesuaikan jika diperlukan.</p>
-      {versions.length > 0 ? (
+  switch (field) {
+    case "version":
+      if (versions.length === 0)
+        return needsRuntime(type)
+          ? input("Versi")
+          : input(
+              BUILD_VERSION[language] ?? "Versi untuk build",
+              "Kosongkan jika build tidak membutuhkannya.",
+            );
+      return (
         <div>
           <Field label="Versi">
             <select
@@ -108,41 +123,45 @@ export function AdvancedSettings({
             </select>
           </Field>
           <Problem field="version" problems={problems} />
+          <Hints items={hints.filter((hint) => hint.field === "version")} />
         </div>
-      ) : needsRuntime(type) ? (
-        input("version", "Versi")
-      ) : (
-        input(
-          "version",
-          type === "binary" ? "Versi Go untuk build" : "Versi Node untuk build",
-          "Kosongkan jika build tidak membutuhkannya.",
-        )
-      )}
-      {input("build", "Perintah build", "Dijalankan di GitHub. Kosongkan jika tidak ada.")}
-      {input(
-        "package",
+      );
+    case "build":
+      return input("Perintah build", "Dijalankan di GitHub. Kosongkan jika tidak ada.");
+    case "package":
+      return input(
         "Berkas yang dikirim ke server",
         "Pisahkan dengan spasi. Semuanya harus ada setelah build.",
-      )}
-      {input("start", START[type].label, START[type].hint)}
-      {type !== "static" && (
-        <>
+      );
+    case "start":
+      return input(START[type].label, START[type].hint);
+    case "health":
+      return input(
+        "Jalur pemeriksaan kesehatan",
+        "Aplikasi harus menjawab alamat ini dengan status 200. Gunakan / jika tidak ada.",
+      );
+    case "release":
+      return input(
+        "Perintah sebelum versi baru aktif",
+        `Opsional, dijalankan sekali pada setiap deployment, misalnya ${RELEASE[type]}. Jika gagal, deployment dibatalkan.`,
+      );
+    case "memory":
+      return input("Batas RAM", "Misalnya 256M atau 1G.");
+    case "port": {
+      const isReserved = reserved !== null && inputs.port === String(reserved);
+      const hint = isReserved
+        ? "Sudah dipesan untuk aplikasi ini."
+        : locked
+          ? undefined
+          : type !== "php" || isPhpCommand(inputs.start)
+            ? "Aplikasi harus menerima koneksi di port ini. Kosongkan agar dipilih otomatis."
+            : "Kosongkan agar dipilih otomatis.";
+      return input("Port", hint, locked || isReserved);
+    }
+    case "shared":
+      return (
+        <div>
           {input(
-            "health",
-            "Jalur pemeriksaan kesehatan",
-            "Aplikasi harus menjawab alamat ini dengan status 200. Gunakan / jika tidak ada.",
-          )}
-          {input(
-            "release",
-            "Perintah sebelum versi baru aktif",
-            `Opsional, dijalankan sekali pada setiap deployment, misalnya ${RELEASE[type]}. Jika gagal, deployment dibatalkan.`,
-          )}
-          <div className="pair">
-            {input("memory", "Batas RAM", "Misalnya 256M atau 1G.")}
-            {input("port", "Port", portHint, isReserved)}
-          </div>
-          {input(
-            "shared",
             "Folder data yang tetap ada setelah deployment",
             "Pisahkan dengan spasi. Isi folder lain diganti pada setiap deployment.",
           )}
@@ -156,8 +175,42 @@ export function AdvancedSettings({
               <span>Sertakan folder ini dalam cadangan harian</span>
             </label>
           )}
-        </>
-      )}
+        </div>
+      );
+  }
+}
+
+/** Pengaturan lanjutan: terisi sendiri menurut bahasanya. `without` = settings already shown above. */
+export function AdvancedSettings({
+  without,
+  open,
+  onOpen,
+  ...props
+}: SettingsProps & {
+  without: ReadonlySet<TextKey>;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+}) {
+  const fields = settingsFor(props.type, props.language).filter((field) => !without.has(field));
+  const advice = props.hints.filter(({ field }) => fields.some((key) => key === field)).length;
+  const paired = fields.includes("memory") && fields.includes("port");
+  return (
+    <details open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
+      <summary>
+        Pengaturan lanjutan{advice > 0 && <span className="dim"> · {advice} saran</span>}
+      </summary>
+      <p className="dim">Terisi otomatis. Sesuaikan jika diperlukan.</p>
+      {fields.map((field) => {
+        if (paired && field === "port") return null;
+        if (paired && field === "memory")
+          return (
+            <div key={field} className="pair">
+              <Setting {...props} field="memory" />
+              <Setting {...props} field="port" />
+            </div>
+          );
+        return <Setting key={field} {...props} field={field} />;
+      })}
     </details>
   );
 }

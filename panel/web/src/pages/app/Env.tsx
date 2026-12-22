@@ -31,14 +31,15 @@ export function EnvTab({
   return name === "panel" ? (
     <Card>
       <Empty
-        title="Variabel panel diatur di Pengaturan"
+        title="Variabel panel diatur di Sambungan"
         action={
-          <Link className="btn" to="/settings/notifications">
-            Buka Pengaturan notifikasi
+          <Link className="btn" to="/connections/notifications">
+            Atur notifikasi
           </Link>
         }
       >
-        Telegram, Discord, dan zona waktu panel diubah di Pengaturan › Notifikasi.
+        Telegram dan Discord diatur di Sambungan › Notifikasi, zona waktu di Pengaturan › Ringkasan
+        harian.
       </Empty>
     </Card>
   ) : (
@@ -50,7 +51,8 @@ export function EnvTab({
  * Mengirim perubahan (dengan kode 2FA jika terkunci) dan menyampaikan hasil mulai ulangnya. `onSaved` hanya setelah
  * pasti tersimpan; jika jawabannya hilang, cukup `reload`, supaya dialog dan isiannya tetap ada.
  */
-function useChange(app: string, reload: () => void, onSaved = reload) {
+/** `quiet` = the page shows the success itself; failures are always notified. */
+export function useChange(app: string, reload: () => void, onSaved = reload, quiet = false) {
   const toast = useToast();
   return async (
     { code, signal }: RunInput,
@@ -73,14 +75,15 @@ function useChange(app: string, reload: () => void, onSaved = reload) {
       throw new Error(
         `Perubahan dibatalkan karena ${app} gagal dimulai ulang. Nilai sebelumnya sudah dikembalikan. Penyebab: ${reason}`,
       );
-    if (restart.ok)
-      toast.show({
-        tone: "ok",
-        title: restart.skipped
-          ? `${done}. Dipakai pada deployment pertama.`
-          : `${done}. ${app} berjalan normal.`,
-      });
-    else
+    if (restart.ok) {
+      if (!quiet)
+        toast.show({
+          tone: "ok",
+          title: restart.skipped
+            ? `${done}. Dipakai pada deployment pertama.`
+            : `${done}. ${app} berjalan normal.`,
+        });
+    } else
       toast.show({
         tone: "bad",
         title: `${done}, tetapi ${app} gagal dimulai ulang`,

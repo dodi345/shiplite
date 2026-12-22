@@ -1,4 +1,6 @@
+import type { DomainDns } from "./lib/dns-words";
 import * as unlocks from "./lib/unlock";
+import type { Framework, Language } from "./ui/logos";
 
 // Panggilan ke API panel. Cookie sesi dikirim otomatis (same-origin); Origin diisi browser.
 // Rute dan jawabannya: panel/src/http. Kesalahan selalu berupa ApiError dengan pesan yang siap ditampilkan.
@@ -77,9 +79,15 @@ export type ReleaseRef = {
 };
 export type Deployment = ReleaseRef & { result: string; error?: string };
 export type AppType = "node" | "python" | "php" | "binary" | "static";
+export type RepoRef = { id: number; fullName: string };
 export type AppInfo = {
   name: string;
   type: AppType | null;
+  /** null = not known (yet). Absent in older engines, like the next two. */
+  language?: Language | null;
+  framework?: Framework | null;
+  /** The repository whose secrets the server fills in; null = connected by hand. */
+  repo?: RepoRef | null;
   /** null = program, situs statis, atau belum pernah di-deploy. */
   runtime: { lang: string; version: string | null } | null;
   /** Nama worker; kosong untuk situs statis dan yang belum pernah di-deploy. */
@@ -230,8 +238,8 @@ async function guarded<T>(app: string, request: Promise<T>): Promise<T> {
 
 export type DeployKey = {
   name: string;
-  /** Hanya dikirim sekali; jangan disimpan. */
-  privateKey: string;
+  /** Sent only once; never store it. Absent if the app is bound to a repository: the engine sets the secrets. */
+  privateKey?: string;
   hostKey: string;
   /** null = alamat server tidak diketahui; minta pengguna mengisinya. */
   host: string | null;
@@ -247,17 +255,45 @@ export const getApp = (name: string, signal?: AbortSignal) =>
   get<AppDetail>(`/api/apps/${name}`, signal);
 export const checkManifest = (manifest: object) =>
   post<ManifestCheck>("/api/manifest/check", { manifest });
-export async function registerApp(name: string, port: number | null, code: string) {
+export type AppOrigin = { language: Language; framework: Framework | null; repo?: RepoRef };
+/**
+ * `dns` = mode of the app's domain, stored before the app is registered; null = no domain. With a repository in
+ * `origin` no key is asked for: the setup job makes it and stores it at GitHub.
+ */
+export async function registerApp(
+  {
+    name,
+    port,
+    dns,
+    origin,
+  }: {
+    name: string;
+    port: number | null;
+    /** Modes of its domains, stored with the same code. */
+    dns: DomainDns[];
+    origin: AppOrigin;
+  },
+  code: string,
+) {
   const accepted = unlocks.opening(name);
-  const key = await post<DeployKey>("/api/apps", { name, port, code });
+  const key = await post<DeployKey>("/api/apps", {
+    name,
+    port,
+    ...(dns.length > 0 ? { dns } : {}),
+    ...(origin.repo ? { key: false } : {}),
+    origin,
+    code,
+  });
   accepted();
   return key;
 }
 export const rotateKey = (name: string, code: string) =>
   post<DeployKey>(`/api/apps/${name}/key`, { code });
 /** `confirm` = nama aplikasi yang diketik pengguna. */
-export const removeApp = (name: string, body: { confirm: string; purge: boolean; code: string }) =>
-  post<JobStarted>(`/api/apps/${name}/remove`, body);
+export const removeApp = (
+  name: string,
+  body: { confirm: string; purge: boolean; removeSecrets: boolean; code: string },
+) => post<JobStarted>(`/api/apps/${name}/remove`, body);
 export const restartApp = (name: string) => post<{ ok: true }>(`/api/apps/${name}/restart`);
 export const rollbackApp = (name: string, confirm: string) =>
   post<{ ok: true }>(`/api/apps/${name}/rollback`, { confirm });
@@ -279,6 +315,7 @@ export const runCommand = (name: string, command: string) =>
 
 export type JobType =
   | "app-remove"
+  | "github-setup"
   | "app-exec"
   | "dns-sync"
   | "dns-origin"
@@ -322,6 +359,98 @@ export async function findJob(job: JobView): Promise<JobView | null> {
 }
 export const stopJob = (id: string) => post<JobStarted>(`/api/jobs/${id}/stop`);
 
+// ---- Connections ----------------------------------------------------------------------------
+
+export type GithubStatus = {
+  /** not-installed = the App exists but is not installed on its account yet. */
+  state: "none" | "not-installed" | "ok" | "broken";
+  app: { name: string; url: string; owner: string | null } | null;
+  /** Number of repositories it may use. */
+  repos: number;
+  problem: string | null;
+};
+export type LastTest = { at: string; ok: boolean } | null;
+type Linked<S extends string> = { state: S; problem: string | null; lastTest: LastTest };
+export type FirstStep = "github" | "domain" | "backup" | "notifications";
+/** `state: "ok"` for Cloudflare and storage only means that the credential is stored; see `lastTest`. */
+export type Connections = {
+  github: GithubStatus & { lastTest: LastTest };
+  cloudflare: Linked<"none" | "ok" | "broken">;
+  storage: Linked<"none" | "ok" | "broken">;
+  telegram: Linked<"none" | "no-chat" | "ok">;
+  discord: Linked<"none" | "ok">;
+  healthchecks: Linked<"none" | "ok" | "broken">;
+  access: Linked<"none" | "ok">;
+  steps: { closed: boolean; skipped: FirstStep[] };
+};
+/** Accounts tested and disconnected through /api/connections; notification channels have their own routes. */
+export type AccountKind = "github" | "cloudflare" | "storage";
+
+export const getConnections = () => get<Connections>("/api/connections");
+export const testConnection = (kind: AccountKind) =>
+  post<{ ok: boolean; problem: string | null; at: string }>(`/api/connections/${kind}/test`);
+/** settingsUrl only for GitHub, affected (domains that become manual) only for Cloudflare. */
+export const disconnect = (kind: AccountKind, code: string) =>
+  del<{ settingsUrl?: string | null; affected?: string[] }>(`/api/connections/${kind}`, { code });
+export const saveFirstSteps = (change: Partial<Connections["steps"]>) =>
+  put<Connections["steps"]>("/api/connections/steps", change);
+
+export const getGithub = () => get<GithubStatus>("/api/github");
+/** `owner` null = personal account. `page` is opened by loading it, not through the router. */
+export const startGithub = (owner: string | null, code: string) =>
+  post<{ page: string }>("/api/github/start", { ...(owner === null ? {} : { owner }), code });
+/** `code` and `state` from GitHub, not the 2FA code. */
+export const finishGithub = (body: { code: string; state: string }) =>
+  post<GithubStatus>("/api/github/finish", body);
+
+export type Repo = RepoRef & {
+  private: boolean;
+  pushedAt: string | null;
+  /** The app that uses this repository. */
+  app: string | null;
+};
+/** The engine's proposal for one repository (engine/lib/detect.js). */
+export type Inspection = {
+  language: Language;
+  framework: Framework | null;
+  /** "Astro, dari package.json" */
+  reason: string;
+  /** deploy.json without name, domains and port. */
+  manifest: Record<string, unknown>;
+  warnings: { code: string; text: string }[];
+  envNames: { name: string; buildTime: boolean }[];
+  existing: {
+    deployJson: Record<string, unknown> | null;
+    deployJsonProblems: string[];
+    workflow: boolean;
+  };
+  repo: RepoRef;
+  /** The default branch: merging or pushing there deploys. */
+  branch: string;
+  /** null = the repository is empty. */
+  commit: string | null;
+};
+export type SetupProgress = {
+  pull: { url: string; state: "open" | "merged" | "closed"; mergedAt: string | null } | null;
+  run: {
+    url: string;
+    status: "queued" | "running" | "ok" | "failed";
+    /** The step that failed. */
+    step: string | null;
+    commit: string;
+    /** Stopped by someone at GitHub; its status is "failed". */
+    cancelled: boolean;
+  } | null;
+};
+
+export const getRepos = () => get<Repo[]>("/api/github/repos");
+export const inspectRepo = (id: number) => get<Inspection>(`/api/github/repos/${id}`);
+export const setupRepo = (name: string, body: { repo: number; manifest: object; code: string }) =>
+  post<JobStarted>(`/api/apps/${name}/github`, body);
+/** `now` = the time at the server. `fresh` = not an answer of some seconds ago, for after something changed. */
+export const getProgress = (name: string, fresh = false) =>
+  get<SetupProgress & { now: string }>(`/api/apps/${name}/github${fresh ? "?fresh=1" : ""}`);
+
 // ---- Domain ---------------------------------------------------------------------------------
 
 export type DnsZone = {
@@ -346,7 +475,20 @@ export type DnsStatus =
       zones: DnsZone[];
       /** Domain yang zonanya tidak ada di akun Cloudflare ini. */
       outside: { domain: string; app: string }[];
+      /** Domains whose record the user makes; absent in older engines. */
+      manual?: { domain: string; app: string }[];
+      /** Every zone the token can reach; null or absent = unknown. `zones` has only the zones in use. */
+      zoneNames?: string[] | null;
     };
+/** Record of a manual domain as public resolvers see it, and its certificate on this server. */
+export type DomainCheck = {
+  state: "ok" | "missing" | "elsewhere" | "ipv6" | "unknown";
+  a: string[];
+  aaaa: string[];
+  /** Address of this server; null = unknown. */
+  expected: string | null;
+  certificate: "ok" | "waiting";
+};
 export type OriginPlan = {
   moves: {
     zoneId: string;
@@ -364,6 +506,12 @@ export const getDoors = () => get<DoorsView>("/api/doors");
 export const getDns = () => get<DnsStatus>("/api/dns");
 export const setupDns = (body: { token: string; originIp: string | null; code: string }) =>
   post<{ zones: { name: string; status: string }[]; originIp: string }>("/api/dns/setup", body);
+export const setDomainMode = ({ domain, mode }: DomainDns, code: string) =>
+  put<DomainDns>(`/api/domains/${q(domain)}/mode`, { mode, code });
+/** The same for all domains of one app, with one code. */
+export const setDomainModes = (modes: DomainDns[], code: string) =>
+  put<{ ok: true }>("/api/domains/modes", { modes, code });
+export const checkDomain = (domain: string) => post<DomainCheck>(`/api/domains/${q(domain)}/check`);
 /** Tanpa `app` = semua aplikasi. */
 export const syncDns = (app?: string) => post<JobStarted>("/api/dns/sync", { app });
 export const getOriginPlan = () => get<OriginPlan>("/api/dns/origin");
@@ -382,7 +530,8 @@ export type BackupResult = {
   lastSuccessAt: string | null;
 };
 export type BackupStatus =
-  | { configured: false }
+  /** `publicKey` = key of the disconnected storage; it can still be used again. */
+  | { configured: false; publicKey?: string }
   | {
       configured: true;
       endpointHost: string;

@@ -29,18 +29,36 @@ export function checkEnvFile(text) {
 }
 
 /**
- * Variabel wajib yang belum diisi (tidak ada, atau nilainya kosong).
+ * Nilai per variabel seperti dibaca aplikasi: baris terakhir yang berlaku, tanpa spasi tepi dan kutip pembungkus.
  * @param {string} text
- * @param {string[]} required
- * @returns {string[]}
  */
-export function missingEnv(text, required) {
+function envValues(text) {
   /** @type {Map<string, string>} */
   const values = new Map();
   for (const rawLine of text.split("\n")) {
     const match = LINE_RE.exec(rawLine.replace(/\r$/, ""));
     if (match !== null) values.set(/** @type {string} */ (match[1]), (match[2] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2"));
   }
+  return values;
+}
+
+/**
+ * @param {string} text
+ * @param {string} key
+ * @returns {string | undefined} undefined = tidak ditulis
+ */
+export function envValue(text, key) {
+  return envValues(text).get(key);
+}
+
+/**
+ * Variabel wajib yang belum diisi (tidak ada, atau nilainya kosong).
+ * @param {string} text
+ * @param {string[]} required
+ * @returns {string[]}
+ */
+export function missingEnv(text, required) {
+  const values = envValues(text);
   return required.filter((key) => !values.get(key));
 }
 

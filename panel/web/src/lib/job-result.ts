@@ -1,5 +1,5 @@
 import type { JobView } from "../api";
-import { jobTitle, sentence } from "../format";
+import { followed, jobTitle, sentence } from "../format";
 import type { ToastInput } from "../toast";
 import type { Status } from "../ui/controls";
 import { interrupted, restoreFailure, verifyFailure } from "./backup-outcome";
@@ -30,6 +30,8 @@ const NOTHING_CHANGED = [
 const PARTLY: Record<string, string> = {
   "app-remove":
     "Penghapusan mungkin sudah berjalan sebagian, dan aplikasi mungkin sudah berhenti. Baca log sebelum mencoba lagi.",
+  "github-setup":
+    "Penyiapan aman diulang: secret dan pull request yang sudah ada tidak digandakan.",
   "dns-origin": "Sebagian domain mungkin sudah dipindahkan. Baca log sebelum mencoba lagi.",
 };
 
@@ -78,7 +80,7 @@ function knownResult(type: string, target: string | null, error: string): Result
       return {
         tone: "bad",
         state: "dihentikan karena kehabisan memori",
-        description: `${sentence(error)} ${NOT_UNDONE}`,
+        description: followed(error, NOT_UNDONE),
       };
   }
   if (type === "dns-sync" && error.startsWith("sebagian DNS tidak dapat diterapkan"))
@@ -128,28 +130,49 @@ function failure({ type, target, status, error }: JobView): Result {
   // Runtime yang gagal dipasang tidak pernah dicatat atau dipakai.
   if (type === "runtime-add" || NOTHING_CHANGED.some((text) => text.test(error)))
     return { tone: "bad", state: "gagal", description: sentence(error) };
+  // The engine says it itself after a temporary failure of GitHub.
+  const partly = /\. Aman dijalankan lagi: /.test(error) ? undefined : PARTLY[type];
   return {
     tone: "bad",
     state: "tidak selesai",
-    description: [sentence(error), PARTLY[type]].filter(Boolean).join(" "),
+    description: partly === undefined ? sentence(error) : followed(error, partly),
   };
 }
 
-function result(job: JobView): Result {
+/** Lines of the log that ask for attention although the job goes on. */
+export const jobNotes = (log: string): string[] =>
+  log.split("\n").flatMap((line) => (line.startsWith("! ") ? [line.slice(2)] : []));
+
+/** Jobs that succeed even if a part of what was promised did not happen; only their log tells. */
+export const hasNotes = ({ type, status }: Pick<JobView, "type" | "status">): boolean =>
+  status === "ok" && (type === "app-remove" || type === "github-setup");
+
+function result(job: JobView, log = ""): Result {
+  const notes = hasNotes(job) ? jobNotes(log) : [];
+  if (notes.length > 0)
+    return {
+      tone: "warn",
+      state: "selesai, dengan catatan",
+      description: notes.map(sentence).join("\n"),
+    };
   if (job.status === "ok") return { tone: "ok", state: "selesai" };
   if (job.status === "stopped")
     return { tone: "info", state: "dihentikan", description: NOT_UNDONE };
   return failure(job);
 }
 
-export function jobResult(job: JobView): ToastInput {
-  const { state, ...rest } = result(job);
+/** `log` = its log, if already read. */
+export function jobResult(job: JobView, log?: string): ToastInput {
+  const { state, ...rest } = result(job, log);
   return { ...rest, title: `${jobTitle(job)}: ${state}` };
 }
 
 /** Hasil yang sama untuk log dan daftar, tanpa nama pekerjaannya. Hanya untuk pekerjaan yang sudah berakhir. */
-export function jobEnd(job: JobView): { status: Status; state: string; description?: string } {
-  const { tone, state, ...rest } = result(job);
+export function jobEnd(
+  job: JobView,
+  log?: string,
+): { status: Status; state: string; description?: string } {
+  const { tone, state, ...rest } = result(job, log);
   const status = tone === "ok" || tone === "warn" || tone === "bad" ? tone : "off";
   return { ...rest, status, state: state.charAt(0).toUpperCase() + state.slice(1) };
 }

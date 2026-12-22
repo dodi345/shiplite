@@ -4,9 +4,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { backupHeader, backupOverview, restoreAndStart, saveStorage, testStorage } from "../lib/backup-admin.js";
+import { backupHeader, backupOverview, disconnectStorage, restoreAndStart, saveStorage, testStorage } from "../lib/backup-admin.js";
 import { BackupError, objectKey, openBackup, readBackupConfig, readBackupState, restoreBackup, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
 import { BackupKeyError, decryptFile, decryptFileWithKey, encryptFile, generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
+import { main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { DeployError } from "../lib/errors.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
@@ -270,7 +271,7 @@ describe("getRange", () => {
     });
     await assert.rejects(
       client(() => new Response(body, { status: 200 })).getObject("apps/x"),
-      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "R2 tidak bisa dihubungi: terminated <rahasia>",
+      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak bisa dihubungi: terminated <rahasia>",
     );
   });
 
@@ -282,7 +283,7 @@ describe("getRange", () => {
     });
     await assert.rejects(
       client(() => new Response(body, { status: 200 })).listObjects("apps/x/"),
-      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "R2 tidak bisa dihubungi: terminated <rahasia>",
+      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak bisa dihubungi: terminated <rahasia>",
     );
   });
 });
@@ -456,6 +457,78 @@ describe("penyimpanan cadangan", () => {
     await testStorage(c.ctx, STORAGE);
     assert.deepEqual(c.logs, ["! objek tes tidak bisa dihapus (bucket lock?): object locked"]);
     assert.equal(fs.existsSync(env.paths.backupConfig), false);
+  });
+});
+
+describe("penyimpanan yang diputuskan, dari terminal", () => {
+  const ANSWERS = [STORAGE.endpoint, STORAGE.bucket, STORAGE.accessKeyId, "SUDAH"];
+  /** @param {string[]} args @param {ReturnType<typeof context>} [c] */
+  async function cli(args, c = context(fakeS3())) {
+    const queue = [...ANSWERS];
+    const code = await main(args, { ...c.ctx, ask: async () => queue.shift() ?? "", readSecret: async () => SECRET });
+    return { code, logs: c.logs, configs: c.configs };
+  }
+
+  it("backup-status menyebut --keep-key; backup-setup biasa memperingatkan tentang kunci lama sebelum meminta SUDAH", async () => {
+    assert.deepEqual((await cli(["backup-status"])).logs, ["Backup belum diatur: sudo shiplite backup-setup"]);
+    const { publicKey } = configure();
+    await disconnectStorage(context(fakeS3()).ctx);
+    assert.deepEqual((await cli(["backup-status"])).logs, ["Backup belum diatur: sudo shiplite backup-setup --keep-key"]);
+
+    const plain = await cli(["backup-setup"]);
+    assert.equal(plain.code, 0, plain.logs.join("\n"));
+    const warned = plain.logs.findIndex((line) => line.includes("kunci privat lama") && line.includes("sudo shiplite backup-setup --keep-key"));
+    assert.ok(warned >= 0 && warned < plain.logs.findIndex((line) => line.includes("SUDAH")), plain.logs.join("\n"));
+    assert.notEqual(readBackupConfig(env.paths)?.publicKey, publicKey);
+    // Kunci lama sudah diganti dengan sadar: tidak diperingatkan lagi.
+    assert.doesNotMatch((await cli(["backup-setup"])).logs.join("\n"), /kunci privat lama/);
+  });
+
+  it("--keep-key memakai kunci dan region lama untuk endpoint yang sama; endpoint lain = auto", async () => {
+    for (const [endpoint, region] of [[STORAGE.endpoint, "us-west-004"], ["https://lain.example.com", "auto"]]) {
+      const { publicKey } = configure(undefined, { endpoint, region: "us-west-004" });
+      await disconnectStorage(context(fakeS3()).ctx);
+      const { code, logs, configs } = await cli(["backup-setup", "--keep-key"]);
+      assert.equal(code, 0, logs.join("\n"));
+      const config = readBackupConfig(env.paths);
+      assert.deepEqual([config?.publicKey, config?.region, configs[0]?.region], [publicKey, region, region]);
+    }
+  });
+
+  it("menyimpan dan memutuskan menunggu kunci pencadangan; tes koneksi tidak memegangnya", async () => {
+    const { publicKey } = configure();
+    const before = fs.readFileSync(env.paths.backupConfig, "utf8");
+    const free = holdLock(env.paths.backupLock, "backup");
+    const s3 = fakeS3();
+    await assert.rejects(saveStorage(context(s3).ctx, { ...STORAGE, bucket: "bucket-baru" }, null), /pencadangan sedang berjalan; coba lagi nanti/);
+    assert.equal(s3.calls.length, 4, "tes koneksi tetap jalan");
+    await assert.rejects(disconnectStorage(context(s3).ctx), /pencadangan sedang berjalan/);
+    assert.equal(fs.readFileSync(env.paths.backupConfig, "utf8"), before);
+    free();
+    // Diputuskan selagi tes koneksi berjalan: kunci lamanya tetap ditemukan.
+    const c = context(s3);
+    const { getObject } = s3.client;
+    s3.client.getObject = async (key) => {
+      assert.equal(fs.existsSync(env.paths.backupLock), false);
+      await disconnectStorage(context(s3).ctx);
+      return getObject(key);
+    };
+    await saveStorage(c.ctx, STORAGE, null);
+    assert.equal(readBackupConfig(env.paths)?.publicKey, publicKey);
+    assert.equal(fs.existsSync(env.paths.backupKept), false);
+  });
+
+  it("backup-run: penyimpanan diputuskan selagi menunggu kunci = dilewati, keluar 0; backup-now tetap galat", async () => {
+    configure();
+    const free = holdLock(env.paths.backupLock, "backup");
+    const c = context(fakeS3());
+    c.ctx.sys.sleep = async () => {
+      fs.rmSync(env.paths.backupConfig, { force: true });
+      free();
+    };
+    const { code, logs } = await cli(["backup-run"], c);
+    assert.deepEqual([code, logs], [0, ["Backup belum diatur (sudo shiplite backup-setup); dilewati."]]);
+    assert.equal((await cli(["backup-now"])).code, 1);
   });
 });
 

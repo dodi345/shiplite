@@ -5,19 +5,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { registerApp, removeApp } from "./app-admin.js";
-import { BackupError, listBackups, readBackupConfig, runBackup, verifyBackup } from "./backup.js";
-import { backupOverview, nextRun, openStorage, previousConfig, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
+import { BackupError, listBackups, readBackupConfig, readSettings, runBackup, setupCommand, verifyBackup } from "./backup.js";
+import { backupOverview, nextRun, openStorage, previousSettings, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
 import { BackupKeyError, generateBackupKeys, parsePublic } from "./backup-crypto.js";
 import { CloudflareError, detectPublicIp } from "./cloudflare.js";
 import { moveOrigins, originPlan, saveDnsConfig, syncDns, testDnsToken } from "./dns-admin.js";
 import { formatChecks, runChecks } from "./doctor.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, rollback, withAppLock } from "./deploy.js";
-import { dnsStatusLines, isIpv4, originName, readDnsConfig } from "./dns.js";
+import { setDnsMode } from "./dns-modes.js";
+import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig } from "./dns.js";
 import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { RuntimeError } from "./errors.js";
+import { linkRepo } from "./github-setup.js";
 import { isService } from "./manifest.js";
 import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor, setPanelTunnel, sshFallback } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState } from "./registry.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { S3Error } from "./s3.js";
@@ -54,14 +56,17 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
   panel-url [--motd]              alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris)
   panel-setup-code                cetak kode setup admin pertama panel (sekali pakai, berlaku 60 menit)
   panel-user add|reset <nama>     kode setup untuk pengguna panel baru, atau reset password + 2FA-nya
+  github-link <nama> <pemilik/repo>
+                                  hubungkan app dengan repositori GitHub-nya, atau pindahkan; secret DEPLOY_* di
+                                  repositori itu selanjutnya diisi Shiplite
   remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
 
-Backup off-site (Cloudflare R2, terenkripsi; otomatis tiap hari 03:00 WIB):
+Backup off-site (penyimpanan S3, mis. Cloudflare R2; terenkripsi; otomatis tiap hari 03:00 WIB):
   backup-setup [--keep-key | --public-key <spb-pub-...>]
-                                  atur R2 + buat kunci enkripsi (kunci privat ditampilkan sekali)
+                                  atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali)
   backup-now [nama]               backup sekarang (semua app, atau satu)
   backup-status                   hasil backup terakhir per app + jadwal berikutnya
-  backup-list <nama>              daftar backup app di R2
+  backup-list <nama>              daftar backup app di penyimpanan
   backup-verify <nama> [latest|file] [--key-file <path>]
                                   buka backup dan cek isinya (butuh kunci privat; tidak mengubah apa pun)
   backup-restore <nama> [latest|file] [--with-env] [--key-file <path>]
@@ -72,6 +77,8 @@ DNS Cloudflare otomatis (record CNAME → origin.<zone> dibuat saat deploy):
   dns-status                      origin tiap zone dan status record setiap domain app
   dns-sync [nama]                 terapkan DNS app yang sudah di-deploy (ambil alih record A manual)
   dns-origin [--force]            pindahkan trafik ke server ini: origin.<zone> diarahkan ke IP server ini
+  dns-manual <domain>             DNS domain ini diatur sendiri; Shiplite tidak menyentuhnya di Cloudflare
+  dns-auto <domain>               DNS domain ini diatur lewat Cloudflare lagi
 
 Runtime app (/opt/runtimes; versi yang didukung ada di lib/runtimes.txt):
   runtime list                    bahasa, versi terpasang, app yang memakainya
@@ -163,6 +170,7 @@ async function register(ctx, name, opts) {
   const appName = name ?? "";
   const exists = isRegistered(ctx.paths, appName);
   const { privateKey, hostKey, addresses } = await registerApp(ctx, appName, opts);
+  const { repo } = readAppOrigin(ctx.paths, appName);
   ctx.sys.log(
     [
       exists ? `Key deploy baru untuk "${appName}" (key lama tidak berlaku lagi).` : `App "${appName}" terdaftar.`,
@@ -175,7 +183,42 @@ async function register(ctx, name, opts) {
       "DEPLOY_SSH_KEY  = (salin semua baris di bawah, termasuk BEGIN/END)",
       privateKey.trimEnd(),
       "",
+      ...(repo === null
+        ? []
+        : [
+            `App ini terhubung dengan ${repo.fullName}, dan secret di repositori itu belum berubah.`,
+            "Karena itu deployment gagal sampai DEPLOY_SSH_KEY di sana diganti dengan key di atas.",
+            "Mengganti kunci deployment dari panel mengisi secret itu secara otomatis.",
+          ]),
       exists ? "" : `Berikutnya: sudo shiplite env ${appName}   (isi .env), lalu push repo-nya.`,
+    ].join("\n"),
+  );
+}
+
+/**
+ * @param {CliContext} ctx
+ * @param {string | undefined} name
+ * @param {string | undefined} fullName
+ */
+async function githubLink(ctx, name, fullName) {
+  const appName = requireApp(ctx, name);
+  if (appName === PANEL_NAME) fail(`app "${PANEL_NAME}" tidak di-deploy dari GitHub`);
+  if (fullName === undefined) throw new DeployError("pemakaian: sudo shiplite github-link <nama> <pemilik/repo>");
+  const { repo, previous } = await linkRepo(ctx, appName, fullName);
+  // The other changes to a repository reach the journal through the agent or a job; this one only prints to the terminal.
+  const before = previous === null ? "" : `, sebelumnya ${previous.id} ${previous.fullName}`;
+  ctx.sys.run("logger", ["-t", "shiplite", "--", `[cli] github-link ${appName}: repositori ${repo.id} ${repo.fullName}${before}`]);
+  ctx.sys.log(
+    [
+      `App "${appName}" terhubung dengan ${repo.fullName}. Belum ada yang diubah di GitHub.`,
+      "Secret DEPLOY_* di repositori itu akan diganti saat kunci deployment diganti atau repositori disiapkan dari panel.",
+      ...(previous === null
+        ? []
+        : [
+            "",
+            `Repositori sebelumnya, ${previous.fullName}, masih dapat men-deploy app ini sampai kunci deployment diganti.`,
+            `Ganti dari panel (kunci baru langsung tersimpan di ${repo.fullName}), atau: sudo shiplite register ${appName} --rotate-key`,
+          ]),
     ].join("\n"),
   );
 }
@@ -245,6 +288,7 @@ function appInfo(ctx, name) {
     domains: name === PANEL_NAME ? panelDomains(paths) : (manifest?.domains ?? []),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,
+    repo: readAppOrigin(paths, name).repo?.fullName ?? null,
     sha: state.current?.sha ?? null,
     deployed_at: state.current?.at ?? null,
     previous_sha: state.previous?.sha ?? null,
@@ -273,7 +317,7 @@ function list(ctx, opts) {
     return;
   }
   const rows = [
-    ["APP", "TIPE", "STATUS", "PORT", "VERSI", "DEPLOY (UTC)", "DOMAIN"],
+    ["APP", "TIPE", "STATUS", "PORT", "VERSI", "DEPLOY (UTC)", "REPOSITORI", "DOMAIN"],
     ...apps.map((a) => [
       a.name,
       a.type ?? "-",
@@ -281,6 +325,7 @@ function list(ctx, opts) {
       a.port === null ? "-" : String(a.port),
       a.sha?.slice(0, 7) ?? "-",
       a.deployed_at?.slice(0, 16).replace("T", " ") ?? "-",
+      a.repo ?? "-",
       a.domains.join(", ") || "-",
     ]),
   ];
@@ -454,6 +499,9 @@ async function panelMotd(ctx) {
   }
 }
 
+/** Cloudflare can publish the name of a new quick tunnel minutes after the tunnel itself is connected. */
+const NEW_ADDRESS_HINT = "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.";
+
 /**
  * `shiplite panel-tunnel on|off`.
  * @param {CliContext} ctx
@@ -470,6 +518,7 @@ async function panelTunnelCommand(ctx, open) {
     ctx.sys.log("! Tunnel belum tersambung. Cek: sudo shiplite periksa");
   } else {
     ctx.sys.log(`Pintu tunnel panel terbuka: https://${host}`);
+    ctx.sys.log(NEW_ADDRESS_HINT);
     ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
   }
   if (state.access !== null) {
@@ -489,6 +538,7 @@ async function panelSetupCodeCommand(ctx) {
     const code = panelSetupCode(ctx, ["first"]);
     ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Cek: sudo shiplite periksa" : `Panel      https://${host}`);
     ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
+    if (host !== null) ctx.sys.log(NEW_ADDRESS_HINT);
     ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
     ctx.sys.log(`Cadangan   ${sshFallback(ctx, state.ip)}`);
     return;
@@ -704,6 +754,21 @@ async function dnsSync(ctx, name) {
 }
 
 /**
+ * @param {CliContext} ctx
+ * @param {string | undefined} domain
+ * @param {import("./dns-modes.js").DnsMode} mode
+ */
+async function dnsMode(ctx, domain, mode) {
+  if (domain === undefined) return fail(`pemakaian: sudo shiplite dns-${mode} <domain>`);
+  await setDnsMode(ctx, domain, mode);
+  if (mode === "manual") {
+    ctx.sys.log(`✓ ${domain}: DNS manual. Arahkan sendiri ke IP server ini; record yang sudah ada di Cloudflare dibiarkan.`);
+  } else {
+    ctx.sys.log(`✓ ${domain}: DNS otomatis (Cloudflare). Terapkan: sudo shiplite dns-sync`);
+  }
+}
+
+/**
  * Cutover: arahkan origin.<zone> milik platform ke IP server ini.
  * @param {CliContext} ctx
  * @param {{ force: boolean }} opts
@@ -730,8 +795,9 @@ async function dnsOrigin(ctx, opts) {
       );
     }
   }
-  for (const m of moves) sys.log(`${originName(m.zone)}: ${m.from} → ${m.to}`);
-  sys.log("Semua domain di zone itu akan dilayani server ini. Ketik PINDAH untuk lanjut:");
+  for (const line of originMoveLines(moves)) sys.log(line);
+  sys.log("Semua domain yang record-nya ke origin itu akan dilayani server ini. Domain manual dengan record sendiri tidak ikut.");
+  sys.log("Ketik PINDAH untuk lanjut:");
   if ((await (ctx.ask ?? askLine)()).trim() !== "PINDAH") fail("dibatalkan: origin tidak diubah");
   await moveOrigins(ctx, moves);
   sys.log("Selesai. Cek: sudo shiplite dns-status");
@@ -750,10 +816,10 @@ async function backupSetup(ctx, opts) {
   const { paths, sys } = ctx;
   const ask = ctx.ask ?? askLine;
   const secret = ctx.readSecret ?? readSecretLine;
-  if (opts.keepKey && previousConfig(ctx) === null) fail("--keep-key: belum ada config backup sebelumnya");
+  if (opts.keepKey && previousSettings(ctx) === null) fail("--keep-key: belum ada config backup sebelumnya");
   if (opts.publicKey) parsePublic(opts.publicKey);
 
-  sys.log("Endpoint R2 (https://<account-id>.r2.cloudflarestorage.com, atau account ID saja):");
+  sys.log("Endpoint S3 (https://…; untuk Cloudflare R2 cukup account ID):");
   const endpoint = storageFields.endpoint(await ask());
   sys.log("Nama bucket:");
   const bucket = storageFields.bucket(await ask());
@@ -762,9 +828,9 @@ async function backupSetup(ctx, opts) {
   const secretAccessKey = storageFields.secretAccessKey(await secret("Secret Access Key (tidak tampil): "));
   const storage = { endpoint, bucket, accessKeyId, secretAccessKey };
 
-  sys.log("Mengetes koneksi ke R2…");
+  sys.log("Mengetes koneksi ke penyimpanan…");
   await testStorage(ctx, storage);
-  sys.log("✓ R2 bisa diunggah, didaftar, dan diunduh");
+  sys.log("✓ Penyimpanan bisa diunggah, didaftar, dan diunduh");
 
   /** @type {string | null} */
   let publicKey = null;
@@ -774,6 +840,12 @@ async function backupSetup(ctx, opts) {
     sys.log("Kunci enkripsi lama dipakai lagi.");
   } else {
     const keys = generateBackupKeys();
+    if (readSettings(paths.backupKept) !== null) {
+      sys.log(
+        "! Kunci enkripsi dari penyimpanan yang diputuskan masih tersimpan di server. Kunci di bawah ini kunci BARU: backup lama tetap " +
+          "hanya bisa dibuka dengan kunci privat lama. Untuk tetap memakai kunci lama, batalkan lalu jalankan: sudo shiplite backup-setup --keep-key",
+      );
+    }
     sys.log(
       [
         "",
@@ -790,7 +862,7 @@ async function backupSetup(ctx, opts) {
     publicKey = keys.publicKey;
   }
 
-  writeStorage(ctx, storage, publicKey);
+  await writeStorage(ctx, storage, publicKey);
   sys.log(`✓ Config disimpan di ${paths.backupConfig} (hanya root).`);
   sys.log("Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now");
 }
@@ -800,10 +872,10 @@ function backupStatus(ctx) {
   const { sys } = ctx;
   const view = backupOverview(ctx);
   if (!view.configured) {
-    sys.log("Backup belum diatur: sudo shiplite backup-setup");
+    sys.log(`Backup belum diatur: ${setupCommand(ctx.paths)}`);
     return;
   }
-  sys.log(`R2: ${view.endpointHost} / ${view.bucket}`);
+  sys.log(`Penyimpanan: ${view.endpointHost} / ${view.bucket}`);
   sys.log(`Kunci publik: ${view.publicKey.slice(0, 20)}…  ·  .env ikut: ${view.includeEnv ? "ya" : "tidak"}`);
   sys.log(`Retensi: ${view.retention.daily} harian, ${view.retention.weekly} mingguan, ${view.retention.monthly} bulanan`);
   const next = nextRun(sys).text;
@@ -972,6 +1044,9 @@ export async function main(argv, ctx) {
       case "rollback":
         await rollback({ ...opts, name: requireApp(ctx, name) });
         return 0;
+      case "github-link":
+        await githubLink(ctx, name, positional[1]);
+        return 0;
       case "remove":
         await remove(ctx, name, { purge: flags.has("--purge") });
         return 0;
@@ -989,15 +1064,23 @@ export async function main(argv, ctx) {
       case "dns-origin":
         await dnsOrigin(ctx, { force: flags.has("--force") });
         return 0;
+      case "dns-manual":
+        await dnsMode(ctx, name, "manual");
+        return 0;
+      case "dns-auto":
+        await dnsMode(ctx, name, "auto");
+        return 0;
       case "backup-setup":
         await backupSetup(ctx, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key") });
         return 0;
       case "backup-now":
       case "backup-run": {
-        if (command === "backup-run" && readBackupConfig(ctx.paths) === null) {
-          ctx.sys.log("Backup belum diatur (sudo shiplite backup-setup); dilewati.");
-          return 0;
-        }
+        const skipped = () => {
+          if (command !== "backup-run" || readBackupConfig(ctx.paths) !== null) return false;
+          ctx.sys.log(`Backup belum diatur (${setupCommand(ctx.paths)}); dilewati.`);
+          return true;
+        };
+        if (skipped()) return 0;
         const results = await runBackup(
           { paths: ctx.paths, sys: ctx.sys, s3: ctx.s3, snapshot: ctx.snapshot },
           {
@@ -1005,7 +1088,12 @@ export async function main(argv, ctx) {
             // Backup malam menunggu backup manual; backup manual langsung ditolak.
             waitMs: command === "backup-run" ? 30 * 60_000 : 0,
           },
-        );
+        ).catch((error) => {
+          // Penyimpanan bisa diputuskan selagi menunggu backup lain: bukan kegagalan.
+          if (skipped()) return null;
+          throw error;
+        });
+        if (results === null) return 0;
         if (Object.keys(results).length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
         return Object.values(results).every((r) => r.ok) ? 0 : 1;
       }

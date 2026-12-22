@@ -110,7 +110,17 @@ export function platformPaths(root = "/") {
     deployAuthorizedKeys: at("home", "deploy", ".ssh", "authorized_keys"),
     hostKey: at("etc", "ssh", "ssh_host_ed25519_key.pub"),
     backupConfig: at("etc", "shiplite", "backup.json"),
+    /** Kunci publik, .env ikut, retensi, endpoint, dan region selama penyimpanan diputuskan (lib/backup-admin.js); tanpa kredensial. */
+    backupKept: at("etc", "shiplite", "backup-kept.json"),
     dnsConfig: at("etc", "shiplite", "dns.json"),
+    /** Mode DNS per domain, {"<domain>": "auto" | "manual"} (lib/dns-modes.js); penulisannya lewat dnsModesLock. */
+    dnsModes: at("etc", "shiplite", "dns-modes.json"),
+    dnsModesLock: at("var", "lib", "shiplite", "dns-modes.lock"),
+    /** GitHub App milik pengguna beserta kuncinya (root, 600), dan hash `state` yang menunggu GitHub; keduanya ditulis
+     * lib/github-admin.js di dalam githubLock. */
+    githubConfig: at("etc", "shiplite", "github.json"),
+    githubPending: at("var", "lib", "shiplite", "github-pending.json"),
+    githubLock: at("var", "lib", "shiplite", "github.lock"),
     setupConfig: at("etc", "shiplite", "setup.json"),
     /** Status pintu panel ({"version": 3, ip, ipOpen, domain, access, tunnel, ipTls}; versi 2 tanpa tunnel, versi
      * lama: {"domain": …}); ada setelah sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */

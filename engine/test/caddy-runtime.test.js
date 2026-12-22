@@ -73,6 +73,9 @@ describe("situs statis disajikan Caddy", { skip: hasDocker ? false : "Docker tid
     const api = parseManifest(nodeManifest("api", { domains: ["api.localhost"], port: 8080 }));
     fs.writeFileSync(path.join(dir, "etc", "sites", "api.caddy"), renderCaddySite(api, "/srv/api"));
     fs.writeFileSync(path.join(dir, "etc", "sites", "echo.caddy"), 'http://:8080 {\n\trespond "ip={header.X-Real-IP}"\n}\n');
+    // An app that is down: nothing listens on port 8081. On its own port, because Caddy logs failed requests only on
+    // servers without error pages, and the static site above has them.
+    fs.writeFileSync(path.join(dir, "etc", "sites", "down.caddy"), "http://:8082 {\n\treverse_proxy 127.0.0.1:8081\n}\n");
     fs.chmodSync(dir, 0o755);
     const started = realRun("docker", [
       "run", "-d", "--rm", "-p", "127.0.0.1::443",
@@ -172,6 +175,26 @@ describe("situs statis disajikan Caddy", { skip: hasDocker ? false : "Docker tid
     const ip = result.body.replace(/^ip=/, "");
     assert.match(ip, /^[0-9a-f.:]+$/);
     assert.ok(!["198.51.100.6", "198.51.100.7", "198.51.100.8"].includes(ip), `X-Real-IP dipalsukan: ${ip}`);
+  });
+
+  it("failed requests are logged without sign-in codes from the address or the referrer", async () => {
+    const secret = "/github/callback?code=SECRET-CODE&state=SECRET-STATE&page=2";
+    const url = `http://127.0.0.1:8082${secret}`;
+    const sent = realRun("docker", ["exec", container, "curl", "-s", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-e", url, url]);
+    assert.equal(sent.stdout, "502", sent.stderr);
+    let line = "";
+    for (let i = 0; i < 25 && line === ""; i += 1) {
+      const logs = realRun("docker", ["logs", container]);
+      line = `${logs.stdout}\n${logs.stderr}`.split("\n").find((l) => l.includes("/github/callback")) ?? "";
+      if (line === "") await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const { logger, request } = JSON.parse(line);
+    assert.equal(logger, "http.log.error");
+    assert.doesNotMatch(line, /SECRET/);
+    // The rest of the address stays, because it is needed to find the cause.
+    const query = new URL(request.uri, url).searchParams;
+    assert.deepEqual([query.get("code"), query.get("state"), query.get("page")], ["REDACTED", "REDACTED", "2"]);
+    assert.equal(request.headers.Referer, undefined);
   });
 
   it("www dialihkan permanen ke domain utama", () => {

@@ -1,0 +1,11 @@
+{
+  "name": "api",
+  "type": "binary",
+  "rust": "1.100",
+  "domains": ["api.example.com"],
+  "build": "cargo build --release --locked && cp target/release/api api",
+  "package": ["api"],
+  "port": 4900,
+  "start": ["./api"],
+  "health": "/health"
+}

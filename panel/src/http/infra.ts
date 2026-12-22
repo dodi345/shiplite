@@ -1,12 +1,15 @@
 import { isIPv4 } from "node:net";
 import { z } from "zod";
-import type { AgentRequest } from "../agent.js";
+import { type AgentRequest, domainCheckSchema, domainModes } from "../agent.js";
+import { isValidDomain } from "../doors.js";
 import {
   appNameOf,
   BAD_APP_NAME,
   codeOf,
+  domainDnsList,
   type PanelApp,
   type PanelContext,
+  parseAnswer,
   readBody,
   type Tools,
 } from "./context.js";
@@ -15,12 +18,15 @@ import { parseStorage } from "./storage-fields.js";
 // Domain (DNS), cadangan, runtime, dan pemeriksaan server.
 
 const FILE_KEY_BYTES = 32;
+const BAD_DOMAIN = "Domain tidak valid.";
 const BAD_BACKUP = "Berkas cadangan atau kuncinya tidak valid.";
 
 const dnsSetupSchema = z.object({
   token: z.string().trim().max(512).regex(/^\S+$/),
   originIp: z.string().trim().refine(isIPv4).nullish(),
 });
+const domainModeBody = z.object({ mode: domainModes });
+const domainModesBody = z.object({ modes: domainDnsList });
 const dnsOriginSchema = z.object({ confirm: z.literal("PINDAH"), force: z.boolean() });
 /** base64url dari tepat 32 byte, dalam bentuk bakunya. */
 const fileKeySchema = z
@@ -74,7 +80,7 @@ const isBackupKey = (name: string, key: string) =>
   key.startsWith(`apps/${name}/`) && /^[A-Za-z0-9._/-]{1,200}$/.test(key) && !key.includes("..");
 
 export function mountInfra(app: PanelApp, tools: Tools): void {
-  const { act, agentCall, refuseCode, editableApp, startJob } = tools;
+  const { act, agentCall, refuseCode, editableApp, startJob, connections, connectionTests } = tools;
   const pass = (path: string, op: string) =>
     app.get(path, async (c) => c.json(await agentCall(c, { op })));
 
@@ -106,7 +112,43 @@ export function mountInfra(app: PanelApp, tools: Tools): void {
     if (denied) return denied;
     const request: AgentRequest = { op: "dns-setup", token };
     if (originIp !== null) request.originIp = originIp;
-    return c.json(await act(c, { action: "dns-setup", target: originIp }, request));
+    const setup = act(c, { action: "dns-setup", target: originIp }, request);
+    const answer = await setup.finally(connections.drop);
+    // Engine menguji token sebelum menyimpannya.
+    connectionTests.record("cloudflare", true);
+    return c.json(answer);
+  });
+
+  app.put("/api/domains/:domain/mode", async (c) => {
+    const domain = c.req.param("domain");
+    if (!isValidDomain(domain)) return c.json({ error: BAD_DOMAIN }, 400);
+    const body = await readBody(c);
+    const parsed = domainModeBody.safeParse(body);
+    if (!parsed.success) return c.json({ error: "Mode domain harus auto atau manual." }, 400);
+    const { mode } = parsed.data;
+    const denied = refuseCode(c, "domain-mode", domain, codeOf(body));
+    if (denied) return denied;
+    return c.json(await tools.setDomainMode(c, { domain, mode }));
+  });
+
+  /** Modes of the domains of one app, with one code. */
+  app.put("/api/domains/modes", async (c) => {
+    const body = await readBody(c);
+    const parsed = domainModesBody.safeParse(body);
+    if (!parsed.success) return c.json({ error: "Domain atau modenya tidak valid." }, 400);
+    const { modes } = parsed.data;
+    const target = modes.map(({ domain }) => domain).join(", ");
+    const denied = refuseCode(c, "domain-mode", target, codeOf(body));
+    if (denied) return denied;
+    await tools.setDomainModes(c, modes);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/domains/:domain/check", async (c) => {
+    const domain = c.req.param("domain");
+    if (!isValidDomain(domain)) return c.json({ error: BAD_DOMAIN }, 400);
+    const answer = await agentCall(c, { op: "domain-check", domain });
+    return c.json(parseAnswer(domainCheckSchema, answer));
   });
 
   app.post("/api/dns/origin", async (c) => {
@@ -169,7 +211,11 @@ export function mountInfra(app: PanelApp, tools: Tools): void {
     const denied = refuseCode(c, "backup-setup", storage.bucket, codeOf(body));
     if (denied) return denied;
     const entry = { action: "backup-setup", target: storage.bucket };
-    return c.json(await act(c, entry, { op: "backup-setup", storage, publicKey }));
+    const setup = act(c, entry, { op: "backup-setup", storage, publicKey });
+    const answer = await setup.finally(connections.drop);
+    // Engine menguji penyimpanan sebelum menyimpannya.
+    connectionTests.record("storage", true);
+    return c.json(answer);
   });
 
   app.post("/api/runtimes", async (c) => {

@@ -46,8 +46,23 @@ jobs:
             if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw new Error("deploy.json python: mis. \"3.12\"");
             if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw new Error("deploy.json php: mis. \"8.6\"");
             if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw new Error("deploy.json go: mis. \"1.27\"");
+            for (const k of ["rust", "bun"]) {
+              const example = k === "bun" ? "1.5" : "1.90";
+              if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw new Error(`deploy.json ${k}: mis. "${example}"`);
+            }
+            // pnpm mengikuti packageManager di package.json. Tanpa itu dipakai seri 10: membaca lockfile 9.0 dan masih
+            // jalan di Node 18, sedangkan pnpm 11 meminta Node 22.13 ke atas, padahal versi Node diatur deploy.json.
+            let pnpm = "";
+            if (fs.existsSync("pnpm-lock.yaml")) {
+              let declared = "";
+              try { declared = String(JSON.parse(fs.readFileSync("package.json", "utf8")).packageManager); } catch {}
+              pnpm = /^pnpm@(\d+(\.\d+(\.\d+(-[0-9A-Za-z.]+)?)?)?)(\+[0-9A-Za-z.]+)?$/.exec(declared)?.[1] ?? "10";
+            }
+            const bun = m.bun ?? (fs.existsSync("bun.lock") ? "1" : "");
+            // bun dari deploy.json wajib tersedia; yang hanya ditebak dari bun.lock boleh gagal dipasang.
+            const bunRequired = m.bun != null ? "1" : "";
             if (!Array.isArray(m.package) || m.package.length === 0) throw new Error("deploy.json package wajib diisi");
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\nrust=${m.rust ?? ""}\nbun=${bun}\nbun_required=${bunRequired}\npnpm=${pnpm}\n`);
             console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);
           '
 
@@ -78,10 +93,45 @@ jobs:
         with:
           go-version: ${{ steps.manifest.outputs.go }}
 
+      # rustup, pnpm, dan bun cukup dengan alat bawaan runner; tidak perlu action pihak ketiga.
+      - name: Siapkan Rust
+        if: steps.manifest.outputs.rust != ''
+        env:
+          RUST_VERSION: ${{ steps.manifest.outputs.rust }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      # pnpm dan bun dipasang ke folder sendiri, bukan prefix global npm: di sana build yang memasang pnpm atau
+      # corepack sendiri akan gagal dengan EEXIST. --allow-scripts: npm 12 memblokir skrip pemasangan paketnya.
+      - name: Siapkan pnpm
+        if: steps.manifest.outputs.pnpm != ''
+        env:
+          PNPM_VERSION: ${{ steps.manifest.outputs.pnpm }}
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=pnpm "pnpm@$PNPM_VERSION" ||
+            echo "::warning::pnpm $PNPM_VERSION tidak dapat disiapkan; build berjalan tanpanya"
+
+      - name: Siapkan Bun
+        if: steps.manifest.outputs.bun != ''
+        env:
+          BUN_VERSION: ${{ steps.manifest.outputs.bun }}
+          BUN_REQUIRED: ${{ steps.manifest.outputs.bun_required }}
+        run: |
+          if ! npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=bun "bun@$BUN_VERSION"; then
+            if [ -n "$BUN_REQUIRED" ]; then
+              echo "::error::Bun $BUN_VERSION dari deploy.json tidak dapat disiapkan"
+              exit 1
+            fi
+            echo "::warning::Bun $BUN_VERSION tidak dapat disiapkan; build berjalan tanpanya"
+          fi
+
       - name: Build
         run: |
           BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
           if [ -n "$BUILD" ]; then
+            # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.
+            export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"
             echo "$ $BUILD"
             bash -euo pipefail -c "$BUILD"
           else

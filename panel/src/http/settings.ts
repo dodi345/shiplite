@@ -39,7 +39,7 @@ function afterResponse(c: PanelContext, run: () => void): void {
 
 export function mountSettings(app: PanelApp, deps: PanelDeps, tools: Tools): void {
   const { store, startedAt } = deps;
-  const { audit, changeEnv, refuseCode } = tools;
+  const { audit, changeEnv, refuseCode, connectionTests } = tools;
   const lastSave = createLastSave(deps);
 
   app.get("/api/users", (c) => c.json(store.listUsers()));
@@ -176,6 +176,9 @@ export function mountSettings(app: PanelApp, deps: PanelDeps, tools: Tools): voi
     if (denied) return denied;
     lastSave.start(values, c.get("username"));
     audit(c, "notifications", null, true, Object.keys(values).join(", "));
+    if ("TELEGRAM_BOT_TOKEN" in values || "TELEGRAM_CHAT_ID" in values)
+      connectionTests.clear("telegram");
+    if ("DISCORD_WEBHOOK_URL" in values) connectionTests.clear("discord");
     afterResponse(c, () => void save(c, values));
     return c.json({ startedAt }, 202);
   });

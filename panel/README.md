@@ -107,8 +107,9 @@ Setiap masalah dikirim sekali, lalu ada pesan "Pulih" saat beres. Pesan yang gag
 jam), per kanal. Alamat tunnel dikirim saat kanal pertama kali diisi dan setiap kali berganti. Tanpa kanal, peringatan
 tetap tercatat di halaman Peringatan. Metrik disimpan 8 hari, riwayat peringatan 90 hari (di `data/panel.db`).
 
-Semua saluran diatur di **Pengaturan › Notifikasi** (meminta kode 2FA). Panel dimulai ulang untuk menerapkannya; kalau gagal
-hidup dengan nilai baru, nilai lama dikembalikan dan kegagalannya ditampilkan di halaman itu.
+Semua saluran diatur di **Sambungan › Notifikasi**, dan ringkasan harian di **Pengaturan › Ringkasan harian** (meminta kode
+2FA). Panel dimulai ulang untuk menerapkannya; kalau gagal hidup dengan nilai baru, nilai lama dikembalikan dan kegagalannya
+ditampilkan di halaman itu.
 
 - **Discord:** Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL. URL ini rahasia. Pesan dikirim
   tanpa mention (`@everyone` tidak pernah aktif) dan tanpa pratinjau link.

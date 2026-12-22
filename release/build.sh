@@ -20,6 +20,7 @@ PACKAGE_PATHS=(
   README.md
   engine/bin
   engine/lib
+  engine/vendor
   engine/setup
   engine/systemd
   engine/caddy

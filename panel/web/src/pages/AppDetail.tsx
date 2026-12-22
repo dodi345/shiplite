@@ -52,6 +52,8 @@ function Detail({ name }: { name: string }) {
   }, []);
   const receiveKey = (key: DeployKey | null) => {
     if (here.current || key === null) return setNewKey(key);
+    // App bound to a repository: the server has already set the secrets.
+    if (key.privateKey === undefined) return;
     // Halaman ditinggalkan (misalnya tombol Kembali) sebelum jawabannya tiba: kuncinya tidak dapat ditampilkan lagi.
     toast.show({
       tone: "warn",
@@ -132,7 +134,7 @@ function Detail({ name }: { name: string }) {
       {crumb}
       <div className="head">
         <div className="id">
-          <LangMark type={app.type} big />
+          <LangMark type={app.type} language={app.language} framework={app.framework} big />
           <div className="app-title">
             <h1>{name}</h1>
             <span>

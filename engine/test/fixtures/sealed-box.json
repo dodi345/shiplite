@@ -1,0 +1,37 @@
+[
+  {
+    "name": "teks kosong",
+    "message": "",
+    "recipient": "moILkfB+W0MyASMhV9+1sFJ7N6KQ4Y24dw+CtJUicko=",
+    "openingKey": "jWSiVuHUELPb4bHzZpMo8pV9P2v/aCkXf+G8xI/rlBY=",
+    "box": "TDIO8HAZRvarmWZ1fk4nIJ4EeAs5CLE514jjAVAhiBSfuLDYUBF+j1obbX/VVU8z"
+  },
+  {
+    "name": "satu baris",
+    "message": "203.0.113.10",
+    "recipient": "tj9pmC4dWodQBKeCEIWXO15iv82aiUshepN1fY2JUFU=",
+    "openingKey": "G2XfNHIdfOkY6dkgxvvFnVtGiTl8U2X0U8kTvWF1Oqg=",
+    "box": "9eOerqTaPHR5/wew6h0i36o2Uq5rpkFxXwRc2sJJZxHtD/8zEtkOL4Ytxp9C0xkqXPffJEUQq3aUqpG0"
+  },
+  {
+    "name": "beberapa baris",
+    "message": "-----BEGIN UJI-----\nabc+/=\nbaris kedua\r\n-----END UJI-----\n",
+    "recipient": "PqENgVpiGl1DKyQiZYJGH3iumlcxGWHzufxK84tQEyw=",
+    "openingKey": "RTaKE3DqFN2YNDA1gj2mSg9JiSnhruKwXYzWndg/sAU=",
+    "box": "zvlK8ZSg4q/46S5YS8vT04xPectiDwksiUhDX47xgE79LKyiS/gumqDykmca1iFZ55dUc9+LjBXP7N7zeRInCzCu5JzMAtvo+Uyh3F9ag4UGzUHu2fLadG2dzyPUWwNbLO5U/Cm+6C5X+A=="
+  },
+  {
+    "name": "UTF-8",
+    "message": "kunci – ñ 漢字 🚀",
+    "recipient": "63FXHL9k0IWPqKSn29YymF5crk6Mr5m72EsNYceJOXE=",
+    "openingKey": "+5sbVJCIz9fG8GJs0Pn9/vr9+V3Ar1joryuYcFgyxI8=",
+    "box": "PipGGe1GJsWBkoKTJXPriiPxuNeqgDJ2r05a24YDJ0uSsVskZnnFIsKbpRQfvIbCma1Bb56m5LBM39sFCJXBWMO5paXjTKsv"
+  },
+  {
+    "name": "lebih dari satu blok",
+    "message": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "recipient": "3Bm3stvMyjFdUghpWkmUKB2Wn1scZOotljsLnUzDwG8=",
+    "openingKey": "YoydVV3yJSe5AdmBAY6u4Uzf+sKeEkD7/9OQ56CWi3A=",
+    "box": "umU53oXS7mDLxtJtgEwDmVYR7OAsyqU6WR7MOtUXwCyb4tzx8O1BRQL13y1HKxZn35r9dgDAR8MAHQLWY3FPFejrzSUWgv4WQm3+nsAhFsIIsGmem9U60wkF6FVnNHQtCCnbK71+IAqw8bdfU4Z3tLnec043GQgZQUyb870OwJPKmRiGnQ9Uaotbkkf7bxT2"
+  }
+]

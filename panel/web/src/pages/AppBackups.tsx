@@ -182,8 +182,8 @@ type Work = { action: Action; when: string; job: JobView };
 const OTHER_KEY = (
   <>
     Cadangan ini mungkin dibuat dengan kunci lain, atau berkasnya rusak. Jika dibuat dengan kunci
-    lain, aktifkan kunci itu di <Link to="/backups/storage">Penyimpanan cadangan</Link>. Jika tidak,
-    pilih cadangan lain.
+    lain, aktifkan kunci itu di <Link to="/connections/storage">Penyimpanan cadangan</Link>. Jika
+    tidak, pilih cadangan lain.
   </>
 );
 
@@ -530,7 +530,7 @@ function Restore({
               problem={keyProblem}
               help={
                 otherKey && (
-                  <Link to="/backups/storage">
+                  <Link to="/connections/storage">
                     Ganti kunci yang dipakai di Penyimpanan cadangan
                   </Link>
                 )

@@ -452,7 +452,7 @@ describe("monitor: backup off-site", () => {
   it("gagal → kritis sekali; berhasil lagi → pulih", async () => {
     apps = [
       nodeApp("words", 4300, {
-        backup: backup({ ok: false, error: "R2 menolak PUT (403 AccessDenied)" }),
+        backup: backup({ ok: false, error: "Penyimpanan menolak PUT (403 AccessDenied)" }),
       }),
     ];
     const monitor = makeMonitor();
@@ -461,9 +461,9 @@ describe("monitor: backup off-site", () => {
       level: "critical",
       title: "Cadangan words gagal",
       detail:
-        "R2 menolak PUT (403 AccessDenied). Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.",
+        "Penyimpanan menolak PUT (403 AccessDenied). Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.",
     });
-    expect(sent).toEqual([expect.stringContaining("R2 menolak PUT (403 AccessDenied)")]);
+    expect(sent).toEqual([expect.stringContaining("Penyimpanan menolak PUT (403 AccessDenied)")]);
     apps = [nodeApp("words", 4300, { backup: backup({}) })];
     await minutes(monitor, 1);
     expect(store.findOpenAlert("backup:words")).toBeNull();

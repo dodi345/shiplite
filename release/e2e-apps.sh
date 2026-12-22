@@ -34,11 +34,6 @@ CURL_MAX_TIME=150
 PROCESSES="$WORK/proses.txt"
 PANEL_DROP_IN="/etc/systemd/system/app@panel.service.d/90-ci-tolak.conf"
 STARTED="@$(date +%s)"
-CODE=""         # kode HTTP dari call/expect terakhir
-JOB=""          # id pekerjaan terakhir
-JOB_STATUS=""
-JOB_ERROR=""
-JOB_LOG=""
 WATCH_PID=""
 TIMER_STOPPED=""  # terisi selama timer cadangan malam dihentikan
 UNLOCKED_UNTIL=0
@@ -90,69 +85,11 @@ diagnose() {
   fi
 }
 
-# call METODE PATH [JSON] → CODE dan $BODY.
-call() {
-  if [[ "$1" == "GET" ]]; then CODE="$(panel_request "$2" -b "$JAR")"; else CODE="$(panel_post "$2" "${3:-"{}"}" "$1")"; fi
-}
-
-# expect KODE METODE PATH [JSON]
-expect() {
-  call "${@:2}"
-  if [[ "$CODE" != "$1" ]]; then fail "$2 ${3%%\?*} menjawab $CODE, seharusnya $1"; fi
-}
-
-# Seperti expect, dengan kode 2FA baru di dalam JSON-nya. Satu kode hanya berlaku sekali, jadi bisa menunggu 30 detik.
-expect_with_code() {
-  local json
-  next_totp
-  json="$(E2E_TOTP="$TOTP" jq -c '. + {code: env.E2E_TOTP}' <<< "$4")"
-  expect "$1" "$2" "$3" "$json"
-}
-
-body() {
-  jq -r "$1" "$BODY"
-}
-
-# equals YANG_DIPERIKSA DIDAPAT SEHARUSNYA
-equals() {
-  if [[ "$2" != "$3" ]]; then fail "$1: \"$(redact <<< "$2")\", seharusnya \"$(redact <<< "$3")\""; fi
-}
-
 # Variabel dan Perintah aplikasi A terbuka 10 menit; minta kode lagi sebelum habis.
 unlock_a() {
   if (($(date +%s) < UNLOCKED_UNTIL)); then return 0; fi
   expect_with_code 200 POST /api/unlock "{\"app\":\"$A\"}"
   UNLOCKED_UNTIL=$(($(date +%s) + 480))
-}
-
-# Tunggu pekerjaan $JOB selesai, juga selagi panel dimulai ulang. Hasil: JOB_STATUS, JOB_ERROR.
-wait_job() {
-  local end=$((SECONDS + ${1:-120})) row
-  while ((SECONDS < end)); do
-    call GET /api/jobs
-    if [[ "$CODE" == "200" ]]; then
-      row="$(jq -c --arg id "$JOB" '.[] | select(.id == $id)' "$BODY")"
-      JOB_STATUS="$(jq -r .status <<< "$row")"
-      JOB_ERROR="$(jq -r '.error // empty' <<< "$row")"
-      if [[ "$JOB_STATUS" != "running" ]]; then return 0; fi
-    fi
-    sleep 1
-  done
-  fail "pekerjaan $JOB belum selesai setelah ${1:-120} detik"
-}
-
-# Log pekerjaan $JOB lewat panel. Hasil: JOB_LOG.
-read_job_log() {
-  expect 200 GET "/api/jobs/$JOB?offset=0"
-  JOB_LOG="$(body .text)"
-}
-
-# Pekerjaan yang baru dijawab panel harus berakhir dengan STATUS. Argumen: nama untuk pesan, status, batas detik.
-job_ends() {
-  JOB="$(body '.job.id // empty')"
-  if [[ -z "$JOB" ]]; then fail "$1: jawaban panel tidak memuat pekerjaan"; fi
-  wait_job "${3:-120}"
-  if [[ "$JOB_STATUS" != "$2" ]]; then fail "$1: pekerjaan $JOB berakhir \"$JOB_STATUS\", seharusnya \"$2\" ($(redact <<< "$JOB_ERROR"))"; fi
 }
 
 # Perintah di tab Perintah aplikasi A sampai selesai. Hasil: JOB_LOG.
@@ -161,10 +98,6 @@ run_command() {
   expect 200 POST "/api/apps/$A/exec" "$(E2E_COMMAND="$1" jq -nc '{command: env.E2E_COMMAND}')"
   job_ends "perintah" ok
   read_job_log
-}
-
-main_pid() {
-  systemctl show -p MainPID --value "$1"
 }
 
 group_ids() {
@@ -259,10 +192,6 @@ wait_saved() {
     sleep 1
   done
   fail "simpan notifikasi: keadaan terakhir \"$state\", seharusnya \"$2\" di panel yang baru dimulai"
-}
-
-random_hex() {
-  head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'
 }
 
 # --------------------------------------------------------------------------------------------------------------

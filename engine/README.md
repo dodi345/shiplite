@@ -32,12 +32,17 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk pintu tunnel panel; jalan hanya kalau pintunya terbuka. Port loopback-nya (461 situs Caddy, 462 metrics) di bawah 1024, jadi tidak bisa direbut app |
 | `/opt/runtimes/<bahasa>/<versi>/` | runtime app per versi (Node, PHP); versi mayor = symlink ke versi lengkap |
 | `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent`, `shiplite-job` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
-| `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
+| `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `vendor/` (pustaka yang disalin, lihat [vendor/README.md](vendor/README.md)), `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
 | `/var/lib/shiplite/src/<versi>/` | paket rilis yang dibuka installer (sumber `install.sh`) |
 | `/etc/shiplite/setup.json` | runtime yang dipilih pemilik (root, 600), dikelola `shiplite runtime` |
 | `/etc/shiplite/bootstrap.conf` | pilihan bootstrap terakhir (root, 600), jadi default kalau bootstrap diulang |
 | `/var/log/shiplite/setup.log` | log lengkap bootstrap/install (root, 600) |
 | `/etc/shiplite/dns.json` | token API Cloudflare + IP server ini (root, 600), dari `shiplite dns-setup` |
+| `/etc/shiplite/dns-modes.json` | mode DNS per domain, `auto` atau `manual` (root, 600), dari `shiplite dns-manual` dan `dns-auto` |
+| `/etc/shiplite/backup.json` | penyimpanan cadangan dan kredensialnya (root, 600), dari `shiplite backup-setup` |
+| `/etc/shiplite/backup-kept.json` | hanya ada setelah penyimpanan diputuskan dari panel: kunci publik, `.env` ikut, retensi, endpoint, dan region, tanpa kredensial (root, 600) |
+| `/etc/shiplite/github.json` | GitHub App milik pengguna beserta kuncinya (root, 600), dari panel |
+| `/var/lib/shiplite/github-pending.json` | hash `state` yang menunggu GitHub kembali, paling lama satu jam (root, 600) |
 
 ## 1. Server baru (sekali, sebagai root)
 
@@ -157,7 +162,7 @@ sudo bash shiplite-install.sh install --runtime node:24,php:8.6
   selain caddy (nginx, Apache) di :80/:443, `install.sh` berhenti dengan pesan jelas dan tidak mengubah apa pun.
   Hidup berdampingan dengan web server lain tidak didukung.
 
-Cloudflare (sekali):
+Cloudflare (sekali, opsional; tanpa Cloudflare record DNS dibuat sendiri, lihat **Domain manual** di bagian 10):
 
 1. SSL/TLS: **Full (strict)**.
 2. Buat token API Cloudflare, lalu `sudo shiplite dns-setup` (bagian 10). Sejak itu record DNS setiap domain di
@@ -165,13 +170,19 @@ Cloudflare (sekali):
 
 ## 2. Menambah project
 
+Kalau GitHub terhubung di panel (**Sambungan › GitHub**), langkah a sampai d dikerjakan panel: **Aplikasi › Tambah
+aplikasi**. Di bawah ini cara manualnya, dari terminal.
+
 **a. Di repo project, tambahkan `deploy.json`.** Contoh ada di `templates/deploy.node.json`,
-`templates/deploy.python.json`, `templates/deploy.php.json`, `templates/deploy.binary.json`, dan
-`templates/deploy.static.json`.
+`templates/deploy.python.json`, `templates/deploy.php.json`, `templates/deploy.binary.json` (Go),
+`templates/deploy.rust.json`, `templates/deploy.bun.json`, dan `templates/deploy.static.json`.
 
 **b. Di repo project, tambahkan workflow.** Salin `templates/caller-workflow.yml` ke
 `.github/workflows/deploy.yml`, atau tambahkan job-nya ke workflow CI yang sudah ada dengan
-`needs: <job-test>`.
+`needs: <job-test>`. Ganti `{branch}` di templat dengan branch utama repo (mis. `main`).
+
+Templat memanggil workflow bersama di tag `v0`, yang hanya dipindahkan saat rilis penuh. Repo lama yang memanggil
+`@main` tetap berjalan.
 
 **c. Di server, daftarkan app:**
 
@@ -182,10 +193,12 @@ sudo shiplite env <nama>           # isi .env di editor (nano)
 ```
 
 **d. Di GitHub, isi tiga secret** yang dicetak tadi: repo → Settings → Secrets and variables → Actions.
+Kalau SSH server tidak memakai port 22, isi juga `DEPLOY_PORT`.
 
-**e. Push ke `main`.** Record DNS domain di `deploy.json` dibuat otomatis saat deploy (bagian 10).
+**e. Push ke branch utama.** Kalau Cloudflare terhubung, record DNS domain di `deploy.json` dibuat otomatis saat deploy
+(bagian 10). Kalau tidak, buat sendiri record `A` ke IP server.
 
-Kalau memakai **domain baru** (bukan `*.example.com`):
+Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
 
 1. Tambahkan domain itu di Cloudflare (ganti nameserver di registrar).
 2. Set **SSL/TLS = Full (strict)**. Deploy ditolak kalau masih "Flexible" atau "Off" (redirect loop).
@@ -205,6 +218,8 @@ Kalau memakai **domain baru** (bukan `*.example.com`):
 | `python` | python | ✓ | versi Python **sama dengan di server**, mis. `"3.12"`. Dipakai untuk build di GitHub dan menjalankan app (`/usr/bin/python3.12`) |
 | `php` | php | ✓ | versi PHP, mis. `"8.6"` (satu versi per server, bagian 11). Dipakai untuk `composer install` di GitHub dan menjalankan app |
 | `go` | binary | | versi Go untuk build di GitHub saja (`setup-go`), mis. `"1.27"`. Tidak ada runtime di server |
+| `rust` | binary | | versi Rust untuk build di GitHub saja (`rustup`), mis. `"1.100"` |
+| `bun` | binary | | versi Bun untuk build di GitHub saja, mis. `"1.5"`. Paling banyak satu dari `go`, `rust`, `bun` |
 | `build` | semua | | perintah build di GitHub, mis. `"npm ci && npm run build && npm prune --omit=dev"` |
 | `package` | semua | ✓ | path hasil build yang dikirim ke server (`deploy.json` selalu ikut) |
 | `port` | service | ✓ | port app di `127.0.0.1` (unik per server, 1024–65535) |
@@ -233,6 +248,12 @@ menyisipkan config Caddy lain. `Cache-Control` diatur platform lewat `immutable`
 App service (node, python, php, binary) berjalan dengan `WorkingDirectory` = folder release, sebagai user `app-<nama>`, dengan env dari
 `shared/.env`. App hanya bisa menulis ke `shared/` (dan `/tmp` pribadinya), dan harus listen di
 `127.0.0.1:<port>`; Caddy yang melayani publik.
+
+**`PORT`.** App service mendapat env `PORT` = `port` di `deploy.json`, juga di perintah `release` dan
+`shiplite exec`, jadi app yang membaca `PORT` tidak perlu `.env`. Alamatnya tetap harus `127.0.0.1` (mis. Bun:
+`hostname: "127.0.0.1"`). Worker dan situs statis tidak mendapat `PORT`. `PORT` di `shared/.env` menang atas
+nilai dari `deploy.json`, termasuk `PORT=` kosong; kalau health check lalu gagal, pesannya menyebut itu. App yang
+sudah jalan sejak sebelum 0.5 mendapat `PORT` di deploy berikutnya; `shiplite exec` langsung sesudah pembaruan.
 
 **App Python.** Server tidak menjalankan pip atau venv. Dependency dipasang saat build di GitHub ke
 folder `vendor/` di paket, dengan Python versi yang sama dengan server:
@@ -301,10 +322,21 @@ didukung.
   folder release. Release milik root, jadi user app hanya mendapat izin "lainnya": `chmod 755` di `build` (skrip
   `#!` juga harus bisa dibaca). Sama untuk program `workers` dan `release`.
 - Tidak ada runtime di server. Runner GitHub `ubuntu-24.04` x86_64 = arsitektur server (hanya x86_64).
-- `"go": "1.27"` (opsional) memasang Go untuk build di GitHub; Rust dan lainnya memakai alat bawaan runner atau
-  langkah `build` sendiri.
+- `"go"`, `"rust"`, atau `"bun"` (opsional, paling banyak satu) menyiapkan alat itu untuk build di GitHub; lainnya
+  memakai alat bawaan runner atau langkah `build` sendiri. Server tidak butuh satu pun.
+- Rust: `templates/deploy.rust.json`; sesuaikan nama program dengan `Cargo.toml`. `--locked` meminta `Cargo.lock`
+  ikut di repo. Berkas `rust-toolchain.toml` di repo
+  menang atas versi di `deploy.json`.
+- Bun: `templates/deploy.bun.json`. Pakai `--target=bun-linux-x64-baseline`, karena prosesor VPS murah belum tentu
+  punya AVX2. Satu program Bun sekitar 150 MB per rilis.
 - `sudo shiplite exec api ./api ...` (atau path lain yang berisi `/`) menjalankan file di release; perintah biasa seperti
   `ls` tetap dari sistem.
+
+**pnpm dan Bun sebagai pengelola paket.** Kalau repo punya `pnpm-lock.yaml`, workflow menyiapkan pnpm (versi dari
+`packageManager` di `package.json`, selain itu seri 10). Kalau repo punya `bun.lock`, Bun disiapkan (versi dari `bun`,
+selain itu 1.x). Berlaku untuk semua tipe; app Node tetap dijalankan dengan Node. Keduanya ditaruh di akhir `PATH`
+langkah build, jadi yang dipasang `build` sendiri tetap menang. Kalau pemasangannya gagal padahal hanya ditebak dari
+lockfile, workflow memberi peringatan dan build tetap dijalankan.
 
 **`workers` dan `release`.** Berlaku untuk semua tipe service. Contoh Laravel:
 
@@ -339,7 +371,7 @@ didukung.
 ## 4. Perintah `shiplite` (di server; `app` tetap jalan sebagai alias)
 
 ```
-sudo shiplite list [--json]          semua app: status, port, versi, domain (--json untuk panel monitoring)
+sudo shiplite list [--json]          semua app: status, port, versi, repositori, domain (--json untuk panel monitoring)
 sudo shiplite status <nama>          detail + health check + riwayat deploy
 sudo shiplite logs <nama> [-f]       log aplikasi
 sudo shiplite env <nama> [--keys]    ubah .env (--keys: nama variabel saja, tanpa nilai)
@@ -374,6 +406,7 @@ sudo shiplite dns-setup [--ip <ipv4>]        token Cloudflare + IP server ini (b
 sudo shiplite dns-status                     origin tiap zone + status record setiap domain app
 sudo shiplite dns-sync [nama]                terapkan DNS app yang sudah di-deploy (ambil alih record A lama)
 sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cutover saat pindah VM)
+sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
 ```
 
 ## 5. Keamanan
@@ -433,26 +466,47 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
   terminal) serta buka pintu IP dan tunnel dari panel, dan panel tidak bisa menutup pintu terakhir. `panel-tunnel`
   tidak menunggu alamat tunnel. `logs` menerima `worker` (nama worker di manifest aktif).
 - **Operasi admin** (`lib/agent-admin.js`): `app-register`, `app-rotate-key`, `manifest-check`, `env-set-many`, `checks`,
-  `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `backup-status`, `backup-list`, `backup-header`,
-  `backup-setup`, `runtime-list`, `job-start`, `job-list`, `job-get`, `job-stop`. Di socket lama jawabannya "operasi tidak
-  dikenal". `job-start` menyalakan pekerjaan panjang (hapus app, perintah, sinkron DNS, pencadangan, pemulihan, runtime)
+  `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `dns-test`, `dns-disconnect`, `domain-mode`, `domain-check`,
+  `github-start`, `github-finish`, `github-status`, `github-repos`, `github-inspect`, `github-runs`,
+  `github-disconnect`, `backup-status`, `backup-list`, `backup-header`, `backup-setup`, `backup-test`, `backup-disconnect`, `runtime-list`, `job-start`, `job-list`, `job-get`,
+  `job-stop`. Di socket lama jawabannya "operasi tidak dikenal". `dns-disconnect` menjadikan semua domain otomatis manual
+  tanpa mengubah record. Memutuskan DNS atau penyimpanan ditolak selama ada pekerjaan yang memakai kredensialnya. Deploy
+  bukan pekerjaan: `dns-disconnect` selagi domain baru pertama kali di-deploy dapat melewatkan domain itu; setelah
+  deploy selesai, tandai sendiri dengan `sudo shiplite dns-manual <domain>`.
+  `job-start` menyalakan pekerjaan panjang (hapus app, penyiapan repositori GitHub, perintah, sinkron DNS, pencadangan,
+  pemulihan, runtime)
   di unit systemd sendiri; catatan dan lognya di `/var/lib/shiplite/jobs`, dan log perintah app dibuang setelah 24 jam.
 - **Batas untuk app `panel`:** tidak bisa didaftarkan, diganti key-nya, dihapus, dijalankan perintahnya, atau dipulihkan
   dari cadangan lewat agent. Env-nya hanya bisa diubah lewat socket admin, dan hanya untuk notifikasi (`PANEL_ENV_KEYS` di
   `lib/envfile.js`).
 - Tidak ada operasi yang mengembalikan nilai env. Private key deploy hanya dikirim sekali, di jawaban `app-register` dan
-  `app-rotate-key`.
+  `app-rotate-key`. Penggantian key untuk app yang terhubung dengan repositori GitHub, dan pekerjaan `github-setup`,
+  menyimpan key barunya langsung sebagai secret di repositori itu tanpa mengirimnya ke panel.
+- **Repositori GitHub** (`lib/github-setup.js`): pekerjaan `github-setup` hanya dapat menambah `deploy.json` dan
+  `.github/workflows/deploy.yml` lewat satu pull request dari branch `shiplite/setup`, dan mengisi secret `DEPLOY_SSH_KEY`,
+  `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, `DEPLOY_PORT`. Satu repositori untuk satu app. Shiplite mencatat secret yang disimpannya
+  sendiri. Secret lain dengan nama itu, termasuk yang ditambahkan pemiliknya setelah app terhubung, tidak ditimpa dan tidak
+  dihapus: `github-setup` dan `app-rotate-key` menolak (`DEPLOY_PORT` cukup dibiarkan) sampai diizinkan dari terminal dengan
+  `sudo shiplite github-link <nama> <pemilik/repo>`. `deploy.json` tidak diusulkan jika repositori itu sudah memiliki
+  workflow yang memakai Shiplite dan pemicunya bukan hanya push ke branch utama, karena `build` di dalamnya dapat berjalan
+  sebelum pull request digabungkan.
+- **Sambungan GitHub** (`lib/github-admin.js`): hanya satu App. `github-start` dan `github-finish` menolak selama App lain
+  masih terhubung, dan `github-finish` menolak App yang bukan milik organisasi yang diminta.
 - **`env-set` / `env-unset` dengan `"restart": true`, dan `env-set-many` (beberapa nilai, satu restart):** app langsung di-restart + health check.
   Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
   membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, skipped, reverted, error }`; app yang
   belum pernah di-deploy tidak di-restart (`ok: true, skipped: true`).
-- **`list` / `status`:** per app: tipe, versi runtime, nama worker, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
+- **`list` / `status`:** per app: tipe, versi runtime, bahasa, framework, repositori GitHub, nama worker, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
   (`lastDeploy`, termasuk yang gagal/rollback), dan properti systemd (status, RAM, jumlah restart otomatis).
 - **Siapa yang boleh:** hanya anggota grup di tabel; app lain ditolak di level socket.
 - **Audit:** setiap perubahan lewat kedua socket tercatat di journald dengan pelakunya, tanpa nilai rahasia:
-  `journalctl -t shiplite-agent`.
+  `journalctl -t shiplite-agent`. Baris GitHub menyebut App (ID, slug, pemilik) dan repositori (ID, nama). Pekerjaan mencatat
+  nama repositorinya di `journalctl -t shiplite-job`, dan `github-link` dari terminal di `journalctl -t shiplite`.
 
 ## 7. Backup off-site (Cloudflare R2)
+
+Penyimpanan lain yang kompatibel dengan S3 (mis. Backblaze B2, AWS S3, MinIO) juga bisa dipakai; aturlah dari panel
+(**Sambungan › Penyimpanan cadangan**), karena di sana region-nya dapat diisi. Contoh di bawah memakai R2.
 
 Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang punya `backup` di
 `deploy.json` dibackup ke R2:
@@ -485,6 +539,8 @@ sudo shiplite backup-status
 
 Kredensial disimpan di `/etc/shiplite/backup.json` (root, 600). Ganti kredensial tanpa ganti kunci:
 `sudo shiplite backup-setup --keep-key`. Server baru dengan kunci lama: `--public-key spb-pub-…`.
+Memutuskan penyimpanan dari panel hanya menghapus kredensialnya: backup di bucket tetap ada, backup malam dilewati tanpa
+galat, dan `--keep-key` tetap memakai kunci yang sama.
 
 **Restore:**
 
@@ -525,6 +581,42 @@ App yang sedang jalan tidak terganggu. Dari 0.3, installer menambah grup `platfo
 folder pekerjaan; panel lama tetap bekerja lewat `agent.sock` sampai panel dipasang ulang di langkah terakhir.
 `shiplite register panel` ditolak kalau panel sudah terpasang; panel tidak memakai key deploy.
 
+**Kembali dari 0.5 ke 0.4:**
+
+Aplikasi yang sedang berjalan tidak terganggu. Yang dapat berubah atau gagal adalah **deploy berikutnya** di 0.4. Periksa
+tiga hal ini sebelum kembali:
+
+- **Domain manual.** Ini hanya berlaku kalau token Cloudflare tersimpan (`/etc/shiplite/dns.json` ada). Versi 0.4 tidak
+  mengenal domain manual, jadi semua domain diatur otomatis. Kalau record `A` buatan Anda mengarah ke server ini, deploy
+  berikutnya menggantinya dengan record `CNAME` yang lewat proxy Cloudflare. Kalau record itu mengarah ke alamat lain, atau
+  domainnya tidak ada di akun Cloudflare Anda, deploy ditolak. Lihat domain manual Anda dengan
+  `sudo cat /etc/shiplite/dns-modes.json`. Kalau ada, simpan dahulu token itu di tempat lain (langkah 2). Tanpa token, 0.4
+  tidak mengubah DNS sama sekali: record yang sudah ada tetap berlaku, tetapi domain baru tidak dibuatkan record.
+- **Aplikasi yang membaca `PORT`,** misalnya hasil contoh Express, Go, dan Rust. Versi 0.4 tidak memberikan `PORT`, jadi
+  aplikasi memakai port bawaannya sendiri dan deploy berikutnya gagal saat pemeriksaan kesehatan; versi yang sedang berjalan
+  dipertahankan. Tulis port-nya di variabel aplikasi sebelum kembali: `sudo shiplite env <nama>`, lalu tambahkan baris
+  `PORT=<port>`. Nomor port ada di `sudo shiplite list`. Baris itu boleh tetap ada sesudah Anda memakai 0.5 lagi.
+- **Aplikasi Rust atau Bun.** Versi 0.4 menolak deploy berikutnya, karena `deploy.json`-nya memuat `rust` atau `bun`.
+
+```bash
+# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
+#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+systemctl list-units --no-legend 'shiplite-job-*'
+# 2. Hanya kalau ada domain manual dan token Cloudflare tersimpan: 0.4 tidak boleh menemukan token itu.
+sudo mv /etc/shiplite/dns.json /etc/shiplite/dns.json.simpan
+# 3. Pasang 0.4. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.4.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.4.0-rc.1 install
+# 4. Periksa, lalu masuk ke panel.
+sudo shiplite version
+sudo shiplite periksa
+```
+
+App tidak di-restart. Sambungan GitHub (`github.json`) tidak dipakai 0.4, tetapi tetap tersimpan dan berlaku lagi sesudah
+kembali ke 0.5. Kalau langkah 2 dijalankan, kembalikan tokennya sesudah 0.5 terpasang lagi:
+`sudo mv /etc/shiplite/dns.json.simpan /etc/shiplite/dns.json`. Jalur 0.4 → 0.5 → 0.4 → 0.5 diuji CI
+(`release/e2e-upgrade.sh`).
+
 **Kembali dari 0.4 ke 0.3:**
 
 ```bash
@@ -544,8 +636,7 @@ sudo shiplite periksa
 ```
 
 App tidak di-restart, app yang didaftarkan lewat 0.4 tetap berjalan, dan akun panel tetap berlaku. Untuk kembali ke 0.4,
-pasang dengan menyebut versinya, seperti contoh `v0.4.0-rc.1` di atas (ganti dengan versi yang dituju). Jalur bolak-balik
-ini diuji CI (`release/e2e-upgrade.sh`).
+pasang dengan menyebut versinya, seperti contoh `v0.4.0-rc.1` di atas (ganti dengan versi yang dituju).
 
 Template systemd dan config utama Caddy diperbarui, lalu Caddy
 di-reload. cloudflared tidak di-restart, jadi alamat tunnel panel tidak berganti; ia diperbarui bersama paket sistem
@@ -574,8 +665,8 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 | Browser: "too many redirects" | SSL/TLS domain di Cloudflare masih Flexible; ubah ke **Full (strict)** |
 | `Permission denied (publickey)` di job | Secret `DEPLOY_SSH_KEY` salah atau key sudah di-rotate |
 | `Host key verification failed` di job | Server di-install ulang: `sudo shiplite register <nama> --rotate-key` lalu perbarui ketiga secret |
-| Backup: `R2 menolak … SignatureDoesNotMatch` | Secret Access Key salah; `sudo shiplite backup-setup --keep-key` |
-| Backup: `R2 menolak … AccessDenied` | Token R2 bukan *Object Read & Write* untuk bucket itu |
+| Backup: `Penyimpanan menolak … SignatureDoesNotMatch` | Secret Access Key salah; `sudo shiplite backup-setup --keep-key` |
+| Backup: `Penyimpanan menolak … AccessDenied` | Token (mis. token R2) bukan *Object Read & Write* untuk bucket itu |
 | Job deploy: `backup: field tidak dikenal` | Platform di server masih versi lama; perbarui platform dulu (bagian 8) |
 | Job deploy: `type: harus "node", "python", "php", "binary", atau "static"` | Server memakai platform sebelum Shiplite (belum mengenal tipe itu); perbarui platform dulu (bagian 8) |
 | Job deploy: `server belum punya <Bahasa> <versi>. Jalankan: sudo shiplite runtime add …` | Jalankan perintah itu di server, lalu Re-run job. Deploy tidak memasang runtime sendiri |
@@ -602,9 +693,9 @@ origin.example.com   A     → <IP server>                proxied, comment "ship
 **Pemasangan (sekali per server):**
 
 1. Cloudflare → My Profile → API Tokens → Create Token (Custom). Izin: `Zone → Zone: Read`,
-   `Zone → DNS: Edit`, `Zone → Zone Settings: Read`. Zone Resources: *All zones from an account* supaya domain
-   baru langsung bisa dipakai; atau pilih zone tertentu (lebih ketat, tapi token harus diedit setiap ada domain
-   baru).
+   `Zone → DNS: Edit`, `Zone → Zone Settings: Read`. Zone Resources: pilih zone domain yang
+   dipakai aplikasi Anda saja. Domain baru perlu ditambahkan ke token ini. *All zones from an account* juga bisa, tetapi
+   token itu lalu dapat mengubah DNS semua domain di akun tersebut.
 2. `sudo shiplite dns-setup`: tempel token (tidak tampil), lalu konfirmasi IP publik yang terdeteksi (atau
    `--ip <ipv4>`). Tidak ada record yang diubah di langkah ini.
 3. `sudo shiplite dns-sync`: record A lama yang diisi tangan untuk app platform diambil alih menjadi CNAME ke origin.
@@ -618,18 +709,26 @@ Subdomain yang **bukan app platform** tapi dilayani server ini: ubah sekali seca
 ulangi dengan `sudo shiplite dns-sync <nama>`. Domain yang dibuang dari `deploy.json` dihapus record-nya setelah
 deploy berhasil. Rollback tidak memanggil Cloudflare.
 
+**Domain manual:** `sudo shiplite dns-manual <domain>` untuk domain yang DNS-nya diatur di tempat lain. Buat sendiri
+record `A` ke IP server ini. Domain itu tidak pernah dibaca, dibuat, atau dihapus di Cloudflare, juga setelah zone-nya
+ditambahkan. App yang semua domainnya manual tidak memanggil Cloudflare, kecuali untuk menghapus record domain otomatis
+yang baru dibuang dan saat app dihapus. Mode tetap tersimpan setelah app dihapus; ubah dengan `dns-auto <domain>`.
+
 **Pindah VM:**
 
 0. **Server lama dulu:** `sudo shiplite dns-setup` + `sudo shiplite dns-sync`, lalu pastikan `sudo shiplite dns-status` semuanya
    `ok`. Kalau langkah ini dilewati, deploy di server baru ditolak karena record A lama. **Jangan** menghapus
    record itu dari server baru: origin akan dibuat dengan IP baru dan trafik pindah sebelum data dipulihkan.
-1. Server baru: pasang platform, `sudo shiplite dns-setup` (IP baru), register + deploy semua app, pulihkan data.
+1. Server baru: pasang platform, `sudo shiplite dns-setup` (IP baru). Kalau ada domain manual, tandai **sebelum deploy
+   pertama**: `sudo shiplite dns-manual <domain>` untuk tiap domain, atau salin `/etc/shiplite/dns-modes.json` dari server
+   lama (root, 600). Tanpa itu domain tersebut dianggap otomatis. Lalu register + deploy semua app, pulihkan data.
    Deploy di sini **tidak** memindahkan trafik (origin tidak diubah; muncul peringatan "server lain").
 2. Salin storage sertifikat Caddy dari server lama (`/var/lib/caddy/.local/share/caddy`, milik user `caddy`).
    Sebelum cutover server baru tidak bisa menerbitkan sertifikat sendiri, karena challenge dijawab server lama.
 3. Cutover: `sudo shiplite dns-origin` di server baru, ketik `PINDAH`. Perintah ini menolak kalau sertifikat domain
    app belum ada, atau kalau zone itu punya domain app yang belum di-deploy di server ini (`--force` untuk tetap
    lanjut). Batal pindah: jalankan `sudo shiplite dns-origin` di server lama.
+4. Domain manual dengan record sendiri tidak ikut pindah: ubah record `A`-nya ke IP server baru di penyedia DNS-nya.
 
 ## 11. Runtime bahasa
 

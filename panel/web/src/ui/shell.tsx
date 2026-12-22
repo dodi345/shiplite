@@ -5,6 +5,7 @@ import {
   IconActivity,
   IconApps,
   IconBackup,
+  IconConnections,
   IconDomain,
   IconLogout,
   IconRuntime,
@@ -34,19 +35,26 @@ export const SERVER: (Entry & { text: string })[] = [
   },
   { to: "/runtimes", label: "Runtime", Icon: IconRuntime, text: "Node, PHP, dan Python" },
   {
+    to: "/connections",
+    label: "Sambungan",
+    Icon: IconConnections,
+    text: "GitHub, Cloudflare, penyimpanan, dan notifikasi",
+  },
+  {
     to: "/settings",
     label: "Pengaturan",
     Icon: IconSettings,
-    text: "Akses panel, notifikasi, dan pengguna",
+    text: "Akses panel, ringkasan harian, dan pengguna",
   },
 ];
 const MORE: Entry = { to: "/more", label: "Lainnya", Icon: IconSettings };
 
 const STALE_MS = 25_000;
 
-/** Menu yang aktif untuk satu alamat: /apps/toko/env → "/", /backups/storage → "/backups". */
+/** Active menu for an address: /apps/toko/env → "/", /connections/storage → "/connections". */
 function sectionOf(pathname: string): string {
   const first = pathname.split("/")[1] ?? "";
+  if (first === "github") return "/connections";
   return first === "apps" ? "/" : `/${first}`;
 }
 
@@ -121,7 +129,7 @@ export function Shell({
             <Notice
               status="off"
               action={
-                <Link className="btn sm" to="/settings/notifications">
+                <Link className="btn sm" to="/connections/notifications">
                   Atur notifikasi
                 </Link>
               }

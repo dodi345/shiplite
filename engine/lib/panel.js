@@ -465,7 +465,7 @@ export async function applyPanel(ctx, next, opts = {}) {
       tunnelError = messageOf(error);
     }
   }
-  if (domainChanged) await pruneAppDns(ctx, PANEL_NAME, state.domain === null ? [] : [state.domain]);
+  if (domainChanged) await pruneAppDns(ctx, PANEL_NAME, state.domain === null ? [] : [state.domain], previous?.domain ? [previous.domain] : []);
   return tunnelError;
 }
 

@@ -2,7 +2,14 @@ import { type InputHTMLAttributes, type ReactNode, type Ref, useLayoutEffect, us
 import { Link, NavLink, useLocation } from "react-router";
 import type { AppType } from "../api";
 import { IconAlert, IconCross, IconDash, IconTick } from "../icons";
-import { LOGOS } from "./logos";
+import {
+  FRAMEWORK_LOGOS,
+  type Framework,
+  LANGUAGE_LOGOS,
+  type Language,
+  LOGOS,
+  type Logo,
+} from "./logos";
 
 // Potongan tampilan bersama. Warna hanya ada di titik/ikon status dan selalu disertai teks.
 
@@ -242,17 +249,58 @@ export function Meter({ value, max, label }: { value: number; max: number; label
   );
 }
 
-/** Logo bahasa pemrograman di samping nama aplikasi; null = belum pernah di-deploy. */
-export function LangMark({ type, big }: { type: AppType | null; big?: boolean }) {
+/**
+ * Logo di samping nama aplikasi: framework, lalu bahasa, lalu tipe. null = belum pernah di-deploy. Nilai yang belum
+ * dikenal panel dilewati.
+ */
+export function LangMark({
+  type,
+  language,
+  framework,
+  big,
+}: {
+  type: AppType | null;
+  language?: Language | null;
+  framework?: Framework | null;
+  big?: boolean;
+}) {
+  const logo =
+    (framework && Object.hasOwn(FRAMEWORK_LOGOS, framework)
+      ? FRAMEWORK_LOGOS[framework]
+      : undefined) ??
+    (language && Object.hasOwn(LANGUAGE_LOGOS, language) ? LANGUAGE_LOGOS[language] : undefined) ??
+    (type === null ? undefined : LOGOS[type]);
   return (
     <span className={big ? "av big" : "av"} aria-hidden="true">
-      {type === null ? (
-        "?"
-      ) : (
-        <svg viewBox="0 0 24 24" fill={LOGOS[type].color} aria-hidden="true" focusable="false">
-          <path d={LOGOS[type].path} />
-        </svg>
-      )}
+      {logo === undefined ? "?" : <LogoArt logo={logo} />}
     </span>
+  );
+}
+
+export function LogoArt({ logo }: { logo: Logo }) {
+  if ("parts" in logo) {
+    return (
+      <svg viewBox={logo.viewBox} aria-hidden="true" focusable="false">
+        {logo.parts.map((part) => (
+          <path
+            key={part.d}
+            fill={part.fill}
+            fillRule={part.evenOdd ? "evenodd" : undefined}
+            d={part.d}
+          />
+        ))}
+      </svg>
+    );
+  }
+  return (
+    <svg
+      className={logo.min24 ? "min24" : undefined}
+      viewBox="0 0 24 24"
+      fill={logo.color}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={logo.path} />
+    </svg>
   );
 }

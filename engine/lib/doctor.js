@@ -1,13 +1,16 @@
 // @ts-check
 // `sudo shiplite periksa`: pemeriksaan kesehatan server, hanya membaca (tidak mengubah apa pun).
 // Perintah yang boleh dijalankan: sshd -T, ss -H -ltn, ufw status, systemctl is-active, df -P /,
-// timedatectl show -p NTPSynchronized --value, uname -m. Panggilan jaringan hanya GET dan ada batas waktunya.
+// timedatectl show -p NTPSynchronized --value, uname -m. Panggilan jaringan ada batas waktunya dan hanya GET, kecuali
+// permintaan token GitHub (POST, hanya izin baca metadata).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { readBackupConfig, readBackupState } from "./backup.js";
+import { readBackupConfig, readBackupState, setupCommand } from "./backup.js";
 import { createCloudflare, detectPublicIp } from "./cloudflare.js";
+import { appDomains, readDnsModes } from "./dns-modes.js";
 import { readDnsConfig } from "./dns.js";
+import { githubStatus } from "./github-admin.js";
 import { INSTALL, readPanelState } from "./panel.js";
 import { readTunnel, tunnelInstalled } from "./tunnel.js";
 
@@ -295,7 +298,7 @@ function checkClock({ sys }) {
 
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkBackup({ paths, sys }) {
-  if (readBackupConfig(paths) === null) return { status: "warn", label: "Backup belum diatur", fix: "sudo shiplite backup-setup" };
+  if (readBackupConfig(paths) === null) return { status: "warn", label: "Backup belum diatur", fix: setupCommand(paths) };
   const last = readBackupState(paths).lastRun;
   const fix = "sudo shiplite backup-now";
   if (last === null) return { status: "warn", label: "Backup diatur tapi belum pernah jalan", fix };
@@ -303,6 +306,25 @@ function checkBackup({ paths, sys }) {
   if (!last.ok) return { status: "warn", label: "Backup terakhir gagal", fix };
   if (Number.isNaN(age) || age >= 48 * 3_600_000) return { status: "warn", label: "Backup terakhir sudah lebih dari 48 jam", fix };
   return { status: "ok", label: `Backup terakhir berhasil ${Math.max(0, Math.floor(age / 3_600_000))} jam lalu` };
+}
+
+/** Ada domain aktif, dan semuanya manual: token tidak dipakai. @param {PlatformPaths} paths */
+function allManual(paths) {
+  const modes = readDnsModes(paths);
+  const domains = appDomains(paths);
+  return domains.length > 0 && domains.every((d) => modes[d] === "manual");
+}
+
+/** @param {DoctorContext} ctx @returns {Promise<Check[]>} */
+async function checkDns(ctx) {
+  /** @type {Check[]} */
+  const broken = [];
+  try {
+    if (allManual(ctx.paths)) return [{ status: "skip", label: "Token DNS tidak dipakai (semua domain manual)" }];
+  } catch (error) {
+    broken.push({ status: "fail", label: reason(error), fix: `sudo nano ${ctx.paths.dnsModes}` });
+  }
+  return [...broken, await checkDnsToken(ctx)];
 }
 
 /** @param {DoctorContext} ctx @returns {Promise<Check>} */
@@ -322,6 +344,16 @@ async function checkDnsToken(ctx) {
   } catch (error) {
     return { status: "fail", label: `Token DNS ditolak atau tidak bisa dipakai: ${reason(error)}`, fix };
   }
+}
+
+/** @param {DoctorContext} ctx @returns {Promise<Check>} */
+async function checkGithub(ctx) {
+  const { state, app, repos, problem } = await withTimeout(githubStatus(ctx), NETWORK_TIMEOUT_MS);
+  if (state === "none") return { status: "skip", label: "GitHub tidak dihubungkan" };
+  if (state === "ok") return { status: "ok", label: `GitHub App ${app?.name} dapat membuka ${repos} repositori` };
+  if (state === "not-installed") return { status: "warn", label: `GitHub App ${app?.name} belum dipasang`, fix: `buka ${app?.url}/installations/new` };
+  // Bukan masalah server: aplikasi yang ada tetap berjalan, dan deployment memakai secret-nya sendiri.
+  return { status: "warn", label: `GitHub: ${problem}`, fix: "periksa di panel: Sambungan › GitHub" };
 }
 
 /**
@@ -418,7 +450,8 @@ export async function runNamedChecks(ctx) {
   await run("RAM", () => checkMemory(ctx));
   await run("Jam server", () => checkClock(ctx));
   await run("Backup", () => checkBackup(ctx));
-  await run("Token DNS", () => checkDnsToken(ctx));
+  await run("Token DNS", () => checkDns(ctx));
+  await run("GitHub", () => checkGithub(ctx));
   await run("Versi", () => checkVersion(ctx));
   return checks;
 }

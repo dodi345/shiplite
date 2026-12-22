@@ -36,7 +36,9 @@ TEST_TEAM="uji-ci"
 TEST_AUD="aud-uji-ci-bukan-rahasia"
 ADMIN_USER="admin-ci"
 ADMIN_PASSWORD="kata-sandi-uji-ci-panjang"
-TUNNEL_DNS_SECONDS=150   # alamat tunnel baru: jawaban DNS "tidak ada" di-cache resolver sampai 60 detik
+# Cloudflare can publish the name of a new quick tunnel many minutes after the tunnel is connected
+# (cloudflare/cloudflared#1835; measured 2026-12-22: 13 minutes). The wait ends as soon as the address answers.
+TUNNEL_DNS_SECONDS=1800
 
 CA="$WORK/caddy-root.crt"
 # Nama tunnel di-resolve langsung ke DNS Cloudflare (DoH), bukan cache DNS runner.
@@ -104,8 +106,8 @@ wait_tunnel() {
   poll_tunnel "$1" || no_tunnel_address
 }
 
-# Alamat tunnel baru bisa dibuka dari internet, maksimal TUNNEL_DNS_SECONDS detik. DNS-nya muncul beberapa detik setelah
-# tunnel tersambung; jawaban "tidak ada" ikut di-cache resolver, jadi beri jeda sebelum percobaan pertama. Resolver
+# Alamat tunnel baru bisa dibuka dari internet, maksimal TUNNEL_DNS_SECONDS detik. DNS-nya muncul beberapa detik sampai
+# belasan menit setelah tunnel tersambung; jawaban "tidak ada" ikut di-cache resolver, jadi beri jeda sebelum percobaan pertama. Resolver
 # Cloudflare banyak dan cache-nya sendiri-sendiri: setelah satu menjawab, yang lain masih bisa bilang "tidak ada". Jadi
 # IP yang menjawab dipakai terus untuk alamat ini, seperti browser yang menyimpan hasil DNS.
 wait_tunnel_healthy() {

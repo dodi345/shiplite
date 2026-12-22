@@ -1,16 +1,19 @@
 # Salin ke repo app: .github/workflows/deploy.yml (atau tambahkan job ini ke workflow CI yang
 # sudah ada, dengan `needs: <job-test>` supaya deploy hanya setelah test lolos).
 # Secret DEPLOY_SSH_KEY, DEPLOY_HOST, DEPLOY_HOST_KEY didapat dari `sudo shiplite register <nama>`.
+# DEPLOY_PORT hanya perlu diisi kalau SSH server tidak memakai port 22.
+# Ganti {branch} dengan branch utama repo, mis. main.
 name: Deploy
 
 on:
   push:
-    branches: [main]
+    branches: ['{branch}']
 
 jobs:
   deploy:
-    uses: dodi345/shiplite/.github/workflows/deploy.yml@main
+    uses: dodi345/shiplite/.github/workflows/deploy.yml@v0
     secrets:
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}

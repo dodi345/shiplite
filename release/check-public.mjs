@@ -20,6 +20,10 @@ const ALLOWED_IP_STRINGS = {
   // 1.1.1.1 = resolver/trace Cloudflare: dipakai untuk membaca IP publik server lewat cdn-cgi/trace.
   "engine/lib/cloudflare.js": ["1.1.1.1"],
   "engine/test/cloudflare.test.js": ["1.1.1.1"],
+  // Resolver publik Cloudflare dan Google: ditanya apakah domain manual sudah mengarah ke server.
+  "engine/lib/dns-modes.js": ["1.1.1.1", "8.8.8.8"],
+  // Version of the jshttp/mime-db package in a lock file, not an address.
+  "release/e2e/repos/laravel/composer.lock": ["1.54.0.1"],
 };
 
 const CADDYFILE = "engine/caddy/Caddyfile";

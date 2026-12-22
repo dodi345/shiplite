@@ -13,7 +13,7 @@ import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, w
 import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
 import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
 import { CommandError } from "./system.js";
 import { workerUnit } from "./workers.js";
@@ -43,6 +43,9 @@ export class AgentError extends Error {}
  * @property {() => Promise<string>} [detectIp]
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare]
  * @property {(config: import("./backup.js").BackupConfig) => import("./s3.js").S3Client} [s3]
+ * @property {import("./dns-modes.js").ResolveDns} [resolveDns]
+ * @property {import("./dns-modes.js").CheckContext["networkInterfaces"]} [networkInterfaces]
+ * @property {import("./dns-admin.js").CaddyTls} [caddyTls]
  */
 /** @typedef {{ ok: boolean, skipped?: true, reverted?: boolean, error?: string }} EnvRestart skipped: belum pernah di-deploy */
 
@@ -148,6 +151,7 @@ function appSummary(ctx, name) {
     name,
     type: manifest?.type ?? null,
     runtime: manifest === null ? null : runtimeOf(manifest),
+    ...readAppOrigin(ctx.paths, name),
     domains: name === PANEL_NAME ? panelDomains(ctx.paths) : (manifest?.domains ?? []),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,

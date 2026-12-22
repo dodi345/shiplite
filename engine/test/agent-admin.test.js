@@ -1,21 +1,24 @@
 // @ts-check
 // Socket admin agent: operasi yang hanya boleh dipakai panel (lib/agent-admin.js), batas env panel, dan bin/shiplite-agent.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import tls from "node:tls";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { handleRequest, OPERATIONS } from "../lib/agent.js";
 import { ADMIN_OPERATIONS } from "../lib/agent-admin.js";
 import { generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
-import { objectKey, writeBackupConfig } from "../lib/backup.js";
+import { objectKey, readBackupConfig, writeBackupConfig } from "../lib/backup.js";
+import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
-import { writeDnsConfig } from "../lib/dns.js";
+import { appComment, writeDnsConfig } from "../lib/dns.js";
+import { readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { PANEL_ENV_KEYS } from "../lib/envfile.js";
-import { appPaths, createAppAccount } from "../lib/registry.js";
+import { appPaths, createAppAccount, writeAppOrigin } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
 import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
@@ -100,7 +103,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 18);
+    assert.equal(ADMIN_OPERATIONS.length, 31);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };
@@ -460,6 +463,8 @@ describe("server, DNS, cadangan, runtime", () => {
         },
       ],
       outside: [],
+      manual: [],
+      zoneNames: ["example.com"],
     });
     assert.deepEqual((await call({ op: "dns-origin-plan" }, undefined, extra)).response, { ok: true, data: { moves: [], notHere: [], missingCertificates: [] } });
   });
@@ -511,6 +516,22 @@ describe("server, DNS, cadangan, runtime", () => {
     assert.deepEqual((await call({ op: "backup-list", name: "words" }, undefined, { s3: () => refused })).response, { ok: false, error: "ditolak (403)" });
   });
 
+  it("list dan status membawa bahasa, framework, dan repositori", async () => {
+    addApp("lama");
+    addApp("words", nodeManifest("words", { port: 4301 }));
+    addApp("kosong", null);
+    writeAppOrigin(env.paths, "words", { language: "node", framework: "next", repo: { id: 7, fullName: "contoh/words" } });
+    const expected = {
+      kosong: [null, null, null],
+      lama: ["node", null, null],
+      words: ["node", "next", { id: 7, fullName: "contoh/words" }],
+    };
+    const origin = (/** @type {any} */ app) => [app.language, app.framework, app.repo];
+    const { response } = await call({ op: "list" });
+    assert.deepEqual(Object.fromEntries(response.data.map((/** @type {any} */ app) => [app.name, origin(app)])), expected);
+    assert.deepEqual(origin((await call({ op: "status", name: "words" })).response.data), expected.words);
+  });
+
   it("runtime-list: terpasang + katalog", async () => {
     const node = path.join(env.paths.runtimes, "node");
     fs.mkdirSync(path.join(node, "24.11.1", "bin"), { recursive: true });
@@ -525,6 +546,276 @@ describe("server, DNS, cadangan, runtime", () => {
     // Tanpa jaringan tetap menjawab.
     fs.rmSync(env.paths.nodeLatest, { force: true });
     assert.equal((await call({ op: "runtime-list" })).response.data.installed[0].latest, null);
+  });
+});
+
+describe("sambungan dan domain", () => {
+  const NOW = "2026-11-24T09:30:00.000Z";
+  const running = (/** @type {string} */ type) => writeJob("20261124093000-cccccc", { type, target: null, status: "running", startedAt: NOW, finishedAt: null });
+  const configureDns = () => writeDnsConfig(env.paths, { apiToken: TOKEN, originIp: IP });
+  const panelDomain = (/** @type {string} */ domain) => {
+    addApp("panel", null);
+    fs.mkdirSync(path.dirname(env.paths.panelConfig), { recursive: true });
+    fs.writeFileSync(env.paths.panelConfig, JSON.stringify({ version: 3, ip: IP, ipOpen: true, domain, access: null, tunnel: false, ipTls: "acme" }));
+  };
+
+  it("domain-mode menyimpan mode dan mencatat pelakunya; argumen salah ditolak", async () => {
+    for (const request of [{}, { domain: "words.example.com" }, { mode: "auto" }, { domain: 5, mode: "auto" }, { domain: "Salah", mode: "auto" }, { domain: "words.example.com", mode: "lain" }, { domain: "words.example.com", mode: null }]) {
+      const { response, log } = await call({ op: "domain-mode", ...request });
+      assert.equal(response.ok, false, JSON.stringify(request));
+      assert.notEqual(response.error, "kesalahan internal agent");
+      assert.equal(log, "");
+    }
+    assert.equal(fs.existsSync(env.paths.dnsModes), false);
+    for (const mode of ["manual", "auto"]) {
+      const { response, fake } = await call({ op: "domain-mode", domain: "words.example.com", mode, actor: "budi" });
+      assert.deepEqual(response, { ok: true, data: { domain: "words.example.com", mode } });
+      assert.deepEqual(fake.logs, [`[agent] domain-mode words.example.com ${mode} oleh budi`]);
+      assert.deepEqual(readDnsModes(env.paths), { "words.example.com": mode });
+    }
+  });
+
+  describe("domain-check", () => {
+    const resolveDns = async (/** @type {string} */ _server, /** @type {string} */ type) => (type === "A" ? [IP] : []);
+    /** @type {{ close: () => void }[]} */
+    let servers = [];
+    afterEach(() => {
+      for (const server of servers) server.close();
+      servers = [];
+    });
+    /** @param {net.Server} server @returns {Promise<number>} port */
+    const listen = async (server) => {
+      servers.push(server);
+      await new Promise((done) => server.listen(0, "127.0.0.1", () => done(null)));
+      return /** @type {net.AddressInfo} */ (server.address()).port;
+    };
+    /** Server TLS dengan sertifikat uji untuk satu nama; sertifikatnya sekaligus menjadi `ca`. @param {string} name */
+    const serveTls = async (name) => {
+      const [key, cert] = [path.join(env.root, "uji.key"), path.join(env.root, "uji.crt")];
+      const args = ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", `/CN=${name}`, "-addext", `subjectAltName=DNS:${name}`, "-keyout", key, "-out", cert];
+      execFileSync("openssl", args, { stdio: "ignore" });
+      /** @type {string[]} */
+      const names = [];
+      /** @type {tls.TlsOptions["SNICallback"]} */
+      const SNICallback = (servername, done) => {
+        names.push(servername);
+        done(null);
+      };
+      const server = tls.createServer({ key: read(key), cert: read(cert), SNICallback }, (socket) => void socket.on("error", () => {}));
+      server.on("tlsClientError", () => {});
+      return { port: await listen(server), ca: read(cert), names };
+    };
+    const check = (/** @type {unknown} */ domain, /** @type {any} */ caddyTls) =>
+      call({ op: "domain-check", domain }, undefined, { resolveDns, networkInterfaces: () => ({}), caddyTls });
+
+    it("sertifikat ok hanya jika sambungan TLS sungguhan ke server ini memberi sertifikat sah untuk nama itu", async () => {
+      addApp("words");
+      const dns = { state: "ok", a: [IP], aaaa: [], expected: IP };
+      const good = await serveTls("words.example.com");
+      assert.deepEqual((await check("words.example.com", good)).response, { ok: true, data: { ...dns, certificate: "ok" } });
+      assert.deepEqual(good.names, ["words.example.com"]);
+      const certificate = async (/** @type {any} */ caddyTls) => (await check("words.example.com", caddyTls)).response.data.certificate;
+      assert.equal(await certificate({ port: good.port }), "waiting", "penerbit tidak dipercaya");
+      assert.equal(await certificate(await serveTls("lain.example.com")), "waiting", "nama lain");
+      const silent = await listen(net.createServer((socket) => void socket.on("error", () => {})));
+      assert.equal(await certificate({ port: silent, timeoutMs: 100 }), "waiting", "tidak menjawab");
+      const closed = net.createServer();
+      const port = await listen(closed);
+      await new Promise((done) => closed.close(done));
+      assert.equal(await certificate({ port }), "waiting", "tidak ada yang mendengarkan");
+    });
+
+    it("hanya domain aplikasi aktif, domain panel, dan domain bermode manual; yang lain ditolak tanpa bertanya ke mana pun", async () => {
+      addApp("words");
+      panelDomain("panel.example.com");
+      const { sys } = fakeSystem();
+      await setDnsMode({ paths: env.paths, sys }, "lain.example.com", "auto");
+      await setDnsMode({ paths: env.paths, sys }, "baru.example.com", "manual");
+      const refuse = async () => assert.fail("tidak boleh bertanya");
+      for (const domain of [undefined, 5, "", "lain.example.com", "x.words.example.com", "127.0.0.1", "WORDS.example.com"]) {
+        const { response } = await call({ op: "domain-check", domain }, undefined, { resolveDns: refuse });
+        assert.equal(response.ok, false, String(domain));
+        assert.match(String(response.error), /domain/);
+      }
+      // Domain aplikasi baru sebelum deployment pertamanya: modenya sudah disimpan panel.
+      for (const domain of ["panel.example.com", "baru.example.com"]) assert.equal((await check(domain, { port: 1 })).response.data.certificate, "waiting", domain);
+    });
+  });
+
+  it("dns-test: token tersimpan saja, tanpa mengubah apa pun; masalahnya tidak memuat rahasia", async () => {
+    const test = async (/** @type {any} */ extra = {}, request = {}) => {
+      const { response, log } = await call({ op: "dns-test", ...request }, undefined, extra);
+      assert.equal(response.ok, true, response.error);
+      assert.ok(!`${JSON.stringify(response)}${log}`.includes(TOKEN));
+      return response.data;
+    };
+    assert.deepEqual(await test(), { ok: false, problem: "Cloudflare belum dihubungkan." });
+    configureDns();
+    const cf = fakeCloudflare();
+    assert.deepEqual(await test({ cloudflare: cf.factory }, { token: "token-dari-permintaan" }), { ok: true, problem: null });
+    assert.deepEqual([cf.tokens, cf.calls], [[TOKEN], ["listZones"]]);
+    const refusing = (/** @type {number} */ status) => () => ({ listZones: async () => Promise.reject(new CloudflareError(`ditolak ${TOKEN}`, status)) });
+    for (const [status, pattern] of /** @type {[number, RegExp][]} */ ([[0, /tidak dapat dihubungi/], [400, /Token Cloudflare ditolak/], [401, /ditolak/], [403, /ditolak/], [500, /kode 500/]])) {
+      const { ok, problem } = await test({ cloudflare: refusing(status) });
+      assert.equal(ok, false);
+      assert.match(problem, pattern);
+    }
+    assert.match((await test({ cloudflare: fakeCloudflare({ zones: [] }).factory })).problem, /tidak dapat melihat zona/);
+    fs.writeFileSync(env.paths.dnsConfig, "{rusak");
+    assert.match((await test()).problem, /rusak/);
+  });
+
+  it("backup-test: unggah, daftar, unduh, hapus; objek uji tidak tertinggal, juga jika gagal di tengah", async () => {
+    const test = async (/** @type {any} */ client, request = {}) => {
+      /** @type {any[]} */
+      const configs = [];
+      const { response, log } = await call({ op: "backup-test", ...request }, undefined, { s3: (config) => (configs.push(config), client) });
+      assert.equal(response.ok, true, response.error);
+      assert.ok(!`${JSON.stringify(response)}${log}`.includes(SECRET));
+      return { ...response.data, configs };
+    };
+    const s3 = fakeS3();
+    // Tersimpan, tetapi jawabannya hilang.
+    const lostAnswer = async (/** @type {string} */ key, /** @type {Buffer} */ data) => {
+      await s3.client.putObject(key, data);
+      throw new S3Error("R2 tidak bisa dihubungi: aborted", 0, null);
+    };
+    assert.deepEqual(await test(s3.client), { ok: false, problem: "Penyimpanan cadangan belum dihubungkan.", configs: [] });
+    configureBackup();
+    const before = read(env.paths.backupConfig);
+    const good = await test(s3.client, { storage: { ...STORAGE, bucket: "dari-permintaan" } });
+    assert.deepEqual([good.ok, good.problem, good.configs.length, good.configs[0].bucket], [true, null, 1, STORAGE.bucket]);
+    assert.equal(s3.objects.size, 0);
+    for (const broken of [{ listObjects: async () => [] }, { getObject: async () => Buffer.from("lain") }, { getObject: async () => Promise.reject(new S3Error(SECRET, 403, "AccessDenied")) }]) {
+      const { ok, problem } = await test({ ...s3.client, ...broken });
+      assert.equal(ok, false);
+      assert.match(problem, /tidak dapat dibaca kembali|menolak kunci akses/);
+      assert.equal(s3.objects.size, 0);
+    }
+    assert.match((await test({ ...s3.client, putObject: lostAnswer })).problem, /tidak dapat dihubungi/);
+    assert.equal(s3.objects.size, 0, "objek yang tersimpan tanpa jawaban ikut dihapus");
+    for (const [status, code, pattern] of /** @type {[number, string | null, RegExp][]} */ ([
+      [0, null, /tidak dapat dihubungi/],
+      [403, "SignatureDoesNotMatch", /menolak kunci akses/],
+      [401, null, /menolak kunci akses/],
+      [404, "NoSuchBucket", /Bucket tidak ditemukan/],
+      [503, null, /kode 503/],
+    ])) {
+      const { ok, problem } = await test({ ...s3.client, putObject: async () => Promise.reject(new S3Error(`x ${SECRET}`, status, code)) });
+      assert.equal(ok, false);
+      assert.match(problem, pattern);
+    }
+    assert.equal(read(env.paths.backupConfig), before);
+    fs.writeFileSync(env.paths.backupConfig, JSON.stringify({ bucket: "b" }));
+    assert.match((await test(s3.client)).problem, /rusak/);
+  });
+
+  it("dns-disconnect: token dihapus, domain otomatis menjadi manual, tidak ada panggilan ke Cloudflare", async () => {
+    const record = { zoneId: "z1", id: "r1", type: "CNAME", name: "words.example.com", content: "origin.example.com", proxied: true, comment: appComment("words") };
+    const cf = fakeCloudflare({ records: [record] });
+    const extra = { cloudflare: cf.factory };
+    addApp("words", nodeManifest("words", { domains: ["words.example.com", "sendiri.example.org"] }));
+    panelDomain("panel.example.com");
+    // Belum terhubung: tidak ada yang otomatis, jadi tidak ada yang diubah.
+    assert.deepEqual((await call({ op: "dns-disconnect" }, undefined, extra)).response, { ok: true, data: { ok: true, affected: [] } });
+    assert.deepEqual(readDnsModes(env.paths), {});
+
+    configureDns();
+    const setMode = (/** @type {string} */ domain, /** @type {"auto" | "manual"} */ mode) => setDnsMode({ paths: env.paths, sys: fakeSystem().sys }, domain, mode);
+    await setMode("sendiri.example.org", "manual");
+    await setMode("nanti.example.com", "auto");
+    const { response, fake, log } = await call({ op: "dns-disconnect", actor: "budi" }, undefined, extra);
+    const affected = ["nanti.example.com", "panel.example.com", "words.example.com"];
+    assert.deepEqual(response, { ok: true, data: { ok: true, affected } });
+    assert.deepEqual(fake.logs, [`[agent] dns-disconnect ${affected.join(", ")} oleh budi`]);
+    assert.ok(!log.includes(TOKEN));
+    assert.equal(fs.existsSync(env.paths.dnsConfig), false);
+    assert.deepEqual(readDnsModes(env.paths), Object.fromEntries([...affected, "sendiri.example.org"].map((domain) => [domain, "manual"])));
+    assert.deepEqual([cf.calls, cf.records], [[], [record]]);
+    assert.deepEqual((await call({ op: "dns-status" })).response.data, { configured: false });
+
+    // Token lain dipasang kemudian: domain lama tetap manual.
+    configureDns();
+    const status = (await call({ op: "dns-status" }, undefined, extra)).response.data;
+    assert.deepEqual([status.zones, status.manual.length], [[], 2]);
+    // Token yang rusak tetap dapat diputuskan; berkas mode yang rusak menahannya.
+    fs.writeFileSync(env.paths.dnsConfig, "{rusak");
+    fs.writeFileSync(env.paths.dnsModes, "{rusak");
+    assert.match(String((await call({ op: "dns-disconnect" })).response.error), /mode DNS rusak/);
+    assert.equal(fs.existsSync(env.paths.dnsConfig), true);
+    fs.rmSync(env.paths.dnsModes);
+    assert.equal((await call({ op: "dns-disconnect" })).response.ok, true);
+    assert.equal(fs.existsSync(env.paths.dnsConfig), false);
+  });
+
+  it("backup-disconnect: kredensial dihapus, cadangan dan kunci publik tetap; menghubungkan lagi tidak memerlukan kunci baru", async () => {
+    addApp("words");
+    configureBackup();
+    const config = /** @type {import("../lib/backup.js").BackupConfig} */ (readBackupConfig(env.paths));
+    writeBackupConfig(env.paths, { ...config, includeEnv: false, retention: { ...DEFAULT_RETENTION, daily: 3 } });
+    const s3 = fakeS3();
+    s3.objects.set(BACKUP_KEY, Buffer.from("isi"));
+    const extra = { s3: () => s3.client };
+    const { response, fake } = await call({ op: "backup-disconnect", actor: "budi" }, undefined, extra);
+    assert.deepEqual(response, { ok: true, data: { ok: true } });
+    assert.deepEqual(fake.logs, ["[agent] backup-disconnect oleh budi"]);
+    assert.equal(fs.existsSync(env.paths.backupConfig), false);
+    assert.deepEqual([...s3.objects.keys()], [BACKUP_KEY]);
+    const kept = read(env.paths.backupKept);
+    for (const value of [SECRET, STORAGE.accessKeyId, STORAGE.bucket]) assert.ok(!kept.includes(value), value);
+    assert.equal(fs.statSync(env.paths.backupKept).mode & 0o777, 0o600);
+    assert.deepEqual((await call({ op: "backup-status" })).response.data, { configured: false, publicKey: config.publicKey });
+    assert.equal((await call({ op: "list" })).response.data[0].backup, null, "panel tidak memperingatkan cadangan yang terlambat");
+
+    // Timer malam tetap menyala: unitnya tidak gagal.
+    const night = fakeSystem();
+    assert.equal(await main(["backup-run"], { paths: env.paths, sys: night.sys }), 0);
+    assert.match(night.logs.join("\n"), /belum diatur.*dilewati/);
+
+    // Memutuskan dua kali tidak menghilangkan kuncinya.
+    assert.equal((await call({ op: "backup-disconnect" })).response.ok, true);
+    assert.equal((await call({ op: "backup-setup", storage: STORAGE, publicKey: null }, undefined, extra)).response.ok, true);
+    const again = readBackupConfig(env.paths);
+    assert.deepEqual([again?.publicKey, again?.includeEnv, again?.retention.daily], [config.publicKey, false, 3]);
+    assert.equal(fs.existsSync(env.paths.backupKept), false);
+
+    // Sebagian rusak: kunci publik yang masih sah ikut dipertahankan.
+    fs.writeFileSync(env.paths.backupConfig, JSON.stringify({ publicKey: config.publicKey, retention: null }));
+    assert.equal((await call({ op: "backup-disconnect" })).response.ok, true);
+    assert.deepEqual((await call({ op: "backup-status" })).response.data, { configured: false, publicKey: config.publicKey });
+    fs.rmSync(env.paths.backupKept);
+    fs.writeFileSync(env.paths.backupConfig, JSON.stringify({ publicKey: "spb-pub-rusak" }));
+    assert.equal((await call({ op: "backup-disconnect" })).response.ok, true);
+    assert.equal(fs.existsSync(env.paths.backupKept), false);
+    // Pengaturan yang rusak tetap dapat diputuskan.
+    fs.writeFileSync(env.paths.backupConfig, "{rusak");
+    assert.equal((await call({ op: "backup-disconnect" })).response.ok, true);
+    assert.deepEqual((await call({ op: "backup-status" })).response.data, { configured: false });
+  });
+
+  it("memutuskan ditolak selama pekerjaan atau pencadangan memakai kredensialnya", async () => {
+    configureDns();
+    configureBackup();
+    const kept = () => [env.paths.dnsConfig, env.paths.backupConfig].map((file) => fs.existsSync(file));
+    for (const [op, types] of /** @type {[string, string[]][]} */ ([
+      ["dns-disconnect", ["dns-sync", "dns-origin", "app-remove"]],
+      ["backup-disconnect", ["backup-now", "backup-verify", "backup-restore"]],
+    ])) {
+      for (const type of types) {
+        running(type);
+        const { response, log } = await call({ op });
+        assert.deepEqual([response, log], [{ ok: false, error: `Pekerjaan lain sedang berjalan: ${type}` }, ""]);
+        assert.deepEqual(kept(), [true, true]);
+      }
+    }
+    running("runtime-add");
+    // Cadangan malam dan terminal tidak tercatat sebagai pekerjaan, tetapi memegang kunci pencadangan.
+    const free = holdLock(env.paths.backupLock, "backup");
+    assert.match(String((await call({ op: "backup-disconnect" })).response.error), /pencadangan.*sedang berjalan/);
+    assert.deepEqual(kept(), [true, true]);
+    free();
+    for (const op of ["dns-disconnect", "backup-disconnect"]) assert.equal((await call({ op })).response.ok, true, op);
+    assert.deepEqual(kept(), [false, false]);
   });
 });
 

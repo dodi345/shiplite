@@ -84,7 +84,7 @@ function Alerts() {
                 : "Peringatan hanya tampil di panel ini."}
               {data.unsent > 0 && ` ${data.unsent} pesan menunggu dikirim ulang.`}
             </span>
-            <Link className="btn sm" to="/settings/notifications">
+            <Link className="btn sm" to="/connections/notifications">
               Atur notifikasi
             </Link>
           </>

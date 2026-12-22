@@ -4,9 +4,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { writeKeptSettings } from "../lib/backup.js";
+import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
 import { formatChecks, runChecks, runNamedChecks, versionInfo } from "../lib/doctor.js";
+import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { createTestEnv, fakeCloudflare, fakeSystem, installCloudflared, TUNNEL_HOST, tunnelFetch } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -112,6 +115,25 @@ describe("periksa: server sehat", () => {
     assert.deepEqual(checks.filter((c) => c.status !== "ok" && c.status !== "skip"), []);
     // DNS tidak diatur → – (bukan ✗)
     assert.equal(one(checks, /Token DNS/).status, "skip");
+  });
+});
+
+describe("periksa: tanpa sambungan", () => {
+  it("tanpa GitHub, Cloudflare, dan penyimpanan cadangan: 0 masalah", async () => {
+    healthyFiles();
+    fs.rmSync(env.paths.backupConfig);
+    fs.rmSync(env.paths.backupState);
+    const { checks } = await run();
+    assert.match(formatChecks(checks), /1 perlu perhatian · 0 masalah$/);
+    assert.deepEqual(one(checks, /^Backup belum diatur/), { status: "warn", label: "Backup belum diatur", fix: "sudo shiplite backup-setup" });
+    for (const label of [/^Token DNS/, /^GitHub/]) assert.equal(one(checks, label).status, "skip");
+  });
+
+  it("penyimpanan yang diputuskan: perbaikannya memakai kunci lama", async () => {
+    healthyFiles();
+    writeKeptSettings(env.paths, { publicKey: generateBackupKeys().publicKey, includeEnv: true, retention: DEFAULT_RETENTION, endpoint: "https://s3.example.com", region: "auto" });
+    fs.rmSync(env.paths.backupConfig);
+    assert.equal(one((await run()).checks, /^Backup belum diatur/).fix, "sudo shiplite backup-setup --keep-key");
   });
 });
 
@@ -548,7 +570,7 @@ describe("runNamedChecks dan versionInfo", () => {
     assert.deepEqual(named.map((n) => n.check), await runChecks(context()));
     assert.deepEqual(
       [...new Set(named.map((n) => n.name))],
-      ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Backup", "Token DNS", "Versi"],
+      ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Backup", "Token DNS", "GitHub", "Versi"],
     );
     assert.equal(named.filter((n) => n.name === "Layanan").length, 4);
   });

@@ -1,37 +1,68 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import { type AppType, checkManifest, errorText, getDns, getDoors, getRuntimes } from "../../api";
+import {
+  checkManifest,
+  errorText,
+  getDns,
+  getDoors,
+  getRuntimes,
+  type Inspection,
+} from "../../api";
 import { langLabel } from "../../format";
+import { autoOption, type DomainDns } from "../../lib/dns-words";
+import { memoryWarning, placeWarnings } from "../../lib/inspection";
 import {
   type AppForm,
   buildManifest,
   cleanDomain,
   defaultsFor,
   defaultVersion,
-  dnsNote,
   domainProblem,
+  domainsOf,
+  formFrom,
+  manifestText,
   nameProblem,
   needsRuntime,
   PORT_HINT,
   problemsByField,
+  suggestName,
   versionsOf,
 } from "../../lib/manifest";
 import { useOverview } from "../../overview";
 import { Card, Field, LangMark, Notice, Spinner } from "../../ui/controls";
 import { useJob } from "../../ui/jobs";
+import type { Language } from "../../ui/logos";
 import { useLive } from "../app/use-live";
-import { AdvancedSettings, type Inputs, toInputs, words } from "./AdvancedSettings";
+import { useOnReturn } from "../app/use-return";
+import {
+  AdvancedSettings,
+  type Inputs,
+  Setting,
+  settingsFor,
+  type TextKey,
+  toInputs,
+  words,
+} from "./AdvancedSettings";
+import { DomainModeChoice, ManualNote } from "./DomainMode";
+import { chosenMode } from "./dns-choice";
 import { setupPath } from "./draft";
 import { type FieldKey, fieldProps, PLAIN, Problem, type Problems } from "./fields";
+import { TopHints } from "./Hints";
 import { type Install, RuntimeNeeded } from "./RuntimeNeeded";
 
-const LANGUAGES: [AppType, string][] = [
+const LANGUAGES: [Language, string][] = [
   ["node", "Node"],
   ["php", "PHP"],
   ["python", "Python"],
-  ["binary", "Go"],
+  ["go", "Go"],
+  ["rust", "Rust"],
+  ["bun", "Bun"],
   ["static", "Situs statis"],
+  ["other", "Program lain"],
 ];
+
+/** Warnings about the repository itself; the others are about the proposal for the recognised language. */
+const ABOUT_REPO = ["workflow-other", "setup-file-unusual", "tree-truncated"];
 
 /** Urutan isian di halaman: yang salah paling atas mendapat fokus. */
 const ORDER: FieldKey[] = [
@@ -48,33 +79,49 @@ const ORDER: FieldKey[] = [
   "shared",
 ];
 
+/** Shown also when the file in the repository decides. */
+const SEEN = ["name", "domain", "port"];
+
 const present = (problems: Partial<Record<FieldKey, string | null>>): Problems =>
   Object.fromEntries(Object.entries(problems).filter(([, text]) => text !== null));
 
 /**
- * Langkah 1. `registered` = nama aplikasi yang sudah terdaftar: namanya dan port yang dipesan (`reserved`) tetap, dan
+ * Langkah 1, juga untuk aplikasi dari repositori: `inspection` = what the engine recognised there. `registered` = nama aplikasi yang sudah terdaftar: namanya dan port yang dipesan (`reserved`) tetap, dan
  * `onDone` hanya memperbarui deploy.json. `onDone` menerima isian yang sudah lolos pemeriksaan server.
+ * `dns` = the modes stored for the domains in the form.
  */
 export function InfoStep({
   registered,
   reserved,
   form: initial,
+  dns: initialDns,
+  inspection = null,
   busy,
   onDone,
 }: {
   registered: string | null;
   reserved: number | null;
   form: AppForm | null;
+  dns: DomainDns[];
+  inspection?: Inspection | null;
   busy: boolean;
-  onDone: (form: AppForm) => void;
+  onDone: (form: AppForm, dns: DomainDns[]) => void;
 }) {
-  const [type, setType] = useState<AppType>(initial?.type ?? "node");
-  const [name, setName] = useState(registered ?? "");
-  const [domain, setDomain] = useState(initial?.domain ?? "");
+  const found = useMemo(() => (inspection ? formFrom(inspection) : null), [inspection]);
+  /** A deploy.json in the repository decides everything, also if a draft of before is still here. */
+  const locked = found?.locked === true;
+  const kept = locked ? null : initial;
+  const [language, setLanguage] = useState<Language>(kept?.language ?? found?.language ?? "node");
+  /** null = follow the proposal. */
+  const [typedName, setName] = useState<string | null>(registered);
+  const [domain, setDomain] = useState(kept?.domain ?? found?.domain ?? "");
+  /** A domain that is not in it follows its stored mode, or the proposal. */
+  const [picked, setPicked] = useState<DomainDns[]>([]);
   /** Yang diubah pengguna, per bahasa: berpindah bahasa dan kembali lagi tidak menghilangkan ketikan. */
-  const [edits, setEdits] = useState<Partial<Record<AppType, Partial<Inputs>>>>(
-    initial ? { [initial.type]: toInputs(initial) } : {},
+  const [edits, setEdits] = useState<Partial<Record<Language, Partial<Inputs>>>>(
+    kept ? { [kept.language]: toInputs(kept) } : {},
   );
+  const [choosing, setChoosing] = useState(found === null || language === "other");
   const [advanced, setAdvanced] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -92,16 +139,18 @@ export function InfoStep({
   const { data: overview } = useOverview();
   const { running } = useJob();
   const { data: runtimes, reload: reloadRuntimes } = useLive(getRuntimes, null);
-  const { data: dns, reload: reloadDns } = useLive(getDns, null);
+  const { data: dns, error: dnsError, reload: reloadDns } = useLive(getDns, null);
   const { data: doors } = useLive(getDoors, null);
-  const note = dnsNote(cleanDomain(domain), dns, doors?.ip ?? null);
-  // Kembali dari halaman Domain atau Cloudflare: periksa lagi.
-  const outsideDns = note?.kind === "refused";
-  useEffect(() => {
-    if (!outsideDns) return;
-    window.addEventListener("focus", reloadDns);
-    return () => window.removeEventListener("focus", reloadDns);
-  }, [outsideDns, reloadDns]);
+  const site = cleanDomain(domain);
+  const domains = locked && found ? domainsOf(found) : site === "" ? [] : [site];
+  const modes = domains.map((domain) => {
+    const option = dns === null && dnsError === null ? null : autoOption(domain, dns);
+    return { domain, option, mode: chosenMode(domain, picked, initialDns, option) };
+  });
+  const ip = (dns?.configured ? dns.originIp : null) ?? doors?.ip ?? null;
+  // Back from the Cloudflare page in another tab: ask again.
+  const autoOff = modes.some(({ option }) => option?.state === "off");
+  useOnReturn(autoOff, reloadDns);
   // Pekerjaan yang selesai, dari halaman mana pun, dapat mengubah runtime yang terpasang.
   const job = running?.id ?? null;
   const before = useRef(job);
@@ -123,23 +172,65 @@ export function InfoStep({
     if (target instanceof HTMLElement) target.focus();
   }, [focus]);
 
-  const inputs: Inputs = {
-    ...toInputs(defaultsFor(type)),
-    version: defaultVersion(type, runtimes),
-    ...edits[type],
-  };
-  const versionFor = (lang: AppType) => edits[lang]?.version ?? defaultVersion(lang, runtimes);
-  const change = (values: Partial<Inputs>) =>
-    setEdits({ ...edits, [type]: { ...edits[type], ...values } });
+  /** What the inputs of a language start with: the earlier draft, the repository, or the usual project. */
+  const startOf = (lang: Language) =>
+    [kept, found].find((form) => form?.language === lang) ?? defaultsFor(lang);
+  const start = startOf(language);
+  const { type } = start;
+  const versionFor = (lang: Language) =>
+    edits[lang]?.version ??
+    (startOf(lang) === defaultsFor(lang) ? defaultVersion(lang, runtimes) : startOf(lang).version);
 
-  const apps = registered === null ? (overview?.apps ?? []) : [];
-  const existing = apps.find((app) => app.name === name.trim());
+  const apps = overview?.apps ?? [];
+  const others = registered === null ? apps : [];
+  const name =
+    typedName ??
+    (found === null || locked
+      ? (found?.name ?? "")
+      : suggestName(
+          inspection?.repo.fullName ?? "",
+          others.map((app) => app.name),
+        ));
+  const suggested = useSuggestedPort(found !== null && !locked, name);
+  const inputs: Inputs = {
+    ...toInputs(start),
+    ...(suggested !== null && type !== "static" && { port: String(suggested) }),
+    ...edits[language],
+    version: versionFor(language),
+  };
+  const change = (values: Partial<Inputs>) =>
+    setEdits({ ...edits, [language]: { ...edits[language], ...values } });
+
+  const placed = inspection
+    ? placeWarnings(inspection.warnings).filter(({ code, field }) =>
+        language === inspection.language
+          ? field !== "env" && !(code === "start-needed" && inputs.start.trim() !== "")
+          : ABOUT_REPO.includes(code),
+      )
+    : [];
+  /** Settings that cannot stay folded: empty but required, or with something to do about them. */
+  const needed: ReadonlySet<TextKey> = new Set(
+    settingsFor(type, language).filter((field) => {
+      if (locked) return field === "port";
+      if (found !== null && field === "port") return true;
+      if (language === "other") return ["build", "package", "start"].includes(field);
+      if (field === "start" && start.start === "") return true;
+      return placed.some((hint) => hint.action && hint.field === field);
+    }),
+  );
+  const memoryNote = memoryWarning(
+    { name: name.trim(), memory: inputs.memory.trim() },
+    apps,
+    overview?.server.memory.totalBytes ?? 0,
+  );
+
+  const existing = others.find((app) => app.name === name.trim());
   const port = inputs.port.trim();
   /** Yang diketahui salah tanpa bertanya ke server. */
   const wrong = present({
     name: nameProblem(
       name.trim(),
-      apps.map((app) => app.name),
+      others.map((app) => app.name),
     ),
     domain: domainProblem(domain, type),
     port: type !== "static" && !/^\d*$/.test(port) ? PORT_HINT : null,
@@ -147,6 +238,27 @@ export function InfoStep({
   // Mengetik nama langsung ditanggapi; isian lain setelah tombolnya dipilih.
   const early = name.trim().length >= 2 ? present({ name: wrong.name ?? null }) : {};
   const problems = { ...refused.fields, ...(attempted ? wrong : early) };
+
+  const typed: AppForm = {
+    type,
+    language,
+    base: start.base,
+    locked: false,
+    name: name.trim(),
+    domain: site,
+    version: inputs.version.trim(),
+    build: inputs.build.trim(),
+    package: words(inputs.package),
+    start: inputs.start.trim(),
+    // A suggested port nobody changed is chosen again by the server: another app may have taken it meanwhile.
+    port:
+      type === "static" || port === "" || edits[language]?.port === undefined ? null : Number(port),
+    health: inputs.health.trim(),
+    memory: inputs.memory.trim(),
+    shared: words(inputs.shared),
+    backup: inputs.backup,
+    release: inputs.release.trim(),
+  };
 
   const lang = needsRuntime(type) ? { lang: type, version: inputs.version } : null;
   const id = lang ? `${lang.lang} ${lang.version}` : "";
@@ -166,44 +278,41 @@ export function InfoStep({
   const show = (fields: Problems) => {
     const first = ORDER.find((field) => fields[field] !== undefined);
     if (first === undefined) return;
-    if (first !== "name" && first !== "domain") setAdvanced(true);
+    if (first !== "name" && first !== "domain" && !needed.has(first as TextKey)) setAdvanced(true);
     setFocus({ field: first });
   };
 
+  // Without the state of Cloudflare the mode would be a guess.
+  const waiting = checking || busy || modes.some(({ option }) => option === null);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (sending.current || busy || missing) return;
+    if (sending.current || waiting || missing) return;
     setAttempted(true);
     setRefused({ fields: {}, other: [] });
     if (Object.keys(wrong).length > 0) return show(wrong);
-    const form: AppForm = {
-      type,
-      name: name.trim(),
-      domain: cleanDomain(domain),
-      version: inputs.version.trim(),
-      build: inputs.build.trim(),
-      package: words(inputs.package),
-      start: inputs.start.trim(),
-      port: type === "static" || port === "" ? null : Number(port),
-      health: inputs.health.trim(),
-      memory: inputs.memory.trim(),
-      shared: words(inputs.shared),
-      backup: inputs.backup,
-      release: inputs.release.trim(),
-    };
+    // From now on the server may know this name. A suggestion that moves on would make a second app.
+    if (!locked) setName(name.trim());
+    const form = locked && found ? found : typed;
     sending.current = true;
     setChecking(true);
     try {
       const answer = await checkManifest(buildManifest(form));
       if (!alive.current) return;
-      const found = problemsByField(answer.problems, type);
+      const { fields, other } = problemsByField(answer.problems, form);
       if (answer.problems.length > 0) {
-        setRefused(found);
-        show(found.fields);
+        // Inputs that are not on the page cannot show their problem.
+        const hidden = locked ? Object.entries(fields).filter(([key]) => !SEEN.includes(key)) : [];
+        setRefused({ fields, other: [...other, ...hidden.map(([, text]) => text)] });
+        show(fields);
       } else if (answer.runtime && !answer.runtime.installed) {
         setAbsent(id);
         reloadRuntimes();
-      } else onDone({ ...form, port: type === "static" ? null : answer.port });
+      } else
+        onDone(
+          { ...form, port: type === "static" ? null : answer.port },
+          modes.map(({ domain, mode }) => ({ domain, mode })),
+        );
     } catch (error) {
       if (alive.current) setRefused({ fields: {}, other: [errorText(error)] });
     } finally {
@@ -213,30 +322,86 @@ export function InfoStep({
   };
 
   const service = type !== "static";
-  const versions = runtimes && lang ? versionsOf(type, runtimes) : [];
-  const waiting = checking || busy;
+  const versions = runtimes && lang ? versionsOf(language, runtimes) : [];
+
+  const settings = {
+    type,
+    language,
+    inputs,
+    problems,
+    versions,
+    reserved,
+    hints: placed,
+    locked,
+    onChange: (values: Partial<Inputs>, field: FieldKey) => {
+      change(values);
+      clear(field);
+    },
+  };
 
   return (
-    <form ref={element} onSubmit={submit} noValidate>
+    <form className="new-info" ref={element} onSubmit={submit} noValidate>
       <Card pad>
-        <h2 id="new-lang">Bahasa pemrograman</h2>
-        <fieldset className="langs" aria-labelledby="new-lang">
-          {LANGUAGES.map(([value, label]) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="type"
-                checked={type === value}
-                onChange={() => {
-                  setType(value);
-                  setRefused({ fields: {}, other: [] });
-                }}
+        {inspection && (
+          <div className="new-found">
+            <div className="id">
+              <LangMark
+                type={type}
+                language={language}
+                framework={language === inspection.language ? inspection.framework : null}
+                big
               />
-              <LangMark type={value} />
-              {needsRuntime(value) ? `${label} ${versionFor(value)}` : label}
-            </label>
-          ))}
-        </fieldset>
+              <div>
+                <strong className="n">
+                  {language === inspection.language
+                    ? inspection.framework === null && inspection.language === "other"
+                      ? "Jenis aplikasi belum dikenali"
+                      : inspection.reason
+                    : LANGUAGES.find(([value]) => value === language)?.[1]}
+                </strong>
+                <span className="dim">
+                  {inspection.repo.fullName}, branch {inspection.branch}
+                </span>
+              </div>
+            </div>
+            {!locked && !choosing && (
+              <button type="button" className="btn sm" onClick={() => setChoosing(true)}>
+                Ubah bahasa
+              </button>
+            )}
+          </div>
+        )}
+        <TopHints items={placed.filter(({ field }) => field === null)} />
+        {locked && (
+          <p className="new-note">
+            Repositori ini sudah memiliki deploy.json, dan berkas itu dipakai apa adanya. Untuk
+            mengubahnya, sunting berkasnya di repositori.
+          </p>
+        )}
+        {choosing && !locked && (
+          <>
+            <h2 id="new-lang" className={inspection ? "new-lang" : undefined}>
+              Bahasa pemrograman
+            </h2>
+            <fieldset className="langs" aria-labelledby="new-lang">
+              {LANGUAGES.map(([value, label]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name="type"
+                    checked={language === value}
+                    onChange={() => {
+                      setLanguage(value);
+                      setRefused({ fields: {}, other: [] });
+                    }}
+                  />
+                  <LangMark type={defaultsFor(value).type} language={value} />
+                  {needsRuntime(defaultsFor(value).type) ? `${label} ${versionFor(value)}` : label}
+                </label>
+              ))}
+            </fieldset>
+          </>
+        )}
         {missing && lang && (
           <RuntimeNeeded
             key={id}
@@ -254,16 +419,18 @@ export function InfoStep({
         <Field
           label="Nama aplikasi"
           hint={
-            registered === null
-              ? "Gunakan huruf kecil, angka, dan tanda hubung."
-              : "Sudah terdaftar di server, jadi namanya tidak dapat diubah."
+            locked
+              ? undefined
+              : registered === null
+                ? "Gunakan huruf kecil, angka, dan tanda hubung."
+                : "Sudah terdaftar di server, jadi namanya tidak dapat diubah."
           }
         >
           <input
             {...PLAIN}
             {...fieldProps("name", problems)}
             value={name}
-            readOnly={registered !== null}
+            readOnly={registered !== null || locked}
             placeholder="toko-online"
             onChange={(event) => {
               setName(event.target.value);
@@ -284,15 +451,18 @@ export function InfoStep({
         <Field
           label="Domain"
           hint={
-            service
-              ? "Opsional. Tanpa domain, aplikasi tetap berjalan tetapi belum dapat dibuka dari internet. Domain dapat ditambahkan kemudian di deploy.json."
-              : "Alamat tempat situs ini dibuka."
+            locked
+              ? undefined
+              : service
+                ? "Opsional. Tanpa domain, aplikasi tetap berjalan tetapi belum dapat dibuka dari internet. Domain dapat ditambahkan kemudian di deploy.json."
+                : "Alamat tempat situs ini dibuka."
           }
         >
           <input
             {...PLAIN}
             {...fieldProps("domain", problems)}
-            value={domain}
+            value={locked ? domains.join(", ") : domain}
+            readOnly={locked}
             inputMode="url"
             placeholder="toko.example.com"
             onChange={(event) => {
@@ -302,21 +472,40 @@ export function InfoStep({
           />
         </Field>
         <Problem field="domain" problems={problems} />
-        {wrong.domain === undefined && note && <DomainNote note={note} />}
+        {wrong.domain === undefined &&
+          modes.map(({ domain, option, mode }) => (
+            <DomainModeChoice
+              key={locked ? domain : "typed"}
+              domain={domain}
+              several={modes.length > 1}
+              option={option}
+              mode={mode}
+              ip={ip}
+              onChange={(mode) =>
+                setPicked([...picked.filter((dns) => dns.domain !== domain), { domain, mode }])
+              }
+            />
+          ))}
+        {modes.length > 1 && modes.some(({ option }) => option !== null) && <ManualNote ip={ip} />}
 
-        <AdvancedSettings
-          type={type}
-          inputs={inputs}
-          problems={problems}
-          versions={versions}
-          reserved={reserved}
-          open={advanced}
-          onOpen={setAdvanced}
-          onChange={(values, field) => {
-            change(values);
-            clear(field);
-          }}
-        />
+        {settingsFor(type, language)
+          .filter((field) => needed.has(field))
+          .map((field) => (
+            <Setting key={field} {...settings} field={field} />
+          ))}
+        {locked && found ? (
+          <details>
+            <summary>Lihat isi deploy.json</summary>
+            <pre className="log-wrap new-file">{manifestText(found)}</pre>
+          </details>
+        ) : (
+          <AdvancedSettings {...settings} without={needed} open={advanced} onOpen={setAdvanced} />
+        )}
+        {service && memoryNote !== null && (
+          <p className="new-hint" role="status">
+            {memoryNote}
+          </p>
+        )}
       </Card>
       {refused.other.length > 0 && (
         <div className="new-gap">
@@ -326,18 +515,18 @@ export function InfoStep({
               registered === null ? "Aplikasi belum dapat dibuat" : "Perubahan belum dapat disimpan"
             }
           >
-            {refused.other.join(" ")}
+            {refused.other.join("\n")}
           </Notice>
         </div>
       )}
       <div className="acts new-end">
-        {registered === null && (
-          <Link className="btn" to="/">
-            Batal
-          </Link>
-        )}
         {missing && (
           <p className="dim">Pasang {langLabel({ type, runtime: lang })} untuk melanjutkan.</p>
+        )}
+        {registered === null && (
+          <Link className="btn" to="/apps/new">
+            Kembali
+          </Link>
         )}
         <button type="submit" className="btn go" disabled={missing} aria-disabled={waiting}>
           {waiting && <Spinner />}
@@ -348,29 +537,21 @@ export function InfoStep({
   );
 }
 
-/** Aplikasi tetap dapat dibuat; yang ditolak adalah deployment-nya. Halaman Domain dibuka di tab baru: isian tetap ada. */
-function DomainNote({ note }: { note: NonNullable<ReturnType<typeof dnsNote>> }) {
-  if (note.kind === "refused")
-    return (
-      <div className="new-gap">
-        <Notice
-          status="warn"
-          title="Deployment pertama akan ditolak untuk domain ini"
-          action={
-            <Link className="btn sm" to="/domains" target="_blank">
-              Buka Domain<span className="sr-only"> (tab baru)</span>
-            </Link>
-          }
-        >
-          Domain ini belum ada di akun Cloudflare yang terhubung. Sebelum melakukan push, tambahkan
-          domain ini ke Cloudflare dan ke izin token. Aplikasi dapat dibuat sekarang.
-        </Notice>
-      </div>
+/** The port the server would reserve for this app, asked once. null = unknown or not wanted. */
+function useSuggestedPort(wanted: boolean, name: string): number | null {
+  const [port, setPort] = useState<number | null>(null);
+  const first = useRef(name);
+  useEffect(() => {
+    if (!wanted) return;
+    let alive = true;
+    // Only the port of the answer is used; the rest of the file does not exist yet.
+    checkManifest({ name: first.current, type: "node" }).then(
+      (answer) => alive && setPort(answer.port),
+      () => {},
     );
-  return (
-    <p className="new-note">
-      Catatan DNS untuk domain ini perlu dibuat sendiri di penyedia domain Anda: catatan A yang
-      mengarah ke {note.ip === null ? "alamat IP server ini" : <code>{note.ip}</code>}.
-    </p>
-  );
+    return () => {
+      alive = false;
+    };
+  }, [wanted]);
+  return port;
 }

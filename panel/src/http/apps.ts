@@ -4,9 +4,12 @@ import {
   appNameOf,
   BAD_APP_NAME,
   codeOf,
+  domainDns,
+  domainDnsList,
   type PanelApp,
   type PanelContext,
   type PanelDeps,
+  parseAnswer,
   type Restart,
   readBody,
   reservedNameProblem,
@@ -17,17 +20,53 @@ import {
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WORKER_RE = /^[a-z][a-z0-9-]{0,20}$/;
+/** Bahasa atau framework (daftarnya di engine/lib/registry.js). */
+const ORIGIN_RE = /^[a-z][a-z0-9-]{0,30}$/;
 const MAX_ENV_NAMES = 200;
 const MAX_ENV_BYTES = 32 * 1024;
 const MAX_ENV_VALUE = 8192;
 const MAX_COMMAND = 2000;
-const PANEL_ENV = "Ubah di Pengaturan › Notifikasi.";
+const PANEL_ENV = "Ubah di Sambungan › Notifikasi.";
 
 /** Kolom aplikasi yang dibaca rute (dari operasi `list`/`status`). */
 export type AppSummary = Pick<AgentApp, "name" | "type" | "port" | "health">;
 
-const registerSchema = z.object({ port: z.number().int().min(1024).max(65535).nullish() });
-const removeSchema = z.object({ confirm: z.string(), purge: z.boolean() });
+const registerSchema = z.object({
+  port: z.number().int().min(1024).max(65535).nullish(),
+  /** false = jalur GitHub: nama dan port dipesan, kuncinya dibuat oleh `github-setup`. */
+  key: z.boolean().optional(),
+  /** Modes of the app's domains, stored with the same 2FA code. One domain may be sent without a list. */
+  dns: z.union([domainDns.transform((dns) => [dns]), domainDnsList]).optional(),
+  origin: z
+    .object({
+      language: z.string().regex(ORIGIN_RE).nullish(),
+      framework: z.string().regex(ORIGIN_RE).nullish(),
+      repo: z
+        .object({
+          id: z.number().int().positive(),
+          fullName: z
+            .string()
+            .max(200)
+            .regex(/^[\w.-]+\/[\w.-]+$/),
+        })
+        .nullish(),
+    })
+    .optional(),
+});
+/** Kunci deployment dan isian secret-nya. Aplikasi yang terikat ke repositori dijawab tanpa privateKey. */
+const deployKeySchema = z.object({
+  name: z.string(),
+  privateKey: z.string().optional(),
+  hostKey: z.string().nullish(),
+  host: z.string().nullish(),
+  port: z.number().nullish(),
+});
+const removeSchema = z.object({
+  confirm: z.string(),
+  purge: z.boolean(),
+  /** Hapus juga secret DEPLOY_* di repositori yang terikat. */
+  removeSecrets: z.boolean().default(false),
+});
 const confirmSchema = z.object({ confirm: z.string() });
 const commandSchema = z.object({
   command: z
@@ -102,18 +141,35 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     const { name, refused } = editableApp(c, (body as { name?: unknown } | null)?.name);
     if (refused) return refused;
     const parsed = registerSchema.safeParse(body);
-    if (!parsed.success)
-      return c.json({ error: "Port harus bilangan bulat dari 1024 sampai 65535." }, 400);
+    if (!parsed.success) {
+      const wrong = new Set(parsed.error.issues.map((issue) => issue.path[0]));
+      const error = wrong.has("port")
+        ? "Port harus bilangan bulat dari 1024 sampai 65535."
+        : wrong.has("dns")
+          ? "Domain atau modenya tidak valid."
+          : "Keterangan asal aplikasi tidak valid.";
+      return c.json({ error }, 400);
+    }
     const denied = refuseCode(c, "app-register", name, codeOf(body));
     if (denied) return denied;
+    const { key, origin, dns } = parsed.data;
     const port = parsed.data.port ?? undefined;
+    // Before registering: if this fails, no app and no key exist yet. A mode left without an app changes nothing.
+    if (dns) await tools.setDomainModes(c, dns);
     const answer = await act(
       c,
       { action: "app-register", target: name },
-      { op: "app-register", name, ...(port === undefined ? {} : { port }) },
+      {
+        op: "app-register",
+        name,
+        ...(port === undefined ? {} : { port }),
+        ...(key === false ? { key } : {}),
+        ...(origin === undefined ? {} : { origin }),
+      },
     );
     deps.store.unlock(c.get("sessionToken"), name);
-    return c.json(answer);
+    const { privateKey, ...registered } = parseAnswer(deployKeySchema, answer);
+    return c.json(key === false ? registered : { ...registered, privateKey });
   });
 
   app.post("/api/apps/:name/key", async (c) => {
@@ -122,7 +178,8 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     const denied = refuseCode(c, "app-rotate-key", name, codeOf(await readBody(c)));
     if (denied) return denied;
     const entry = { action: "app-rotate-key", target: name };
-    return c.json(await act(c, entry, { op: "app-rotate-key", name }));
+    const answer = await act(c, entry, { op: "app-rotate-key", name });
+    return c.json(parseAnswer(deployKeySchema, answer));
   });
 
   app.post("/api/apps/:name/remove", async (c) => {
@@ -134,9 +191,14 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
       return c.json({ error: "Ketik nama aplikasi untuk mengonfirmasi." }, 400);
     const denied = refuseCode(c, "app-remove", name, codeOf(body));
     if (denied) return denied;
-    const { purge } = parsed.data;
-    const detail = purge ? "beserta datanya" : "data disimpan";
-    const job = await startJob(c, { detail }, { type: "app-remove", name, args: { purge } });
+    const { purge, removeSecrets } = parsed.data;
+    const detail = [
+      purge ? "beserta datanya" : "data disimpan",
+      ...(removeSecrets ? ["secret di repositori dihapus"] : []),
+    ].join(", ");
+    // Hanya dikirim jika diminta: engine lama menolak argumen yang tidak dikenalnya.
+    const args = { purge, ...(removeSecrets ? { removeSecrets } : {}) };
+    const job = await startJob(c, { detail }, { type: "app-remove", name, args });
     return c.json({ job });
   });
 

@@ -235,7 +235,8 @@ export const APP_RUN_SANDBOX = [
 
 /**
  * Argumen systemd-run untuk menjalankan perintah seperti service app: user app-<nama>, env dari
- * shared/.env (dibaca systemd, bukan oleh user), folder kerja = workDir.
+ * shared/.env (dibaca systemd, bukan oleh user), folder kerja = workDir. App service juga mendapat PORT dari
+ * manifest; PORT di .env tetap menang.
  * @param {PlatformPaths} paths
  * @param {string} name
  * @param {Manifest | null} manifest
@@ -287,6 +288,7 @@ export function appCommandArgs(paths, name, manifest, workDir, command, opts) {
     `WorkingDirectory=${workDir}`,
     ...(opts.timeoutSec === undefined ? [] : ["--property", `RuntimeMaxSec=${opts.timeoutSec}`]),
     "--setenv=NODE_ENV=production",
+    ...(manifest !== null && isService(manifest) ? [`--setenv=PORT=${manifest.port}`] : []),
     ...(python !== null ? ["--setenv=PYTHONPATH=vendor", "--setenv=PYTHONDONTWRITEBYTECODE=1"] : []),
     ...(php !== null ? [`--setenv=PHP_BINARY=${phpBinary(paths, php.php)}`] : []),
     ...(php?.php_ini ? [`--setenv=PHP_INI_SCAN_DIR=:${workDir}/${php.php_ini}`] : []),

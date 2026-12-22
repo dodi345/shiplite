@@ -6,10 +6,12 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useParams,
   useSearchParams,
 } from "react-router";
 import { ApiError, api, errorText, onSessionEnded, type Session } from "./api";
+import { githubReturn, RETURN_PATH, takeFromAddress } from "./lib/github-return";
 import * as unlocks from "./lib/unlock";
 import { OverviewProvider } from "./overview";
 import { ActivityPage } from "./pages/Activity";
@@ -18,7 +20,12 @@ import { AppDetailPage } from "./pages/AppDetail";
 import { AppsPage } from "./pages/Apps";
 import { BackupStoragePage } from "./pages/BackupStorage";
 import { BackupsPage } from "./pages/Backups";
+import { ConnectionsPage } from "./pages/Connections";
+import { CloudflarePage } from "./pages/connections/Cloudflare";
+import { GithubPage } from "./pages/connections/Github";
+import { NotificationsPage } from "./pages/connections/Notifications";
 import { DomainsPage } from "./pages/Domains";
+import { GithubReturnPage } from "./pages/GithubReturn";
 import { LoginPage } from "./pages/Login";
 import { MorePage } from "./pages/More";
 import { NewAppPage } from "./pages/NewApp";
@@ -34,6 +41,9 @@ import { ConfirmProvider } from "./ui/dialog";
 import { JobProvider } from "./ui/jobs";
 import { Shell } from "./ui/shell";
 import "./styles.css";
+
+// Before anything is shown: code and state from GitHub must not stay in the address or history.
+githubReturn.capture(takeFromAddress(window.location, window.history));
 
 /** Bagian halaman aplikasi di alamat 0.3 (?tab=…) dan alamatnya sekarang. */
 const OLD_TABS: Record<string, string> = { env: "/env", log: "/logs", deploy: "/deployments" };
@@ -54,6 +64,7 @@ function App() {
   /** Alasan sesi berakhir, ditampilkan di halaman masuk. */
   const [ended, setEnded] = useState<string | null>(null);
   const { pathname } = useLocation();
+  const navigate = useNavigate();
 
   // Sesi lengkap (termasuk entry dan doorWarning) selalu dari GET /api/session: saat halaman dibuka, setelah
   // login, dan setelah setup. Jawaban POST /api/login dan /api/setup/finish tidak memuat peringatan pintu.
@@ -98,6 +109,16 @@ function App() {
     };
   }, [signedIn]);
 
+  // Back from GitHub without a session: `state` belongs to the ended one, so connecting starts again after login.
+  useEffect(() => {
+    if (session !== null || firstAdmin || pathname !== RETURN_PATH) return;
+    if (!githubReturn.drop() && ended === null) return;
+    setEnded(
+      "Sesi Anda berakhir sebelum GitHub terhubung. Masuk, lalu hubungkan GitHub sekali lagi.",
+    );
+    navigate("/connections/github", { replace: true });
+  }, [session, firstAdmin, pathname, ended, navigate]);
+
   if (unreachable !== null) return <UnreachablePage reason={unreachable} onRetry={load} />;
   if (session === undefined) return <p className="page-state">Memuat…</p>;
   if (session === null) {
@@ -123,9 +144,17 @@ function App() {
               <Route path="/apps/:name/:tab?" element={<AppRoute />} />
               <Route path="/domains" element={<DomainsPage />} />
               <Route path="/backups" element={<BackupsPage />} />
-              <Route path="/backups/storage" element={<BackupStoragePage />} />
               <Route path="/backups/:name" element={<AppBackupsPage />} />
               <Route path="/activity/:tab?" element={<ActivityPage />} />
+              <Route path="/connections" element={<ConnectionsPage onSaved={refreshSession} />} />
+              <Route path="/connections/github" element={<GithubPage />} />
+              <Route path="/connections/cloudflare" element={<CloudflarePage />} />
+              <Route path="/connections/storage" element={<BackupStoragePage />} />
+              <Route
+                path="/connections/notifications"
+                element={<NotificationsPage onSaved={refreshSession} />}
+              />
+              <Route path={RETURN_PATH} element={<GithubReturnPage />} />
               <Route path="/server" element={<ServerPage />} />
               <Route path="/runtimes" element={<RuntimesPage />} />
               <Route
@@ -137,6 +166,15 @@ function App() {
               <Route path="/alerts" element={<Navigate to="/activity" replace />} />
               <Route path="/audit" element={<Navigate to="/activity/history" replace />} />
               <Route path="/settings/doors" element={<Navigate to="/settings/access" replace />} />
+              {/* Addresses of 0.4, before the Sambungan page. */}
+              <Route
+                path="/backups/storage"
+                element={<Navigate to="/connections/storage" replace />}
+              />
+              <Route
+                path="/settings/notifications"
+                element={<Navigate to="/connections/notifications" replace />}
+              />
               {/* Setelah penyiapan selesai: dari /setup langsung ke Aplikasi. */}
               <Route path="/setup" element={<Navigate to="/" replace />} />
               <Route path="*" element={<NotFoundPage />} />

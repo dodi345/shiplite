@@ -21,6 +21,10 @@ const PYTHON_VERSION_RE = /^3\.\d{1,2}$/;
 const PHP_VERSION_RE = /^8\.\d$/;
 /** Versi Go untuk build, mis. "1.27" atau "1.27.1". */
 const GO_VERSION_RE = /^1\.\d{1,2}(?:\.\d+)?$/;
+/** Versi Rust dan Bun untuk build, mis. "1.90" atau "1.100.1". */
+const RUST_BUN_VERSION_RE = /^1\.\d{1,3}(?:\.\d+)?$/;
+/** Alat build program jadi; paling banyak satu per app. */
+const BINARY_TOOLS = /** @type {const} */ (["go", "rust", "bun"]);
 export const WORKER_NAME_RE = /^[a-z][a-z0-9-]{0,20}$/;
 export const MAX_WORKERS = 5;
 
@@ -138,6 +142,8 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string | null} build
  * @property {string[]} start start[0] = path program di paket (awalan "./" dibuang)
  * @property {string | null} go versi Go untuk build saja
+ * @property {string | null} rust versi Rust untuk build saja
+ * @property {string | null} bun versi Bun untuk build saja
  * @property {string | null} node Node opsional untuk langkah build
  * @property {string[]} package
  * @property {number} port
@@ -252,6 +258,13 @@ export class ManifestError extends Error {
   }
 }
 
+/** Without trailing slashes, in linear time: /\/+$/ is quadratic on long runs of slashes. @param {string} path */
+function stripSlashes(path) {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === "/") end--;
+  return path.slice(0, end);
+}
+
 /** @param {unknown} value */
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -277,7 +290,7 @@ export function parseManifest(value) {
     ...(service ? SERVICE_KEYS : STATIC_KEYS),
     ...(type === "python" ? ["python"] : []),
     ...(type === "php" ? ["php", "root", "php_ini"] : []),
-    ...(type === "binary" ? ["go"] : []),
+    ...(type === "binary" ? BINARY_TOOLS : []),
   ];
   for (const key of Object.keys(raw)) {
     if (!allowed.includes(key)) problems.push(`${key}: field tidak dikenal untuk type ${String(type)}`);
@@ -342,13 +355,24 @@ export function parseManifest(value) {
   if (type === "binary" && goVersion !== null && (typeof goVersion !== "string" || !GO_VERSION_RE.test(goVersion))) {
     problems.push('go: versi Go untuk build, mis. "1.27"');
   }
+  if (type === "binary") {
+    for (const [key, label, example] of /** @type {const} */ ([["rust", "Rust", "1.90"], ["bun", "Bun", "1.5"]])) {
+      const version = raw[key] ?? null;
+      if (version !== null && (typeof version !== "string" || !RUST_BUN_VERSION_RE.test(version))) {
+        problems.push(`${key}: versi ${label} untuk build, mis. "${example}"`);
+      }
+    }
+    if (BINARY_TOOLS.filter((key) => (raw[key] ?? null) !== null).length > 1) {
+      problems.push("go, rust, bun: isi paling banyak satu");
+    }
+  }
 
   /** @type {string[]} */
   let pkg = [];
   if (!Array.isArray(raw.package) || raw.package.length === 0 || raw.package.length > 30) {
     problems.push("package: daftar 1–30 path yang ikut paket");
   } else {
-    pkg = raw.package.map((p) => (typeof p === "string" ? p.replace(/\/+$/, "") : ""));
+    pkg = raw.package.map((p) => (typeof p === "string" ? stripSlashes(p) : ""));
     pkg.forEach((p, i) => {
       if (!REL_PATH_RE.test(p)) problems.push(`package[${i}]: path relatif tanpa ".."`);
     });
@@ -514,6 +538,8 @@ export function parseManifest(value) {
         type: "binary",
         start: normalizeStart("binary", start),
         go: /** @type {string | null} */ (goVersion),
+        rust: /** @type {string | null} */ (raw.rust ?? null),
+        bun: /** @type {string | null} */ (raw.bun ?? null),
         node: /** @type {string | null} */ (nodeVersion),
       };
     }

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { appIds, asAppUser, CHILD_ENV, operations } from "./app-files.js";
-import { checkFileKey, decryptFile, decryptFileWithKey, encryptFile, parsePrivateKey } from "./backup-crypto.js";
+import { checkFileKey, decryptFile, decryptFileWithKey, encryptFile, parsePrivateKey, parsePublic } from "./backup-crypto.js";
 import { withLock } from "./lock.js";
 import { isService, NAME_RE } from "./manifest.js";
 import { appPaths, listAppNames, readActiveManifest, readState } from "./registry.js";
@@ -91,17 +91,56 @@ export function readBackupConfig(paths) {
   };
 }
 
+/** @param {string} file @param {unknown} value */
+function writePrivate(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+}
+
 /**
  * @param {PlatformPaths} paths
  * @param {BackupConfig} config
  */
 export function writeBackupConfig(paths, config) {
-  fs.mkdirSync(path.dirname(paths.backupConfig), { recursive: true, mode: 0o700 });
-  const tmp = `${paths.backupConfig}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, paths.backupConfig);
+  writePrivate(paths.backupConfig, config);
 }
+
+/**
+ * Pengaturan yang bukan kredensial. Region hanya berlaku untuk endpoint-nya.
+ * @typedef {Pick<BackupConfig, "publicKey" | "includeEnv" | "retention" | "endpoint" | "region">} KeptSettings
+ */
+
+/**
+ * Pengaturan dari backup.json (juga yang sebagian rusak) atau dari backup-kept.json, asalkan kunci publiknya sah.
+ * @param {string} file
+ * @returns {KeptSettings | null} null = tidak ada, bukan JSON, atau tanpa kunci publik yang sah
+ */
+export function readSettings(file) {
+  try {
+    const { publicKey, includeEnv, retention, endpoint, region } = JSON.parse(fs.readFileSync(file, "utf8"));
+    parsePublic(publicKey);
+    return {
+      publicKey,
+      includeEnv: includeEnv !== false,
+      retention: { ...DEFAULT_RETENTION, ...retention },
+      endpoint: typeof endpoint === "string" ? endpoint : "",
+      region: typeof region === "string" ? region : "auto",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Disimpan saat penyimpanan diputuskan. @param {PlatformPaths} paths @param {KeptSettings} settings */
+export function writeKeptSettings(paths, { publicKey, includeEnv, retention, endpoint, region }) {
+  writePrivate(paths.backupKept, { publicKey, includeEnv, retention, endpoint, region });
+}
+
+/** Perintah mengatur cadangan; setelah diputuskan, dengan kunci yang sama. @param {PlatformPaths} paths */
+export const setupCommand = (paths) => `sudo shiplite backup-setup${readSettings(paths.backupKept) === null ? "" : " --keep-key"}`;
 
 /**
  * @param {PlatformPaths} paths
@@ -652,7 +691,7 @@ export async function runBackup(ctx, opts = {}) {
  */
 async function runBackupUnlocked(ctx, opts) {
   const config = readBackupConfig(ctx.paths);
-  if (config === null) throw new BackupError("backup belum diatur: sudo shiplite backup-setup");
+  if (config === null) throw new BackupError(`backup belum diatur: ${setupCommand(ctx.paths)}`);
   const s3 = (ctx.s3 ?? createS3)(config);
   const names = opts.app ? [opts.app] : listAppNames(ctx.paths);
   const state = readBackupState(ctx.paths);

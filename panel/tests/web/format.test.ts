@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JobType } from "../../web/src/api";
-import { ago, bytes, jobTitle, langLabel, sentence, uptimeText } from "../../web/src/format";
+import {
+  ago,
+  bytes,
+  followed,
+  jobTitle,
+  langLabel,
+  sentence,
+  uptimeText,
+} from "../../web/src/format";
 
 beforeEach(() => void vi.useFakeTimers({ now: Date.parse("2026-12-22T10:00:00.000Z") }));
 afterEach(() => void vi.useRealTimers());
@@ -54,4 +62,31 @@ it("pesan engine yang disambung kalimat lain selalu diakhiri tanda baca", () => 
   expect(sentence("Penyimpanan menolak.")).toBe("Penyimpanan menolak.");
   expect(sentence("lihat log…")).toBe("lihat log…");
   expect(sentence(null)).toBe("Tidak ada keterangan.");
+});
+
+it("programs are named by their language when it is known", () => {
+  const program = { type: "binary", runtime: null };
+  expect(langLabel({ ...program, language: "rust" })).toBe("Rust");
+  expect(langLabel({ ...program, language: "other" })).toBe("Program lain");
+  expect(langLabel(program)).toBe("Program");
+  expect(langLabel({ ...program, language: "zig" })).toBe("Program");
+  expect(
+    langLabel({ type: "php", language: "php", runtime: { lang: "php", version: "8.6" } }),
+  ).toBe("PHP 8.6");
+  expect(langLabel({ type: null, language: "go" })).toBe("Belum diketahui");
+});
+
+it("a command or an address at the end stays exact, also when more words follow", () => {
+  const command = "app belum siap. Pasang: sudo shiplite runtime add node 24";
+  const address = "App dapat dihapus di https://github.com/settings/apps/shiplite-a1";
+  const ownLine = "ganti dari terminal:\nsudo shiplite register toko --rotate-key";
+  for (const text of [command, address, ownLine]) {
+    expect(sentence(text)).toBe(text);
+    expect(followed(text, "Mencoba lagi…")).toBe(`${text}\nMencoba lagi…`);
+  }
+  // The command is not at the end.
+  expect(sentence(`${ownLine}\nlalu coba lagi`)).toBe(`${ownLine}\nlalu coba lagi.`);
+  expect(followed("GitHub tidak menjawab", "Mencoba lagi…")).toBe(
+    "GitHub tidak menjawab. Mencoba lagi…",
+  );
 });

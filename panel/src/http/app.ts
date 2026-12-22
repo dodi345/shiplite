@@ -19,6 +19,7 @@ import { certProblem } from "../monitor/messages.js";
 import type { Alert } from "../monitor/store.js";
 import { TRUSTED_DEVICE_DAYS } from "../store.js";
 import { type AppSummary, mountApps, withHealth } from "./apps.js";
+import { mountConnections } from "./connections.js";
 import {
   appNameOf,
   BAD_APP_NAME,
@@ -30,6 +31,7 @@ import {
   REFUSED,
   SESSION_COOKIE,
 } from "./context.js";
+import { createTickets, mountGithub } from "./github.js";
 import { mountInfra } from "./infra.js";
 import { mountJobs } from "./jobs.js";
 import { createUserDelay, createWindowLimiter, limiterKey } from "./limits.js";
@@ -142,6 +144,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   const userDelay = createUserDelay({ now: deps.now });
   const tools = createTools(deps);
   const { audit, agentCall } = tools;
+  const githubTickets = createTickets(deps.now);
   let lastDoors: string | null = null;
   let lastDoorsValue: Doors | null = null;
   const seeDoors = (doors: Doors) => {
@@ -202,10 +205,10 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   // Header keamanan untuk semua respons.
   app.use("*", async (c, next) => {
     await next();
-    c.header("Content-Security-Policy", CSP);
+    c.header("Content-Security-Policy", c.get("csp") ?? CSP);
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");
-    c.header("Referrer-Policy", "no-referrer");
+    c.header("Referrer-Policy", c.get("referrerPolicy") ?? "no-referrer");
     c.header("Cross-Origin-Opener-Policy", "same-origin");
     if (c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-store");
   });
@@ -277,6 +280,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
       return c.json({ error: "Isi permintaan harus berupa JSON." }, 415);
     }
+    c.set("origin", origin);
     return next();
   };
   // Body raksasa ditolak sebelum dibaca seluruhnya dan sebelum limiter login/kode dihitung.
@@ -431,7 +435,10 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   app.post("/api/logout", async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     const session = token ? deps.store.findSession(token) : null;
-    if (token) deps.store.deleteSession(token);
+    if (token) {
+      deps.store.deleteSession(token);
+      githubTickets.drop(token);
+    }
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
     if (session) audit(c, "logout", null, true, null, session.username);
     return c.json({ ok: true });
@@ -557,8 +564,10 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     try {
       await deps.alerts.sendTest(c.get("username"), channel);
       audit(c, `${channel}-test`, null, true);
+      tools.connectionTests.record(channel, true);
       return c.json({ ok: true });
     } catch (error) {
+      tools.connectionTests.record(channel, false);
       const message = error instanceof Error ? error.message : "gagal";
       audit(c, `${channel}-test`, null, false, message);
       return c.json({ error: message }, REFUSED);
@@ -569,6 +578,8 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   mountJobs(app, deps, tools);
   mountInfra(app, tools);
   mountSettings(app, deps, tools);
+  mountGithub(app, deps, tools, githubTickets);
+  mountConnections(app, deps, tools);
 
   // Pintu masuk panel. Perubahan dikerjakan agent (engine); panel hanya meminta.
   app.get("/api/doors", async (c) => {

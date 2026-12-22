@@ -535,7 +535,7 @@ describe("app-exec", () => {
           `--unit=shiplite-exec-${job.id}`, "--expand-environment=no", "--property", "TimeoutStopSec=30",
           "--property", "MemoryMax=200M",
           "--property", `EnvironmentFile=${app.env}`, "--property", `WorkingDirectory=${app.current}`,
-          "--property", "RuntimeMaxSec=600", "--setenv=NODE_ENV=production",
+          "--property", "RuntimeMaxSec=600", "--setenv=NODE_ENV=production", "--setenv=PORT=4300",
           "--", `${env.paths.runtimes}/node/24/bin/node`, "cli.js", "a b", "$HOME", "${X}",
         ],
       ],

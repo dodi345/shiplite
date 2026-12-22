@@ -1,11 +1,18 @@
 import type { Context, Hono } from "hono";
 import { deleteCookie } from "hono/cookie";
 import { z } from "zod";
-import { type Agent, AgentError, type AgentRequest } from "../agent.js";
+import {
+  type Agent,
+  AgentError,
+  type AgentRequest,
+  type DomainDns,
+  domainModeSchema,
+  domainModes,
+} from "../agent.js";
 import type { AccessVerifier } from "../auth/cf-access.js";
 import { createStepUp } from "../auth/step-up.js";
 import type { Config } from "../config.js";
-import type { Access, Doors, Entry } from "../doors.js";
+import { type Access, type Doors, type Entry, isValidDomain } from "../doors.js";
 import type { MonitorStore } from "../monitor/store.js";
 import { type ChannelName, hide } from "../notify.js";
 import type { HealthResult } from "../probe.js";
@@ -18,6 +25,21 @@ import { createShare } from "./share.js";
 
 export const SESSION_COOKIE = "panel_session";
 const APP_NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
+/** Shorter than the 5 seconds between two questions of the page, so each of them gets a new answer. */
+const PROGRESS_MS = 4_000;
+/** Every question counts, also while GitHub refuses them (engine/lib/github.js). */
+const RATE_LIMITED = /batas permintaan ke GitHub tercapai/;
+const RATE_LIMIT_MS = 60_000;
+/** As many as a deploy.json may have (engine/lib/manifest.js). */
+const MAX_DOMAINS = 10;
+/** The mode of one domain as sent by a browser. */
+export const domainDns = z.object({ domain: z.string().refine(isValidDomain), mode: domainModes });
+/** The domains of one app, each named once. */
+export const domainDnsList = z
+  .array(domainDns)
+  .min(1)
+  .max(MAX_DOMAINS)
+  .refine((modes) => new Set(modes.map(({ domain }) => domain)).size === modes.length);
 
 export type PanelDeps = {
   config: Config;
@@ -65,6 +87,12 @@ export type Env = {
     sessionToken: string;
     entry: Entry;
     doors: Doors;
+    /** Alamat panel yang dipakai peramban, sudah dicocokkan dengan pintunya; hanya ada di permintaan yang mengubah data. */
+    origin: string;
+    /** CSP khusus untuk satu jawaban; tidak diisi = CSP umum. */
+    csp: string | undefined;
+    /** Referrer-Policy khusus untuk satu jawaban; tidak diisi = no-referrer. */
+    referrerPolicy: string | undefined;
   };
 };
 export type PanelApp = Hono<Env>;
@@ -124,10 +152,15 @@ export function parseAnswer<T>(schema: z.ZodType<T>, answer: unknown): T {
 /** Nilai yang lebih pendek tidak disamarkan: menyamarkan "80" atau "true" merusak pesan tanpa melindungi apa pun. */
 const MIN_SECRET_LENGTH = 6;
 
-/** Pesan agent tanpa nilai rahasia yang ada di permintaannya: token, kunci penyimpanan, kunci berkas, nilai env. */
+/**
+ * Pesan agent tanpa nilai rahasia yang ada di permintaannya: token, kunci penyimpanan, kunci berkas, nilai env, serta
+ * `code` dan `state` dari GitHub.
+ */
 function maskSecrets(message: string, request: AgentRequest): string {
-  const { token, storage, fileKey, values, name } = request as {
+  const { token, storage, fileKey, values, name, code, state } = request as {
     token?: string;
+    code?: string;
+    state?: string;
     storage?: { secretAccessKey?: string };
     fileKey?: string;
     values?: Record<string, string>;
@@ -136,7 +169,7 @@ function maskSecrets(message: string, request: AgentRequest): string {
   const env = Object.values(values ?? {});
   // Notifikasi: token di ujung webhook atau setelah ID bot juga rahasia bila muncul sendiri.
   const parts = name === "panel" ? env.flatMap((value) => value.split(/[/:]/)) : [];
-  const secrets = [token, storage?.secretAccessKey, fileKey, ...env, ...parts].filter(
+  const secrets = [token, code, state, storage?.secretAccessKey, fileKey, ...env, ...parts].filter(
     (secret) => secret !== undefined && secret.length >= MIN_SECRET_LENGTH,
   ) as string[];
   return hide(
@@ -163,6 +196,8 @@ export const codeOf = (body: unknown): unknown => (body as { code?: unknown } | 
 
 /** Tiap daftar menyalakan satu proses engine, dan tiap tab memintanya setiap 2 sampai 3 detik. */
 const JOB_LIST_MS = 1_500;
+/** Keadaan sambungan ditanyakan langsung ke GitHub dan Cloudflare; beberapa tab cukup satu panggilan. */
+const CONNECTIONS_MS = 5_000;
 
 export function createTools(deps: PanelDeps) {
   const stepUp = createStepUp({ store: deps.store, now: deps.now });
@@ -211,7 +246,25 @@ export function createTools(deps: PanelDeps) {
     return answer;
   };
 
+  /** Store the mode of one domain. Call after refuseCode. */
+  const setDomainMode = async (
+    c: PanelContext,
+    { domain, mode }: DomainDns,
+  ): Promise<DomainDns> => {
+    const detail = mode === "auto" ? "otomatis" : "manual";
+    const entry = { action: "domain-mode", target: domain, detail };
+    return parseAnswer(domainModeSchema, await act(c, entry, { op: "domain-mode", domain, mode }));
+  };
+
   const lists = createShare<unknown>({ keepMs: JOB_LIST_MS, now: deps.now });
+  const connections = createShare<unknown>({ keepMs: CONNECTIONS_MS, now: deps.now });
+  const progress = createShare<unknown>({
+    keepMs: PROGRESS_MS,
+    keepFailureMs: (error) =>
+      error instanceof AgentError && RATE_LIMITED.test(error.message) ? RATE_LIMIT_MS : 0,
+    now: deps.now,
+  });
+  const testKey = (name: string) => `connection-test:${name}`;
 
   return {
     audit,
@@ -224,6 +277,46 @@ export function createTools(deps: PanelDeps) {
     jobList: {
       read: (c: PanelContext) => lists.read("", () => agentCall(c, { op: "job-list" })),
       drop: lists.drop,
+    },
+
+    /** Jawaban keadaan sambungan, dipakai bersama per operasi. `drop` dipanggil setelah sambungannya berubah. */
+    connections: {
+      read: (
+        c: PanelContext,
+        op: "github-status" | "github-repos" | "dns-status" | "backup-status",
+      ) => connections.read(op, () => agentCall(c, { op })),
+      drop: () => {
+        connections.drop();
+        progress.drop();
+      },
+    },
+
+    /** Pull request and latest run of the setup of one app, shared by all tabs that follow it. */
+    githubProgress: (c: PanelContext, name: string, fresh: boolean) =>
+      progress.read(name, () => agentCall(c, { op: "github-runs", name }), { fresh }),
+
+    /** Tes koneksi terakhir per sambungan. Hanya waktu dan hasilnya: alasan gagal dapat memuat rahasia. */
+    connectionTests: {
+      /** Mengembalikan waktu yang dicatat. */
+      record(name: string, ok: boolean): string {
+        const at = new Date(deps.now()).toISOString();
+        deps.metrics.setValue(testKey(name), JSON.stringify({ at, ok }));
+        return at;
+      },
+      /** Kredensialnya berganti atau dihapus: hasil lama tidak berlaku lagi. */
+      clear(name: string): void {
+        if (deps.metrics.getValue(testKey(name))) deps.metrics.setValue(testKey(name), "");
+      },
+      read(name: string): { at: string; ok: boolean } | null {
+        const text = deps.metrics.getValue(testKey(name));
+        return text ? (JSON.parse(text) as { at: string; ok: boolean }) : null;
+      },
+    },
+
+    setDomainMode,
+    /** The same for the domains of one app, in order; stops at the first that is refused. Repeating is safe. */
+    async setDomainModes(c: PanelContext, modes: DomainDns[]): Promise<void> {
+      for (const dns of modes) await setDomainMode(c, dns);
     },
 
     /** Ubah variabel lewat agent; hanya hasil mulai ulangnya yang dikembalikan. */

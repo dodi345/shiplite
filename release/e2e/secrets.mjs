@@ -212,8 +212,10 @@ async function scan(secretsFile, since, processes, work) {
 
 /** @param {string} secretsFile */
 function redact(secretsFile) {
+  // The text first: secrets may be added to the file until its last line is written.
+  const input = fs.readFileSync(0, "utf8");
   const secrets = readSecrets(secretsFile).filter(({ name }) => !name.startsWith("penanda-"));
-  const text = secrets.reduce((result, { name, value }) => result.replaceAll(value, `<${name}>`), fs.readFileSync(0, "utf8"));
+  const text = secrets.reduce((result, { name, value }) => result.replaceAll(value, `<${name}>`), input);
   process.stdout.write(
     text
       .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "<private key>")

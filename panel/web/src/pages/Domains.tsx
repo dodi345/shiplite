@@ -6,14 +6,21 @@ import {
   type DnsZone,
   errorText,
   getDns,
+  getDoors,
   getOriginPlan,
   type JobView,
   moveOrigin,
   type OriginPlan,
-  setupDns,
   syncDns,
 } from "../api";
-import { conflictText, outsideText, syncResult } from "../lib/dns-words";
+import {
+  conflictText,
+  type DomainDns,
+  knownZones,
+  manualDomains,
+  outsideText,
+  syncResult,
+} from "../lib/dns-words";
 import { joinWords } from "../lib/runtime-rules";
 import { useOverview } from "../overview";
 import { useToast } from "../toast";
@@ -24,6 +31,8 @@ import { JobButton, useJob, useJobsEnded } from "../ui/jobs";
 import { type Column, Table } from "../ui/table";
 import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
+import { ManualDomains } from "./domains/ManualDomains";
+import { ModeDialog } from "./domains/ModeDialog";
 
 type Configured = Extract<DnsStatus, { configured: true }>;
 type State = DnsZone["domains"][number]["state"] | "outside";
@@ -54,8 +63,16 @@ function advice({ state, reason }: Row, status: Configured): string | null {
 export function DomainsPage() {
   const toast = useToast();
   const { data, error, loading, reload } = useLive(getDns, null);
-  const [dialog, setDialog] = useState<"token" | OriginPlan | null>(null);
+  const { data: doors } = useLive(getDoors, null);
+  const apps = useOverview().data?.apps ?? null;
+  const [plan, setPlan] = useState<OriginPlan | null>(null);
+  const [change, setChange] = useState<DomainDns | null>(null);
   const status = data?.configured ? data : null;
+  // Without Cloudflare the domains come from the app list, which has its own request.
+  const manual = data && (status || apps) ? manualDomains(data, apps ?? []) : null;
+  const automatic = status
+    ? status.outside.length + status.zones.flatMap(({ domains }) => domains).length
+    : 0;
   // Proses yang baru selesai dapat mengubah DNS.
   useJobsEnded(reload);
   const synced = (job: JobView) => {
@@ -68,51 +85,58 @@ export function DomainsPage() {
     <>
       <PageHead
         title="Domain"
-        text="Alamat aplikasi Anda. DNS diatur otomatis pada setiap deployment."
+        text="Alamat aplikasi Anda. DNS-nya diatur otomatis melalui Cloudflare, atau manual oleh Anda."
         actions={
-          status && (
+          data &&
+          (!status ? (
+            <Link className="btn" to="/connections/cloudflare">
+              Hubungkan Cloudflare
+            </Link>
+          ) : (
             <>
-              <button type="button" className="btn" onClick={() => setDialog("token")}>
-                Ganti token
-              </button>
+              <Link className="btn" to="/connections/cloudflare">
+                Atur Cloudflare
+              </Link>
               <JobButton type="dns-sync" start={() => syncDns()} onDone={synced} go>
                 Sinkronkan DNS
               </JobButton>
             </>
-          )
+          ))
         }
       />
       {error !== null && (
         <RetryNotice title="Keadaan DNS tidak dapat dibaca" reason={error} onRetry={reload} />
       )}
       {!data && loading && <p className="page-state">Memeriksa DNS di Cloudflare…</p>}
-      {data && !data.configured && (
+      {data && !manual && <p className="page-state">Memuat…</p>}
+      {status && <ZoneNotices status={status} onPlan={setPlan} />}
+      {status && automatic > 0 && <DomainTable status={status} onMode={setChange} />}
+      {data && manual && manual.length > 0 && (
+        <ManualDomains
+          items={manual}
+          dns={data}
+          ip={status?.originIp ?? doors?.ip ?? null}
+          onMode={setChange}
+        />
+      )}
+      {manual?.length === 0 && automatic === 0 && (
         <Card>
           <Empty
-            title="DNS belum diatur otomatis"
+            title="Belum ada domain"
             action={
-              <button type="button" className="btn go" onClick={() => setDialog("token")}>
-                Hubungkan Cloudflare
-              </button>
+              <Link className="btn" to="/apps/new">
+                Tambah aplikasi
+              </Link>
             }
           >
-            Hubungkan akun Cloudflare agar catatan DNS setiap aplikasi dibuat untuk Anda. Tanpa itu,
-            arahkan setiap domain ke server ini secara manual.
+            Domain tampil di sini setelah aplikasi yang menggunakannya selesai di-deploy.
           </Empty>
         </Card>
       )}
-      {status && (
-        <>
-          <ZoneNotices status={status} onPlan={setDialog} />
-          <DomainTable status={status} />
-        </>
+      {change !== null && (
+        <ModeDialog change={change} onChanged={reload} onClose={() => setChange(null)} />
       )}
-      {dialog === "token" && (
-        <TokenDialog onClose={() => setDialog(null)} onSaved={reload} replace={status !== null} />
-      )}
-      {dialog !== null && dialog !== "token" && (
-        <MoveDialog plan={dialog} onClose={() => setDialog(null)} />
-      )}
+      {plan !== null && <MoveDialog plan={plan} onClose={() => setPlan(null)} />}
     </>
   );
 }
@@ -200,7 +224,14 @@ function ZoneNotices({
   );
 }
 
-function DomainTable({ status }: { status: Configured }) {
+/** Domains that Shiplite manages, or would manage if their zone were there. */
+function DomainTable({
+  status,
+  onMode,
+}: {
+  status: Configured;
+  onMode: (change: DomainDns) => void;
+}) {
   const certs = useOverview().data?.certs ?? [];
   const certOf = (domain: string): Cert | undefined => certs.find((c) => c.domain === domain);
   const rows: Row[] = [
@@ -243,8 +274,17 @@ function DomainTable({ status }: { status: Configured }) {
         );
       },
     },
+    {
+      label: "Ubah mode",
+      kind: "actions",
+      cell: ({ domain }) => (
+        <button type="button" className="btn sm" onClick={() => onMode({ domain, mode: "manual" })}>
+          Ubah ke manual<span className="sr-only"> {domain}</span>
+        </button>
+      ),
+    },
   ];
-  const zones = status.zones.map(({ name }) => name);
+  const zones = knownZones(status);
   return (
     <Card
       footer={
@@ -255,101 +295,14 @@ function DomainTable({ status }: { status: Configured }) {
         </span>
       }
     >
-      {rows.length > 0 ? (
-        <Table label="Domain" columns={columns} rows={rows} rowKey={({ domain }) => domain} />
-      ) : (
-        <Empty
-          title="Belum ada domain"
-          action={
-            <Link className="btn" to="/apps/new">
-              Tambah aplikasi
-            </Link>
-          }
-        >
-          Domain tampil di sini setelah aplikasi yang menggunakannya selesai di-deploy.
-        </Empty>
-      )}
+      <Table
+        label="Domain"
+        className="dns-table"
+        columns={columns}
+        rows={rows}
+        rowKey={({ domain }) => domain}
+      />
     </Card>
-  );
-}
-
-function TokenDialog({
-  replace,
-  onClose,
-  onSaved,
-}: {
-  replace: boolean;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const [token, setToken] = useState("");
-  const [originIp, setOriginIp] = useState("");
-  const toast = useToast();
-  return (
-    <FormDialog
-      title={replace ? "Ganti token Cloudflare" : "Hubungkan Cloudflare"}
-      text={
-        <>
-          Buat token di{" "}
-          <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
-            Cloudflare
-          </a>{" "}
-          dengan izin Zone:Read dan DNS:Edit, dan batasi hanya untuk domain yang Anda gunakan.
-        </>
-      }
-      action="Uji dan simpan"
-      busyText="Menguji token di Cloudflare…"
-      code
-      check={() => {
-        if (!/^\S+$/.test(token.trim())) throw new FieldProblem("token", "Isi token Cloudflare.");
-      }}
-      run={async ({ code }) => {
-        const { zones } = await setupDns({
-          token: token.trim(),
-          originIp: originIp.trim() || null,
-          code,
-        });
-        toast.show({
-          tone: "ok",
-          title: "Token Cloudflare tersimpan",
-          description: `Terhubung dengan ${joinWords(zones.map(({ name }) => name))}.`,
-        });
-        onSaved();
-      }}
-      onClose={onClose}
-    >
-      {(field) => (
-        <>
-          <Field label="Token API">
-            <input
-              type="password"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              {...field("token")}
-            />
-          </Field>
-          <Field
-            label="Alamat IP server ini"
-            hint={
-              replace
-                ? "Kosongkan untuk tetap memakai alamat yang tersimpan."
-                : "Kosongkan untuk dideteksi otomatis."
-            }
-          >
-            <input
-              value={originIp}
-              onChange={(event) => setOriginIp(event.target.value)}
-              placeholder="203.0.113.10"
-              autoComplete="off"
-              spellCheck={false}
-              {...field("originIp")}
-            />
-          </Field>
-        </>
-      )}
-    </FormDialog>
   );
 }
 

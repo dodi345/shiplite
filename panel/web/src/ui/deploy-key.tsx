@@ -2,7 +2,7 @@ import { useState } from "react";
 import { type DeployKey, rotateKey } from "../api";
 import { answerLost } from "../lib/backup-outcome";
 import { addressProblem } from "../lib/manifest";
-import { Field } from "./controls";
+import { Field, Notice } from "./controls";
 import { CopyButton } from "./copy";
 import { FormDialog } from "./form-dialog";
 
@@ -12,12 +12,15 @@ import { FormDialog } from "./form-dialog";
  */
 export function RotateKeyDialog({
   app,
+  bound = false,
   onKey,
   onBusy,
   onLost,
   onClose,
 }: {
   app: string;
+  /** The server stores the new key at GitHub itself; nothing is shown. */
+  bound?: boolean;
   onKey: (key: DeployKey) => void;
   onBusy?: (busy: boolean) => void;
   onLost?: () => void;
@@ -26,9 +29,17 @@ export function RotateKeyDialog({
   return (
     <FormDialog
       title={`Buat kunci deployment baru untuk ${app}?`}
-      text="Kunci lama langsung tidak berlaku. Deployment akan gagal hingga DEPLOY_SSH_KEY di GitHub diperbarui."
+      text={
+        bound
+          ? "Kunci lama langsung tidak berlaku. Secret di GitHub diperbarui secara otomatis, jadi tidak ada yang perlu disalin."
+          : "Kunci lama langsung tidak berlaku. Deployment akan gagal hingga DEPLOY_SSH_KEY di GitHub diperbarui."
+      }
       action="Buat kunci baru"
-      busyText="Membuat kunci. Tunggu sebentar, kunci hanya ditampilkan sekali."
+      busyText={
+        bound
+          ? "Membuat kunci dan memperbarui secret di GitHub…"
+          : "Membuat kunci. Tunggu sebentar, kunci hanya ditampilkan sekali."
+      }
       code
       hold
       run={async ({ code }) => {
@@ -50,12 +61,23 @@ export function RotateKeyDialog({
   );
 }
 
-/** Tiga secret GitHub dari kunci yang baru dibuat. Kuncinya hanya ada di memori halaman yang menampilkannya. */
+/**
+ * Three GitHub secrets from a newly made key. The key exists only in the memory of the page that shows it. Without
+ * `privateKey` (app bound to a repository) there is nothing to copy.
+ */
 export function DeploySecrets({ deployKey }: { deployKey: DeployKey }) {
   const { host, hostKey, privateKey } = deployKey;
   const [typed, setTyped] = useState("");
   const address = host ?? typed.trim();
   const problem = host === null && address !== "" ? addressProblem(address) : null;
+  if (privateKey === undefined)
+    return (
+      <div className="pad app-key">
+        <Notice status="ok" title="Secret di GitHub sudah diperbarui">
+          Kuncinya langsung disimpan di repositori aplikasi ini dan tidak ditampilkan.
+        </Notice>
+      </div>
+    );
   return (
     <>
       <div className="sec">

@@ -4,8 +4,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { asAppUser } from "./app-files.js";
+import { readDnsModes } from "./dns-modes.js";
 import { ensureAppDns, pruneAppDns } from "./dns.js";
-import { missingEnv } from "./envfile.js";
+import { envValue, missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
 import { conflicts, isService, ManifestError, parseManifest } from "./manifest.js";
@@ -568,12 +569,42 @@ function checkRuntime(paths, sys, manifest) {
 }
 
 /**
+ * PORT di shared/.env menimpa PORT dari deploy.json, jadi app bisa mendengarkan di port lain daripada yang dicek.
+ * Nilai itu hanya disebut kalau berupa angka: isi .env lain tidak boleh masuk log atau riwayat.
+ * @param {AppPaths} app
+ * @param {import("./manifest.js").ServiceManifest} manifest
+ * @returns {string} tambahan untuk pesan health check yang gagal; "" = PORT bukan penyebabnya
+ */
+function portHint(app, manifest) {
+  const value = envValue(readOrNull(app.env) ?? "", "PORT");
+  if (value === undefined || value === String(manifest.port)) return "";
+  const fix = `(hapus baris PORT: sudo shiplite env ${manifest.name})`;
+  if (value === "") return `; PORT di shared/.env kosong, padahal port di deploy.json ${manifest.port} ${fix}`;
+  const what = /^\d{1,5}$/.test(value) ? `PORT=${value} di shared/.env` : "PORT di shared/.env bukan nomor port dan";
+  return `; ${what} berbeda dari port ${manifest.port} di deploy.json ${fix}`;
+}
+
+/**
+ * Health check; kalau gagal, pesannya juga menyebut PORT di .env yang tidak cocok.
+ * @param {DeployOptions & { app: AppPaths }} ctx
+ * @param {import("./manifest.js").ServiceManifest} manifest
+ */
+async function waitHealthy(ctx, manifest) {
+  try {
+    await waitAnswering(ctx, manifest);
+  } catch (error) {
+    if (error instanceof DeployError) error.message += portHint(ctx.app, manifest);
+    throw error;
+  }
+}
+
+/**
  * Tunggu aplikasi menjawab health check, lalu pastikan masih hidup beberapa detik kemudian
  * (menangkap error yang datang belakangan, mis. 409 dari Telegram).
  * @param {DeployOptions & { app: AppPaths }} ctx
  * @param {import("./manifest.js").ServiceManifest} manifest
  */
-async function waitHealthy(ctx, manifest) {
+async function waitAnswering(ctx, manifest) {
   const { sys, app } = ctx;
   const url = `http://127.0.0.1:${manifest.port}${manifest.health}`;
   const timeoutMs = ctx.healthTimeoutMs ?? 60_000;
@@ -782,6 +813,7 @@ export async function deploy(opts) {
       throw error instanceof DeployError ? error : new DeployError(message);
     }
     const before = snapshot(paths, name, app);
+    const domainsBefore = readActiveManifest(paths, name)?.domains ?? [];
     try {
       await activate(ctx, manifest, release);
     } catch (error) {
@@ -799,7 +831,7 @@ export async function deploy(opts) {
       previous: before.release === null ? state.previous : state.current,
       history: [...state.history, { ...ref, result: "ok" }],
     });
-    if (opts.dns !== false) await pruneAppDns(ctx, name, manifest.domains);
+    if (opts.dns !== false) await pruneAppDns(ctx, name, manifest.domains, domainsBefore);
     const after = readState(app, name);
     pruneReleases(app, [release, after.previous?.release ?? ""].filter(Boolean));
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);
@@ -869,7 +901,14 @@ export async function rollback(opts) {
     });
     sys.log(`[rollback] ${name} kembali ke ${target.release} ✅`);
     // Rollback tidak memanggil Cloudflare (juga dipakai panel lewat agent); cukup beri saran.
-    const back = manifest.domains.filter((d) => !(current?.domains ?? []).includes(d));
+    /** @type {ReturnType<typeof readDnsModes>} */
+    let modes = {};
+    try {
+      modes = readDnsModes(paths);
+    } catch {
+      // Rollback sudah berhasil dan ini hanya saran: dns-sync sendiri yang menolak berkas rusak.
+    }
+    const back = manifest.domains.filter((d) => !(current?.domains ?? []).includes(d) && modes[d] !== "manual");
     if (back.length > 0 && fs.existsSync(paths.dnsConfig)) {
       sys.log(`[dns] domain ${back.join(", ")} kembali dipakai; jalankan sudo shiplite dns-sync ${name} kalau record-nya sudah terhapus`);
     }

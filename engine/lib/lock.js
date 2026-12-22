@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { DeployError } from "./errors.js";
 
 /** @typedef {import("./system.js").System} System */
-/** @typedef {"deploy"|"rollback"|"restart"|"env"|"remove"|"restore"|"runtime"|"backup"|"keys"|"job"} LockKind */
+/** @typedef {"deploy"|"rollback"|"restart"|"env"|"remove"|"restore"|"runtime"|"backup"|"keys"|"job"|"dns"|"github"} LockKind */
 
 /** Jeda antara dua percobaan. */
 const RETRY_MS = 500;

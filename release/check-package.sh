@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Periksa paket rilis sebelum diunggah. Gagal kalau: ada isi di luar folder atas shiplite/ (atau path mutlak/".."),
-# file wajib tidak ada, ada .env, ada folder test/tests milik kita (di luar node_modules), atau ada dependency dev panel
-# di panel/node_modules. Exit 0 = lolos; exit 1 = daftar masalah.
+# file wajib tidak ada, ada .env, ada folder test/tests milik kita (di luar node_modules), ada koneksi atau kunci
+# (mis. github.json), ada pengaturan SHIPLITE_GITHUB_API, atau ada dependency dev panel di panel/node_modules.
+# Exit 0 = lolos; exit 1 = daftar masalah.
 #
 # Pemakaian: bash release/check-package.sh release-out/shiplite.tar.gz
 set -euo pipefail
@@ -18,6 +19,11 @@ REQUIRED=(
   engine/bin/shiplite-agent
   engine/bin/shiplite-job
   engine/lib
+  engine/vendor/README.md
+  engine/vendor/tweetnacl/nacl-fast.js
+  engine/vendor/tweetnacl/package.json
+  engine/vendor/noble-hashes/blake2.js
+  engine/templates/caller-workflow.yml
   engine/setup/bootstrap.sh
   engine/setup/install.sh
   engine/setup/lib
@@ -85,6 +91,17 @@ done < <(grep -E '(^|/)\.env(\.[^/]*)?$' <<< "$names" | grep -vE '(^|/)\.env\.ex
 while IFS= read -r name; do
   problems+=("folder test tidak boleh ikut: $name")
 done < <(grep -vE '(^|/)node_modules(/|$)' <<< "$names" | grep -E '(^|/)tests?$' || true)
+
+# Connections and keys belong to one server and must never be in the package (outside node_modules).
+while IFS= read -r name; do
+  problems+=("koneksi atau kunci tidak boleh ikut: $name")
+done < <(grep -vE '(^|/)node_modules(/|$)' <<< "$names" \
+  | grep -E '(^|/)(github|github-pending|cloudflare|panel|setup|backup|notify)\.json$|(^|/)(credentials|authorized_keys|id_[a-z0-9]+)$|\.(pem|key)$' || true)
+
+# The address of the GitHub API is changed only by root on a server (a systemd setting in the tests), never by the package.
+if settings="$(tar -xzOf "$pkg" shiplite/engine/systemd shiplite/engine/setup shiplite/engine/caddy 2> /dev/null | grep -aF SHIPLITE_GITHUB_API)"; then
+  problems+=("SHIPLITE_GITHUB_API diatur di dalam paket: $settings")
+fi
 
 # Dependency dev panel.
 for dep in "${DEV_DEPS[@]}"; do

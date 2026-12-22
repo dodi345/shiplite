@@ -266,4 +266,9 @@ describe("unit shiplite-tunnel.service", () => {
       assert.ok(lines.includes(line), line);
     }
   });
+
+  it("keeps the GitHub callback address, which carries sign-in codes, out of the journal", () => {
+    const lines = fs.readFileSync(new URL(`../systemd/${TUNNEL_UNIT}`, import.meta.url), "utf8").split("\n");
+    assert.ok(lines.indexOf("LogFilterPatterns=~/github/callback") > lines.indexOf("[Service]"));
+  });
 });

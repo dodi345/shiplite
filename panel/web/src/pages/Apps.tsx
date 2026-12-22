@@ -9,6 +9,7 @@ import { Menu, type MenuItem } from "../ui/menu";
 import { type Column, RowLink, Table } from "../ui/table";
 import { RemoveAppDialog, siteUrl, useAppActions, versionTitle } from "./app/actions";
 import { appStatus, backupResult, homeAlerts, isRunning } from "./app/status";
+import { FirstSteps } from "./FirstSteps";
 
 type Filter = "all" | "running" | "attention";
 const FILTERS: [Filter, string][] = [
@@ -164,18 +165,20 @@ function AppList({
 
   if (apps.length === 0)
     return (
-      <section className="card">
-        <Empty
-          title="Belum ada aplikasi"
-          action={
-            <Link className="btn go" to="/apps/new">
-              Tambah aplikasi
-            </Link>
-          }
-        >
-          Tambahkan aplikasi pertama Anda, lalu hubungkan dengan repositori GitHub-nya.
-        </Empty>
-      </section>
+      <FirstSteps>
+        <section className="card">
+          <Empty
+            title="Belum ada aplikasi"
+            action={
+              <Link className="btn go" to="/apps/new">
+                Tambah aplikasi
+              </Link>
+            }
+          >
+            Tambahkan aplikasi pertama Anda, lalu hubungkan dengan repositori GitHub-nya.
+          </Empty>
+        </section>
+      </FirstSteps>
     );
 
   const needle = query.trim().toLowerCase();
@@ -221,7 +224,7 @@ function AppList({
       label: "Aplikasi",
       cell: (app) => (
         <div className="id">
-          <LangMark type={app.type} />
+          <LangMark type={app.type} language={app.language} framework={app.framework} />
           <div>
             <RowLink to={`/apps/${app.name}`}>{app.name}</RowLink>
             <span className="dim sm-t">{app.domains[0] ?? "Belum ada domain"}</span>

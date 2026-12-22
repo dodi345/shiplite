@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { checkManifest, deployHost, registerApp, removeApp, suggestPort } from "../lib/app-admin.js";
 import { main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
-import { appPaths, currentRelease, isRegistered, listAppNames, readState } from "../lib/registry.js";
+import { appPaths, currentRelease, isRegistered, listAppNames, readAppOrigin, readState, writeAppOrigin } from "../lib/registry.js";
 import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -411,5 +411,87 @@ describe("teks register di CLI", () => {
       );
       assert.equal("reserved_port" in registration("words"), false);
     }
+  });
+});
+
+describe("asal aplikasi di app.json", () => {
+  const NONE = { language: null, framework: null, repo: null };
+  /** @param {string} name @param {Record<string, unknown>} fields */
+  const addFields = (name, fields) =>
+    fs.writeFileSync(appPaths(env.paths, name).registration, JSON.stringify({ ...registration(name), ...fields }));
+  /** @param {string} name @param {Record<string, unknown>} manifest release aktif buatan */
+  const activate = (name, manifest) => {
+    const app = appPaths(env.paths, name);
+    const release = `${app.releases}/r1`;
+    fs.mkdirSync(release, { recursive: true });
+    fs.writeFileSync(`${release}/deploy.json`, JSON.stringify({ name, ...manifest }));
+    fs.symlinkSync(release, app.current);
+  };
+
+  it("app.json lama tanpa bidang baru tetap terbaca", async () => {
+    await registerApp(ctx(), "satu", { port: 4501 });
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), NONE);
+    assert.equal(registration("satu").reserved_port, 4501);
+    assert.deepEqual(readAppOrigin(env.paths, "tidak-ada"), NONE);
+  });
+
+  it("app lama: bahasa dari manifest aktif", async () => {
+    const service = { domains: [], port: 4500, package: ["x"] };
+    const binary = { ...service, type: "binary", start: ["./x"] };
+    for (const [name, manifest, language] of /** @type {[string, Record<string, unknown>, string][]} */ ([
+      ["a-node", { ...service, type: "node", node: "24", start: ["node", "x"] }, "node"],
+      ["a-php", { ...service, type: "php", php: "8.6", root: "x" }, "php"],
+      ["a-python", { ...service, type: "python", python: "3.12", start: ["python", "x.py"] }, "python"],
+      ["a-static", { type: "static", domains: ["a.example.com"], package: ["x"] }, "static"],
+      ["a-go", { ...binary, go: "1.27" }, "go"],
+      ["a-rust", { ...binary, rust: "1.90" }, "rust"],
+      ["a-bun", { ...binary, bun: "1.5" }, "bun"],
+      ["a-lain", binary, "other"],
+    ])) {
+      await registerApp(ctx(), name, {});
+      activate(name, manifest);
+      assert.deepEqual(readAppOrigin(env.paths, name), { ...NONE, language }, name);
+    }
+  });
+
+  it("writeAppOrigin menyimpan bidang yang disebut saja; isi app.json lain tetap, juga sesudah ganti key", async () => {
+    await registerApp(ctx(), "satu", { port: 4501 });
+    const repo = { id: 123, fullName: "contoh/toko-web" };
+    writeAppOrigin(env.paths, "satu", { language: "bun", repo });
+    writeAppOrigin(env.paths, "satu", { framework: "elysia" });
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), { language: "bun", framework: "elysia", repo });
+    await registerApp(ctx(), "satu", { rotateKey: true });
+    assert.equal(registration("satu").reserved_port, 4501);
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), { language: "bun", framework: "elysia", repo });
+    writeAppOrigin(env.paths, "satu", { repo: null });
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), { language: "bun", framework: "elysia", repo: null });
+    assert.throws(() => writeAppOrigin(env.paths, "tidak-ada", { language: "go" }), /belum terdaftar/);
+    assert.equal(fs.existsSync(appPaths(env.paths, "tidak-ada").dir), false);
+  });
+
+  it("writeAppOrigin menolak nilai yang tidak valid tanpa mengubah berkas", async () => {
+    await registerApp(ctx(), "satu", {});
+    writeAppOrigin(env.paths, "satu", { language: "go" });
+    const before = fs.readFileSync(appPaths(env.paths, "satu").registration, "utf8");
+    for (const patch of [{ language: "cobol" }, { framework: "rails" }, { repo: { id: 1 } }, { language: "bun", repo: { id: 0, fullName: "a/b" } }]) {
+      assert.throws(() => writeAppOrigin(env.paths, "satu", /** @type {any} */ (patch)), /tidak valid/, JSON.stringify(patch));
+    }
+    assert.equal(fs.readFileSync(appPaths(env.paths, "satu").registration, "utf8"), before);
+    writeAppOrigin(env.paths, "satu", { language: null });
+    assert.equal(registration("satu").language, null);
+  });
+
+  it("nilai tidak dikenal di app.json dibaca null, tidak pernah galat", async () => {
+    await registerApp(ctx(), "satu", {});
+    addFields("satu", { language: "cobol", framework: "rails", repo: { id: "1", fullName: "a/b" } });
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), NONE);
+    for (const repo of [{ id: 1 }, { id: -1, fullName: "a/b" }, { id: 1, fullName: "a b/c" }, { id: 1, fullName: "a" }, "a/b", []]) {
+      addFields("satu", { repo });
+      assert.equal(readAppOrigin(env.paths, "satu").repo, null, JSON.stringify(repo));
+    }
+    addFields("satu", { repo: { id: 7, fullName: "contoh/api", token: "x" } });
+    assert.deepEqual(readAppOrigin(env.paths, "satu").repo, { id: 7, fullName: "contoh/api" });
+    fs.writeFileSync(appPaths(env.paths, "satu").registration, "bukan json");
+    assert.deepEqual(readAppOrigin(env.paths, "satu"), NONE);
   });
 });

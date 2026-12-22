@@ -142,6 +142,48 @@ describe("deploy app node", () => {
     assert.equal(state.history.at(-1)?.result, "failed");
   });
 
+  it("cek sehat gagal dan PORT di shared/.env kosong atau berbeda dari deploy.json: pesannya menyebut PORT itu", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    /** @param {string} envText @param {import("./helpers.js").FakeOptions} [options] */
+    const failure = async (envText, options = { health: () => 0 }) => {
+      fs.writeFileSync(app.env, envText);
+      const fake = fakeSystem(options);
+      const error = await run("words", SHA1, nodeManifest("words"), fake).then(
+        () => assert.fail("deploy seharusnya gagal"),
+        (/** @type {Error} */ e) => e,
+      );
+      assert.equal(readState(app, "words").history.at(-1)?.error, error.message);
+      assert.equal(fs.readFileSync(app.env, "utf8"), envText, ".env tidak diubah");
+      return error.message;
+    };
+    const other = "TOKEN=rahasia-sekali\n";
+
+    assert.match(await failure(`${other}PORT=4999\n`), /tidak menjawab dalam 5 detik; PORT=4999 di shared\/\.env berbeda dari port 4300 di deploy\.json/);
+    for (const empty of ["PORT=\n", 'PORT=""\n']) {
+      assert.match(await failure(`${other}${empty}`), /; PORT di shared\/\.env kosong, padahal port di deploy\.json 4300/);
+    }
+    // Baris terakhir yang dipakai systemd.
+    assert.match(await failure("PORT=4300\nPORT=4999\n"), /PORT=4999/);
+    // Juga kalau gagalnya karena crash (mis. port itu sudah dipakai).
+    assert.match(await failure("PORT=4999\n", { restarts: () => 1 }), /crash saat start; PORT=4999/);
+    // Nilai yang bukan nomor port tidak disalin ke pesan.
+    const junk = await failure("PORT=rahasia-sekali\n");
+    assert.match(junk, /PORT di shared\/\.env bukan nomor port/);
+    assert.doesNotMatch(junk, /rahasia/);
+    for (const fine of [other, `${other}PORT=4300\n`, `${other}PORT="4300"\n`, "# PORT=4999\nPORT=4999\nPORT=4300\n"]) {
+      const message = await failure(fine);
+      assert.doesNotMatch(message, /PORT|rahasia/, fine);
+    }
+  });
+
+  it("PORT di shared/.env yang berbeda tidak ditolak: deploy yang sehat tetap jalan", async () => {
+    await register("words", "PORT=4999\n");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA1);
+    assert.equal(fs.readFileSync(appPaths(env.paths, "words").env, "utf8"), "PORT=4999\n");
+  });
+
   it("service mati setelah sempat sehat (mis. 409) → gagal", async () => {
     await register("words");
     let checks = 0;

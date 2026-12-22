@@ -2,13 +2,13 @@ import { Navigate, useParams } from "react-router";
 import type { Session } from "../api";
 import { NavTabs, PageHead } from "../ui/controls";
 import { AccessTab } from "./settings/Access";
-import { NotificationsTab } from "./settings/Notifications";
+import { SummaryTab } from "./settings/Summary";
 import { UsersTab } from "./settings/Users";
 import { VersionTab } from "./settings/Version";
 
 const TABS: [string, string][] = [
   ["/settings/access", "Akses panel"],
-  ["/settings/notifications", "Notifikasi"],
+  ["/settings/summary", "Ringkasan harian"],
   ["/settings/users", "Pengguna"],
   ["/settings/version", "Versi"],
 ];
@@ -29,7 +29,7 @@ export function SettingsPage({
       <PageHead title="Pengaturan" />
       <NavTabs label="Bagian pengaturan" tabs={TABS} />
       {tab === "access" && <AccessTab onChanged={onDoorsChanged} />}
-      {tab === "notifications" && <NotificationsTab onSaved={onDoorsChanged} />}
+      {tab === "summary" && <SummaryTab />}
       {tab === "users" && <UsersTab me={session.username} />}
       {tab === "version" && <VersionTab />}
     </>

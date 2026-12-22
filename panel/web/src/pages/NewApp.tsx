@@ -1,18 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useNavigationType, useSearchParams } from "react-router";
-import { type DeployKey, getApp, registerApp } from "../api";
+import {
+  type AppInfo,
+  type DeployKey,
+  getApp,
+  type Inspection,
+  type RepoRef,
+  registerApp,
+  setDomainModes,
+} from "../api";
 import { answerLost } from "../lib/backup-outcome";
-import { type AppForm, NAME_RE } from "../lib/manifest";
+import type { DomainDns, DomainMode } from "../lib/dns-words";
+import { appOfFile, belongsElsewhere, linkCommand } from "../lib/inspection";
+import { type AppForm, formFrom, NAME_RE, ownSettings } from "../lib/manifest";
 import { useOverview } from "../overview";
 import { useToast } from "../toast";
 import { Card, Crumb, Empty, Notice, PageHead } from "../ui/controls";
 import { FormDialog } from "../ui/form-dialog";
+import { LinkHint } from "../ui/link-hint";
 import { useLive } from "./app/use-live";
 import { ConnectStep } from "./new-app/ConnectStep";
 import { DeployStep } from "./new-app/DeployStep";
+import { dnsAfterRetry, notStored, unsavedModes } from "./new-app/dns-choice";
 import {
-  dropDraft,
+  draftOfRepo,
+  endDraft,
+  isRepoStep,
+  type RepoStepName,
   readDraft,
+  recentFailure,
   resumeStep,
   type Step,
   saveForm,
@@ -20,47 +36,87 @@ import {
   setBaseline,
   setupPath,
   startDraft,
+  stepOf,
 } from "./new-app/draft";
 import { InfoStep } from "./new-app/InfoStep";
+import { Inspected } from "./new-app/Inspected";
 import { useKeyGuard } from "./new-app/key-guard";
+import { NotCompared, OwnSettings } from "./new-app/OwnSettings";
+import { Progress } from "./new-app/Progress";
+import { RepoStep } from "./new-app/RepoStep";
+import { SetupStep } from "./new-app/SetupStep";
+import { useInspection } from "./new-app/use-inspection";
+import { VariablesStep } from "./new-app/VariablesStep";
 
-// Tambah aplikasi, tiga langkah di satu alamat: /apps/new sebelum terdaftar, lalu ?app=<nama>&step=<1..3>. Tanpa `step`,
-// langkahnya dipilih dari keadaan aplikasi ("Lanjutkan penyiapan"). Kunci deployment hanya ada di state halaman ini.
+// Tambah aplikasi. Before the app is registered: /apps/new chooses a repository, ?repo=<id> checks what was recognised,
+// ?manual=1 is the form by hand. After that ?app=<name>&step=<step>; without `step` it is chosen from the state of the app
+// ("Lanjutkan penyiapan"). Kunci deployment hanya ada di state halaman ini.
 
 const POLL_MS = 5_000;
-const STEPS = ["Informasi aplikasi", "Hubungkan GitHub", "Variabel dan deployment"];
+type Place = "repo" | Step;
+const MANUAL_STEPS: [Place, string][] = [
+  [1, "Informasi aplikasi"],
+  [2, "Hubungkan GitHub"],
+  [3, "Variabel dan deployment"],
+];
+const REPO_STEPS: ["repo" | RepoStepName, string][] = [
+  ["repo", "Repositori"],
+  ["check", "Pengaturan"],
+  ["variables", "Variabel"],
+  ["setup", "Pull request"],
+  ["progress", "Deployment"],
+];
 
-const titleOf = (app: string | null, step: Step | null) => {
-  if (app === null) return "Tambah aplikasi";
-  if (step === null || step === 1) return `Informasi ${app}`;
-  return step === 2 ? `Hubungkan ${app} ke GitHub` : `Siapkan ${app}`;
+const TITLES: Record<Step, (app: string) => string> = {
+  1: (app) => `Informasi ${app}`,
+  2: (app) => `Hubungkan ${app} ke GitHub`,
+  3: (app) => `Siapkan ${app}`,
+  check: (app) => `Pengaturan ${app}`,
+  variables: (app) => `Variabel ${app}`,
+  setup: (app) => `Siapkan repositori ${app}`,
+  progress: (app) => `Deployment ${app}`,
 };
+
+/** A static site has no variables on the server. */
+const afterCheck = (form: AppForm) => (form.type === "static" ? "setup" : "variables");
+
+/**
+ * What the first step hands over. `dns` = the modes of the domains in the form, as far as they are known here.
+ * `repo` null = by hand.
+ */
+type Info = { form: AppForm; dns: DomainDns[]; repo: RepoRef | null };
+const NOTHING = { form: null, dns: [], repo: null };
 
 export function NewAppPage() {
   const [params] = useSearchParams();
   const app = params.get("app");
-  const step = ([1, 2, 3] as const).find((n) => String(n) === params.get("step")) ?? null;
+  const step = stepOf(params.get("step"));
+  const chosen = Number(params.get("repo"));
+  const repoId = app === null && Number.isSafeInteger(chosen) && chosen > 0 ? chosen : null;
+  const manual = app === null && repoId === null && params.has("manual");
   const [key, setKey] = useState<DeployKey | null>(null);
   /** Isian terakhir di halaman ini; tetap dipakai walau penyimpanan peramban diblokir. */
-  const [made, setMade] = useState<AppForm | null>(null);
+  const [made, setMade] = useState<Info | null>(null);
   /** Isian yang menunggu kode 2FA untuk didaftarkan. */
-  const [wanted, setWanted] = useState<AppForm | null>(null);
+  const [wanted, setWanted] = useState<(Info & { framework: Inspection["framework"] }) | null>(
+    null,
+  );
   /** Permintaan yang jawabannya berisi kunci sedang berjalan. */
   const [pending, setPending] = useState(false);
   /** Aplikasi yang kuncinya mungkin sudah diganti tanpa pernah tampil. */
   const [keyLost, setKeyLost] = useState<string | null>(null);
-  /** Nama yang pendaftarannya pernah tidak terjawab di halaman ini. */
-  const unanswered = useRef<string | null>(null);
+  /** The registration that was not answered on this page, with the DNS modes the server may have stored for it. */
+  const unanswered = useRef<{ name: string; dns: DomainDns[] } | null>(null);
   const alive = useRef(false);
   const navigate = useNavigate();
   const toast = useToast();
-  const { reload } = useOverview();
+  const { data: overview, reload } = useOverview();
   const leave = useKeyGuard(
-    key !== null,
+    key?.privateKey !== undefined,
     pending,
     useCallback(() => setKey(null), []),
   );
-  useStepFocus(`${app} ${step}`);
+  useStepFocus(`${app} ${step} ${repoId} ${manual}`);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -68,11 +124,13 @@ export function NewAppPage() {
     };
   }, []);
 
-  const form = useMemo(
-    () => (made && made.name === app ? made : app === null ? null : (readDraft(app)?.form ?? null)),
-    [made, app],
-  );
+  const { form, dns, repo } = useMemo(() => {
+    if (made && made.form.name === app) return made;
+    return (app === null ? null : readDraft(app)) ?? NOTHING;
+  }, [made, app]);
   const receiveKey = (next: DeployKey) => {
+    // Without a key there is nothing to show: the server stores it at GitHub.
+    if (next.privateKey === undefined) return;
     if (alive.current) {
       setKeyLost(null);
       return setKey(next);
@@ -83,30 +141,35 @@ export function NewAppPage() {
       description: "Buka halaman aplikasinya, lanjutkan penyiapan, lalu buat kunci baru.",
     });
   };
-  const showRegistered = (form: AppForm) => {
-    saveForm(form);
-    setMade(form);
+  const showRegistered = ({ form, dns, repo }: Info) => {
+    saveForm(form, dns, repo);
+    setMade({ form, dns, repo });
     // Tombol Kembali membuka informasi aplikasi yang sudah terdaftar, bukan formulir pendaftaran.
-    navigate(setupPath(form.name, 1), { replace: true });
-    navigate(setupPath(form.name, 2));
+    navigate(setupPath(form.name, repo ? "check" : 1), { replace: true });
+    navigate(setupPath(form.name, repo ? afterCheck(form) : 2));
   };
 
-  const register = async (form: AppForm, code: string) => {
+  const register = async (info: NonNullable<typeof wanted>, code: string) => {
+    const { form, dns, repo, framework } = info;
     // Disimpan sebelum dikirim: jika jawabannya hilang, aplikasinya mungkin sudah terdaftar dan isiannya diperlukan.
-    const undo = startDraft(form);
+    const undo = startDraft(form, dns, repo);
     setPending(true);
     try {
-      const created = await registerApp(form.name, form.port, code);
+      const origin = { language: form.language, framework, ...(repo && { repo }) };
+      const created = await registerApp({ name: form.name, port: form.port, dns, origin }, code);
       receiveKey(created);
-      if (alive.current) showRegistered({ ...form, port: created.port ?? form.port });
+      if (alive.current)
+        showRegistered({ form: { ...form, port: created.port ?? form.port }, dns, repo });
     } catch (error) {
       const lost = answerLost(error);
-      const retried = unanswered.current === form.name;
-      if (retried || !lost) undo();
-      if (!retried && !lost) throw error;
-      // Yang terdaftar mungkin percobaan pertama: port yang dipesan berasal dari sana, isiannya yang terbaru.
-      if (retried) saveForm(form);
-      unanswered.current = form.name;
+      const first = unanswered.current?.name === form.name ? unanswered.current : null;
+      if (first || !lost) undo();
+      if (!first && !lost) throw error;
+      // The registered one may be the first attempt: the reserved port comes from there, the inputs from the latest. Its
+      // DNS modes are only certain if both attempts asked for the same.
+      const known = first ? dnsAfterRetry(first.dns, dns) : dns;
+      if (first) saveForm(form, known, repo);
+      unanswered.current = { name: form.name, dns: known };
       const exists = await getApp(form.name).then(
         () => true,
         () => false,
@@ -118,63 +181,127 @@ export function NewAppPage() {
         );
       }
       if (!alive.current) return;
-      setKeyLost(form.name);
-      showRegistered(form);
+      if (!repo) setKeyLost(form.name);
+      showRegistered({ form, dns: known, repo });
     } finally {
       if (alive.current) setPending(false);
       reload();
     }
   };
 
-  const current = step ?? 1;
+  const repository = useInspection(repoId);
+  const apps = overview?.apps ?? [];
+  // Another browser has no form, but the server knows the language since the registration.
+  const isStatic =
+    (form?.type ??
+      repository.inspection?.language ??
+      apps.find(({ name }) => name === app)?.language) === "static";
+  /** The app of this repository: bound to it on the server, or registered from it in this browser and not bound yet. */
+  const userOf = (id: number) => {
+    const free = apps.filter(({ current, repo }) => !current && !repo).map(({ name }) => name);
+    const drafted = draftOfRepo(id, free);
+    return apps.find(({ repo }) => repo?.id === id) ?? apps.find(({ name }) => name === drafted);
+  };
+  const user = repoId === null ? undefined : userOf(repoId);
+  const byRepo = isRepoStep(step) || (app === null && !manual) || (step === null && repo !== null);
+  const steps: [Place, string][] = byRepo
+    ? REPO_STEPS.filter(([id]) => !(id === "variables" && isStatic))
+    : MANUAL_STEPS;
+  const place = app === null ? (repoId === null ? (manual ? 1 : "repo") : "check") : (step ?? 1);
   return (
     <div className="wiz">
       <Crumb to="/" label="Aplikasi" current="Tambah aplikasi" />
-      <PageHead title={titleOf(app, step)} />
-      <ol className="steps">
-        {STEPS.map((text, i) => (
-          <li
-            key={text}
-            className={i + 1 < current ? "done" : undefined}
-            aria-current={i + 1 === current ? "step" : undefined}
-          >
-            {text}
-          </li>
-        ))}
-      </ol>
-      {app === null ? (
+      <PageHead
+        title={
+          app === null
+            ? repoId === null
+              ? "Tambah aplikasi"
+              : "Periksa pengaturan"
+            : step === null
+              ? `Siapkan ${app}`
+              : TITLES[step](app)
+        }
+      />
+      <StepList steps={steps} place={place} />
+      {app === null && !manual && repoId === null && <RepoStep />}
+      {manual && (
         <InfoStep
           key="new"
           registered={null}
           reserved={null}
           form={null}
+          dns={[]}
           busy={wanted !== null}
-          onDone={setWanted}
+          onDone={(form, dns) => setWanted({ form, dns, repo: null, framework: null })}
         />
-      ) : (
+      )}
+      {user && <InUse app={user} />}
+      {repoId !== null && !user && (
+        <Inspected key={repoId} state={repository}>
+          {(inspection) => {
+            const owner = appOfFile(inspection, apps);
+            return owner ? (
+              <AppThere
+                app={owner}
+                repo={inspection.repo.fullName}
+                checking={repository.loading}
+                onCheck={repository.reload}
+              />
+            ) : (
+              <InfoStep
+                registered={null}
+                reserved={null}
+                form={null}
+                dns={[]}
+                inspection={inspection}
+                busy={wanted !== null}
+                onDone={(form, dns) =>
+                  setWanted({
+                    form,
+                    dns,
+                    repo: inspection.repo,
+                    framework: form.language === inspection.language ? inspection.framework : null,
+                  })
+                }
+              />
+            );
+          }}
+        </Inspected>
+      )}
+      {app !== null && (
         <Registered
           key={app}
           app={app}
           step={step}
           form={form}
+          dns={dns}
+          repo={repo}
           deployKey={key?.name === app ? key : null}
           keyLost={keyLost === app}
           onKey={receiveKey}
           onKeyLost={() => setKeyLost(app)}
           onBusy={setPending}
-          onForm={(form) => {
-            saveForm(form);
-            setMade(form);
+          onInfo={(info) => {
+            saveForm(info.form, info.dns, info.repo);
+            setMade(info);
           }}
           onLeave={leave}
         />
       )}
       {wanted && (
         <FormDialog
-          title={`Buat aplikasi ${wanted.name}?`}
-          text="Server menyiapkan tempat dan kunci deployment untuk aplikasi ini. Belum ada yang dijalankan hingga deployment pertama."
+          title={`Buat aplikasi ${wanted.form.name}?`}
+          text={
+            wanted.repo
+              ? "Server menyiapkan tempat untuk aplikasi ini. Repositori Anda belum diubah, dan belum ada yang dijalankan."
+              : "Server menyiapkan tempat dan kunci deployment untuk aplikasi ini. Belum ada yang dijalankan hingga deployment pertama."
+          }
           action="Buat aplikasi"
-          busyText="Membuat aplikasi. Tunggu sebentar, kuncinya hanya ditampilkan sekali."
+          busyText={
+            wanted.repo
+              ? "Membuat aplikasi…"
+              : "Membuat aplikasi. Tunggu sebentar, kuncinya hanya ditampilkan sekali."
+          }
           code
           hold
           run={({ code }) => register(wanted, code)}
@@ -182,6 +309,119 @@ export function NewAppPage() {
         />
       )}
     </div>
+  );
+}
+
+/** All steps; on a phone only the current one is written out. */
+function StepList({ steps, place }: { steps: [Place, string][]; place: Place }) {
+  const at = steps.findIndex(([id]) => id === place);
+  const many = steps.length > 3;
+  return (
+    <>
+      <ol className={many ? "steps many" : "steps"}>
+        {steps.map(([, text], i) => (
+          <li
+            key={text}
+            className={i < at ? "done" : undefined}
+            aria-current={i === at ? "step" : undefined}
+          >
+            <span>{text}</span>
+          </li>
+        ))}
+      </ol>
+      {many && at >= 0 && (
+        <p className="steps-now" aria-hidden="true">
+          Langkah {at + 1} dari {steps.length}: {steps[at]?.[1]}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The repository already has an app that is not finished, or another one: a second app could never use it. */
+function InUse({ app }: { app: AppInfo }) {
+  return (
+    <Card>
+      <Empty
+        title={`Repositori ini sudah dipakai ${app.name}`}
+        action={
+          <>
+            <Link className="btn" to="/apps/new">
+              Pilih repositori lain
+            </Link>
+            <Link className="btn go" to={app.current ? `/apps/${app.name}` : setupPath(app.name)}>
+              {app.current ? "Buka aplikasinya" : "Lanjutkan penyiapan"}
+            </Link>
+          </>
+        }
+      >
+        {app.current
+          ? "Satu repositori hanya untuk satu aplikasi."
+          : "Aplikasinya sudah terdaftar, tetapi belum selesai disiapkan. Untuk memulai dari awal, hapus dahulu aplikasi itu dari halamannya."}
+      </Empty>
+    </Card>
+  );
+}
+
+/** The deploy.json in the repository names an app of this server, which is not connected with this repository. */
+function AppThere({
+  app,
+  repo,
+  checking,
+  onCheck,
+}: {
+  app: AppInfo;
+  repo: string;
+  checking: boolean;
+  onCheck: () => void;
+}) {
+  const { name, current } = app;
+  const other = belongsElsewhere(app, repo);
+  return (
+    <>
+      <Card
+        title={other ? `Nama ${name} sudah dipakai` : `Repositori ini milik aplikasi ${name}`}
+        text={
+          other
+            ? `deploy.json di ${repo} memakai nama ${name}, sedangkan aplikasi itu ${app.repo ? "terhubung dengan" : "di-deploy dari"} ${other}.`
+            : current
+              ? `${name} sudah berjalan di server ini. Deployment-nya tetap berfungsi seperti biasa, dan tidak ada yang perlu ditambahkan.`
+              : `${name} sudah terdaftar di server ini, tetapi belum pernah di-deploy.`
+        }
+        pad
+      >
+        {other ? (
+          <>
+            <p className="new-there">
+              Untuk aplikasi baru, ganti <code>name</code> di deploy.json repositori ini, lalu
+              periksa ulang.
+            </p>
+            {!app.repo && (
+              <p className="new-there">
+                Jika ini repositori yang sama dan hanya berganti nama di GitHub, jangan ubah berkas
+                itu. Deployment tetap berfungsi, dan hanya dalam keadaan ini aplikasinya boleh
+                dihubungkan dari terminal dengan <code>{linkCommand(name, repo)}</code>.
+              </p>
+            )}
+          </>
+        ) : (
+          <LinkHint app={name} repo={repo} />
+        )}
+      </Card>
+      <div className="acts new-end">
+        <Link className="btn" to="/apps/new">
+          Pilih repositori lain
+        </Link>
+        {other && (
+          <button type="button" className="btn" disabled={checking} onClick={onCheck}>
+            Periksa ulang
+          </button>
+        )}
+        <Link className="btn go" to={current ? `/apps/${name}` : setupPath(name)}>
+          {current ? "Buka aplikasinya" : "Lanjutkan penyiapan"}
+        </Link>
+      </div>
+    </>
   );
 }
 
@@ -201,24 +441,29 @@ function useStepFocus(place: string) {
 function Registered({
   app,
   step,
-  form,
+  form: typed,
+  dns: stored,
+  repo: chosen,
   deployKey,
   keyLost,
   onKey,
   onKeyLost,
   onBusy,
-  onForm,
+  onInfo,
   onLeave,
 }: {
   app: string;
   step: Step | null;
   form: AppForm | null;
+  dns: DomainDns[];
+  /** From this browser. Once the app is bound, the server decides. */
+  repo: RepoRef | null;
   deployKey: DeployKey | null;
   keyLost: boolean;
   onKey: (key: DeployKey) => void;
   onKeyLost: () => void;
   onBusy: (busy: boolean) => void;
-  onForm: (form: AppForm) => void;
+  onInfo: (info: Info) => void;
   onLeave: (go: () => void) => void;
 }) {
   const navigate = useNavigate();
@@ -226,13 +471,15 @@ function Registered({
   /** Pernah terlihat tanpa versi yang berjalan: yang muncul setelahnya adalah hasil penyiapan ini. */
   const [waited, setWaited] = useState(deployKey !== null);
   const [deployed, setDeployed] = useState(false);
+  /** Changed information, and the DNS modes in it that still have to be stored with a 2FA code. */
+  const [unsaved, setUnsaved] = useState<(Info & { modes: DomainDns[] }) | null>(null);
   const named = NAME_RE.test(app) && app !== "panel";
   const { data, error, reload } = useLive(
     useCallback(
       () => (named ? getApp(app) : Promise.reject(new Error("tidak valid"))),
       [app, named],
     ),
-    step === 3 && !deployed && named ? POLL_MS : null,
+    (step === 3 || step === "progress") && !deployed && named ? POLL_MS : null,
   );
   // Riwayat dari sebelum aplikasi didaftarkan lagi dicatat sebelum dipakai untuk memilih langkah.
   if (data) setBaseline(app, data.lastDeploy ?? null);
@@ -242,16 +489,41 @@ function Registered({
     if (running === false) setWaited(true);
     if (running !== true) return;
     setDeployed(true);
-    dropDraft(app);
     reloadApps();
   }, [running, app]);
   useEffect(() => {
-    if (running === false && (step === 2 || step === 3)) saveStep(app, step);
+    if (running === false && step !== null && step !== 1 && step !== "check") saveStep(app, step);
   }, [running, app, step]);
+  const repo = data?.repo ?? chosen;
+  // Bound to another repository in the terminal: what was filled in here belongs to the old one.
+  const moved = chosen !== null && repo !== null && chosen.id !== repo.id;
+  const form = moved ? null : typed;
+  const dns = moved ? [] : stored;
+  /** Filled in here for this repository: not to be lost before it was compared with the file that is in use. */
+  const pending = form !== null && !form.locked && chosen !== null;
+  /** The app runs, so the file that counts is in the repository now. What was read before that is old. */
+  const [reread, setReread] = useState(false);
+  const repository = useInspection(isRepoStep(step) || reread ? (repo?.id ?? null) : null);
+  const { inspection, forget } = repository;
+  useEffect(() => {
+    if (running !== true || !pending || reread) return;
+    setReread(true);
+    forget();
+  }, [running, pending, reread, forget]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `form` because the user may have dropped their version
+  useEffect(() => {
+    if (running === true) endDraft(app, reread ? inspection : null);
+  }, [running, app, reread, inspection, form]);
+  const own = ownSettings(form, inspection);
+  /** A deploy.json that names another app must not move what belongs to this one. */
+  const keep = (info: Info) => onInfo({ ...info, form: { ...info.form, name: app } });
+  /** A deploy.json on the default branch decides, whatever was filled in before it was merged. */
+  const formOf = (inspection: Inspection | null) =>
+    inspection?.existing.deployJson ? formFrom(inspection) : form;
 
   const missing = error !== null && /tidak (?:terdaftar|valid)/.test(error);
   useEffect(() => {
-    if (missing) dropDraft(app);
+    if (missing) endDraft(app, null);
   }, [missing, app]);
 
   if (missing)
@@ -287,25 +559,117 @@ function Registered({
         </Notice>
       </div>
     );
-  if (running && !waited) return <Navigate to={`/apps/${app}`} replace />;
+  const comparison =
+    own && inspection && repo ? (
+      <OwnSettings
+        form={own}
+        repo={repo.fullName}
+        branch={inspection.branch}
+        onDrop={() => {
+          keep({ form: formFrom(inspection), dns, repo });
+          if (step === "setup" || step === "progress") saveStep(app, step);
+        }}
+        onReturn={repository.reload}
+      />
+    ) : pending && repository.error !== null ? (
+      <NotCompared
+        error={repository.error}
+        loading={repository.loading}
+        onRetry={repository.reload}
+      />
+    ) : null;
+  if (running && !waited) {
+    const reading = pending && (!reread || (inspection === null && repository.error === null));
+    if (reading)
+      return (
+        <p className="page-state" role="status">
+          Membaca repositori…
+        </p>
+      );
+    if (comparison === null) return <Navigate to={`/apps/${app}`} replace />;
+    return (
+      <>
+        {comparison}
+        <div className="acts new-end">
+          <p className="dim">{app} sudah berjalan di server ini.</p>
+          <Link className="btn go" to={`/apps/${app}`}>
+            Buka halaman aplikasi
+          </Link>
+        </div>
+      </>
+    );
+  }
   if (step === null)
     return (
-      <Navigate to={setupPath(app, resumeStep(readDraft(app), data?.lastDeploy ?? null))} replace />
+      <Navigate
+        to={setupPath(
+          app,
+          resumeStep(readDraft(app), data?.lastDeploy ?? null, data?.repo != null),
+        )}
+        replace
+      />
     );
 
-  if (step === 1)
-    return (
+  // Not bound and unknown in this browser: only the way by hand is left.
+  if (step === "check" && repo === null) return <Navigate to={setupPath(app, 2)} replace />;
+
+  if (step === 1 || step === "check") {
+    const proceed = (info: Info) => {
+      // A locked form only showed the file in the repository: what was filled in here stays.
+      keep(info.form.locked && form !== null && !form.locked ? { ...info, form } : info);
+      navigate(setupPath(app, info.repo ? afterCheck(info.form) : 2));
+    };
+    const info = (inspection: Inspection | null) => (
       <InfoStep
         registered={app}
         reserved={readDraft(app)?.reserved ?? null}
         form={form}
-        busy={false}
-        onDone={(next) => {
-          onForm(next);
-          navigate(setupPath(app, 2));
+        dns={dns}
+        inspection={inspection}
+        busy={unsaved !== null}
+        onDone={(form, next) => {
+          const info = { form, dns: next, repo: step === "check" ? repo : null };
+          const modes = unsavedModes(dns, next);
+          if (modes.length === 0) proceed(info);
+          else setUnsaved({ ...info, modes });
         }}
       />
     );
+    return (
+      <>
+        {step === "check" && repo ? (
+          <Inspected key={repo.id} state={repository} registered>
+            {info}
+          </Inspected>
+        ) : (
+          info(null)
+        )}
+        {unsaved && (
+          <FormDialog
+            title={
+              unsaved.modes.length === 1
+                ? `Simpan pengaturan DNS ${unsaved.modes[0]?.domain}?`
+                : `Simpan pengaturan DNS ${unsaved.modes.length} domain?`
+            }
+            text={modesText(unsaved.modes)}
+            action="Simpan dan lanjutkan"
+            code
+            run={async ({ code, signal }) => {
+              try {
+                await setDomainModes(unsaved.modes, code);
+              } catch (error) {
+                // Some may be stored and others not, so all of them are asked for again.
+                if (form !== null) keep({ form, dns: notStored(dns, unsaved.modes), repo: chosen });
+                throw error;
+              }
+              if (!signal.aborted) proceed(unsaved);
+            }}
+            onClose={() => setUnsaved(null)}
+          />
+        )}
+      </>
+    );
+  }
   if (step === 2)
     return (
       <ConnectStep
@@ -323,5 +687,73 @@ function Registered({
         }}
       />
     );
-  return <DeployStep app={app} form={form} detail={data} error={error} />;
+  if (step === 3) return <DeployStep app={app} form={form} dns={dns} detail={data} error={error} />;
+  if (repo === null) return <Navigate to={setupPath(app, 2)} replace />;
+  if (step === "variables")
+    return (
+      <Inspected state={repository} registered>
+        {(inspection) => {
+          const form = formOf(inspection);
+          // Filled in with another browser: the repository gives it back, only the domain has to be typed again.
+          if (form === null) return <Navigate to={setupPath(app, "check")} replace />;
+          if (form.type === "static") return <Navigate to={setupPath(app, "setup")} replace />;
+          return (
+            <VariablesStep
+              app={app}
+              form={form}
+              inspection={inspection}
+              onNext={() => navigate(setupPath(app, "setup"))}
+            />
+          );
+        }}
+      </Inspected>
+    );
+  return (
+    <>
+      {/* On the setup page the error of the reading has its own place. */}
+      {(own || step === "progress") && comparison}
+      {step === "progress" ? (
+        <Progress
+          app={app}
+          repo={repo}
+          dns={dns}
+          detail={data}
+          failed={recentFailure(readDraft(app), data?.lastDeploy ?? null)}
+          error={error}
+          repository={repository}
+        />
+      ) : (
+        <SetupStep
+          app={app}
+          repo={repo}
+          bound={data?.repo != null}
+          form={formOf(inspection)}
+          differs={own !== null}
+          repository={repository}
+          onEnded={() => {
+            repository.forget();
+            reload();
+          }}
+          onDone={() => navigate(setupPath(app, "progress"))}
+        />
+      )}
+    </>
+  );
+}
+
+/** What storing these modes means, before the code is asked. */
+function modesText(modes: DomainDns[]): string {
+  const of = (wanted: DomainMode) =>
+    modes.filter(({ mode }) => mode === wanted).map(({ domain }) => domain);
+  const [auto, manual] = [of("auto"), of("manual")];
+  const about = (domains: string[]) =>
+    modes.length === 1 ? "domain ini" : domains.join(", ").replace(/, (?=[^,]*$)/, " dan ");
+  return [
+    auto.length > 0 &&
+      `Shiplite akan membuat dan memperbarui catatan DNS ${about(auto)} melalui Cloudflare.`,
+    manual.length > 0 &&
+      `Catatan DNS ${about(manual)} akan Anda buat sendiri. Shiplite tidak mengubahnya.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }

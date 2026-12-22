@@ -108,7 +108,7 @@ export function createS3(config, deps = {}) {
   const hide = (message) => secrets.reduce((m, s) => (s ? m.split(s).join("<rahasia>") : m), message);
 
   /** Koneksi gagal atau putus, juga di tengah isi jawaban. @param {unknown} error */
-  const unreachable = (error) => new S3Error(`R2 tidak bisa dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0, null);
+  const unreachable = (error) => new S3Error(`Penyimpanan tidak bisa dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0, null);
 
   /**
    * @param {string} method
@@ -153,7 +153,7 @@ export function createS3(config, deps = {}) {
       const rawCode = xmlValue(text, "Code");
       const code = rawCode === null ? null : hide(rawCode);
       const message = xmlValue(text, "Message");
-      throw new S3Error(`R2 menolak ${method} (${res.status}${code ? ` ${code}` : ""})${message ? `: ${hide(message)}` : ""}`, res.status, code);
+      throw new S3Error(`Penyimpanan menolak ${method} (${res.status}${code ? ` ${code}` : ""})${message ? `: ${hide(message)}` : ""}`, res.status, code);
     }
     return res;
   }
@@ -191,7 +191,7 @@ export function createS3(config, deps = {}) {
       const res = await request("GET", key, { headers: { range: `bytes=${start}-${end}` } });
       if (res.status !== 200 && res.status !== 206) {
         await res.body?.cancel();
-        throw new S3Error(`R2 menjawab GET sebagian dengan status ${res.status}`, res.status, null);
+        throw new S3Error(`Penyimpanan menjawab GET sebagian dengan status ${res.status}`, res.status, null);
       }
       let skip = res.status === 200 ? start : 0;
       let left = end - start + 1;

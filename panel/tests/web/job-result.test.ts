@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { JobView } from "../../web/src/api";
-import { jobEnd, jobResult } from "../../web/src/lib/job-result";
+import { hasNotes, jobEnd, jobResult } from "../../web/src/lib/job-result";
 
 const result = (
   type: string,
@@ -203,4 +203,41 @@ it("teks yang dikenali memang ditulis engine", () => {
     " tidak terpasang`",
   ])
     expect(engine, text).toContain(text);
+});
+
+describe("github-setup", () => {
+  it("names the work and says that repeating is safe, once", () => {
+    const refused = result("github-setup", 'repositori contoh/toko sudah dipakai aplikasi "kasir"');
+    expect(refused).toMatchObject({ title: "Siapkan repositori kasir: tidak selesai" });
+    expect(refused.description).toContain("aman diulang");
+    const temporary =
+      "GitHub tidak menjawab. Aman dijalankan lagi: yang sudah selesai tidak digandakan";
+    expect(result("github-setup", temporary).description).toBe(`${temporary}.`);
+    expect(result("github-setup", null, { status: "lost" }).description).toContain("aman diulang");
+  });
+});
+
+describe("jobs that end well with something left to do", () => {
+  const NOTE =
+    "! Secret DEPLOY_* di contoh/toko tidak dapat dihapus: GitHub belum dihubungkan. Hapus di GitHub: Settings → Secrets and variables → Actions.";
+  const job = (type: string, status = "ok") =>
+    ({ type, target: "kasir", status, error: null }) as JobView;
+
+  it("removing an app without GitHub does not claim to be complete", () => {
+    const { tone, title, description } = jobResult(job("app-remove"), `✓ Dihapus\n${NOTE}\n`);
+    expect(tone).toBe("warn");
+    expect(title).toContain("selesai, dengan catatan");
+    expect(description).toBe(NOTE.slice(2));
+    expect(jobEnd(job("app-remove"), NOTE)).toMatchObject({ status: "warn" });
+    // Nothing to say, or the log could not be read.
+    expect(jobResult(job("app-remove"), "✓ Dihapus\n").tone).toBe("ok");
+    expect(jobResult(job("app-remove")).tone).toBe("ok");
+  });
+
+  it("only jobs of the engine count: the output of a command may contain anything", () => {
+    expect(hasNotes(job("app-exec"))).toBe(false);
+    expect(jobResult(job("app-exec"), NOTE).tone).toBe("ok");
+    const source = readFileSync(new URL("../../../engine/lib/jobs.js", import.meta.url), "utf8");
+    expect(source).toContain("! Secret");
+  });
 });

@@ -10,7 +10,7 @@ Deploy banyak app ke **satu VM kecil** tanpa Docker: Caddy (HTTPS otomatis), sys
 pekerjaan sehari-hari: menambah dan menghapus aplikasi, variabel lingkungan, log, perintah sekali jalan, cadangan,
 domain, runtime, dan peringatan.
 
-Status: Fase 2a (semua pekerjaan sehari-hari dari panel; belum diumumkan).
+Status: Fase 2b (menghubungkan GitHub, Cloudflare, penyimpanan, dan notifikasi dari panel; belum diumumkan).
 
 ## Syarat
 
@@ -21,6 +21,7 @@ Status: Fase 2a (semua pekerjaan sehari-hari dari panel; belum diumumkan).
   internet (firewall penyedia VPS juga), supaya sertifikat HTTPS bisa terbit.
 - Domain tidak wajib untuk memasang dan membuka panel. Untuk aplikasi, domainnya boleh di
   penyedia mana pun; dengan Cloudflare, catatan DNS-nya dapat dibuat otomatis.
+- Aplikasi di repositori GitHub, karena build berjalan di GitHub Actions.
 
 ## Pasang
 
@@ -46,6 +47,7 @@ Di akhir, installer mencetak:
    ```
    Panel      https://<acak>.trycloudflare.com
    Kode setup ABCD-2345 (berlaku 60 menit)
+   Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.
    Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url
    Cadangan   ssh -L 4600:127.0.0.1:4600 budi@203.0.113.10  lalu buka http://localhost:4600
    ```
@@ -61,7 +63,7 @@ Di akhir, installer mencetak:
    browser tidak menampilkan peringatan.
 2. Masukkan kode setup, pilih username dan password (minimal 12 karakter).
 3. Pindai QR di aplikasi authenticator (Google Authenticator, Aegis, dll.), lalu masukkan satu kode 2FA untuk membuktikan.
-4. Hubungkan Telegram atau Discord di **Pengaturan › Notifikasi**, supaya alamat panel yang berganti dikirim ke ponsel
+4. Hubungkan Telegram atau Discord di **Sambungan › Notifikasi**, supaya alamat panel yang berganti dikirim ke ponsel
    Anda.
 
 Kode hilang atau kedaluwarsa: `sudo shiplite panel-setup-code`. Menambah atau mengatur ulang pengguna:
@@ -88,7 +90,7 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite
 ```
 
 Server yang memakai rilis uji (`-rc.N`) diperbarui dengan menyebut versinya, karena `latest` hanya menunjuk rilis penuh
-dan bisa lebih lama daripada yang terpasang: [engine/README.md](engine/README.md) bagian 8. Cara kembali dari 0.4 ke 0.3
+dan bisa lebih lama daripada yang terpasang: [engine/README.md](engine/README.md) bagian 8. Cara kembali dari 0.5 ke 0.4
 ada di bagian yang sama.
 
 App yang sedang jalan tidak di-restart. Update pertama ke 0.3 me-restart Caddy satu kali, jadi semua situs putus
@@ -99,6 +101,17 @@ untuk melanjutkan.
 cloudflared diperbarui bersama paket sistem: `sudo apt update && sudo apt upgrade`. Update keamanan otomatis bawaan
 Ubuntu (unattended-upgrades) tidak mencakup repo Cloudflare. Supaya versi barunya dipakai:
 `sudo systemctl restart shiplite-tunnel`. Alamat tunnel berganti setiap kali cloudflared mulai ulang.
+
+### Yang berubah dari 0.4
+
+- **Aplikasi yang sudah ada tetap di-deploy seperti biasa**, tanpa mengubah repositori atau secret-nya. Jika ingin, hubungkan
+  dengan repositorinya: hubungkan GitHub di **Sambungan › GitHub**, lalu jalankan
+  `sudo shiplite github-link <nama> <pemilik/repo>`. Setelah itu, **Buat kunci baru** di panel langsung memperbarui secret
+  di GitHub, jadi tidak ada yang perlu disalin.
+- **Variabel `PORT` diisi otomatis** mulai deployment berikutnya, sesuai `port` di `deploy.json`. Nilai `PORT` yang Anda isi
+  sendiri tetap didahulukan, termasuk yang kosong.
+- **Semua sambungan ada di halaman Sambungan**: GitHub, Cloudflare, penyimpanan cadangan, dan notifikasi. Menu
+  **Pengaturan › Notifikasi** pindah ke **Sambungan › Notifikasi**; ringkasan harian tetap di **Pengaturan**.
 
 ### Yang berubah dari 0.3
 
@@ -120,9 +133,13 @@ dan halaman login tidak ada di alamat IP server.
 
 - **Alamatnya bisa berganti**, mis. setelah reboot. Alamat saat ini: `sudo shiplite panel-url`, baris `Panel:` di setiap
   login SSH, atau pesan Telegram/Discord (kalau sudah diisi), yang juga memberi tahu kalau tunnel mati dan pulih.
+- **Alamat baru bisa terlambat aktif.** Cloudflare kadang baru mengumumkannya beberapa menit setelah tunnel tersambung;
+  sampai saat itu browser menampilkan bahwa alamatnya tidak ditemukan. Tunggu, atau pakai terowongan SSH (baris
+  `Cadangan`). Tidak perlu memasang ulang.
 - **HTTPS berakhir di Cloudflare**, lalu diteruskan lewat tunnel terenkripsi ke server. Artinya password, kode 2FA,
-  kunci deployment yang ditampilkan, dan nilai variabel yang diisi di panel melewati Cloudflare (juga lewat pintu
-  domain dengan proxy Cloudflare). Kalau itu tidak bisa diterima, pakai pintu IP atau terowongan SSH.
+  kunci deployment yang ditampilkan, nilai variabel dan token yang diisi di panel, serta kode sekali pakai dari GitHub
+  saat menghubungkannya melewati Cloudflare (juga lewat pintu domain dengan proxy Cloudflare). Kalau itu tidak bisa
+  diterima, pakai pintu IP atau terowongan SSH.
 - **Tanpa jaminan uptime.** Cloudflare menyediakan quick tunnel untuk uji coba. Untuk alamat tetap, pasang domain panel
   (bagian berikut).
 - **Server harus bisa keluar ke port 7844 (TCP dan UDP)**, port yang dipakai cloudflared. Port masuk tidak perlu dibuka.
@@ -133,7 +150,7 @@ dan halaman login tidak ada di alamat IP server.
 Panel punya tiga pintu: **tunnel** (bawaan server baru), **IP** (`https://<ip-server>`, cadangan), dan **domain**
 (opsional). Semuanya diatur dari dashboard, **Pengaturan › Akses panel**:
 
-- **Pasang domain panel.** Dengan DNS otomatis (`sudo shiplite dns-setup`) record dibuat sendiri; tanpa itu halaman
+- **Pasang domain panel.** Dengan Cloudflare terhubung (**Sambungan › Cloudflare DNS**) record dibuat sendiri; tanpa itu halaman
   menampilkan record A yang harus dibuat dan tombol cek.
 - **Nyalakan Cloudflare Access.** Buat aplikasi Access (self-hosted) untuk domain panel di Cloudflare Zero Trust, buka
   panel lewat domain itu, lalu isi team domain dan AUD tag. Panel menolak menyimpan kalau request itu sendiri tidak
@@ -154,8 +171,8 @@ Padanannya di terminal: `sudo shiplite panel-deploy --domain <domain> --access-t
 
 - **Login tertahan karena orang lain menebak password Anda:** jeda percobaan lewat internet tidak berlaku di terowongan
   SSH, jadi masuk lewat situ.
-- **Alamat tunnel tidak bisa dibuka:** alamat yang baru berganti kadang baru terbuka setelah sekitar satu menit. Lihat
-  alamat saat ini dengan `sudo shiplite panel-url`. Kalau tunnel mati: `sudo systemctl restart shiplite-tunnel`
+- **Alamat tunnel tidak bisa dibuka:** alamat yang baru berganti kadang baru aktif setelah beberapa menit, paling lama
+  sekitar 30 menit. Lihat alamat saat ini dengan `sudo shiplite panel-url`. Kalau tunnel mati: `sudo systemctl restart shiplite-tunnel`
   (alamatnya berganti).
 - **Access salah diatur atau Cloudflare bermasalah:** `sudo shiplite panel-ip on` membuka pintu IP walau Access aktif.
   Request lewat IP tidak dicek Access, tetapi tetap wajib password dan 2FA, dan dashboard menampilkan peringatan selama
@@ -165,28 +182,47 @@ Padanannya di terminal: `sudo shiplite panel-deploy --domain <domain> --access-t
 
 ## Aplikasi pertama dari panel
 
-Yang dibutuhkan: repositori GitHub berisi aplikasi, dan panel yang sudah dapat dibuka. Tidak ada langkah di terminal
+Yang dibutuhkan: panel yang sudah dapat dibuka, dan repositori GitHub berisi aplikasi Anda. Tidak ada langkah di terminal
 server.
 
-1. **Hubungkan Cloudflare** (sekali saja, opsional): **Domain › Hubungkan Cloudflare**, isi token API. Sesudah itu
-   catatan DNS setiap aplikasi dibuat sendiri. Tanpa langkah ini, buat catatan A domain aplikasi secara manual.
-2. **Aplikasi › Tambah aplikasi.** Pilih bahasa, isi nama dan domain, lalu periksa **Pengaturan lanjutan** (build, berkas
-   yang dikirim, perintah menjalankan aplikasi, batas RAM, folder data). Runtime yang belum terpasang dapat dipasang dari
-   halaman itu. **Buat aplikasi** meminta kode 2FA.
+1. **Hubungkan GitHub** (sekali saja): buka **Sambungan › GitHub**, lalu pilih **Hubungkan GitHub**. Anda membuat *GitHub
+   App* milik Anda sendiri, di akun pribadi atau organisasi Anda, lalu memasangnya di repositori yang Anda pilih. Kuncinya
+   hanya disimpan di server Anda. Di repositori yang dipilih, dan hanya di sana, App itu dapat membaca dan menulis kode,
+   workflow, dan pull request, mengisi secret (tanpa dapat membaca nilainya), dan melihat hasil GitHub Actions.
+2. **Aplikasi › Tambah aplikasi**, lalu pilih repositorinya. Shiplite mengenali bahasa dan framework dari berkas di
+   dalamnya. Belum ada yang diubah.
+3. **Periksa pengaturan yang dikenali**: nama, domain, dan **Pengaturan lanjutan** (build, berkas yang dikirim, perintah
+   menjalankan aplikasi, batas RAM, folder data). Untuk domain, pilih catatan DNS otomatis melalui Cloudflare atau
+   [manual](#domain-tanpa-cloudflare). Runtime yang belum terpasang dapat dipasang dari halaman itu. **Buat aplikasi**
+   meminta kode 2FA.
 
-   <img src="docs/assets/panel-tambah-aplikasi.png" alt="Halaman Tambah aplikasi: pilihan bahasa, nama, dan domain" width="720">
+   <img src="docs/assets/panel-tambah-aplikasi.png" alt="Halaman Tambah aplikasi: jenis aplikasi, nama, domain, dan pengaturan lanjutan" width="720">
 
-3. **Hubungkan GitHub.** Salin tiga secret (`DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_HOST_KEY`) ke repositori, lalu
-   simpan `deploy.json` dan `.github/workflows/deploy.yml` yang ditampilkan. `DEPLOY_SSH_KEY` hanya ditampilkan sekali
-   dan hilang saat halaman dimuat ulang; gantinya **Buat kunci baru**. Jika SSH server tidak memakai port 22, buat juga
-   secret `DEPLOY_PORT` dan tambahkan `DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}` di bagian `secrets` workflow itu.
-4. **Variabel dan deployment.** Tempel isi `.env` jika aplikasi membutuhkannya, lakukan commit, lalu push ke branch
-   `main`. Halaman menunggu deployment pertama dan menampilkan hasilnya.
+4. **Isi variabel** yang dibutuhkan aplikasi. Namanya diambil dari berkas contoh seperti `.env.example`; nilainya langsung
+   disimpan di server, tidak lewat GitHub. Situs statis tidak memiliki langkah ini.
+5. **Buat pull request.** Shiplite mengisi secret deployment di repositori, lalu membuat satu pull request berisi
+   `deploy.json` dan `.github/workflows/deploy.yml`. Berkas yang sudah ada tidak diubah.
+6. **Gabungkan pull request itu di GitHub**, setelah memeriksa perintah `build` di dalamnya. Build dimulai, dan panel
+   menampilkan kemajuannya sampai aplikasi berjalan.
 
    <img src="docs/assets/panel-aplikasi.png" alt="Halaman satu aplikasi: versi yang berjalan, pemakaian RAM, dan detailnya" width="720">
 
-Setelah itu setiap push ke `main` men-deploy versi baru. Bentuk lengkap `deploy.json` (worker, cron, proteksi password,
-dan lainnya) ada di [engine/README.md](engine/README.md).
+Setelah itu setiap push ke branch utama men-deploy versi baru, dan pengaturan aplikasi diubah di `deploy.json`. Bentuk
+lengkapnya (worker, header, pengalihan, dan lainnya) ada di [engine/README.md](engine/README.md).
+
+**Server tidak pernah meng-clone repositori atau menjalankan build.** GitHub Actions membangun aplikasi, lalu mengirim
+hasilnya ke server lewat SSH dengan kunci khusus untuk setiap aplikasi. Untuk mengenali aplikasi, server hanya membaca
+daftar berkas dan beberapa berkas kecil lewat API GitHub.
+
+### Cara manual, tanpa menghubungkan GitHub
+
+1. **Aplikasi › Tambah aplikasi › Isi manual.** Pilih bahasa, isi nama dan domain, periksa **Pengaturan lanjutan**, lalu
+   pilih **Buat aplikasi**.
+2. Salin tiga secret (`DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_HOST_KEY`) ke repositori, lalu simpan `deploy.json` dan
+   `.github/workflows/deploy.yml` yang ditampilkan. `DEPLOY_SSH_KEY` hanya ditampilkan sekali dan hilang saat halaman dimuat
+   ulang; gantinya **Buat kunci baru**. Jika SSH server tidak memakai port 22, buat juga secret `DEPLOY_PORT`.
+3. Tempel isi `.env` jika aplikasi membutuhkannya, lakukan commit, lalu push ke branch `main` (jika branch utamanya bernama
+   lain, ubah dahulu di `deploy.yml`). Halaman menunggu deployment pertama dan menampilkan hasilnya.
 
 ### Yang dapat dilakukan di panel
 
@@ -194,12 +230,13 @@ dan lainnya) ada di [engine/README.md](engine/README.md).
 |---|---|
 | Aplikasi | Status, versi, dan RAM setiap aplikasi; mulai ulang, kembali ke versi sebelumnya, hapus (dengan atau tanpa datanya) |
 | Aplikasi › satu aplikasi | Riwayat deployment dengan judul commit, variabel lingkungan, log, perintah sekali jalan, kunci deployment baru |
-| Domain | Status DNS dan sertifikat, sinkronkan DNS, token Cloudflare, pindahkan domain ke server ini |
-| Cadangan | Atur penyimpanan S3 (mis. Cloudflare R2), cadangkan sekarang, periksa, pulihkan |
+| Domain | Status DNS dan sertifikat, sinkronkan DNS, pemeriksaan domain manual, pindahkan domain ke server ini |
+| Cadangan | Cadangkan sekarang, periksa, pulihkan |
 | Aktivitas | Peringatan, proses yang berjalan beserta log-nya, dan riwayat tindakan semua pengguna |
 | Kondisi server | RAM, disk, grafik tujuh hari, dan hasil `shiplite periksa` |
-| Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Go hanya dicatat, karena programnya dibangun di GitHub |
-| Pengaturan | Akses panel, notifikasi, pengguna, versi |
+| Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Program Go, Rust, dan Bun tidak memerlukan runtime di server |
+| Sambungan | GitHub, Cloudflare, penyimpanan cadangan, dan notifikasi: hubungkan, tes, putuskan |
+| Pengaturan | Akses panel, ringkasan harian, pengguna, versi |
 
 Tindakan berisiko meminta kode 2FA lagi. Untuk Variabel dan Perintah, satu kode berlaku 10 menit untuk satu aplikasi.
 Pekerjaan panjang tetap berjalan walaupun tab ditutup atau panel dimulai ulang, dan hanya satu pekerjaan berjalan pada
@@ -212,6 +249,7 @@ satu waktu.
 | Memasang dan memperbarui Shiplite (`shiplite-install.sh`, `panel-deploy`) | Mengganti program yang menjalankan panel itu sendiri |
 | Memperbarui Python (`sudo apt update && sudo apt upgrade`) | Python berasal dari paket Ubuntu dan diperbarui bersama sistem operasi |
 | `panel-setup-code` | Membuktikan bahwa pembuat admin pertama memang pemilik server |
+| Menghubungkan repositori yang sudah memiliki secret deployment (`github-link <nama> <pemilik/repo>`): diisi sendiri, atau tersisa dari aplikasi yang dihapus tanpa secret-nya | Secret itu mungkin masih dipakai server lain, jadi hanya diganti atas izin Anda |
 | `agent-access` | Memberi aplikasi lain akses ke agent, jadi sengaja tidak dapat dilakukan dari panel |
 | Memulihkan cadangan panel (`backup-restore panel`) | Panel berhenti selama datanya diganti |
 | Variabel panel di luar notifikasi (`env panel`, `env-set panel`, `env-unset panel`) | Dapat mengubah program yang dijalankan panel |
@@ -222,6 +260,60 @@ satu waktu.
 
 `runtime ensure` dan `backup-run` tidak perlu dijalankan sendiri: keduanya dipanggil installer dan jadwal cadangan malam.
 Perintah lain di `sudo shiplite help` memiliki padanan di panel, dan keduanya dapat dipakai bergantian.
+
+## Sambungan
+
+Semua sambungan **opsional** dan diatur di halaman **Sambungan**. Shiplite tidak memiliki akun atau layanan pusat: setiap
+pemilik server memakai akunnya sendiri, dan token serta kuncinya disimpan di servernya sendiri.
+
+| Sambungan | Gunanya | Tanpa sambungan ini |
+|---|---|---|
+| GitHub | Mengenali aplikasi, mengisi secret, membuat pull request, dan menampilkan kemajuan build | Secret dan kedua berkas disalin sendiri. Aplikasi yang sudah disiapkan tetap dapat di-deploy |
+| Cloudflare DNS | Membuat dan memperbarui catatan DNS domain aplikasi | Catatan DNS dibuat sendiri, di penyedia domain mana pun. Tunnel panel tetap berfungsi, karena tidak memakai akun |
+| Penyimpanan cadangan: Cloudflare R2, Backblaze B2, AWS S3, MinIO, atau layanan lain yang kompatibel dengan S3 | Menyimpan cadangan harian yang terenkripsi di luar server, untuk data yang tercantum di `backup` pada `deploy.json` | Aplikasi tetap berjalan, tetapi datanya hanya ada di server itu |
+| Telegram | Mengirim peringatan, ringkasan harian, dan alamat panel yang berganti. Tekan **Start** di bot Anda sebelum mengirim pesan uji | Peringatan tetap tampil di **Aktivitas** |
+| Discord | Sama dengan Telegram, ke satu kanal lewat webhook | Sama dengan Telegram. Satu saluran sudah cukup |
+| Healthchecks.io | Memberi tahu Anda jika seluruh server mati | Peringatan lain tetap berfungsi, tetapi server yang mati total tidak dapat mengabarkannya |
+
+### Domain tanpa Cloudflare
+
+Domain boleh berada di penyedia mana pun. Saat menambah aplikasi, pilih **Manual** pada **Catatan DNS**; tanpa Cloudflare,
+hanya itu pilihannya. Lalu buat satu catatan untuk setiap domain di penyedia domain Anda:
+
+| Jenis | Nama | Nilai |
+|---|---|---|
+| `A` | `toko` untuk `toko.example.com`, atau `@` untuk `example.com` | alamat IPv4 server, mis. `203.0.113.10` |
+
+Hapus catatan `AAAA` dengan nama yang sama jika mengarah ke server lain. Panel menampilkan catatan yang harus dibuat dan
+memeriksanya: di langkah terakhir penambahan aplikasi, dan sesudahnya di **Domain › Domain manual** dengan tombol
+**Periksa**. Sertifikat HTTPS dibuat otomatis setelah deployment pertama selesai dan catatannya benar. Shiplite tidak
+mengubah catatan manual, jadi perbarui sendiri jika alamat server berganti.
+
+Jika Cloudflare terhubung, mode dipilih per domain dan dapat diubah di halaman **Domain**, atau dengan
+`sudo shiplite dns-manual <domain>` dan `sudo shiplite dns-auto <domain>`.
+
+## Bahasa dan framework
+
+| Bahasa | Diuji otomatis dari awal sampai akhir | Juga dikenali |
+|---|---|---|
+| Node | Express | Next.js, Nuxt, SvelteKit, Astro dengan `@astrojs/node`, Fastify, Hono, NestJS, server Node lain |
+| Situs statis | Astro | Vite, React, Vue, Svelte, HTML biasa, dan hasil ekspor statis Next.js, Nuxt, dan SvelteKit |
+| PHP | Laravel | Symfony, PHP lain (WordPress belum didukung) |
+| Python | Flask | Django, FastAPI; untuk Python lain, perintah menjalankannya diisi sendiri |
+| Go | `net/http` | program Go lain |
+| Rust | axum | program Rust lain |
+| Bun | Hono | Elysia |
+
+- **Diuji otomatis** berarti sebuah proyek contoh dikenali, dibangun, dikirim, dan berjalan sehat tanpa mengubah usulan
+  Shiplite (`release/e2e-github.sh`, dengan GitHub tiruan). Laravel memerlukan variabel, minimal `APP_KEY`; panel
+  menampilkan petunjuknya.
+- **Juga dikenali** berarti Shiplite mengusulkan pengaturannya, tetapi tidak ada uji otomatis dari awal sampai akhir.
+  Symfony, misalnya, belum pernah dijalankan. Periksa build dan perintah menjalankannya sebelum memilih **Buat aplikasi**.
+- **Selain itu** (mis. Java, .NET, Ruby, Elixir, atau proyek yang hanya memiliki Dockerfile), panel menampilkan "Jenis
+  aplikasi belum dikenali" dan memilih **Program lain**. Isi sendiri build, berkas yang dikirim, dan perintah
+  menjalankannya. Ini hanya berhasil jika build menghasilkan program yang dapat langsung dijalankan di Linux x86_64 dan
+  menerima koneksi di `127.0.0.1` pada port dari variabel `PORT`. Image Docker tidak dapat dijalankan.
+- Satu repositori untuk satu aplikasi, di folder utamanya. Repositori berisi beberapa proyek belum didukung.
 
 ## Cadangan dan kunci privatnya
 
@@ -251,8 +343,8 @@ karena panel sendiri yang memeriksanya.
 
 | Penyerang yang menguasai proses panel | |
 |---|---|
-| **Dapat** | menghapus aplikasi beserta datanya; mendaftarkan aplikasi baru dan membuat kunci deployment baru, yang tetap berlaku setelah panel dipulihkan; membaca data dan variabel semua aplikasi lewat Perintah; mengubah variabel dan menjalankan kode sebagai user setiap aplikasi; mengalihkan cadangan berikutnya ke penyimpanan dan kunci miliknya; memindahkan domain; mengganti token Cloudflare; mengubah alamat panel dan mematikan Cloudflare Access; menambah pengguna panel; mengirim halaman palsu yang mencuri kata sandi atau kunci privat |
-| **Tidak dapat, selama kernel dan agent tidak punya celah** | menjalankan perintah bebas sebagai root; membaca token Cloudflare dan kunci penyimpanan yang tersimpan; membuka cadangan lama tanpa kunci privatnya; menghapus jejak di journald (`journalctl -t shiplite-agent`) |
+| **Dapat** | menghapus aplikasi beserta datanya; mendaftarkan aplikasi baru dan membuat kunci deployment baru, yang tetap berlaku setelah panel dipulihkan; membaca data dan variabel semua aplikasi lewat Perintah; mengubah variabel dan menjalankan kode sebagai user setiap aplikasi; mengalihkan cadangan berikutnya ke penyimpanan dan kunci miliknya; memindahkan domain; mengganti token Cloudflare; memutus sambungan; mengganti secret deployment dan membuat pull request di repositori yang dipilih; mengambil kunci GitHub App saat Anda menghubungkan GitHub; mengubah alamat panel dan mematikan Cloudflare Access; menambah pengguna panel; mengirim halaman palsu yang mencuri kata sandi atau kunci privat |
+| **Tidak dapat, selama kernel dan agent tidak punya celah** | menjalankan perintah bebas sebagai root; membaca token Cloudflare, kunci penyimpanan, dan kunci GitHub App yang sudah tersimpan; membuka cadangan lama tanpa kunci privatnya; menghapus jejak di journald (`journalctl -t shiplite-agent`) |
 
 Yang mengurangi risikonya: pasang Cloudflare Access di depan domain panel, atau tutup semua pintu dan buka panel hanya
 lewat terowongan SSH. Aplikasi lain di server tidak mendapat kuasa panel. Kecuali yang Anda beri `agent-access`: aplikasi
@@ -263,10 +355,27 @@ sendiri.
 
 **Setelah kejadian**, memasang ulang panel saja belum cukup. Periksa juga dari terminal server:
 
-- `sudo journalctl -t shiplite-agent`: semua perubahan yang dilakukan lewat panel.
+- `sudo journalctl -t shiplite-agent -t shiplite-job -t shiplite`: semua perubahan yang dilakukan lewat panel. Untuk
+  GitHub, catatannya menyebut App yang dihubungkan beserta pemiliknya, dan ID serta nama repositori yang menerima kunci
+  deployment.
 - `sudo cat /home/deploy/.ssh/authorized_keys`: setiap baris adalah kunci deployment yang masih berlaku, dengan nama
   aplikasinya di ujung baris. Hapus aplikasi yang tidak Anda kenal (`sudo shiplite remove <nama>`) dan ganti kunci yang
-  lain (`sudo shiplite register <nama> --rotate-key`).
+  lain (`sudo shiplite register <nama> --rotate-key`, lalu tempelkan ke secret `DEPLOY_SSH_KEY` di GitHub).
+- **Kunci GitHub App**, jika GitHub pernah dihubungkan: anggap sudah diketahui. Panel tidak dapat membaca kunci yang sudah
+  tersimpan. Namun, saat GitHub dihubungkan, kode sekali pakai dari GitHub melewati panel, dan siapa pun yang memegang kode
+  itu dapat menukarnya dengan kunci App. Penyerang juga dapat memutus sambungan supaya Anda menghubungkannya lagi. Dengan
+  kunci itu ia dapat menulis ke semua repositori yang dipilih, dari mana pun. Memutus sambungan di panel saja tidak
+  mencabutnya:
+  1. Hapus setiap App Shiplite di GitHub: **Settings › Developer settings › GitHub Apps**, pilih App-nya, lalu
+     **Advanced › Delete GitHub App**. Untuk organisasi, mulai dari **Settings** organisasi itu.
+  2. Di repositori yang dipilih, periksa commit, workflow, dan pull request yang tidak Anda kenal, lalu ganti semua secret
+     lain di sana.
+  3. Setelah panel dipasang ulang, putuskan sambungan lama di **Sambungan › GitHub**, lalu hubungkan lagi.
+  4. Jalankan `sudo shiplite list` dan periksa kolom **REPOSITORI** untuk setiap aplikasi. Kunci baru dikirim ke repositori
+     itu, dan penyerang dapat mengarahkannya ke repositori lain. Jika tidak sesuai, perbaiki dahulu dengan
+     `sudo shiplite github-link <nama> <pemilik/repo>`.
+  5. Setelah semuanya benar, pilih **Buat kunci baru** di tab **Pengaturan** halaman setiap aplikasi; `DEPLOY_SSH_KEY` di
+     GitHub ikut diperbarui.
 - `sudo ls -l /var/spool/cron/crontabs`: Shiplite tidak pernah membuat crontab. Berkas bernama `app-<nama>` berarti
   sebuah aplikasi memasang jadwalnya sendiri, yang tetap berjalan setelah aplikasi itu di-deploy ulang. Lihat isinya, lalu
   hapus dengan `sudo crontab -r -u app-<nama>`.
@@ -280,8 +389,8 @@ sendiri.
 - Semua sesi dan perangkat tepercaya: jalankan `sudo shiplite panel-user reset <nama>` untuk setiap pengguna panel, lalu
   selesaikan penyiapan ulangnya, karena sesi dan perangkat tepercaya pengguna itu baru berakhir saat itu. Hapus pengguna
   yang tidak Anda kenal di **Pengaturan › Pengguna**.
-- Pengguna panel, token Cloudflare, kunci penyimpanan, dan semua nilai variabel aplikasi: anggap sudah diketahui, lalu
-  ganti.
+- Pengguna panel, token Cloudflare, kunci penyimpanan, token bot Telegram, webhook Discord, dan semua nilai variabel
+  aplikasi: anggap sudah diketahui, lalu ganti.
 
 ## Dokumentasi
 

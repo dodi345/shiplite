@@ -23,7 +23,7 @@ describe("answerLost", () => {
 
   it("penolakan panel atau engine adalah bukti", () => {
     expect(answerLost(new ApiError(403, "Kode 2FA salah."))).toBe(false);
-    expect(answerLost(new ApiError(424, "R2 menolak PUT (403 AccessDenied)"))).toBe(false);
+    expect(answerLost(new ApiError(424, "Penyimpanan menolak PUT (403 AccessDenied)"))).toBe(false);
     expect(answerLost(new ApiError(424, "agent menolak permintaan"))).toBe(false);
   });
 
@@ -60,7 +60,7 @@ describe("verifyFailure", () => {
   it("selain itu pemeriksaannya tidak selesai; cadangannya belum tentu bermasalah", () => {
     for (const text of [
       null,
-      "R2 tidak bisa dihubungi: fetch failed",
+      "Penyimpanan tidak bisa dihubungi: fetch failed",
       "dihentikan sebelum selesai (server dimatikan atau layanannya dihentikan)",
       "melewati batas waktu",
       "pekerjaan terhenti tanpa hasil (server mati atau prosesnya dihentikan)",
@@ -97,7 +97,7 @@ describe("restoreFailure", () => {
 
   it("gagal sebelum data disentuh", () => {
     for (const text of [
-      "R2 tidak bisa dihubungi: fetch failed",
+      "Penyimpanan tidak bisa dihubungi: fetch failed",
       "tidak bisa dibuka: kunci privat salah, atau file rusak/diubah",
       "backup rusak, restore dibatalkan:\n  - data/app.db: checksum tidak cocok",
     ])

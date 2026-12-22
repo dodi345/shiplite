@@ -7,7 +7,6 @@ import {
   NAME_RE,
   parseManifest,
 } from "../../../engine/lib/manifest.js";
-import type { AppType } from "../../web/src/api";
 import {
   type AppForm,
   addressProblem,
@@ -15,7 +14,6 @@ import {
   cleanDomain,
   defaultsFor,
   defaultVersion,
-  dnsNote,
   domainProblem,
   nameProblem,
   problemsByField,
@@ -32,9 +30,10 @@ import {
   setBaseline,
   startDraft,
 } from "../../web/src/pages/new-app/draft";
+import type { Language } from "../../web/src/ui/logos";
 
-const TYPES: AppType[] = ["node", "python", "php", "binary", "static"];
-const form = (type: AppType, extra: Partial<AppForm> = {}): AppForm => ({
+const LANGUAGES: Language[] = ["node", "python", "php", "go", "rust", "bun", "static"];
+const form = (type: Language, extra: Partial<AppForm> = {}): AppForm => ({
   ...defaultsFor(type),
   name: "toko",
   domain: "toko.example.com",
@@ -52,12 +51,15 @@ const problemsOf = (manifest: unknown): string[] => {
 };
 
 it("isian bawaan setiap bahasa diterima engine", () => {
-  for (const type of TYPES) {
+  for (const type of LANGUAGES) {
     const manifest = buildManifest(form(type));
     expect(problemsOf(manifest), type).toEqual([]);
     // deploy.json yang disalin pengguna sudah melewati JSON.
     expect(problemsOf(JSON.parse(JSON.stringify(manifest))), type).toEqual([]);
-    expect(parseManifest(manifest), type).toMatchObject({ type, domains: ["toko.example.com"] });
+    expect(parseManifest(manifest), type).toMatchObject({
+      type: defaultsFor(type).type,
+      domains: ["toko.example.com"],
+    });
   }
   expect(buildManifest(form("static"))).not.toHaveProperty("port");
 });
@@ -83,19 +85,19 @@ it("perintah sebelum versi baru aktif: kosong = tidak ditulis", () => {
   expect(manifest.release).toEqual(["php", "artisan", "migrate", "--force"]);
   expect(problemsOf(manifest)).toEqual([]);
   const broken = problemsOf(buildManifest(form("php", { release: "npm run migrate" })));
-  expect(Object.keys(problemsByField(broken, "php").fields)).toEqual(["release"]);
+  expect(Object.keys(problemsByField(broken, form("php")).fields)).toEqual(["release"]);
 });
 
 it("yang harus disediakan proyek mengikuti isian", () => {
-  const needs = (type: AppType, extra: Partial<AppForm> = {}) =>
+  const needs = (type: Language, extra: Partial<AppForm> = {}) =>
     requirements(form(type, extra)).join("\n");
-  for (const type of TYPES.filter((t) => t !== "static")) {
+  for (const type of LANGUAGES.filter((t) => t !== "static")) {
     expect(needs(type), type).toContain(`\`${defaultsFor(type).health}\` dengan status 200`);
     expect(needs(type, { health: "/sehat", port: 4711 }), type).toContain("`/sehat`");
   }
   // Server yang membaca PORT tidak menjawab di port yang benar tanpa variabel itu.
   expect(needs("node", { port: 4711 })).toContain("`PORT=4711`");
-  expect(needs("binary", { port: 4711 })).toContain("`PORT=4711`");
+  expect(needs("go", { port: 4711 })).toContain("`PORT=4711`");
   expect(needs("python", { port: 4711 })).not.toContain("PORT=");
   expect(needs("node", { start: "node server.js --port {port}" })).not.toContain("PORT=");
   expect(needs("node", { start: "node server.js --port 4500" })).not.toContain("PORT=");
@@ -116,7 +118,7 @@ it("yang harus disediakan proyek mengikuti isian", () => {
   expect(needs("python", { start: "python -m uvicorn app.main:api --port {port}" })).toMatch(
     /`api`.*`app\/main\.py`/,
   );
-  expect(needs("binary")).toContain("`go.mod`");
+  expect(needs("go")).toContain("`go.mod`");
   expect(needs("static")).toContain("`dist/index.html`");
   expect(needs("static")).not.toContain("status 200");
   expect(needs("php")).toContain("`public/index.php`");
@@ -148,11 +150,11 @@ it("alamat server: IP atau nama host saja", () => {
 });
 
 it("tanpa domain: layanan diterima engine, situs statis ditolak dengan penjelasan", () => {
-  for (const type of TYPES.filter((t) => t !== "static")) {
+  for (const type of LANGUAGES.filter((t) => t !== "static")) {
     const manifest = buildManifest(form(type, { domain: "" }));
     expect(manifest.domains, type).toEqual([]);
     expect(problemsOf(manifest), type).toEqual([]);
-    expect(domainProblem("", type)).toBeNull();
+    expect(domainProblem("", defaultsFor(type).type)).toBeNull();
   }
   expect(problemsOf(buildManifest(form("static", { domain: "" })))).toHaveLength(1);
   expect(domainProblem("", "static")).toContain("memerlukan domain");
@@ -171,7 +173,7 @@ it("port: ditulis ke perintah, dan tidak disebut selama belum dipilih", () => {
   expect(parseManifest(buildManifest(form("python", { port: 4711 }))).start).toContain(
     "127.0.0.1:4711",
   );
-  for (const type of TYPES) {
+  for (const type of LANGUAGES) {
     const manifest = buildManifest(form(type, { port: null }));
     expect(manifest).not.toHaveProperty("port");
     expect(JSON.stringify(manifest)).not.toContain("{port}");
@@ -187,7 +189,7 @@ it("PHP: folder publik atau perintah; versi build yang kosong tidak ditulis", ()
   expect(problemsOf(command)).toEqual([]);
   expect(buildManifest(form("static", { version: "", build: " " }))).not.toHaveProperty("node");
   expect(buildManifest(form("static", { version: "", build: " " }))).not.toHaveProperty("build");
-  expect(buildManifest(form("binary", { version: "" }))).not.toHaveProperty("go");
+  expect(buildManifest(form("go", { version: "" }))).not.toHaveProperty("go");
 });
 
 it("workflow sama dengan templat engine", () => {
@@ -195,7 +197,10 @@ it("workflow sama dengan templat engine", () => {
     new URL("../../../engine/templates/caller-workflow.yml", import.meta.url),
     "utf8",
   );
-  expect(WORKFLOW).toBe(template.replace(/^(?:#.*\n)+/, ""));
+  // Jalur salin manual selalu branch main; jalur pull request diisi engine.
+  expect(WORKFLOW).toBe(template.replace(/^(?:#.*\n)+/, "").replace("{branch}", "main"));
+  expect(WORKFLOW).toContain("shiplite/.github/workflows/deploy.yml@v0\n");
+  expect(WORKFLOW).toMatch(/^ {6}DEPLOY_PORT: \$\{\{ secrets\.DEPLOY_PORT \}\}$/m);
   expect(WORKFLOW.startsWith("name:")).toBe(true);
 });
 
@@ -221,30 +226,6 @@ it("domain: alamat yang ditempel dirapikan, sisanya mengikuti aturan engine", ()
   ]);
 });
 
-it("catatan DNS mengikuti yang dilakukan engine saat deployment", () => {
-  const zone = (name: string) => ({ name });
-  const on = (...names: string[]) => ({
-    configured: true as const,
-    originIp: "192.0.2.10",
-    zones: names.map(zone),
-  });
-  expect(dnsNote("toko.example.com", on("example.com"), null)).toBeNull();
-  expect(dnsNote("example.com", on("example.org", "example.com"), null)).toBeNull();
-  // Engine menolak deployment jika zonanya tidak terlihat oleh token.
-  expect(dnsNote("toko.example.net", on("example.com"), null)).toEqual({ kind: "refused" });
-  expect(dnsNote("bukanexample.com", on("example.com"), null)).toEqual({ kind: "refused" });
-  // Token yang tidak melihat zona apa pun: DNS dilewati, deployment tetap jalan.
-  expect(dnsNote("toko.example.com", on(), null)).toEqual({ kind: "manual", ip: "192.0.2.10" });
-  const off = { configured: false as const };
-  expect(dnsNote("toko.example.com", off, "192.0.2.20")).toEqual({
-    kind: "manual",
-    ip: "192.0.2.20",
-  });
-  expect(dnsNote("toko.example.com", off, null)).toEqual({ kind: "manual", ip: null });
-  expect(dnsNote("", off, null)).toBeNull();
-  expect(dnsNote("toko.example.com", null, null)).toBeNull();
-});
-
 it("masalah dari engine tampil di isiannya", () => {
   const broken: [Partial<AppForm>, keyof AppForm][] = [
     [{ version: "dua" }, "version"],
@@ -263,16 +244,16 @@ it("masalah dari engine tampil di isiannya", () => {
   for (const [extra, field] of broken) {
     const problems = problemsOf(buildManifest(form("node", extra)));
     expect(problems.length, field).toBeGreaterThan(0);
-    const { fields, other } = problemsByField(problems, "node");
+    const { fields, other } = problemsByField(problems, form("node"));
     expect(Object.keys(fields), JSON.stringify(extra)).toEqual([field]);
     expect(other).toEqual([]);
     expect(fields[field]).toMatch(/^[A-Z].*\.$/);
   }
   const root = problemsOf(buildManifest(form("static", { start: "/dist" })));
-  expect(Object.keys(problemsByField(root, "static").fields)).toEqual(["start"]);
+  expect(Object.keys(problemsByField(root, form("static")).fields)).toEqual(["start"]);
   expect(
-    problemsByField(problemsOf(buildManifest(form("node", { shared: ["dist"] }))), "node").fields
-      .shared,
+    problemsByField(problemsOf(buildManifest(form("node", { shared: ["dist"] }))), form("node"))
+      .fields.shared,
   ).toContain('"dist"');
 });
 
@@ -281,15 +262,15 @@ it("bentrok dengan aplikasi lain menyebut nama aplikasinya; yang tidak dikenal t
   const other = parseManifest(buildManifest(form("php", { name: "kasir" })));
   const { fields } = problemsByField(
     [...conflicts(mine, [other]), 'port 4500 sudah dipesan app "lain"'],
-    "node",
+    form("node"),
   );
   expect(fields).toEqual({
     domain: 'Domain toko.example.com sudah dipakai aplikasi "kasir".',
     port: 'Port 4500 sudah dipakai aplikasi "kasir".',
   });
-  expect(problemsByField(["deploy.json tidak dapat diperiksa", "spa: true/false"], "node")).toEqual(
-    { fields: {}, other: ["Deploy.json tidak dapat diperiksa.", "Spa: true/false."] },
-  );
+  expect(
+    problemsByField(["deploy.json tidak dapat diperiksa", "spa: true/false"], form("node")),
+  ).toEqual({ fields: {}, other: ["Deploy.json tidak dapat diperiksa.", "Spa: true/false."] });
 });
 
 it("versi bawaan: utamakan yang sudah terpasang", () => {
@@ -342,6 +323,17 @@ it("isian aplikasi yang belum di-deploy dapat dibaca lagi, sampai dihapus", () =
   dropDraft("toko");
   dropDraft("kasir");
   expect(stored.size).toBe(0);
+});
+
+it("the DNS mode is remembered only for the domain in the form", () => {
+  const dns = [{ domain: "toko.example.com", mode: "manual" as const }];
+  startDraft(form("node"), dns);
+  expect(readDraft("toko")?.dns).toEqual(dns);
+  saveForm(form("node", { domain: "baru.example.com" }), dns);
+  expect(readDraft("toko")?.dns).toEqual([]);
+  saveForm(form("node"), [{ domain: "toko.example.com", mode: "otomatis" as never }]);
+  expect(readDraft("toko")?.dns).toEqual([]);
+  dropDraft("toko");
 });
 
 it("pendaftaran yang ditolak mengembalikan yang tersimpan sebelumnya", () => {

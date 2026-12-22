@@ -16,6 +16,28 @@ function problems(value) {
 }
 
 describe("parseManifest", () => {
+  it("binary menerima rust atau bun; dua sekaligus ditolak; type lain menolak keduanya", () => {
+    const binary = { name: "api", type: "binary", domains: [], package: ["api"], port: 4900, start: ["./api"] };
+    for (const [field, version] of [["rust", "1.90"], ["rust", "1.100.1"], ["bun", "1.5"], ["bun", "1.3.14"], ["go", "1.27"]]) {
+      const m = /** @type {Record<string, unknown>} */ (parseManifest({ ...binary, [field]: version }));
+      assert.equal(m[field], version);
+      for (const other of ["go", "rust", "bun"].filter((k) => k !== field)) assert.equal(m[other], null, other);
+    }
+    for (const field of ["rust", "bun"]) {
+      for (const bad of ["latest", "1", "2.0", "1.1000", "1.90\n", " 1.90", "stable", 1.9, ["1.90"]]) {
+        assert.ok(problems({ ...binary, [field]: bad }).some((p) => p.startsWith(`${field}:`)), `${field}=${JSON.stringify(bad)}`);
+      }
+    }
+    for (const pair of [{ rust: "1.90", bun: "1.5" }, { go: "1.27", rust: "1.90" }, { go: "1.27", bun: "1.5" }]) {
+      assert.ok(problems({ ...binary, ...pair }).includes("go, rust, bun: isi paling banyak satu"), JSON.stringify(pair));
+    }
+    for (const base of [nodeManifest("api"), pythonManifest("tools"), { name: "situs", type: "static", domains: ["a.com"], package: ["dist"] }]) {
+      for (const field of ["rust", "bun"]) {
+        assert.ok(problems({ ...base, [field]: "1.90" }).some((p) => p.startsWith(`${field}: field tidak dikenal`)), `${base.type} ${field}`);
+      }
+    }
+  });
+
   it("app node: default health, shared, memory, required_env", () => {
     const m = parseManifest({
       name: "api",

@@ -1,0 +1,11 @@
+{
+  "name": "api",
+  "type": "binary",
+  "bun": "1.5",
+  "domains": ["api.example.com"],
+  "build": "bun install --frozen-lockfile && bun build --compile --minify --target=bun-linux-x64-baseline --outfile api src/index.ts",
+  "package": ["api"],
+  "port": 4900,
+  "start": ["./api"],
+  "health": "/health"
+}

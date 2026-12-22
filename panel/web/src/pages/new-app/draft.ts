@@ -1,18 +1,41 @@
-import type { Deployment } from "../../api";
-import { type AppForm, defaultsFor } from "../../lib/manifest";
+import type { Deployment, Inspection, RepoRef } from "../../api";
+import type { DomainDns } from "../../lib/dns-words";
+import { type AppForm, defaultsFor, domainsOf, isLanguage, sameAsFile } from "../../lib/manifest";
+import type { SentSetup } from "../../lib/repo-setup";
 
 // Aplikasi yang sudah terdaftar tetapi belum pernah di-deploy: server belum menyimpan deploy.json-nya, jadi isiannya
 // diingat di peramban ini supaya penyiapannya dapat dilanjutkan. Kunci dan nilai variabel tidak pernah ada di sini.
 
-/** Langkah yang memiliki alamat sendiri: 1 = informasi, 2 = GitHub, 3 = variabel dan deployment. */
-export type Step = 1 | 2 | 3;
+/** Steps with an address of their own. By hand: 1 = information, 2 = GitHub, 3 = variables and deployment. */
+export type ManualStep = 1 | 2 | 3;
+/** The same for an app from a repository. */
+export type RepoStepName = "check" | "variables" | "setup" | "progress";
+export type Step = ManualStep | RepoStepName;
+const STEPS: readonly Step[] = [1, 2, 3, "check", "variables", "setup", "progress"];
+export const stepOf = (text: string | null): Step | null =>
+  STEPS.find((step) => String(step) === text) ?? null;
+export const isRepoStep = (step: Step | null): step is RepoStepName => typeof step === "string";
+/** Where a setup can be continued; the first step of each path only opens on request. */
+type SavedStep = Exclude<Step, 1 | "check">;
 /** Tanpa `step`: halamannya memilih langkah dari keadaan aplikasi. */
 export const setupPath = (app: string, step?: Step) =>
   `/apps/new?app=${app}${step === undefined ? "" : `&step=${step}`}`;
 
+/** Before the app is registered: everything by hand, or one repository. */
+export const MANUAL_PATH = "/apps/new?manual=1";
+export const repoPath = (id: number) => `/apps/new?repo=${id}`;
+
 export type Draft = {
   form: AppForm | null;
-  step: 2 | 3;
+  /** DNS modes stored on the server for the domains in `form`. A domain left out is not known in this browser. */
+  dns: DomainDns[];
+  /** The repository chosen for this app; null = connected by hand. */
+  repo: RepoRef | null;
+  /** The setup last started from this browser; null = none, or not certain. */
+  sent: SentSetup | null;
+  /** Since when a merged pull request (`of`) waits for its build, in ms. */
+  waiting: { of: string; since: number } | null;
+  step: SavedStep;
   /** Port yang dipesan saat mendaftar; null = tidak ada, atau tidak diketahui di peramban ini. */
   reserved: number | null;
   /** Baru didaftarkan dan riwayatnya belum pernah dilihat. */
@@ -23,33 +46,83 @@ export type Draft = {
 
 const keyOf = (app: string) => `panel-new-app:${app}`;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** Isian yang utuh untuk aplikasi ini, atau null. Isinya dapat berasal dari versi panel lain. */
 function formOf(value: unknown, app: string): AppForm | null {
-  if (typeof value !== "object" || value === null) return null;
-  const form = value as AppForm;
-  if (form.name !== app || !["node", "python", "php", "binary", "static"].includes(form.type))
-    return null;
+  if (!isRecord(value) || value.name !== app) return null;
+  // Drafts of 0.4 have no language; its programs were always Go.
+  const language = value.language ?? (value.type === "binary" ? "go" : value.type);
+  if (!isLanguage(language)) return null;
+  const usual = defaultsFor(language);
+  if (value.type !== usual.type) return null;
+  const form = { base: null, locked: false, ...value, language } as AppForm;
+  if (form.base !== null && !isRecord(form.base)) return null;
   const texts = (list: unknown) => Array.isArray(list) && list.every((v) => typeof v === "string");
-  const sound = Object.entries({ ...defaultsFor(form.type), domain: "" }).every(([key, usual]) => {
+  const sound = Object.entries({ ...usual, domain: "" }).every(([key, example]) => {
     const mine = form[key as keyof AppForm];
+    if (key === "base") return true;
     if (key === "port") return mine === null || Number.isInteger(mine);
-    return Array.isArray(usual) ? texts(mine) : typeof mine === typeof usual;
+    return Array.isArray(example) ? texts(mine) : typeof mine === typeof example;
   });
   return sound ? form : null;
+}
+
+function repoOf(value: unknown): RepoRef | null {
+  if (!isRecord(value) || !Number.isInteger(value.id) || typeof value.fullName !== "string")
+    return null;
+  return { id: Number(value.id), fullName: value.fullName };
+}
+
+/** Only for the domains in the form: other modes would describe another app. Once there was one, without a list. */
+function dnsOf(value: unknown, form: AppForm | null): DomainDns[] {
+  const known = form ? domainsOf(form) : [];
+  return (Array.isArray(value) ? value : [value]).flatMap((item) => {
+    const { domain, mode } = (isRecord(item) ? item : {}) as Partial<DomainDns>;
+    if (!domain || !known.includes(domain) || (mode !== "auto" && mode !== "manual")) return [];
+    return [{ domain, mode }];
+  });
+}
+
+function sentOf(value: unknown): SentSetup | null {
+  if (!isRecord(value) || typeof value.job !== "string" || typeof value.manifest !== "string")
+    return null;
+  return { job: value.job, manifest: value.manifest };
+}
+
+function waitingOf(value: unknown): Draft["waiting"] {
+  if (!isRecord(value) || typeof value.of !== "string" || typeof value.since !== "number")
+    return null;
+  return { of: value.of, since: value.since };
 }
 
 export function readDraft(app: string): Draft | null {
   try {
     const saved = JSON.parse(localStorage.getItem(keyOf(app)) ?? "null");
-    return (
-      saved && {
-        form: formOf(saved.form, app),
-        step: saved.step === 3 ? 3 : 2,
-        reserved: Number.isInteger(saved.reserved) ? saved.reserved : null,
-        fresh: saved.fresh === true,
-        before: typeof saved.before === "string" ? saved.before : null,
-      }
-    );
+    if (!saved) return null;
+    const form = formOf(saved.form, app);
+    const repo = repoOf(saved.repo);
+    const step = stepOf(String(saved.step));
+    return {
+      form,
+      dns: dnsOf(saved.dns, form),
+      repo,
+      sent: sentOf(saved.sent),
+      waiting: waitingOf(saved.waiting),
+      step: isRepoStep(step)
+        ? step === "check"
+          ? "variables"
+          : step
+        : step === 3
+          ? 3
+          : repo
+            ? "variables"
+            : 2,
+      reserved: Number.isInteger(saved.reserved) ? saved.reserved : null,
+      fresh: saved.fresh === true,
+      before: typeof saved.before === "string" ? saved.before : null,
+    };
   } catch {
     return null;
   }
@@ -63,6 +136,7 @@ function write(app: string, draft: Draft): void {
   }
 }
 
+/** Only for what the user drops; everything else goes through `endDraft`. */
 export function dropDraft(app: string): void {
   try {
     localStorage.removeItem(keyOf(app));
@@ -72,22 +146,72 @@ export function dropDraft(app: string): void {
 }
 
 /**
+ * The setup is over. What was filled in for a repository is only deleted if a reading of it showed that nothing is lost:
+ * not because the app runs, is gone, or the repository could not be read (`inspection` null). A locked form only
+ * showed the file.
+ */
+export function endDraft(app: string, inspection: Inspection | null): void {
+  const { form = null, repo = null } = readDraft(app) ?? {};
+  if (form !== null && !form.locked && repo !== null) {
+    if (inspection?.repo.id !== repo.id || sameAsFile(form, inspection) !== true) return;
+  }
+  dropDraft(app);
+}
+
+/**
  * Sebelum pendaftaran dikirim: jika jawabannya hilang, isiannya tetap ada. Hasilnya mengembalikan yang tersimpan
  * sebelumnya, untuk pendaftaran yang ditolak.
  */
-export function startDraft(form: AppForm): () => void {
+export function startDraft(
+  form: AppForm,
+  dns: DomainDns[] = [],
+  repo: RepoRef | null = null,
+): () => void {
   const old = readDraft(form.name);
-  write(form.name, { form, step: 2, reserved: form.port, fresh: true, before: null });
+  write(form.name, {
+    ...EMPTY,
+    form,
+    dns,
+    repo,
+    step: repo ? "variables" : 2,
+    reserved: form.port,
+    fresh: true,
+  });
   return () => (old ? write(form.name, old) : dropDraft(form.name));
 }
 
-const EMPTY: Draft = { form: null, step: 2, reserved: null, fresh: false, before: null };
+const EMPTY: Draft = {
+  form: null,
+  dns: [],
+  repo: null,
+  sent: null,
+  waiting: null,
+  step: 2,
+  reserved: null,
+  fresh: false,
+  before: null,
+};
 const update = (app: string, change: Partial<Draft>) =>
   write(app, { ...(readDraft(app) ?? EMPTY), ...change });
 
 /** Isian yang diubah setelah aplikasi terdaftar. */
-export const saveForm = (form: AppForm) => update(form.name, { form, step: 2 });
-export const saveStep = (app: string, step: 2 | 3) => update(app, { step });
+export const saveForm = (form: AppForm, dns: DomainDns[] = [], repo: RepoRef | null = null) =>
+  update(form.name, { form, dns, repo, step: repo ? "variables" : 2 });
+export const saveStep = (app: string, step: SavedStep) => update(app, { step });
+
+export const saveSent = (app: string, sent: SentSetup | null) => update(app, { sent });
+
+/** Since when this pull request waits for its build: the first time it was seen so, also after a reload. */
+export function waitingSince(app: string, of: string, now: number): number {
+  const known = readDraft(app)?.waiting;
+  if (known?.of === of) return known.since;
+  update(app, { waiting: { of, since: now } });
+  return now;
+}
+
+/** The app that was started from this repository and is not running yet. `unfinished` = names that may be continued. */
+export const draftOfRepo = (id: number, unfinished: string[]): string | null =>
+  unfinished.find((app) => readDraft(app)?.repo?.id === id) ?? null;
 
 /** Dipanggil dengan keadaan pertama setelah mendaftar: deployment yang sudah ada saat itu berasal dari sebelumnya. */
 export function setBaseline(app: string, lastDeploy: Deployment | null): void {
@@ -109,6 +233,17 @@ export function recentFailure(
   return lastDeploy;
 }
 
-/** Langkah yang dibuka oleh "Lanjutkan penyiapan". Ada deployment yang masuk = GitHub sudah terhubung. */
-export const resumeStep = (draft: Draft | null, lastDeploy: Deployment | null): 2 | 3 =>
-  recentFailure(draft, lastDeploy) !== null ? 3 : (draft?.step ?? 2);
+/**
+ * Langkah yang dibuka oleh "Lanjutkan penyiapan". Ada deployment yang masuk = GitHub sudah terhubung. `bound` = the
+ * server knows the repository of this app, also if this browser has no draft of it.
+ */
+export function resumeStep(
+  draft: Draft | null,
+  lastDeploy: Deployment | null,
+  bound = false,
+): SavedStep {
+  const failed = recentFailure(draft, lastDeploy) !== null;
+  if (draft?.repo) return failed ? "progress" : draft.step;
+  if (bound) return "progress";
+  return failed ? 3 : (draft?.step ?? 2);
+}

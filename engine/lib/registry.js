@@ -26,6 +26,17 @@ import { must } from "./system.js";
  * @property {(ReleaseRef & { result: "ok" | "failed" | "rollback", error?: string })[]} history
  */
 
+const LANGUAGES = /** @type {const} */ (["node", "php", "python", "go", "rust", "bun", "static", "other"]);
+const FRAMEWORKS = /** @type {const} */ ([
+  "next", "astro", "nuxt", "svelte", "vite", "react", "vue", "express",
+  "fastify", "hono", "nestjs", "laravel", "django", "flask", "fastapi", "elysia",
+]);
+
+/** @typedef {(typeof LANGUAGES)[number]} Language */
+/** @typedef {(typeof FRAMEWORKS)[number]} Framework */
+/** @typedef {{ id: number, fullName: string }} AppRepo */
+/** @typedef {{ language: Language | null, framework: Framework | null, repo: AppRepo | null }} AppOrigin */
+
 /**
  * @param {PlatformPaths} paths
  * @param {string} name
@@ -63,7 +74,8 @@ const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile
  * --purge dipakai lagi (.env, data, riwayat), tapi app dianggap belum pernah di-deploy.
  * @param {{ paths: PlatformPaths, sys: System }} ctx
  * @param {string} name nama app yang sudah divalidasi (NAME_RE)
- * @param {{ reservedPort?: number }} [opts] reservedPort: port yang dipesan sampai deploy pertama
+ * @param {{ reservedPort?: number, origin?: Partial<AppOrigin> }} [opts] reservedPort: port reserved until the first
+ *   deployment; origin: already passed originProblem
  * @returns {boolean} true kalau baru dibuat; false kalau sudah terdaftar (tidak ada yang diubah)
  */
 export function createAppAccount(ctx, name, opts = {}) {
@@ -97,7 +109,8 @@ export function createAppAccount(ctx, name, opts = {}) {
   // Layanan release lama sudah dihapus bersama registrasinya; tanpa ini app tampak aktif padahal tidak jalan.
   fs.rmSync(app.current, { force: true });
   if (fs.existsSync(app.state)) writeState(app, { ...readState(app, name), current: null, previous: null });
-  const registration = { name, created_at: sys.now().toISOString(), reserved_port: opts.reservedPort };
+  const { language, framework, repo } = opts.origin ?? {};
+  const registration = { name, created_at: sys.now().toISOString(), reserved_port: opts.reservedPort, language, framework, repo };
   fs.writeFileSync(app.registration, `${JSON.stringify(registration, null, 2)}\n`);
   return true;
 }
@@ -240,3 +253,151 @@ export function writeState(app, state) {
   fs.writeFileSync(tmp, `${JSON.stringify({ ...state, history: state.history.slice(-20) }, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, app.state);
 }
+
+/**
+ * @template {string} T
+ * @param {readonly T[]} list
+ * @param {unknown} value
+ * @returns {T | null}
+ */
+const oneOf = (list, value) => list.find((item) => item === value) ?? null;
+
+/** @param {any} value @returns {AppRepo | null} */
+function appRepo(value) {
+  const { id, fullName } = value ?? {};
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return typeof fullName === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(fullName) ? { id, fullName } : null;
+}
+
+/**
+ * Bahasa app yang didaftarkan tanpa mencatatnya (sebelum 0.5): dari manifest aktif.
+ * @param {Manifest | null} manifest
+ * @returns {Language | null}
+ */
+function manifestLanguage(manifest) {
+  if (manifest === null) return null;
+  if (manifest.type !== "binary") return manifest.type;
+  return /** @type {const} */ (["go", "rust", "bun"]).find((tool) => manifest[tool] !== null) ?? "other";
+}
+
+/**
+ * Asal app untuk ditampilkan: bahasa, framework, dan repositori. Nilai yang tidak dikenal dibaca null.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @returns {AppOrigin}
+ */
+export function readAppOrigin(paths, name) {
+  /** @type {any} */
+  let stored = null;
+  try {
+    stored = JSON.parse(fs.readFileSync(appPaths(paths, name).registration, "utf8"));
+  } catch {
+    // tidak terdaftar, atau rusak
+  }
+  const language = stored?.language ?? null;
+  return {
+    language: language === null ? manifestLanguage(readActiveManifest(paths, name)) : oneOf(LANGUAGES, language),
+    framework: oneOf(FRAMEWORKS, stored?.framework),
+    repo: appRepo(stored?.repo),
+  };
+}
+
+/** When the app was registered, in ms on this server's clock; NaN = unknown. @param {PlatformPaths} paths @param {string} name */
+export function registeredAt(paths, name) {
+  try {
+    return Date.parse(JSON.parse(fs.readFileSync(appPaths(paths, name).registration, "utf8")).created_at);
+  } catch {
+    return Number.NaN; // not registered, or broken
+  }
+}
+
+/** @type {{ [K in keyof AppOrigin]: (value: unknown) => AppOrigin[K] }} */
+const ORIGIN_FIELDS = {
+  language: (value) => oneOf(LANGUAGES, value),
+  framework: (value) => oneOf(FRAMEWORKS, value),
+  repo: appRepo,
+};
+const ORIGIN_KEYS = /** @type {(keyof AppOrigin)[]} */ (Object.keys(ORIGIN_FIELDS));
+
+/**
+ * The invalid origin field; null = all of them can be stored.
+ * @param {Partial<Record<keyof AppOrigin, unknown>>} patch
+ * @returns {string | null}
+ */
+export function originProblem(patch) {
+  const bad = ORIGIN_KEYS.find((key) => (patch[key] ?? null) !== null && ORIGIN_FIELDS[key](patch[key]) === null);
+  return bad === undefined ? null : `${bad} tidak valid`;
+}
+
+/**
+ * Replace part of app.json; other fields stay.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {Record<string, unknown>} patch
+ */
+function updateRegistration(paths, name, patch) {
+  if (!isRegistered(paths, name)) throw new Error(`app "${name}" belum terdaftar`);
+  const file = appPaths(paths, name).registration;
+  const stored = { ...JSON.parse(fs.readFileSync(file, "utf8")), ...patch };
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(stored, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Store the origin fields named in patch in app.json; other fields stay. null clears a field; any other invalid value is
+ * rejected.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {Partial<AppOrigin>} patch
+ */
+export function writeAppOrigin(paths, name, patch) {
+  const problem = originProblem(patch);
+  if (problem !== null) throw new Error(`app "${name}": ${problem}`);
+  const given = ORIGIN_KEYS.filter((key) => patch[key] !== undefined);
+  updateRegistration(paths, name, Object.fromEntries(given.map((key) => [key, patch[key] === null ? null : ORIGIN_FIELDS[key](patch[key])])));
+}
+
+/** Apps by repository id. @param {PlatformPaths} paths @returns {Map<number, string>} */
+export function appsByRepo(paths) {
+  /** @type {Map<number, string>} */
+  const apps = new Map();
+  for (const name of listAppNames(paths)) {
+    const { repo } = readAppOrigin(paths, name);
+    if (repo !== null) apps.set(repo.id, name);
+  }
+  return apps;
+}
+
+/**
+ * Repository setup record in app.json.
+ * @typedef {object} SetupRecord
+ * @property {number} repo repository id; a record for another repository does not count
+ * @property {string[]} commits commits made by Shiplite that may be the tip of the shiplite/setup branch
+ * @property {string | null} secretsAt when the secrets were last stored by a setup, on GitHub's clock
+ * @property {string[]} stored DEPLOY_* secrets in the repository that were stored by Shiplite, not by its owner
+ * @property {boolean} mayReplace root allowed replacing the owner's own DEPLOY_* secrets (github-link)
+ */
+
+/**
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {number} repo
+ * @returns {SetupRecord} empty when missing, broken, or for another repository
+ */
+export function readSetupRecord(paths, name, repo) {
+  /** @type {any} */
+  let stored = null;
+  try {
+    stored = JSON.parse(fs.readFileSync(appPaths(paths, name).registration, "utf8")).github_setup;
+  } catch {
+    // not registered, or broken
+  }
+  if (stored?.repo !== repo) return { repo, commits: [], secretsAt: null, stored: [], mayReplace: false };
+  const texts = (/** @type {unknown} */ list) => (Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);
+  const secretsAt = typeof stored.secretsAt === "string" ? stored.secretsAt : null;
+  return { repo, commits: texts(stored.commits), secretsAt, stored: texts(stored.stored), mayReplace: stored.mayReplace === true };
+}
+
+/** @param {PlatformPaths} paths @param {string} name @param {SetupRecord} record */
+export const writeSetupRecord = (paths, name, record) => updateRegistration(paths, name, { github_setup: record });

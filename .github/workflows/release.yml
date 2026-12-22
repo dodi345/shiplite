@@ -1,11 +1,12 @@
 # Rilis Shiplite dari tag v<VERSION> (atau v<VERSION>-rc.N = prerelease): CI lengkap dulu (ci.yml), lalu paket
 # dibangun dan diterbitkan di GitHub Releases (shiplite.tar.gz, shiplite-install.sh, SHA256SUMS), lalu dipasang dari
-# rilis itu di runner baru seperti server sungguhan dan diuji asap.
+# rilis itu di runner baru seperti server sungguhan dan diuji asap. After a full release the tag v0 moves to it.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Not "v*": moving the tag v0 (job move-v0) is not a release.
+    tags: ["v*.*.*"]
 
 permissions:
   contents: read
@@ -120,3 +121,42 @@ jobs:
           sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
           sudo shiplite list || true
           sudo tail -n 100 /var/log/shiplite/setup.log || true
+
+  # User repositories call deploy.yml@v0. Only a full release that was installed successfully from GitHub Releases moves
+  # the tag; a test release (-rc.N) never does. The tag is moved through the API, so this job runs no code from the repo.
+  move-v0:
+    name: Move the tag v0 to this release
+    needs: [publish, verify]
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # One at a time over all releases; the job itself refuses to go back to an older version.
+    concurrency:
+      group: move-v0
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      - name: Move v0
+        run: |
+          if [[ ! "$TAG" =~ ^v0\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$TAG is not a full 0.x release; v0 stays where it is"
+            exit 0
+          fi
+          newest="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' \
+            | grep -E '^v0\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [[ "$newest" != "$TAG" ]]; then
+            echo "::warning::the newest full 0.x release is \"$newest\"; v0 is not moved to $TAG"
+            exit 0
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/v0" --silent 2> /dev/null; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/v0" -f sha="$COMMIT" -F force=true --silent
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/v0 -f sha="$COMMIT" --silent
+          fi
+          echo "✓ v0 → ${COMMIT:0:7} ($TAG)"

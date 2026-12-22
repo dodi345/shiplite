@@ -7,7 +7,7 @@ import { execArgs, logsArgs, main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
 import { readPanelState } from "../lib/panel.js";
-import { appPaths, readActiveManifest } from "../lib/registry.js";
+import { appPaths, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
 import { PHP_BUILDS } from "../lib/runtime-sources.js";
 import { platformPaths } from "../lib/system.js";
 import {
@@ -73,6 +73,18 @@ describe("app list", () => {
       ["baru", "words"],
     );
     assert.equal(apps[1].sha, "abcdef1");
+  });
+
+  it("names the repository each app is bound to", async () => {
+    for (const name of ["words", "baru"]) await main(["register", name], ctx().context);
+    writeAppOrigin(env.paths, "words", { repo: { id: 7, fullName: "contoh/words" } });
+    const table = ctx();
+    await main(["list"], table.context);
+    assert.match(table.fake.logs.join("\n"), /REPOSITORI\s+DOMAIN$/m);
+    assert.match(table.fake.logs.join("\n"), /^words .*\scontoh\/words\s+-$/m);
+    const json = ctx();
+    await main(["list", "--json"], json.context);
+    assert.deepEqual(JSON.parse(json.fake.logs.join("\n")).map((/** @type {any} */ app) => app.repo), [null, "contoh/words"]);
   });
 });
 
@@ -951,6 +963,7 @@ describe("perintah pintu tunnel", () => {
     assert.equal(on.code, 0);
     assert.deepEqual(on.logs, [
       `Pintu tunnel panel terbuka: https://${TUNNEL_HOST}`,
+      "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.",
       "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
     ]);
     assert.equal(readPanelState(env.paths)?.tunnel, true);
@@ -1061,6 +1074,7 @@ describe("perintah pintu tunnel", () => {
     assert.deepEqual(r.logs, [
       `Panel      https://${TUNNEL_HOST}`,
       "Kode setup 7KQM-2XPA (berlaku 60 menit)",
+      "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.",
       "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
       `Cadangan   ${SSH}`,
     ]);

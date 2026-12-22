@@ -10,6 +10,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# cloudflared logs the full address of a failed request, and this one carries the sign-in code from GitHub.
+LogFilterPatterns=~/github/callback
 ExecStart=/usr/bin/cloudflared tunnel --config /dev/null --no-autoupdate --url http://127.0.0.1:461 --metrics 127.0.0.1:462
 DynamicUser=yes
 Restart=always

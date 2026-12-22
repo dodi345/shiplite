@@ -18,6 +18,7 @@
 - `engine/test/{cli,dns,backup,runtime-install}.test.js` lolos **tanpa mengedit tes yang ada**. Aplikasi yang sudah ada tidak berubah perilaku saat server diperbarui.
 - Kunci App, token GitHub, `code`, `state`, dan kunci SSH tidak pernah masuk journald, argumen proses, `job.json`, log pekerjaan, audit, pesan error, atau (selain jalur salin manual) jawaban ke panel.
 - Semua permintaan ke GitHub: batas 15 detik, hanya ke `https://api.github.com`, tanpa mengikuti pengalihan ke host lain. Panjang token tidak pernah diasumsikan.
+- Penamaan di kode (variabel, komentar, nama berkas, nama tes, rute dan perintah baru): bahasa Inggris. Teks untuk pengguna tetap Indonesia baku.
 - Teks panel: Indonesia baku. Gaya netral shadcn; warna hanya dari logo dan status.
 - RAM terpakai saat diam < 100 MB; tidak ada layanan baru yang hidup terus.
 - Perintah npm hanya skrip di dalam `panel/`, tidak pernah `npx` dari akar repo. Installer, bootstrap, dan e2e tidak pernah dijalankan di laptop, hanya di container.
@@ -306,7 +307,7 @@ it("repoProgress: belum digabungkan, berjalan, gagal beserta nama langkahnya, be
 it("halaman formulir memakai CSP sendiri dengan form-action https://github.com; semua halaman lain tetap 'self'")
 it("tiket halaman formulir: sekali pakai, hanya untuk sesi pembuatnya")
 it("returnUrl dari pintu yang aktif (tunnel, IP, domain, lokal); header Host palsu tidak berpengaruh")
-it("GET /github/kembali tanpa cookie tetap memuat SPA; code tidak masuk log atau audit")
+it("GET /github/callback tanpa cookie tetap memuat SPA; code tidak masuk log atau audit")
 it("finish dari sesi lain ditolak; tes koneksi dibatasi 10 kali per menit")
 it("jawaban sambungan tidak pernah memuat kredensial")
 ```
@@ -319,7 +320,7 @@ it("jawaban sambungan tidak pernah memuat kredensial")
 
 **Files:** Create `panel/web/src/pages/Connections.tsx`, `pages/GithubReturn.tsx`, `pages/connections/{Github,Guide}.tsx`. Modify `main.tsx`, navigasi, `Domains.tsx`, `BackupStorage.tsx`, `settings/Notifications.tsx`, `Apps.tsx`.
 
-- [ ] **Step 1:** Rute `/connections`, `/connections/{github,cloudflare,storage,notifications}`, `/github/kembali`; menu **Sambungan** di kelompok Server. Alamat lama `/backups/storage` dan `/settings/notifications` dialihkan. Formulir dipindah, tidak digandakan.
+- [ ] **Step 1:** Rute `/connections`, `/connections/{github,cloudflare,storage,notifications}`, `/github/callback`; menu **Sambungan** di kelompok Server. Alamat lama `/backups/storage` dan `/settings/notifications` dialihkan. Formulir dipindah, tidak digandakan.
 - [ ] **Step 2:** Setiap baris: logo, status, waktu tes terakhir, **Tes koneksi**, **Ubah**, **Putuskan**. Panduan membuat token menyebut izin persisnya: Cloudflare Zone Read dan DNS Edit untuk zona yang dipilih; R2 Object Read & Write untuk satu bucket.
 - [ ] **Step 3:** Langkah awal di halaman Aplikasi yang kosong: GitHub, domain, cadangan, pemberitahuan, aplikasi pertama. Setiap langkah dapat dilewati, statusnya dari keadaan server, dan pilihan menutupnya disimpan di database panel.
 - [ ] **Step 4: Alur pemeriksa tampilan:** sambungan kosong; GitHub dari awal sampai terpasang; kembali dengan `state` salah; sesi habis saat kembali; App dihapus di GitHub; putuskan. Lebar 360, 800, 1280, terang dan gelap, 0 masalah.

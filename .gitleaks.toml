@@ -8,4 +8,6 @@ useDefault = true
 description = "Fixture uji backup (kunci buangan yang sengaja dibekukan untuk uji kompatibilitas)"
 paths = [
   '''engine/test/fixtures/backup-v1/''',
+  # Vectors for sealed boxes: key pairs made only for this test.
+  '''engine/test/fixtures/sealed-box\.json$''',
 ]

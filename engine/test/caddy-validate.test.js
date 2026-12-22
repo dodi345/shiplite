@@ -77,6 +77,15 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
     assert.equal(result.status, 0, result.stderr);
   });
 
+  // install.sh looks for these words in Caddy's answer to name the owner's file.
+  it("an owner's own default log is refused with the words the installer knows; a log with a name is accepted", () => {
+    const refused = validate({}, { "50-mine.caddy": "log {\n\toutput stderr\n}\n" });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /duplicate global log option for: default/);
+    const named = validate({}, { "50-mine.caddy": "log mine {\n\toutput stderr\n}\n" });
+    assert.equal(named.status, 0, named.stderr);
+  });
+
   it("Caddyfile dengan global.d kosong valid", () => {
     const result = validate({}, {});
     assert.equal(result.status, 0, result.stderr);

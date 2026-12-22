@@ -34,7 +34,9 @@
   --off: light-dark(#737373, #a3a3a3);
   --shadow: 0 1px 2px light-dark(rgb(0 0 0 / 0.05), transparent);
   --shadow-float: 0 8px 28px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.5));
-  --focus: color-mix(in srgb, var(--pri) 60%, transparent);
+  /* Blue of the logo, only as a small accent: links, focus, the active choice, running work. Buttons stay --pri. */
+  --accent: light-dark(#2563eb, #60a5fa);
+  --focus: color-mix(in srgb, var(--accent) 80%, transparent);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 :root[data-theme="light"] {
@@ -111,9 +113,10 @@ a {
 a:hover {
   text-decoration: underline;
 }
-:is(td, .facts, .card > footer, .pad) a:not(.n, .btn, .row-link) {
+:is(p, td, .facts, .card > footer, .pad, .dns-manual) a:not(.n, .btn, .row-link) {
+  color: var(--accent);
   text-decoration: underline;
-  text-decoration-color: var(--line2);
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 code,
 pre,
@@ -249,6 +252,9 @@ main:focus {
   background: color-mix(in srgb, var(--ink) 7%, transparent);
   color: var(--ink);
   text-decoration: none;
+}
+.side nav a[aria-current] .icon {
+  color: var(--accent);
 }
 :is(.side, .tabbar) a b {
   display: grid;
@@ -572,6 +578,11 @@ main:focus {
   width: 60%;
   height: 60%;
 }
+/* Sebagian panduan merek menetapkan ukuran terkecil 24px (lihat public/logos.txt). */
+.av svg.min24 {
+  min-width: 24px;
+  min-height: 24px;
+}
 .id {
   display: flex;
   gap: 14px;
@@ -648,6 +659,8 @@ main:focus {
   flex: 1 1 200px;
   color: var(--ink2);
   overflow-wrap: anywhere;
+  /* Reasons of the engine can be a list, one per line. */
+  white-space: pre-line;
 }
 .alert strong {
   display: block;
@@ -656,6 +669,7 @@ main:focus {
 }
 
 .empty {
+  overflow-wrap: anywhere;
   max-width: 480px;
   margin: 0 auto;
   padding: 52px 24px;
@@ -1040,12 +1054,16 @@ textarea {
   font-weight: 500;
 }
 :is(input, select, textarea):focus {
-  outline: 3px solid color-mix(in srgb, var(--pri) 28%, transparent);
+  outline: 3px solid color-mix(in srgb, var(--accent) 28%, transparent);
   outline-offset: 0;
-  border-color: var(--pri);
+  border-color: var(--accent);
 }
 :is(input, textarea)[aria-invalid="true"] {
   border-color: var(--bad);
+}
+.new-info input:read-only:not([type="radio"], [type="checkbox"]) {
+  background: var(--soft);
+  color: var(--ink2);
 }
 :is(input, select, textarea):disabled {
   opacity: 0.6;
@@ -1069,7 +1087,7 @@ input:is([type="checkbox"], [type="radio"]) {
   flex: none;
   margin: 2px 0 0;
   padding: 0;
-  accent-color: var(--pri);
+  accent-color: var(--accent);
 }
 .picks input[type="radio"] {
   margin: 0;
@@ -1093,6 +1111,7 @@ input.code {
 }
 .err {
   margin-top: 8px;
+  white-space: pre-line;
   color: var(--bad);
   font-weight: 500;
 }
@@ -1127,15 +1146,15 @@ summary {
   font-weight: 500;
 }
 .steps li.done {
-  border-color: var(--pri);
+  border-color: var(--accent);
 }
 .steps li[aria-current] {
-  border-color: var(--pri);
+  border-color: var(--accent);
   color: var(--ink);
 }
 .langs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin: 8px 0 0;
   padding: 0;
@@ -1163,7 +1182,7 @@ summary {
   opacity: 0;
 }
 .langs label:has(:checked) {
-  border-color: var(--pri);
+  border-color: var(--accent);
   background: var(--soft);
 }
 .langs label:has(:focus-visible) {
@@ -1326,6 +1345,7 @@ dialog::backdrop {
 }
 .toast-desc {
   color: var(--ink2);
+  white-space: pre-line;
 }
 .toast-dismiss {
   position: absolute;
@@ -1343,7 +1363,11 @@ dialog::backdrop {
   border: 2.5px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
+  color: var(--accent);
   animation: turn 0.8s linear infinite;
+}
+.btn .spin {
+  color: inherit;
 }
 .turn {
   animation: turn 0.8s linear infinite;
@@ -1525,6 +1549,9 @@ dialog::backdrop {
   .tabbar a[aria-current] {
     color: var(--ink);
   }
+  .tabbar a[aria-current] .icon {
+    color: var(--accent);
+  }
   .tabbar a b {
     position: absolute;
     top: 4px;
@@ -1615,7 +1642,7 @@ dialog::backdrop {
     height: 20px;
   }
   .langs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .pair {
     grid-template-columns: minmax(0, 1fr);
@@ -1830,8 +1857,9 @@ dialog[open]::backdrop,
   overflow-wrap: anywhere;
 }
 .app-commit {
+  color: var(--accent);
   text-decoration: underline;
-  text-decoration-color: var(--line2);
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .app-chart + .app-chart {
   margin-top: 22px;
@@ -2038,6 +2066,136 @@ dialog[open]::backdrop,
   }
 }
 
+/* Steps of an app from a repository. */
+.steps.many {
+  grid-template-columns: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+}
+.steps-now {
+  display: none;
+}
+.new-search {
+  flex: 1;
+  max-width: none;
+}
+.new-owner {
+  font-weight: 400;
+}
+.new-offer > .av {
+  margin: 0 auto 16px;
+}
+.new-offer > .sm-t {
+  margin-top: 16px;
+}
+.new-more {
+  border-top: 1px solid var(--line);
+}
+.new-found {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+.new-found .id {
+  flex: 1 1 240px;
+}
+.new-found .id > div {
+  overflow-wrap: anywhere;
+}
+.new-lang {
+  margin-top: 22px;
+}
+.new-line {
+  display: block;
+}
+.new-line + .new-line {
+  margin-top: 8px;
+}
+.new-advice {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+  padding-left: 18px;
+  color: var(--ink2);
+  font-size: 13.5px;
+  list-style: disc;
+  overflow-wrap: anywhere;
+}
+.new-hint {
+  margin-top: 8px;
+  color: var(--ink2);
+  font-size: 13.5px;
+}
+.new-action > .alert {
+  margin-top: 10px;
+}
+.new-file {
+  margin-top: 12px;
+}
+.new-env > :first-child label.f,
+.new-env > .new-gap:first-child > .alert {
+  margin-top: 0;
+}
+.new-env:empty {
+  display: none;
+}
+.wiz > .new-paste > .pad {
+  padding-inline: 0;
+}
+.new-stages p {
+  white-space: pre-line;
+}
+.new-rule {
+  display: block;
+  margin-top: 2px;
+}
+.new-stages .todo {
+  color: var(--ink2);
+}
+.new-result {
+  display: grid;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+}
+.new-result > .alert {
+  margin: 0;
+}
+.app-secrets small {
+  display: block;
+  color: var(--ink2);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+@media (width < 860px) {
+  .steps.many {
+    gap: 6px;
+  }
+  .steps.many li > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .steps-now {
+    display: block;
+    margin-top: 8px;
+    color: var(--ink2);
+    font-size: 13px;
+  }
+  .new-stages > li > .acts {
+    width: 100%;
+  }
+  /* The way on is at the bottom of these pages. */
+  body:has(.wiz) .toaster {
+    top: calc(68px + env(safe-area-inset-top));
+    bottom: auto;
+  }
+}
+
 /* ---- Domain, Runtime, Kondisi server, Aktivitas, dan Pengaturan ------------------------------- */
 
 .tab-notice {
@@ -2067,6 +2225,12 @@ dialog[open]::backdrop,
 }
 .command > .btn {
   flex: none;
+}
+.pad > p + .link-hint {
+  margin-top: 16px;
+}
+.new-there + .new-there {
+  margin-top: 12px;
 }
 .command .setup-code {
   font-size: 22px;
@@ -2116,6 +2280,9 @@ dialog[open]::backdrop,
 }
 .door-dns .acts {
   margin-top: 10px;
+}
+.dlg form > .numbered {
+  margin: 10px 0 18px;
 }
 .numbered + form {
   margin-top: 4px;
@@ -2222,5 +2389,192 @@ dialog[open]::backdrop,
   }
   .job-open > .alert {
     margin-inline: 16px;
+  }
+}
+
+/* ---- Connections (pages/connections) and first steps ------------------------------------------ */
+
+.connection .av .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--ink2);
+}
+.connection-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+}
+.connection p,
+.first-steps p {
+  margin-top: 2px;
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+}
+/* Phone: buttons below the text, not beside it. */
+@media (width < 860px) {
+  .list > .connection,
+  .first-steps > li {
+    align-items: flex-start;
+  }
+  .list > .connection > div:not(.acts),
+  .first-steps > li > div:not(.acts) {
+    flex: 1 1 calc(100% - 60px);
+  }
+  .connection > .acts,
+  .first-steps > li > .acts {
+    justify-content: flex-start;
+    width: 100%;
+  }
+}
+.permissions {
+  margin: 6px 0 4px;
+}
+.permissions > div {
+  padding: 7px 0;
+}
+.permissions dt {
+  color: var(--ink);
+}
+.waiting {
+  display: flex;
+  flex: 1 1 220px;
+  gap: 10px;
+  align-items: center;
+}
+.backup-providers > .numbered {
+  margin-top: 10px;
+}
+
+/* ---- Manual domains (pages/domains) ----------------------------------------------------------- */
+
+/* The explanation gives way, not the short columns. */
+.dns-table:not(.stacked) td:is(:nth-child(2), :nth-child(4)) > * {
+  white-space: nowrap;
+}
+.dns-table:not(.stacked) td .sm-t {
+  white-space: normal;
+}
+/* Stacked with room to spare: the button beside the domain, not on a row of its own. */
+@container table (width >= 520px) {
+  .dns-table.stacked td:first-child {
+    grid-column: 1 / 3;
+  }
+  .dns-table.stacked td.end {
+    grid-area: 1 / 3;
+    justify-self: end;
+  }
+  .dns-table.stacked td.end .acts {
+    padding: 0;
+  }
+}
+.dns-list > li {
+  border-top: 1px solid var(--line);
+}
+.dns-list > li:first-child {
+  border: 0;
+}
+.dns-list details {
+  margin: 0;
+  border: 0;
+}
+.dns-list summary {
+  padding: 15px 22px;
+  overflow-wrap: anywhere;
+}
+.dns-list summary:hover {
+  background: color-mix(in srgb, var(--soft) 60%, transparent);
+}
+.dns-list summary:focus-visible {
+  outline-offset: -3px;
+}
+.dns-list summary > * {
+  margin-right: 10px;
+}
+.dns-manual {
+  display: grid;
+  gap: 14px;
+  padding: 4px 22px 22px;
+}
+.card > header + .dns-manual {
+  padding-top: 18px;
+}
+.dns-manual > .alert {
+  margin: 0;
+}
+.dns-manual > [role="status"]:empty {
+  display: none;
+}
+.dns-manual .sm-t {
+  max-width: 72ch;
+}
+.dns-facts {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.dns-facts > div {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+}
+.dns-facts > div:first-child {
+  border: 0;
+}
+.dns-facts dt {
+  color: var(--ink2);
+}
+.dns-facts dd {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.dns-facts dd > .btn {
+  flex: none;
+}
+.dns-result > div {
+  align-items: baseline;
+}
+.dns-result dd {
+  display: block;
+}
+.dns-result dd > p {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.dns-mode {
+  margin-top: 18px;
+}
+.dns-mode > legend {
+  padding: 0;
+  font-weight: 500;
+}
+.dns-mode > label.c {
+  margin-top: 10px;
+}
+.dns-mode label:has(:disabled) {
+  color: var(--ink2);
+}
+.dlg > form > .dns-effects {
+  margin-top: 12px;
+}
+@media (width < 860px) {
+  .dns-list summary {
+    padding: 15px 16px;
+  }
+  .dns-manual {
+    padding: 4px 16px 18px;
+  }
+  .dns-facts > div {
+    grid-template-columns: 76px minmax(0, 1fr);
+    padding-inline: 12px;
+  }
+  .dns-record > div {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 8px;
   }
 }

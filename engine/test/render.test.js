@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { appPaths } from "../lib/registry.js";
 import { renderCaddySite, renderFrankenphpConfig, renderSystemdDropIn, renderWorkerDropIn } from "../lib/render.js";
 import { resolveCommand, serviceArgv } from "../lib/runtime.js";
+import { appCommandArgs } from "../lib/workers.js";
 import { platformPaths } from "../lib/system.js";
 import { nodeManifest, pythonManifest } from "./helpers.js";
 
@@ -103,7 +104,7 @@ describe("renderSystemdDropIn", () => {
     if (m.type !== "node") throw new Error("node");
     assert.equal(
       renderSystemdDropIn(m, ["/usr/bin/node", "dist/bot/index.js"], appPaths(platformPaths("/"), "words"), platformPaths("/")),
-      '# Shiplite: dibuat otomatis dari deploy.json app "words". Jangan diedit manual.\n[Service]\nExecStart=/usr/bin/node dist/bot/index.js\nMemoryMax=256M\n',
+      '# Shiplite: dibuat otomatis dari deploy.json app "words". Jangan diedit manual.\n[Service]\nExecStart=/usr/bin/node dist/bot/index.js\nEnvironment=PORT=4300\nMemoryMax=256M\n',
     );
   });
 
@@ -114,7 +115,7 @@ describe("renderSystemdDropIn", () => {
     assert.equal(bin, "/usr/bin/python3.12");
     assert.equal(
       renderSystemdDropIn(m, [bin, "-m", "gunicorn", "--workers", "1", "x.wsgi:app"], appPaths(platformPaths("/"), "tools"), platformPaths("/")),
-      '# Shiplite: dibuat otomatis dari deploy.json app "tools". Jangan diedit manual.\n[Service]\nExecStart=/usr/bin/python3.12 -m gunicorn --workers 1 x.wsgi:app\nEnvironment=PYTHONPATH=vendor PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2\nMemoryMax=300M\n',
+      '# Shiplite: dibuat otomatis dari deploy.json app "tools". Jangan diedit manual.\n[Service]\nExecStart=/usr/bin/python3.12 -m gunicorn --workers 1 x.wsgi:app\nEnvironment=PORT=4700\nEnvironment=PYTHONPATH=vendor PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2\nMemoryMax=300M\n',
     );
     assert.match(renderCaddySite(m, "/srv/apps/tools/current"), /reverse_proxy 127\.0\.0\.1:4700 \{/);
   });
@@ -150,7 +151,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     const argv = serviceArgv(paths, "/srv/apps/words/current", m);
     assert.equal(
       renderSystemdDropIn(m, argv, appPaths(paths, "words"), paths),
-      `${HDR("words")}[Service]\nExecStart=/opt/runtimes/node/24/bin/node dist/server.js\nMemoryMax=256M\n`,
+      `${HDR("words")}[Service]\nExecStart=/opt/runtimes/node/24/bin/node dist/server.js\nEnvironment=PORT=4300\nMemoryMax=256M\n`,
     );
   });
 
@@ -161,7 +162,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     const argv = serviceArgv(paths, app.current, m);
     assert.equal(
       renderSystemdDropIn(m, argv, app, paths),
-      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/frankenphp run --config /srv/apps/toko/current/.shiplite/frankenphp.caddy --adapter caddyfile\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=256M\n`,
+      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/frankenphp run --config /srv/apps/toko/current/.shiplite/frankenphp.caddy --adapter caddyfile\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=256M\n`,
     );
   });
 
@@ -173,7 +174,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     const app = appPaths(paths, "toko");
     assert.equal(
       renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths),
-      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/php server.php\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nMemoryMax=256M\n`,
+      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/php server.php\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nMemoryMax=256M\n`,
     );
   });
 
@@ -190,7 +191,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     if (m.type !== "binary") throw new Error("binary");
     const app = appPaths(paths, "api");
     const out = renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths);
-    assert.equal(out, `${HDR("api")}[Service]\nExecStart=/srv/apps/api/current/api --port 4900\nMemoryMax=300M\n`);
+    assert.equal(out, `${HDR("api")}[Service]\nExecStart=/srv/apps/api/current/api --port 4900\nEnvironment=PORT=4900\nMemoryMax=300M\n`);
   });
 
   it("drop-in worker: user, folder kerja, env, shared, memory worker; php lewat pembungkus + PHP_BINARY", () => {
@@ -239,6 +240,58 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
   it("template app@.service tetap memberi NODE_ENV=production", () => {
     const t = readFileSync(new URL("../systemd/app@.service", import.meta.url), "utf8");
     assert.match(t, /^Environment=NODE_ENV=production$/m);
+  });
+});
+
+describe("PORT otomatis", () => {
+  const paths = platformPaths("/");
+  const queue = (/** @type {string} */ bin) => ({ workers: { queue: { start: [bin, "x"] } } });
+  const manifests = () =>
+    [
+      nodeManifest("words", queue("node")),
+      pythonManifest("tools", queue("python")),
+      { ...PHP, ...queue("php") },
+      { ...BINARY, ...queue("./api") },
+    ].map((raw) => {
+      const m = parseManifest(raw);
+      if (m.type === "static") throw new Error("service");
+      return m;
+    });
+
+  it("drop-in app setiap tipe service memuat PORT dari manifest; drop-in worker tidak", () => {
+    for (const m of manifests()) {
+      const app = appPaths(paths, m.name);
+      const out = renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths);
+      assert.deepEqual(out.match(/^Environment=PORT=.*$/gm), [`Environment=PORT=${m.port}`], m.type);
+      const w = m.workers[0];
+      if (w === undefined) throw new Error("worker");
+      assert.doesNotMatch(renderWorkerDropIn(m, w, resolveCommand(paths, app.current, m, w.start), app, paths), /PORT=/, m.type);
+    }
+  });
+
+  it("PORT di shared/.env menang atas PORT dari manifest", () => {
+    // systemd: isi EnvironmentFile= menimpa Environment= dan --setenv. Jadi PORT hanya boleh diberikan lewat
+    // dua cara itu, dan .env tetap dibaca lewat EnvironmentFile.
+    const unit = readFileSync(new URL("../systemd/app@.service", import.meta.url), "utf8");
+    assert.match(unit, /^EnvironmentFile=\/srv\/apps\/%i\/shared\/\.env$/m);
+    for (const m of manifests()) {
+      const app = appPaths(paths, m.name);
+      const out = renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths);
+      assert.match(out, new RegExp(`^Environment=PORT=${m.port}$`, "m"), m.type);
+      assert.doesNotMatch(out, /^EnvironmentFile=/m, m.type);
+      const args = appCommandArgs(paths, m.name, m, app.current, ["ls"], { tty: false });
+      assert.ok(args.includes(`EnvironmentFile=${app.env}`), m.type);
+      assert.ok(args.includes(`--setenv=PORT=${m.port}`), m.type);
+      assert.ok(!args.some((a) => a.startsWith("Environment=")), m.type);
+    }
+  });
+
+  it("NODE_ENV=production tetap ada untuk semua tipe", () => {
+    for (const m of [...manifests(), parseManifest({ name: "situs", type: "static", domains: ["situs.example.com"], package: ["."] })]) {
+      const args = appCommandArgs(paths, m.name, m, `/srv/apps/${m.name}/current`, ["ls"], { tty: false });
+      assert.ok(args.includes("--setenv=NODE_ENV=production"), m.type);
+      if (m.type === "static") assert.ok(!args.some((a) => a.startsWith("--setenv=PORT=")), "situs statis tanpa PORT");
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, errorText, getJobLog, getJobs, type JobView, stopJob } from "../api";
 import { addLog, EMPTY_LOG, lastLine, logText } from "../lib/ansi";
-import { jobEnd } from "../lib/job-result";
+import { hasNotes, jobEnd } from "../lib/job-result";
 import { useToast } from "../toast";
 import { Notice, Pill, Spinner, Tick } from "./controls";
 import { CopyButton } from "./copy";
@@ -11,10 +11,35 @@ const EVERY_MS = 1_000;
 const RETRY_MS = 3_000;
 const EXEC_KEPT_MS = 24 * 3_600_000;
 
+/** Logs of ended jobs that may contain notes. They no longer change, so each is read once per page load. */
+const ended = new Map<string, Promise<string>>();
+function endedLog(job: JobView): Promise<string> {
+  const known = ended.get(job.id);
+  if (known) return known;
+  const log = getJobLog(job, 0).then(({ text }) => text);
+  ended.set(job.id, log);
+  log.catch(() => ended.delete(job.id));
+  return log;
+}
+
 /** Keadaan satu pekerjaan untuk daftar. */
 export function JobPill({ job }: { job: JobView }) {
+  const [log, setLog] = useState<string | undefined>();
+  const noted = hasNotes(job);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for a job that has ended
+  useEffect(() => {
+    if (!noted) return;
+    let alive = true;
+    endedLog(job).then(
+      (text) => alive && setLog(text),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [job.id, noted]);
   const { status, state } =
-    job.status === "running" ? { status: "off" as const, state: "Berjalan" } : jobEnd(job);
+    job.status === "running" ? { status: "off" as const, state: "Berjalan" } : jobEnd(job, log);
   return (
     <span className="job-pill">
       <Pill status={status}>{state}</Pill>
@@ -182,7 +207,7 @@ export function JobLog({ job, onEnd }: { job: JobView; onEnd?: (job: JobView) =>
         state: "Hasilnya tidak diketahui",
         description: "Catatan proses ini sudah tidak ada di server.",
       }
-    : jobEnd(current);
+    : jobEnd(current, logText(log));
 
   // Tombol Hentikan hilang saat proses berakhir; fokusnya pindah ke hasilnya, bukan ke awal halaman.
   useLayoutEffect(() => {

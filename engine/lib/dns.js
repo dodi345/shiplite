@@ -5,11 +5,15 @@
 // ganti nama ke Shiplite (LEGACY_*) tetap dikenali di semua pemeriksaan. Penanda baru hanya untuk record yang
 // dibuat; record milik sendiri yang sudah ada tidak pernah diganti penandanya, supaya kembali ke engine lama
 // (yang hanya mengenal penanda lama) tetap bisa.
+// Domain bermode manual (dns-modes.js) tidak pernah dibaca, dibuat, atau dihapus di Cloudflare; disaring di sini,
+// bukan di pemanggil.
 // Output jalur deploy masuk log GitHub Actions: jangan pernah mencetak IP atau isi record A/AAAA.
 import fs from "node:fs";
 import path from "node:path";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
+import { readDnsModes } from "./dns-modes.js";
 import { DeployError } from "./errors.js";
+import { DOMAIN_RE } from "./manifest.js";
 import { listAppNames, readActiveManifest } from "./registry.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -222,16 +226,21 @@ async function inspectZone(cf, zone, config, problems, warnings) {
 }
 
 /**
- * Pastikan setiap domain app punya CNAME proxied ke origin.<zone>. Semua pemeriksaan dulu, baru
- * menulis: kalau ada yang bentrok, tidak ada yang diubah.
+ * Pastikan setiap domain app yang tidak manual punya CNAME proxied ke origin.<zone>. Semua pemeriksaan dulu, baru
+ * menulis: kalau ada yang bentrok, tidak ada yang diubah. Semua domain manual = Cloudflare dan dns.json tidak disentuh.
  * @param {DnsContext} ctx
  * @param {string} name
- * @param {string[]} domains
+ * @param {string[]} allDomains
  * @returns {Promise<boolean>} true = DNS diperiksa/diterapkan; false = belum diatur atau Cloudflare bermasalah
  * @throws {DeployError} kalau ada bentrok (deploy ditolak)
  */
-export async function ensureAppDns(ctx, name, domains) {
+export async function ensureAppDns(ctx, name, allDomains) {
   const { paths, sys } = ctx;
+  const modes = readDnsModes(paths);
+  const manual = allDomains.filter((d) => modes[d] === "manual");
+  const domains = allDomains.filter((d) => modes[d] !== "manual");
+  if (manual.length > 0) sys.log(`[dns] DNS manual, dilewati: ${manual.join(", ")}`);
+  if (manual.length > 0 && domains.length === 0) return true;
   const config = readDnsConfig(paths);
   if (config === null) {
     sys.log("[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)");
@@ -257,7 +266,10 @@ export async function ensureAppDns(ctx, name, domains) {
     for (const domain of domains) {
       const zone = findZone(zones, domain);
       if (zone === null) {
-        problems.push(`${domain}: zone belum ada di akun Cloudflare (tambahkan domainnya di Cloudflare, lalu ganti nameserver di registrar)`);
+        problems.push(
+          `${domain}: zone belum ada di akun Cloudflare (tambahkan domainnya di Cloudflare, lalu ganti nameserver di registrar; ` +
+            `kalau DNS-nya diatur sendiri: sudo shiplite dns-manual ${domain})`,
+        );
         continue;
       }
       if (domain === originName(zone.name)) {
@@ -313,15 +325,38 @@ export async function ensureAppDns(ctx, name, domains) {
 /**
  * Hapus record milik app yang domainnya tidak ada lagi di keepDomains ([] = semua, untuk remove).
  * Hanya dilakukan di zone yang origin-nya mengarah ke server ini: server lain yang sedang melayani
- * trafik tidak boleh kehilangan record-nya.
+ * trafik tidak boleh kehilangan record-nya. Record di nama domain manual tidak pernah dihapus, walau berpenanda app ini.
  * @param {DnsContext} ctx
  * @param {string} name
  * @param {string[]} keepDomains
+ * Semua domain yang diketahui (keepDomains dan before) manual = tidak ada panggilan Cloudflare.
+ * @param {string[]} [before] domain sebelum perubahan ini: yang otomatis dan sudah dilepas tetap dibersihkan walau
+ *   semua yang tersisa manual
  * @returns {Promise<boolean>} false = belum diatur atau Cloudflare bermasalah
  */
-export async function pruneAppDns(ctx, name, keepDomains) {
+export async function pruneAppDns(ctx, name, keepDomains, before = []) {
   const { paths, sys } = ctx;
-  const config = readDnsConfig(paths);
+  const modes = readDnsModes(paths);
+  const known = [...keepDomains, ...before];
+  if (known.length > 0 && known.every((d) => modes[d] === "manual")) return true;
+  /** @param {string} message */
+  const failed = (message) => {
+    const dropped = before.filter((d) => modes[d] !== "manual" && !keepDomains.includes(d));
+    // dns-sync tidak memanggil Cloudflare kalau semua domain yang tersisa manual (atau tidak ada).
+    const byHand = dropped.length > 0 && keepDomains.every((d) => modes[d] === "manual");
+    const retry = byHand ? `hapus sendiri di Cloudflare: ${dropped.join(", ")}` : `ulangi dengan sudo shiplite dns-sync ${name}`;
+    sys.log(`[dns] ⚠ ${scrub(message)}. Record lama ${name} belum dibersihkan; ${retry}`);
+    return false;
+  };
+  /** @type {DnsConfig | null} */
+  let config;
+  try {
+    config = readDnsConfig(paths);
+  } catch (error) {
+    // App-nya sudah aktif (atau sedang dihapus): dns.json rusak tidak boleh menggagalkannya di sini.
+    if (!(error instanceof DeployError)) throw error;
+    return failed(error.message);
+  }
   if (config === null) return false;
   const cf = clientFor(ctx, config);
   try {
@@ -331,7 +366,7 @@ export async function pruneAppDns(ctx, name, keepDomains) {
       /** @type {DnsRecord[]} */
       const owned = [];
       for (const prefix of APP_COMMENT_PREFIXES) owned.push(...(await cf.listRecords(zone.id, { comment: `${prefix}${name}` })));
-      const stale = owned.filter((r) => commentOwner(r.comment) === name && !keepDomains.includes(r.name));
+      const stale = owned.filter((r) => commentOwner(r.comment) === name && !keepDomains.includes(r.name) && modes[r.name] !== "manual");
       if (stale.length === 0) continue;
       const origin = classifyOrigin(await cf.listRecords(zone.id, { name: originName(zone.name) }));
       const active = origin.kind === "owned" && origin.record.content === config.originIp;
@@ -347,8 +382,7 @@ export async function pruneAppDns(ctx, name, keepDomains) {
     return true;
   } catch (error) {
     if (!(error instanceof CloudflareError)) throw error;
-    sys.log(`[dns] ⚠ ${scrub(error.message)}. Record lama ${name} belum dibersihkan; ulangi dengan sudo shiplite dns-sync ${name}`);
-    return false;
+    return failed(error.message);
   }
 }
 
@@ -365,8 +399,9 @@ function requireDns(ctx) {
 }
 
 /**
- * @typedef {{ zoneId: string, zone: string, recordId: string, from: string, to: string, apps: string[] }} OriginMove
- *   apps: app pemilik record di zone itu (ikut pindah bersama origin)
+ * @typedef {{ zoneId: string, zone: string, recordId: string, from: string, to: string, apps: string[], manual: string[] }} OriginMove
+ *   apps: app pemilik record di zone itu (ikut pindah bersama origin), tanpa menghitung domain manual
+ *   manual: domain manual yang record lama buatan platform masih ke origin itu, jadi ikut pindah
  */
 
 /**
@@ -376,6 +411,7 @@ function requireDns(ctx) {
  */
 export async function planOriginMoves(ctx) {
   const { config, cf } = requireDns(ctx);
+  const modes = readDnsModes(ctx.paths);
   /** @type {OriginMove[]} */
   const moves = [];
   for (const zone of await cf.listZones()) {
@@ -385,11 +421,25 @@ export async function planOriginMoves(ctx) {
       /** @type {DnsRecord[]} */
       const owned = [];
       for (const prefix of APP_COMMENT_PREFIXES) owned.push(...(await cf.listRecords(zone.id, { commentPrefix: prefix })));
-      const apps = [...new Set(owned.flatMap((r) => commentOwner(r.comment) ?? []))].sort();
-      moves.push({ zoneId: zone.id, zone: zone.name, recordId: origin.record.id, from: origin.record.content, to: config.originIp, apps });
+      const apps = [...new Set(owned.filter((r) => modes[r.name] !== "manual").flatMap((r) => commentOwner(r.comment) ?? []))].sort();
+      const manual = owned.filter((r) => modes[r.name] === "manual" && r.type === "CNAME" && r.content === originName(zone.name)).map((r) => r.name);
+      moves.push({ zoneId: zone.id, zone: zone.name, recordId: origin.record.id, from: origin.record.content, to: config.originIp, apps, manual });
     }
   }
   return moves;
+}
+
+/**
+ * Teks rencana pemindahan origin, untuk terminal dan log pekerjaan.
+ * @param {OriginMove[]} moves
+ * @returns {string[]}
+ */
+export function originMoveLines(moves) {
+  const manual = moves.flatMap((m) => m.manual);
+  return [
+    ...moves.map((m) => `${originName(m.zone)}: ${m.from} → ${m.to}`),
+    ...(manual.length > 0 ? [`! Domain manual ini ikut pindah, karena record lamanya masih ke origin (sertifikatnya tidak diperiksa): ${manual.join(", ")}`] : []),
+  ];
 }
 
 /** @type {Record<RecordDecision["kind"], string>} */
@@ -405,32 +455,57 @@ const DECISION_LABEL = { ok: "ok", create: "belum ada", fix: "perlu diperbaiki",
  * @property {OriginView} origin
  * @property {DomainView[]} domains
  */
-/** @typedef {{ originIp: string, zones: ZoneView[], outside: { domain: string, app: string }[] }} DnsStatus */
+/** @typedef {{ domain: string, app: string }} AppDomain */
+/**
+ * @typedef {{ originIp: string, zones: ZoneView[], outside: AppDomain[], manual: AppDomain[], zoneNames: string[] | null }} DnsStatus
+ *   zones: only zones with an automatic app domain; zoneNames: every zone the token can reach, null = unknown
+ */
+
+const MAX_ZONE_NAMES = 1000;
 
 /**
- * Kondisi DNS: origin per zone, status tiap domain app aktif, dan domain yang zone-nya di luar akun.
- * Hanya membaca.
+ * Zones the token can reach. With only manual domains nothing else needs Cloudflare, so its failure is not an error.
+ * @param {CloudflareClient} cf
+ * @param {boolean} optional
+ * @returns {Promise<Zone[] | null>}
+ */
+async function reachableZones(cf, optional) {
+  try {
+    return await cf.listZones();
+  } catch (error) {
+    if (optional && error instanceof CloudflareError) return null;
+    throw error;
+  }
+}
+
+/**
+ * Kondisi DNS: origin per zone, status tiap domain app aktif, domain yang zone-nya di luar akun, dan domain manual
+ * (tidak ditanyakan ke Cloudflare). Hanya membaca.
  * @param {DnsContext} ctx
  * @returns {Promise<DnsStatus>}
  */
 export async function dnsStatusView(ctx) {
   const { config, cf } = requireDns(ctx);
-  const zones = await cf.listZones();
-  /** @type {Map<string, { zone: Zone, items: { app: string, domain: string }[] }>} */
+  const modes = readDnsModes(ctx.paths);
+  const all = listAppNames(ctx.paths).flatMap((app) => (readActiveManifest(ctx.paths, app)?.domains ?? []).map((domain) => ({ domain, app })));
+  const manual = all.filter(({ domain }) => modes[domain] === "manual");
+  const automatic = all.filter(({ domain }) => modes[domain] !== "manual");
+  const reachable = await reachableZones(cf, manual.length > 0 && automatic.length === 0);
+  const zones = reachable ?? [];
+  const zoneNames = reachable && [...new Set(reachable.map((zone) => zone.name))].filter((name) => DOMAIN_RE.test(name)).slice(0, MAX_ZONE_NAMES);
+  /** @type {Map<string, { zone: Zone, items: AppDomain[] }>} */
   const byZone = new Map();
-  /** @type {DnsStatus["outside"]} */
+  /** @type {AppDomain[]} */
   const outside = [];
-  for (const app of listAppNames(ctx.paths)) {
-    for (const domain of readActiveManifest(ctx.paths, app)?.domains ?? []) {
-      const zone = findZone(zones, domain);
-      if (zone === null) {
-        outside.push({ domain, app });
-        continue;
-      }
-      const entry = byZone.get(zone.id) ?? { zone, items: [] };
-      entry.items.push({ app, domain });
-      byZone.set(zone.id, entry);
+  for (const item of automatic) {
+    const zone = findZone(zones, item.domain);
+    if (zone === null) {
+      outside.push(item);
+      continue;
     }
+    const entry = byZone.get(zone.id) ?? { zone, items: [] };
+    entry.items.push(item);
+    byZone.set(zone.id, entry);
   }
 
   /** @type {ZoneView[]} */
@@ -458,7 +533,7 @@ export async function dnsStatusView(ctx) {
     }
     views.push({ name: zone.name, status: zone.status, ssl, origin, domains });
   }
-  return { originIp: config.originIp, zones: views, outside };
+  return { originIp: config.originIp, zones: views, outside, manual, zoneNames };
 }
 
 /**
@@ -467,7 +542,7 @@ export async function dnsStatusView(ctx) {
  * @returns {Promise<string[]>}
  */
 export async function dnsStatusLines(ctx) {
-  const { zones, outside } = await dnsStatusView(ctx);
+  const { zones, outside, manual } = await dnsStatusView(ctx);
   if (zones.length === 0 && outside.length === 0 && listAppNames(ctx.paths).every((app) => readActiveManifest(ctx.paths, app) === null)) {
     return ["Belum ada app yang di-deploy."];
   }
@@ -487,5 +562,9 @@ export async function dnsStatusLines(ctx) {
       lines.push(`  ${domain} (${app}): ${state === "conflict" ? `bentrok: ${reason}` : DECISION_LABEL[state]}`);
     }
   }
-  return [...lines, ...outside.map(({ domain, app }) => `${domain} (${app}): zone belum ada di akun Cloudflare`)];
+  return [
+    ...lines,
+    ...outside.map(({ domain, app }) => `${domain} (${app}): zone belum ada di akun Cloudflare`),
+    ...manual.map(({ domain, app }) => `${domain} (${app}): manual`),
+  ];
 }

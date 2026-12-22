@@ -1,25 +1,30 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router";
-import { type AppDetail, getEnv } from "../../api";
-import { ago, sentence } from "../../format";
+import { type AppDetail, getDns, getDoors, getEnv } from "../../api";
+import { ago, followed, sentence } from "../../format";
 import { IconExternal } from "../../icons";
+import { checkSettled, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
 import { type AppForm, needsPortVariable } from "../../lib/manifest";
 import { Card, Notice, Spinner, Tick } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
 import { siteUrl, versionTitle } from "../app/actions";
 import { Paste } from "../app/Env";
 import { useLive } from "../app/use-live";
+import { ManualRecord } from "../domains/ManualRecord";
+import { useDomainCheck } from "../domains/use-domain-check";
 import { readDraft, recentFailure, setupPath } from "./draft";
 
 /** Langkah 3: variabel (opsional), lalu menunggu deployment pertama. `detail` diperbarui oleh halamannya. */
 export function DeployStep({
   app,
   form,
+  dns,
   detail,
   error,
 }: {
   app: string;
   form: AppForm | null;
+  dns: DomainDns[];
   detail: AppDetail | null;
   error: string | null;
 }) {
@@ -43,6 +48,11 @@ export function DeployStep({
         </div>
       )}
       {form?.type !== "static" && <Variables app={app} form={form} />}
+      {dns
+        .filter(({ mode }) => mode === "manual")
+        .map(({ domain }) => (
+          <NewDomain key={domain} domain={domain} />
+        ))}
       <Card>
         <div className="empty" role="status">
           <Spinner />
@@ -61,7 +71,7 @@ export function DeployStep({
         {error !== null && (
           <div className="pad app-key">
             <Notice status="warn" title="Keadaan deployment belum dapat dibaca">
-              {sentence(error)} Mencoba lagi…
+              {followed(error, "Mencoba lagi…")}
             </Notice>
           </div>
         )}
@@ -75,6 +85,37 @@ export function DeployStep({
         </Link>
       </div>
     </>
+  );
+}
+
+/** The record can be made and checked before the first deployment. */
+export function NewDomain({ domain, deployed = false }: { domain: string; deployed?: boolean }) {
+  const { data: dns } = useLive(getDns, null);
+  const { data: doors } = useLive(getDoors, null);
+  const check = useDomainCheck(domain, deployed);
+  // After the deployment only a domain that still needs something is worth a card.
+  const settled = check.result !== null && checkSettled(check.result, deployed);
+  if (deployed && (check.result === null || settled)) return null;
+  if (settled)
+    return (
+      <Card
+        title={`Domain ${domain}`}
+        text="Catatan DNS sudah benar. Sertifikat HTTPS dibuat setelah deployment pertama."
+      />
+    );
+  return (
+    <Card
+      title={`Domain ${domain}`}
+      text="DNS domain ini Anda atur sendiri. Buat catatan berikut agar aplikasi dapat dibuka."
+    >
+      <ManualRecord
+        domain={domain}
+        zone={zoneOf(domain, knownZones(dns))}
+        ip={(dns?.configured ? dns.originIp : null) ?? doors?.ip ?? null}
+        deployed={deployed}
+        check={check}
+      />
+    </Card>
   );
 }
 
@@ -150,7 +191,7 @@ function Variables({ app, form }: { app: string; form: AppForm | null }) {
   );
 }
 
-function Success({ app }: { app: AppDetail }) {
+export function Success({ app, branch = "main" }: { app: AppDetail; branch?: string }) {
   const site = siteUrl(app);
   return (
     <Card>
@@ -159,12 +200,17 @@ function Success({ app }: { app: AppDetail }) {
         <h2>{app.name} sudah berjalan</h2>
         <p>
           Deployment pertama berhasil{app.current && `: ${versionTitle(app.current)}`}. Setiap push
-          ke branch main berikutnya langsung memperbarui aplikasi.
+          ke branch {branch} berikutnya langsung memperbarui aplikasi.
         </p>
         <p>
-          {site
-            ? "Jika situs belum terbuka, tunggu beberapa menit hingga DNS dan sertifikat HTTPS siap."
-            : "Aplikasi belum memiliki domain. Tambahkan di domains pada deploy.json agar dapat dibuka dari internet."}
+          {site ? (
+            <>
+              Jika situs belum terbuka, tunggu beberapa menit hingga DNS dan sertifikat HTTPS siap.
+              Keadaannya dapat diperiksa di halaman <Link to="/domains">Domain</Link>.
+            </>
+          ) : (
+            "Aplikasi belum memiliki domain. Tambahkan di domains pada deploy.json agar dapat dibuka dari internet."
+          )}
         </p>
         <div className="acts">
           <Link className="btn go" to={`/apps/${app.name}`}>

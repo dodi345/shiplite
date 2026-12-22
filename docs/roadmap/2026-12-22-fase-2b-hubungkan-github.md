@@ -57,7 +57,7 @@ perlu disiapkan atau dihubungkan sama user, kan gamungkin pake cred gua."
 
 **Cara `deploy.json` masuk ke repositori**
 1. **Pull request.** *(Dipilih.)* Pengguna melihat isinya, branch terlindungi tetap aman, dan `build` di dalamnya baru
-   berjalan setelah ia menggabungkannya.
+   berjalan setelah ia menggabungkannya. Batasnya ada di bagian 2 (workflow yang sudah ada).
 2. **Commit langsung ke branch utama.** Satu langkah lebih singkat. Ditolak: langsung memicu deployment dan memberi panel
    kuasa mengubah kode tanpa pemeriksaan.
 3. **Pengaturan disimpan di server, tanpa berkas di repositori.** Ditolak untuk rilis ini: dua sumber kebenaran, dan
@@ -84,6 +84,10 @@ Izin App: Contents, Workflows, Secrets, dan Pull requests (tulis); Actions dan M
 - Token kerja dibuat per operasi, dibatasi ke satu repositori dan izin yang diperlukan, dan hanya ada di memori.
 - **`state` diperiksa engine, bukan hanya panel.** Engine menyimpan hash-nya (root, 600, berlaku satu jam, sekali pakai),
   karena setiap permintaan ke agent adalah proses baru. `code` dan `state` disamarkan di log.
+- **Satu App pada satu waktu, milik akun yang diminta.** Engine menyimpan nama organisasi yang diminta bersama hash itu, dan
+  menolak App milik akun lain. Selama sebuah App terhubung, sambungan baru ditolak sampai yang lama diputuskan. Untuk akun
+  pribadi namanya tidak ditanyakan, jadi yang diperiksa hanya bahwa pemiliknya bukan organisasi. Pemilik App selalu tampil
+  di **Sambungan** dan tercatat di journald.
 - CSP panel (`form-action 'self'`) tidak dilonggarkan. Formulir ke GitHub ada di satu halaman kecil yang dikecualikan dari
   CSP umum dan memakai CSP sendiri, yang hanya mengizinkan `https://github.com`.
 - Kode 2FA diminta saat menghubungkan, mendaftarkan aplikasi, membuat pull request, dan memutuskan. Langkah kembali dari
@@ -114,8 +118,21 @@ Hanya di socket admin, masing-masing sempit dan tercatat di journald tanpa rahas
   ke GitHub, karena panel berhenti menunggu lebih cepat daripada agent. Semua izin diperiksa sebelum ada yang diubah.
 - **Pengulangan** membuat kunci baru dan mengirim ulang semua secret, sebab secret di GitHub tidak dapat dibaca kembali.
   Kunci lama baru dicabut setelah secret baru tersimpan. Pull request yang sama dipakai lagi.
-- **Satu repositori terikat ke satu aplikasi.** Secret `DEPLOY_*` yang sudah ada dan bukan buatan ikatan itu tidak ditimpa.
-  Memindahkan ikatan hanya dari terminal. Tanpa ini, panel yang dikuasai dapat merusak deployment aplikasi lain.
+- **Satu repositori terikat ke satu aplikasi.** Engine mencatat secret `DEPLOY_*` yang disimpannya sendiri, sebelum
+  mengirimnya. Secret lain dengan nama itu tidak ditimpa atau dihapus, juga jika baru ditambahkan setelah ikatan dibuat,
+  kecuali root mengizinkannya dengan `github-link`. Tanpa ini, panel yang dikuasai dapat merusak deployment lain.
+- **Memindahkan ikatan aplikasi yang terdaftar hanya dari terminal, tetapi ini bukan pembatas bagi panel yang dikuasai.** Panel
+  dapat menghapus aplikasi lalu mendaftarkannya lagi dengan repositori lain yang diizinkan untuk App, dan menentukan sendiri
+  ikatan aplikasi yang belum terikat. Karena itu setiap pengikatan, pengiriman kunci, dan penghapusan secret tercatat di
+  journald dengan ID dan nama repositorinya, `sudo shiplite list` menampilkan repositori setiap aplikasi, dan README meminta
+  keduanya diperiksa sebelum kunci diganti.
+- **`build` dari panel tidak boleh berjalan sebelum digabungkan.** Workflow yang sudah ada di repositori ikut terbawa ke branch
+  `shiplite/setup`. Jika `deploy.json` belum ada dan sebuah workflow di branch utama sudah memakai Shiplite, `github-setup`
+  hanya melanjutkan jika pemicunya sama dengan templat: push ke branch utama saja. Selain itu ia menolak sebelum ada yang
+  diubah. Perbandingannya teks, bukan pengurai YAML, jadi penulisan yang tidak dikenal juga ditolak. **Batasnya:** yang dibaca
+  paling banyak sepuluh berkas workflow (`deploy.yml` lebih dahulu), masing-masing paling besar 256 KB. Workflow yang
+  menjalankan perintah dari `deploy.json` tanpa memanggil workflow Shiplite, atau memanggilnya lewat repositori lain, tidak
+  dikenali. Pemeriksaan ini juga hanya berlaku pada saat penyiapan; workflow yang diubah sesudahnya tidak diperiksa.
 - **Pull request tidak berubah diam-diam.** Setiap perubahan menjadi commit baru tanpa force-push, dan engine berhenti jika
   commit terakhir di branch itu bukan buatannya.
 - Templat workflow memakai branch utama repositori dan meneruskan `DEPLOY_PORT`.
@@ -160,7 +177,7 @@ Tidak ada yang diunduh ke disk atau dijalankan. Penebaknya fungsi murni: daftar 
 
 | Tanda | Usulan |
 |---|---|
-| `next` di `package.json` | Node, keluaran standalone; peringatan jika `output: "standalone"` belum ada |
+| `next` di `package.json` | Node; keluaran standalone jika proyeknya memakai itu, selain itu `next start` tanpa perlu mengubah proyek, dengan saran standalone supaya paketnya lebih kecil |
 | `astro` | situs statis `dist`; Node jika adapter Node dipakai |
 | `nuxt`, `@sveltejs/kit` | Node; situs statis jika memakai adapter statis |
 | `vite` tanpa server | situs statis `dist` |
@@ -303,8 +320,13 @@ Flask, FastAPI, Express, NestJS, Bun, dan Rust (0.5.1: Java, Spring, .NET) jika 
 
 - **Server sekarang memegang akses tulis ke repositori yang dipilih.** Penyerang yang menguasai root dapat memakai kunci App.
   Yang membatasi: hanya repositori yang dipilih, dan akses dapat dicabut di GitHub kapan saja. Penyerang yang hanya
-  menguasai panel dapat membuat pull request dengan `build` berbahaya, karena itu penggabungan tetap di GitHub. Ia juga masih
-  dapat mengganti kunci deployment dan menerimanya, seperti di 0.4.
+  menguasai panel dapat membuat pull request dengan `build` berbahaya, karena itu penggabungan tetap di GitHub (dengan batas
+  untuk workflow yang sudah ada, bagian 2). Ia juga dapat mengikat aplikasi ke repositori lain yang dipilih, dan masih dapat
+  mengganti kunci deployment dan menerimanya, seperti di 0.4.
+- **Saat menghubungkan, panel yang sudah dikuasai dapat mengambil kunci App.** Kode dari GitHub melewati peramban dan panel, dan
+  siapa pun yang memegang kode itu dapat menukarnya dengan kunci. Penyerang juga dapat memutus sambungan supaya pemilik
+  menghubungkannya lagi. Engine tidak dapat mencegahnya dalam alur ini. Karena itu dokumentasi menyebut: jika panel diduga
+  dikuasai, hapus App-nya di GitHub; memutus dari panel saja tidak cukup.
 - **Organisasi dapat melarang** App atau workflow dari luar. Panel menampilkan sebabnya dan menawarkan jalur manual.
 - **Tebakan salah.** Semua isian dapat diubah, dan deployment yang gagal tidak mengganti versi yang sedang berjalan.
 - **Tag `v0` yang dipindahkan** tetap mengenai semua pengguna sekaligus, tetapi hanya setelah rilis penuh lolos uji.

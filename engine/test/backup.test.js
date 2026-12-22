@@ -686,12 +686,12 @@ describe("CLI backup", () => {
     assert.deepEqual(
       fake.logs.map((l) => l.replace(/spb-priv-[A-Za-z0-9_-]{43}/, "<privat>").replace(env.root, "")),
       [
-        "Endpoint R2 (https://<account-id>.r2.cloudflarestorage.com, atau account ID saja):",
+        "Endpoint S3 (https://…; untuk Cloudflare R2 cukup account ID):",
         "Nama bucket:",
         "Access Key ID:",
-        "Mengetes koneksi ke R2…",
+        "Mengetes koneksi ke penyimpanan…",
         "! objek tes tidak bisa dihapus (bucket lock?): R2 menolak DELETE (403 AccessDenied): object locked",
-        "✓ R2 bisa diunggah, didaftar, dan diunduh",
+        "✓ Penyimpanan bisa diunggah, didaftar, dan diunduh",
         [
           "",
           "================ KUNCI PRIVAT BACKUP (tampil sekali) ================",
@@ -779,7 +779,7 @@ describe("CLI backup", () => {
     };
     await lines(["backup-now"]);
     assert.deepEqual(await lines(["backup-status"]), [
-      "R2: 0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com / backup",
+      "Penyimpanan: 0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com / backup",
       `Kunci publik: ${keys.publicKey.slice(0, 20)}…  ·  .env ikut: ya`,
       "Retensi: 14 harian, 8 mingguan, 6 bulanan",
       "Jadwal berikutnya: Wed 2026-11-25 03:00:00 WIB",

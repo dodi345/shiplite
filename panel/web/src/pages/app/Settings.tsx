@@ -1,10 +1,16 @@
 import { useState } from "react";
-import type { AppDetail, DeployKey } from "../../api";
+import { Link } from "react-router";
+import { type AppDetail, type DeployKey, getGithub } from "../../api";
 import { bytes, isService, langLabel, limitBytes } from "../../format";
+import { githubReady } from "../../lib/github-problem";
+import { repositoryOf } from "../../lib/inspection";
 import { Card, Notice } from "../../ui/controls";
 import { DeploySecrets, RotateKeyDialog } from "../../ui/deploy-key";
 import { useJob } from "../../ui/jobs";
+import { LinkHint } from "../../ui/link-hint";
+import { Outside } from "../connections/Guide";
 import { RemoveAppDialog } from "./actions";
+import { useLive } from "./use-live";
 
 export function SettingsTab({
   app,
@@ -19,22 +25,40 @@ export function SettingsTab({
   const [removing, setRemoving] = useState(false);
   const [rotating, setRotating] = useState(false);
   const { running } = useJob();
+  const { data: github } = useLive(getGithub, null);
+  const connected = githubReady(github);
+  const cutOff = app.repo != null && connected === false;
+  /** Filled in by hand, although the server could do it. */
+  const canLink = !app.repo && connected === true;
   const beingRemoved = running?.type === "app-remove" && running.target === name;
 
   return (
     <>
       <Manifest app={app} />
+      {app.repo && <Repository fullName={app.repo.fullName} />}
       {name !== "panel" && (
         <>
           <Card
             title="Kunci deployment"
             footer={
               <>
-                <span>Secret di GitHub perlu diperbarui setelahnya.</span>
+                <span>
+                  {cutOff ? (
+                    <>
+                      GitHub tidak terhubung.{" "}
+                      <Link to="/connections/github">Periksa sambungan</Link> sebelum membuat kunci
+                      baru.
+                    </>
+                  ) : app.repo ? (
+                    "Secret di GitHub ikut diperbarui secara otomatis."
+                  ) : (
+                    "Secret di GitHub perlu diperbarui setelahnya."
+                  )}
+                </span>
                 <button
                   type="button"
                   className="btn sm"
-                  disabled={newKey !== null || beingRemoved}
+                  disabled={newKey !== null || beingRemoved || cutOff}
                   onClick={() => setRotating(true)}
                 >
                   Buat kunci baru
@@ -47,6 +71,7 @@ export function SettingsTab({
                 Buat kunci baru jika kunci lama hilang atau bocor. Kunci lama langsung tidak
                 berlaku.
               </p>
+              {canLink && <LinkHint app={name} repo={repositoryOf(app)} />}
             </div>
             {newKey && <NewKey deployKey={newKey} onDone={() => onNewKey(null)} />}
           </Card>
@@ -77,10 +102,26 @@ export function SettingsTab({
         </>
       )}
       {rotating && (
-        <RotateKeyDialog app={name} onKey={onNewKey} onClose={() => setRotating(false)} />
+        <RotateKeyDialog
+          app={name}
+          bound={app.repo != null}
+          onKey={onNewKey}
+          onClose={() => setRotating(false)}
+        />
       )}
       {removing && <RemoveAppDialog app={app} onClose={() => setRemoving(false)} />}
     </>
+  );
+}
+
+function Repository({ fullName }: { fullName: string }) {
+  return (
+    <Card title="Repositori" pad>
+      <p>
+        Deployment dijalankan dari{" "}
+        <Outside href={`https://github.com/${fullName}`}>{fullName}</Outside> di GitHub.
+      </p>
+    </Card>
   );
 }
 
@@ -135,19 +176,23 @@ function Manifest({ app }: { app: AppDetail }) {
 }
 
 function NewKey({ deployKey, onDone }: { deployKey: DeployKey; onDone: () => void }) {
+  /** false = app bound to a repository: the server has already set the secrets, nothing to copy. */
+  const manual = deployKey.privateKey !== undefined;
   return (
     <section aria-label="Kunci deployment baru">
-      <div className="pad app-key">
-        <Notice status="warn" title="Kunci ini hanya ditampilkan sekali">
-          Salin ke GitHub sebelum meninggalkan halaman ini: Settings › Secrets and variables ›
-          Actions. Kunci lama sudah tidak berlaku.
-        </Notice>
-      </div>
+      {manual && (
+        <div className="pad app-key">
+          <Notice status="warn" title="Kunci ini hanya ditampilkan sekali">
+            Salin ke GitHub sebelum meninggalkan halaman ini: Settings › Secrets and variables ›
+            Actions. Kunci lama sudah tidak berlaku.
+          </Notice>
+        </div>
+      )}
       <DeploySecrets deployKey={deployKey} />
       <div className="pad app-key">
         <div className="acts">
           <button type="button" className="btn sm" onClick={onDone}>
-            Sudah saya salin
+            {manual ? "Sudah saya salin" : "Tutup"}
           </button>
         </div>
       </div>

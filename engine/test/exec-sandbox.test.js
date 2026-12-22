@@ -6,9 +6,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { main } from "../lib/cli.js";
+import { execArgs, main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
+import { workerDropIn } from "../lib/workers.js";
 import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -86,5 +87,24 @@ describe("perintah sekali jalan sebagai user app", () => {
     await deployed("words", { release: ["node", "dist/server.js"] }, fake);
     assertSandbox(call.slice(1));
     assert.ok(call.join(" ").includes(appPaths(env.paths, "words").releases));
+  });
+
+  it("release dan exec mendapat PORT; perintah worker tidak", async () => {
+    /** @type {string[]} */
+    let release = [];
+    const fake = fakeSystem({
+      runHook: (cmd, args) => {
+        if (cmd === "systemd-run") release = args;
+        return undefined;
+      },
+    });
+    const command = ["node", "dist/server.js"];
+    await deployed("words", { release: command, workers: { queue: { start: command } } }, fake);
+    assert.ok(release.slice(0, release.indexOf("--")).includes("--setenv=PORT=4300"), release.join(" "));
+    const exec = execArgs(env.paths, "words", ["node", "x.js"], false);
+    assert.ok(exec.slice(0, exec.indexOf("--")).includes("--setenv=PORT=4300"), exec.join(" "));
+    const worker = fs.readFileSync(workerDropIn(env.paths, "words", "queue"), "utf8");
+    assert.match(worker, /^ExecStart=/m);
+    assert.doesNotMatch(worker, /PORT=/);
   });
 });

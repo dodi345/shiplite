@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Alat bantu bersama uji ujung ke ujung (e2e-panel.sh, e2e-apps.sh, e2e-upgrade.sh). Hanya untuk di-source.
+# Alat bantu bersama uji ujung ke ujung (e2e-panel.sh, e2e-apps.sh, e2e-github.sh, e2e-upgrade.sh). Hanya untuk di-source.
 #
 # Rahasia tidak pernah menjadi argumen proses: isi permintaan masuk ke curl lewat stdin, dan jq membacanya dari
 # environment. e2e-apps.sh memeriksa argumen semua proses selama uji berjalan, termasuk milik uji ini sendiri.
@@ -20,6 +20,11 @@ SECRET=""                           # rahasia 2FA admin uji
 TOTP=""                             # hasil next_totp
 LAST_STEP=0                         # langkah TOTP terakhir yang sudah dipakai
 SECRETS="$WORK/rahasia.tsv"         # rahasia uji, disamarkan di semua pesan gagal (add_secret)
+CODE=""                             # kode HTTP dari call/expect terakhir
+JOB=""                              # id pekerjaan terakhir
+JOB_STATUS=""
+JOB_ERROR=""
+JOB_LOG=""
 
 e2e_cleanup() {
   rm -rf -- "$WORK"
@@ -150,4 +155,71 @@ login() {
   if [[ "$code" != "200" ]]; then fail "POST /api/login menjawab $code, seharusnya 200: $(cat "$BODY" "$CURL_ERROR")"; fi
   code="$(panel_request /api/overview -b "$JAR")"
   if [[ "$code" != "200" ]]; then fail "GET /api/overview setelah login menjawab $code, seharusnya 200"; fi
+}
+
+# call METODE PATH [JSON] → CODE dan $BODY.
+call() {
+  if [[ "$1" == "GET" ]]; then CODE="$(panel_request "$2" -b "$JAR")"; else CODE="$(panel_post "$2" "${3:-"{}"}" "$1")"; fi
+}
+
+# expect KODE METODE PATH [JSON]
+expect() {
+  call "${@:2}"
+  if [[ "$CODE" != "$1" ]]; then fail "$2 ${3%%\?*} menjawab $CODE, seharusnya $1"; fi
+}
+
+# Seperti expect, dengan kode 2FA baru di dalam JSON-nya. Satu kode hanya berlaku sekali, jadi bisa menunggu 30 detik.
+expect_with_code() {
+  local json
+  next_totp
+  json="$(E2E_TOTP="$TOTP" jq -c '. + {code: env.E2E_TOTP}' <<< "$4")"
+  expect "$1" "$2" "$3" "$json"
+}
+
+body() {
+  jq -r "$1" "$BODY"
+}
+
+# equals YANG_DIPERIKSA DIDAPAT SEHARUSNYA
+equals() {
+  if [[ "$2" != "$3" ]]; then fail "$1: \"$(redact <<< "$2")\", seharusnya \"$(redact <<< "$3")\""; fi
+}
+
+# Tunggu pekerjaan $JOB selesai, juga selagi panel dimulai ulang. Hasil: JOB_STATUS, JOB_ERROR.
+wait_job() {
+  local end=$((SECONDS + ${1:-120})) row
+  while ((SECONDS < end)); do
+    call GET /api/jobs
+    if [[ "$CODE" == "200" ]]; then
+      row="$(jq -c --arg id "$JOB" '.[] | select(.id == $id)' "$BODY")"
+      JOB_STATUS="$(jq -r .status <<< "$row")"
+      JOB_ERROR="$(jq -r '.error // empty' <<< "$row")"
+      if [[ "$JOB_STATUS" != "running" ]]; then return 0; fi
+    fi
+    sleep 1
+  done
+  fail "pekerjaan $JOB belum selesai setelah ${1:-120} detik"
+}
+
+# Log pekerjaan $JOB lewat panel. Hasil: JOB_LOG.
+read_job_log() {
+  expect 200 GET "/api/jobs/$JOB?offset=0"
+  # shellcheck disable=SC2034 # read by the scripts that source this file
+  JOB_LOG="$(body .text)"
+}
+
+# Pekerjaan yang baru dijawab panel harus berakhir dengan STATUS. Argumen: nama untuk pesan, status, batas detik.
+job_ends() {
+  JOB="$(body '.job.id // empty')"
+  if [[ -z "$JOB" ]]; then fail "$1: jawaban panel tidak memuat pekerjaan"; fi
+  wait_job "${3:-120}"
+  if [[ "$JOB_STATUS" != "$2" ]]; then fail "$1: pekerjaan $JOB berakhir \"$JOB_STATUS\", seharusnya \"$2\" ($(redact <<< "$JOB_ERROR"))"; fi
+}
+
+main_pid() {
+  systemctl show -p MainPID --value "$1"
+}
+
+random_hex() {
+  head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'
 }

@@ -1440,7 +1440,9 @@ describe("install.sh step_cloudflared", () => {
     // Label dan fungsi langkah berpasangan menurut urutan.
     const pair = installFn('for i in "${!STEP_LABELS[@]}"; do echo "${STEP_LABELS[i]}=${STEP_FUNCS[i]}"; done; echo "${#STEP_LABELS[@]} ${#STEP_FUNCS[@]}"', {});
     assert.match(pair.out, /^cloudflared \(tunnel panel\)=step_cloudflared$/m);
-    assert.match(pair.out, /^12 12$/m);
+    assert.match(pair.out, /^13 13$/m);
+    // An invalid Caddy configuration stops the update before the engine and the units are replaced.
+    assert.match(pair.out, /=step_caddy\n[^\n]*=step_caddy_check\n[^]*=step_cli\n/);
   });
 });
 
@@ -1530,6 +1532,8 @@ describe("install.sh step_caddy_config", () => {
    * @param {string} [o.caddyfile] Caddyfile yang sudah ada di server
    * @param {boolean} [o.socket] Caddy yang jalan sudah punya socket admin
    * @param {string} [o.validate] isi perintah caddy palsu
+   * @param {string} [o.step] the step to run
+   * @param {Record<string, string>} [o.globals] files in global.d/
    */
   const run = async (o) => {
     const root = path.join(tmp, `cc-${o.name}`);
@@ -1537,6 +1541,10 @@ describe("install.sh step_caddy_config", () => {
     fs.mkdirSync(path.join(root, "etc/caddy"), { recursive: true });
     fs.mkdirSync(path.join(root, "run/caddy"), { recursive: true });
     if (o.caddyfile !== undefined) fs.writeFileSync(path.join(root, "etc/caddy/Caddyfile"), o.caddyfile);
+    for (const [file, content] of Object.entries(o.globals ?? {})) {
+      fs.mkdirSync(path.join(root, "etc/caddy/global.d"), { recursive: true });
+      fs.writeFileSync(path.join(root, "etc/caddy/global.d", file), content);
+    }
     const server = net.createServer();
     if (o.socket) await new Promise((resolve) => server.listen(path.join(root, "run/caddy/admin.sock"), () => resolve(null)));
     const log = path.join(root, "calls");
@@ -1545,7 +1553,7 @@ describe("install.sh step_caddy_config", () => {
       caddy: `echo "caddy $1" >> "${log}"\ncp "$3" "${root}/validated"\ncat "${root}/etc/caddy/Caddyfile" > "${root}/live-while-validating" 2>/dev/null\n${o.validate ?? ":"}`,
       systemctl: `echo "systemctl $*" >> "${log}"\nif [ "$1" = daemon-reload ]; then test -f "${root}/${DROP_IN}" || echo "drop-in belum ada" >> "${log}"; fi`,
     });
-    const r = installFn("step_caddy_config", { PATH, SP_CADDY_ROOT: root });
+    const r = installFn(o.step ?? "step_caddy_config", { PATH, SP_CADDY_ROOT: root });
     if (o.socket) await new Promise((resolve) => server.close(() => resolve(null)));
     const read = (/** @type {string} */ rel) => fs.readFileSync(path.join(root, rel), "utf8");
     return { ...r, root, read, calls: read("calls").trimEnd().split("\n"), etc: fs.readdirSync(path.join(root, "etc/caddy")).sort() };
@@ -1588,6 +1596,30 @@ describe("install.sh step_caddy_config", () => {
       assert.deepEqual(r.calls, ["systemctl daemon-reload", "caddy validate"]);
       assert.equal(r.read("etc/caddy/Caddyfile"), "# config lama\n");
       assert.deepEqual(r.etc, ["Caddyfile", "global.d", "sites"]);
+    }
+  });
+
+  it("step_caddy_check: the new Caddyfile is validated with the owner's files, and nothing changes", async () => {
+    const good = await run({ name: "check-ok", step: "step_caddy_check", caddyfile: "# config lama\n" });
+    assert.equal(good.code, 0, good.err + good.out);
+    assert.deepEqual(good.calls, ["caddy validate"]);
+    assert.equal(good.read("validated"), fs.readFileSync(BASE, "utf8"));
+    assert.equal(good.read("etc/caddy/Caddyfile"), "# config lama\n");
+    assert.deepEqual(good.etc, ["Caddyfile"]);
+  });
+
+  it("the owner's own default log: the message names their file and says what to do", async () => {
+    const globals = { "10-mine.caddy": "log {\n\toutput stderr\n}\n", "20-other.caddy": "log audit {\n\toutput stderr\n}\n", "30-default.caddy": "\tlog default {\n\t}\n", "40-mail.caddy": "email a@example.com\n" };
+    const validate = "echo 'Error: duplicate global log option for: default, at /etc/caddy/Caddyfile.new:17' >&2; exit 1";
+    for (const step of ["step_caddy_check", "step_caddy_config"]) {
+      const r = await run({ name: `log-${step}`, step, caddyfile: "# config lama\n", globals, validate });
+      assert.notEqual(r.code, 0);
+      const message = r.out.split("\n").find((line) => line.includes("log <nama>")) ?? "";
+      assert.match(message, /global\.d\/10-mine\.caddy/);
+      assert.match(message, /global\.d\/30-default\.caddy/);
+      assert.doesNotMatch(message, /20-other|40-mail/);
+      assert.equal(r.read("etc/caddy/Caddyfile"), "# config lama\n");
+      assert.ok(!r.etc.includes("Caddyfile.new"));
     }
   });
 
@@ -1756,5 +1788,44 @@ describe("install.sh menyalin isi paket ke libDir", () => {
     assert.equal(r.code, 0, r.err + r.out);
     const calls = fs.readFileSync(log, "utf8");
     assert.match(calls, new RegExp(`^cp ${REPO}/VERSION /usr/local/lib/shiplite\\.new/VERSION$`, "m"));
+    // lib/ reads ../vendor/ and ../templates/ relative to itself.
+    for (const dir of ["bin", "lib", "vendor", "templates", "package.json"]) assert.match(calls, new RegExp(`^cp -R .*/engine/${dir} .*/usr/local/lib/shiplite\\.new/$`, "m"), dir);
+  });
+
+  it("an update that stopped between the two renames: the old engine is put back before anything else", () => {
+    const lib = path.join(tmp, "restore", "shiplite");
+    const run = () => installFn(`SL_LIB="${lib}"; restore_engine`, {});
+    const files = () => (fs.existsSync(path.dirname(lib)) ? fs.readdirSync(path.dirname(lib)).sort() : []);
+    fs.rmSync(path.dirname(lib), { recursive: true, force: true });
+    assert.equal(run().code, 0, "new server");
+    assert.deepEqual(files(), []);
+    fs.mkdirSync(`${lib}.old/bin`, { recursive: true });
+    assert.equal(run().code, 0);
+    assert.deepEqual(files(), ["shiplite"]);
+    assert.ok(fs.existsSync(`${lib}/bin`));
+    // Both exist: the update stopped later, and the engine in place is the new one.
+    fs.mkdirSync(`${lib}.old/old`, { recursive: true });
+    assert.equal(run().code, 0);
+    assert.deepEqual(fs.readdirSync(lib), ["bin"]);
+    const main = fs.readFileSync(path.join(SETUP, "install.sh"), "utf8");
+    assert.ok(main.lastIndexOf("restore_engine\n") < main.indexOf('for i in "${!STEP_FUNCS[@]}"'), "called before the first step");
+  });
+
+  it("step_cli replaces the running engine by renaming, so it is missing only for an instant", () => {
+    const log = path.join(tmp, "step-cli-order.log");
+    fs.rmSync(log, { force: true });
+    const noop = "exit 0";
+    const lib = "/usr/local/lib/shiplite";
+    const seen = (/** @type {string} */ name) => `echo "${name} $*" >> "${log}"`;
+    // Every path "exists", as on a server that is being updated.
+    const PATH = fakeBin("step-cli-order", { rm: seen("rm"), mv: seen("mv"), mkdir: noop, cp: noop, chown: noop, chmod: noop, ln: noop });
+    const r = installFn("[() { return 0; }; step_cli", { PATH });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), [
+      `rm -rf ${lib}.new ${lib}.old`,
+      `mv -T ${lib} ${lib}.old`,
+      `mv -T ${lib}.new ${lib}`,
+      `rm -rf ${lib}.old`,
+    ]);
   });
 });

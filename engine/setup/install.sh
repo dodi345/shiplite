@@ -159,17 +159,27 @@ copy_package_files() {
   if [[ -d "$PKG_ROOT/release" ]]; then cp -R "$PKG_ROOT/release" "$dest/release"; fi
 }
 
+# An update that stopped between the two renames in step_cli leaves the engine only at $SL_LIB.old, so no command works.
+restore_engine() {
+  if [[ ! -e "$SL_LIB" && -e "$SL_LIB.old" ]]; then
+    mv -T "$SL_LIB.old" "$SL_LIB"
+    echo "Kode Shiplite dari pembaruan yang terputus dikembalikan ke $SL_LIB"
+  fi
+}
+
 # Kode ke $SL_LIB, perintah di $SL_BIN berupa symlink ke sana; `app` = alias untuk `shiplite`.
 step_cli() {
-  rm -rf "$SL_LIB.new"
+  rm -rf "$SL_LIB.new" "$SL_LIB.old"
   mkdir -p "$SL_LIB.new"
-  cp -R "$SRC/bin" "$SRC/lib" "$SRC/package.json" "$SL_LIB.new/"
+  cp -R "$SRC/bin" "$SRC/lib" "$SRC/vendor" "$SRC/templates" "$SRC/package.json" "$SL_LIB.new/"
   copy_package_files "$SL_LIB.new"
   chown -R root:root "$SL_LIB.new"
   chmod -R go-w "$SL_LIB.new"
   chmod 755 "$SL_LIB.new"/bin/*
-  rm -rf "$SL_LIB"
-  mv "$SL_LIB.new" "$SL_LIB"
+  # Two renames instead of deleting first: requests from the panel and deployments keep arriving during an update.
+  if [ -e "$SL_LIB" ]; then mv -T "$SL_LIB" "$SL_LIB.old"; fi
+  mv -T "$SL_LIB.new" "$SL_LIB"
+  rm -rf "$SL_LIB.old"
   local cmd
   for cmd in shiplite shiplite-deploy shiplite-deploy-ssh shiplite-agent shiplite-job; do
     ln -sfn "$SL_LIB/bin/$cmd" "$SL_BIN/$cmd"
@@ -247,22 +257,44 @@ step_backup() {
   systemctl enable --quiet --now shiplite-backup.timer
 }
 
+# Tulis Caddyfile versi paket ini sebagai Caddyfile.new dan periksa bersama global.d/ dan sites/ (import-nya relatif, jadi
+# di folder yang sama). Gagal = berkas itu dihapus, dan tidak ada yang berubah.
+new_caddyfile() {
+  local etc="$1" out own
+  install -m 644 "$SRC/caddy/Caddyfile" "$etc/Caddyfile.new"
+  if out="$(caddy validate --config "$etc/Caddyfile.new" --adapter caddyfile 2>&1)"; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  rm -f "$etc/Caddyfile.new"
+  printf '%s\n' "$out"
+  # Caddy names the Caddyfile here, not the owner's file that has the same option.
+  if [[ "$out" == *"duplicate global log option"* ]]; then
+    own="$(grep -lE '^[[:space:]]*log([[:space:]]+default)?[[:space:]]*(\{|$)' "$etc"/global.d/*.caddy | paste -sd ' ')" || own=""
+    echo "Shiplite sudah mengatur log bawaan Caddy. Di ${own:-$etc/global.d}, beri opsi log itu nama lain: log <nama> { ... }. Lalu ulangi."
+  fi
+  echo "config Caddy tidak valid; Caddy yang sedang jalan dan $etc/Caddyfile tidak diubah"
+  return 1
+}
+
+# Before the engine and the units are replaced: an option of the owner in global.d/ may not fit the new Caddyfile.
+step_caddy_check() {
+  local etc="$CADDY_ROOT/etc/caddy"
+  install -d -m 755 "$etc"
+  new_caddyfile "$etc"
+  rm -f "$etc/Caddyfile.new"
+}
+
 # Caddyfile utama selalu versi paket ini; yang berbeda (config lama atau diedit pemilik) disimpan sebagai .bak-<waktu>.
-# Config baru divalidasi di folder yang sama (import-nya relatif) sebelum menggantikan yang lama: gagal = tidak ada yang
-# berubah. Admin API Caddy ada di socket /run/caddy/admin.sock, dan `caddy reload` mencarinya di alamat menurut config
-# baru. Jadi Caddy yang masih jalan tanpa socket itu (baru dipasang apt, atau dari Shiplite sebelum 0.3) harus di-restart
-# sekali; sesudahnya cukup reload.
+# Config baru divalidasi (new_caddyfile) sebelum menggantikan yang lama. Admin API Caddy ada di socket
+# /run/caddy/admin.sock, dan `caddy reload` mencarinya di alamat menurut config baru. Jadi Caddy yang masih jalan tanpa
+# socket itu (baru dipasang apt, atau dari Shiplite sebelum 0.3) harus di-restart sekali; sesudahnya cukup reload.
 step_caddy_config() {
   local etc="$CADDY_ROOT/etc/caddy"
   install -d -m 755 "$etc/sites" "$etc/global.d" "$CADDY_ROOT/srv/apps"
   install -D -m 644 "$SRC/systemd/caddy-shiplite.conf" "$CADDY_ROOT/etc/systemd/system/caddy.service.d/10-shiplite.conf"
   systemctl daemon-reload
-  install -m 644 "$SRC/caddy/Caddyfile" "$etc/Caddyfile.new"
-  if ! caddy validate --config "$etc/Caddyfile.new" --adapter caddyfile; then
-    rm -f "$etc/Caddyfile.new"
-    echo "config Caddy tidak valid; Caddy yang sedang jalan dan $etc/Caddyfile tidak diubah"
-    return 1
-  fi
+  new_caddyfile "$etc"
   if cmp -s "$etc/Caddyfile.new" "$etc/Caddyfile"; then
     rm -f "$etc/Caddyfile.new"
   else
@@ -293,6 +325,7 @@ step_panel() {
 STEP_LABELS=(
   "dbus"
   "Caddy"
+  "Periksa config Caddy"
   "Node.js $NODE_MAJOR (untuk perintah shiplite)"
   "cloudflared (tunnel panel)"
   "Perintah shiplite dan shiplite-deploy"
@@ -307,6 +340,7 @@ STEP_LABELS=(
 STEP_FUNCS=(
   step_dbus
   step_caddy
+  step_caddy_check
   step_node
   step_cloudflared
   step_cli
@@ -382,6 +416,8 @@ main() {
     printf 'shiplite %s\n' "${ENSURE_ARGS[*]}"
     exit 0
   fi
+
+  restore_engine
 
   # ui_step tidak boleh dipanggil di dalam if/||/&& (set -e di fungsi langkah jadi tidak berlaku).
   start="$(date +%s)"

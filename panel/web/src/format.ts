@@ -58,12 +58,22 @@ const LANGUAGES: Record<string, string> = {
   static: "Situs statis",
 };
 
+/** Languages of the type "binary"; the engine sends them beside the type. */
+const PROGRAMS: Record<string, string> = {
+  go: "Go",
+  rust: "Rust",
+  bun: "Bun",
+  other: "Program lain",
+};
+
 /** Bahasa dan versinya: "PHP 8.6", "Node 24", "Program", "Situs statis". */
 export function langLabel(app: {
   type: string | null;
+  language?: string | null;
   runtime?: { lang: string; version: string | null } | null;
 }): string {
-  const name = LANGUAGES[app.type ?? ""];
+  const program = app.type === "binary" ? PROGRAMS[app.language ?? ""] : undefined;
+  const name = program ?? LANGUAGES[app.type ?? ""];
   if (name === undefined) return "Belum diketahui";
   return isService(app) && app.runtime?.version ? `${name} ${app.runtime.version}` : name;
 }
@@ -92,6 +102,7 @@ export function durationBetween(fromIso: string, toIso: string): string {
 /** Kunci = JobType di api.ts; tidak diimpor karena berkas ini juga dibaca tes server, tanpa tipe DOM. */
 const JOB_TITLES: Record<string, string> = {
   "app-remove": "Hapus",
+  "github-setup": "Siapkan repositori",
   "app-exec": "Perintah di",
   "dns-sync": "Sinkronkan DNS",
   "dns-origin": "Pindahkan domain ke server ini",
@@ -111,5 +122,14 @@ export function jobTitle({ type, target }: { type: string; target: string | null
 export function sentence(text: string | null | undefined): string {
   const trimmed = text?.trim();
   if (!trimmed) return "Tidak ada keterangan.";
-  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  // A full stop would be copied with a command or an address at the end.
+  return /[.!?…]$/.test(trimmed) || EXACT_END.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+/** The text ends with a command (at the start of its line, or after a colon) or with an address. */
+const EXACT_END = /(?:(?:^|\n|: )(?:sudo|curl) .*|https?:\/\/\S+)$/;
+
+/** `sentence`, and more words after it; on a new line if the text ends with a command or an address. */
+export function followed(text: string | null | undefined, next: string): string {
+  const first = sentence(text);
+  return `${first}${/[.!?…]$/.test(first) ? " " : "\n"}${next}`;
 }

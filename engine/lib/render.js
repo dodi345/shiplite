@@ -142,7 +142,9 @@ function envLines(manifest, app, paths) {
 }
 
 /**
- * Drop-in untuk template app@.service: perintah start dan batas memori dari manifest.
+ * Drop-in untuk template app@.service: perintah start, PORT, dan batas memori dari manifest. PORT tidak lewat
+ * envLines karena worker tidak mendapatkannya. PORT di shared/.env tetap menang (EnvironmentFile= mengalahkan
+ * Environment=).
  * @param {import("./manifest.js").ServiceManifest} manifest
  * @param {string[]} argv perintah lengkap dengan path absolut runtime (lib/runtime.js serviceArgv)
  * @param {{ shared: string, current: string }} app
@@ -150,7 +152,7 @@ function envLines(manifest, app, paths) {
  * @returns {string}
  */
 export function renderSystemdDropIn(manifest, argv, app, paths) {
-  return `${HEADER(manifest.name)}[Service]\nExecStart=${argv.join(" ")}\n${envLines(manifest, app, paths)}MemoryMax=${manifest.memory}\n`;
+  return `${HEADER(manifest.name)}[Service]\nExecStart=${argv.join(" ")}\nEnvironment=PORT=${manifest.port}\n${envLines(manifest, app, paths)}MemoryMax=${manifest.memory}\n`;
 }
 
 /**
