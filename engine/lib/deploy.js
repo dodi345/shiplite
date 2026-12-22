@@ -3,9 +3,11 @@
 // → restart → health check. Gagal di tengah jalan = semua dikembalikan ke kondisi sebelumnya.
 import fs from "node:fs";
 import path from "node:path";
+import { asAppUser } from "./app-files.js";
 import { ensureAppDns, pruneAppDns } from "./dns.js";
 import { missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
+import { withLock } from "./lock.js";
 import { conflicts, isService, ManifestError, parseManifest } from "./manifest.js";
 import {
   appPaths,
@@ -13,7 +15,9 @@ import {
   isRegistered,
   listAppNames,
   readActiveManifest,
+  MANIFEST_MAX_BYTES,
   readManifestIn,
+  readManifestText,
   readState,
   writeState,
 } from "./registry.js";
@@ -39,6 +43,14 @@ import {
 export const SHA_RE = /^[0-9a-f]{7,40}$/;
 /** Release yang disimpan (selain current dan previous). */
 export const KEEP_RELEASES = 3;
+/** Lama menunggu kunci app (restart, env, rollback, remove, restore, runtime-update). */
+export const APP_LOCK_WAIT_MS = 60_000;
+/** Deploy dari GitHub menunggu lebih lama, supaya restart atau restore tidak menggagalkannya. */
+const DEPLOY_LOCK_WAIT_MS = 600_000;
+/** Berkas di akar paket berisi judul commit (baris pertama), ditulis workflow. */
+const TITLE_FILE = ".shiplite-commit";
+const TITLE_MAX_BYTES = 4096;
+const TITLE_MAX_CHARS = 120;
 export { DeployError };
 
 /**
@@ -64,43 +76,46 @@ export function releaseName(date, sha) {
 }
 
 /**
+ * Pegang kunci app selama fn: deploy, rollback, restart, env, remove, restore, dan runtime-update tidak pernah
+ * bersamaan di satu app. App dicek lagi setelah kunci didapat, karena bisa dihapus selama menunggu.
  * @template T
- * @param {string} file
+ * @param {{ paths: PlatformPaths, sys: System }} ctx
+ * @param {string} name
+ * @param {import("./lock.js").LockKind} kind
+ * @param {number} waitMs
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
  */
-async function withLock(file, fn) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = fs.openSync(file, "wx");
-      fs.writeSync(fd, String(process.pid));
-      fs.closeSync(fd);
-      try {
-        return await fn();
-      } finally {
-        fs.rmSync(file, { force: true });
-      }
-    } catch (error) {
-      if (!(error instanceof Error) || /** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") {
-        throw error;
-      }
-      const pid = Number(fs.readFileSync(file, "utf8"));
-      if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
-        throw new DeployError("deploy lain untuk app ini sedang berjalan; coba lagi nanti");
-      }
-      fs.rmSync(file, { force: true }); // sisa proses yang sudah mati
-    }
-  }
-  throw new DeployError("tidak bisa mengambil kunci deploy");
-}
-
-/** @param {number} pid */
-function isAlive(pid) {
+export async function withAppLock(ctx, name, kind, waitMs, fn) {
+  const { paths, sys } = ctx;
+  // runtime-update mengunci beberapa app sekaligus, jadi pesannya harus menyebut app yang sibuk.
+  const label = kind === "runtime" ? `app "${name}"` : "app";
+  const unregistered = () => new DeployError(`app "${name}" belum terdaftar`);
+  let entered = false;
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return await withLock(
+      appPaths(paths, name).lock,
+      kind,
+      {
+        sys,
+        waitMs,
+        rejectKinds: kind === "deploy" || kind === "rollback" ? ["deploy", "rollback"] : [],
+        busy: (holder) => {
+          if (kind === "deploy" && holder === "deploy") return "deploy lain untuk app ini sedang berjalan; coba lagi nanti";
+          if (holder === "deploy" || holder === "rollback") return `${label} sedang di-deploy; coba lagi nanti`;
+          return `${label} sedang dikerjakan (${holder}); coba lagi nanti`;
+        },
+      },
+      async () => {
+        entered = true;
+        if (!isRegistered(paths, name)) throw unregistered();
+        return fn();
+      },
+    );
+  } catch (error) {
+    // Folder app ikut hilang (remove --purge): berkas kunci tidak bisa dibuat.
+    if (!entered && /** @type {NodeJS.ErrnoException} */ (error)?.code === "ENOENT") throw unregistered();
+    throw error;
   }
 }
 
@@ -148,7 +163,7 @@ function pointCurrent(app, release) {
  * @param {PlatformPaths} paths
  * @param {string} name
  */
-function activeManifestsOfOthers(paths, name) {
+export function activeManifestsOfOthers(paths, name) {
   /** @type {Manifest[]} */
   const result = [];
   for (const other of listAppNames(paths)) {
@@ -159,6 +174,128 @@ function activeManifestsOfOthers(paths, name) {
   return result;
 }
 
+/** @param {fs.Stats} stat */
+function specialKind(stat) {
+  if (stat.isBlockDevice()) return "perangkat blok";
+  if (stat.isCharacterDevice()) return "perangkat karakter";
+  if (stat.isFIFO()) return "FIFO";
+  return stat.isSocket() ? "socket" : "jenis lain";
+}
+
+/**
+ * Buka paket ke folder baru `dir`. Paket dibuat repo pihak lain dan diekstrak sebagai root, jadi tar bisa membuat node
+ * perangkat dengan nomor disk server, yang lalu bisa dibaca app. Karena itu diekstrak di folder 700 (app yang sedang
+ * jalan tidak bisa masuk), diperiksa, baru dipindah ke `dir`. Selain berkas biasa, folder, dan symlink bernama UTF-8:
+ * ditolak. Bit setuid/setgid/sticky dibuang: berkasnya akan jadi milik root.
+ * @param {System} sys
+ * @param {string} archive
+ * @param {string} dir belum ada; dihapus pemanggil kalau gagal
+ */
+function unpack(sys, archive, dir) {
+  const closed = `${dir}.unpack.tmp`;
+  fs.rmSync(closed, { recursive: true, force: true });
+  try {
+    fs.mkdirSync(closed, { mode: 0o700 });
+    const inside = path.join(closed, "paket");
+    fs.mkdirSync(inside);
+    must(sys.run, "tar", ["-xzf", archive, "-C", inside, "--no-same-owner", "--no-same-permissions"]);
+    checkEntries(inside);
+    fs.renameSync(inside, dir);
+  } finally {
+    fs.rmSync(closed, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Semua isi folder (tanpa mengikuti symlink). Nama dibaca sebagai byte: sebagai teks, nama yang bukan UTF-8 berubah
+ * menjadi U+FFFD, dan yang diperiksa bisa berkas lain yang memang bernama begitu.
+ * @param {string} root
+ * @returns {Generator<{ file: Buffer, stat: fs.Stats, shown: string, utf8: boolean }>} shown: path relatif untuk pesan
+ */
+function* entriesIn(root) {
+  const slash = Buffer.from("/");
+  const pending = [Buffer.from(root)];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    for (const name of fs.readdirSync(dir, { encoding: "buffer" })) {
+      const file = Buffer.concat([dir, slash, name]);
+      const stat = fs.lstatSync(file);
+      const shown = file.toString("utf8").slice(root.length + 1).replace(/\p{Cc}/gu, "?");
+      yield { file, stat, shown, utf8: Buffer.from(name.toString("utf8")).equals(name) };
+      if (stat.isDirectory()) pending.push(file);
+    }
+  }
+}
+
+/** @param {fs.Stats} stat */
+const isOrdinary = (stat) => stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
+/** @param {string[]} lines */
+const firstTen = (lines) => lines.slice(0, 10).map((line) => `\n  - ${line}`).join("");
+
+/** @param {string} root */
+function checkEntries(root) {
+  /** @type {string[]} */
+  const bad = [];
+  for (const { file, stat, shown, utf8 } of entriesIn(root)) {
+    if (!isOrdinary(stat)) bad.push(`${shown} (${specialKind(stat)})`);
+    // Sebelum symlink dilewati: pemeriksaan lain (mis. checkStaticSymlinks) membaca nama sebagai teks.
+    else if (!utf8) bad.push(`${shown} (nama bukan UTF-8)`);
+    else if (!stat.isSymbolicLink() && (stat.mode & 0o7000) !== 0) fs.chmodSync(file, stat.mode & 0o777);
+  }
+  if (bad.length > 0) {
+    throw new DeployError(`paket hanya boleh berisi berkas biasa, folder, dan symlink, dengan nama UTF-8; hapus dari "package":${firstTen(bad)}`);
+  }
+}
+
+/**
+ * Release dari Shiplite sebelum 0.4 belum pernah melewati checkEntries. Hanya node perangkat, FIFO, dan socket yang
+ * ditolak; bit khusus dan nama yang tidak lazim diabaikan, supaya release lama yang wajar tetap bisa dipakai.
+ * @param {string} dir
+ * @param {string} release
+ */
+function checkOldRelease(dir, release) {
+  const bad = [];
+  for (const { stat, shown } of entriesIn(dir)) if (!isOrdinary(stat)) bad.push(`${shown} (${specialKind(stat)})`);
+  if (bad.length > 0) {
+    throw new DeployError(`rollback ditolak: release ${release} berisi yang bukan berkas biasa, folder, atau symlink:${firstTen(bad)}`);
+  }
+}
+
+/**
+ * Judul commit dari paket, lalu berkasnya dihapus supaya tidak ikut tersaji. Paket dibuat repo pihak lain dan
+ * diekstrak sebagai root: symlink tidak diikuti, hanya file biasa yang dibaca, paling banyak 4 KB. Judul teks
+ * tak tepercaya: baris pertama saja, tanpa karakter kontrol dan pembalik arah teks.
+ * @param {string} dir folder release (belum aktif)
+ * @returns {string} "" = tanpa judul
+ */
+function takeTitle(dir) {
+  const file = path.join(dir, TITLE_FILE);
+  let text = "";
+  try {
+    // O_NONBLOCK: membuka FIFO tanpa penulis tidak boleh menggantung deploy.
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      if (fs.fstatSync(fd).isFile()) {
+        const buffer = Buffer.alloc(TITLE_MAX_BYTES);
+        text = buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // Tidak ada atau tidak bisa dibaca: deploy tetap jalan tanpa judul.
+  }
+  fs.rmSync(file, { recursive: true, force: true });
+  let title = (text.split(/[\r\n\u2028\u2029]/)[0] ?? "")
+    .replace(/\t/g, " ")
+    .replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "")
+    // `cut -c` di workflow menghitung byte, jadi huruf terakhir bisa terpotong.
+    .replace(/\ufffd+$/, "")
+    .trim()
+    .slice(0, TITLE_MAX_CHARS);
+  if (!title.isWellFormed()) title = title.slice(0, -1);
+  return title.trimEnd();
+}
+
 /**
  * Siapkan release di folder sementara: cek manifest, bentrok, env, versi Node/Python, folder shared.
  * @param {DeployOptions & { name: string, app: AppPaths, dir: string }} ctx
@@ -166,9 +303,13 @@ function activeManifestsOfOthers(paths, name) {
  */
 function prepareRelease(ctx) {
   const { paths, sys, name, app, dir } = ctx;
+  const manifestStat = fs.lstatSync(path.join(dir, "deploy.json"), { throwIfNoEntry: false });
+  if (manifestStat !== undefined && (!manifestStat.isFile() || manifestStat.size > MANIFEST_MAX_BYTES)) {
+    throw new DeployError("deploy.json di paket harus berkas biasa, paling besar 1 MB (bukan symlink atau folder)");
+  }
   let manifest;
   try {
-    manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(dir, "deploy.json"), "utf8")));
+    manifest = parseManifest(JSON.parse(readManifestText(dir)));
   } catch (error) {
     if (error instanceof ManifestError) throw new DeployError(error.message);
     throw new DeployError("deploy.json tidak ada atau bukan JSON valid di paket");
@@ -226,6 +367,9 @@ function prepareRelease(ctx) {
       fs.chmodSync(target, 0o750);
       fs.symlinkSync(path.join("..", "..", "shared", shared), inRelease);
     }
+    if (manifest.type === "php" && manifest.shared.includes("storage") && fs.lstatSync(path.join(dir, "artisan"), { throwIfNoEntry: false })?.isFile()) {
+      createLaravelFolders(sys, app);
+    }
   } else {
     checkStaticSymlinks(dir);
     const root = manifest.root === "." ? dir : path.join(dir, manifest.root);
@@ -234,6 +378,30 @@ function prepareRelease(ctx) {
     }
   }
   return manifest;
+}
+
+/** Subfolder storage bawaan Laravel. Tanpa framework/views, setiap halaman gagal "Please provide a valid cache path". */
+const LARAVEL_FOLDERS = ["framework/views", "framework/cache/data", "framework/sessions", "logs", "app/public"];
+
+/**
+ * Buat subfolder storage yang belum ada; yang sudah ada tidak diubah. storage/ milik user app dan bisa berisi symlink
+ * buatannya, jadi dibuat dengan hak user itu, bukan root. Kegagalan hanya peringatan: health check yang menentukan.
+ * @param {System} sys
+ * @param {AppPaths} app
+ */
+function createLaravelFolders(sys, app) {
+  /** @param {string} what @param {unknown} reason */
+  const warn = (what, reason) => {
+    // Alasannya bisa ditulis proses user app: satu baris saja.
+    const text = String(reason instanceof Error ? reason.message : reason).replace(/\p{Cc}+/gu, " ").slice(0, 300);
+    sys.log(`[deploy] peringatan: ${what} tidak dapat dibuat: ${text}`);
+  };
+  try {
+    const failed = new Map(asAppUser(sys, app.user).call("mkdirs", { base: path.join(app.shared, "storage"), folders: LARAVEL_FOLDERS }));
+    for (const folder of LARAVEL_FOLDERS) if (failed.has(folder)) warn(`folder storage/${folder}`, failed.get(folder));
+  } catch (error) {
+    warn("subfolder storage", error);
+  }
 }
 
 /**
@@ -490,7 +658,7 @@ function snapshot(paths, name, app) {
   const release = currentRelease(app);
   return {
     release,
-    manifest: release === null ? null : readManifestIn(path.join(app.releases, release)),
+    manifest: release === null ? null : readManifestIn(path.join(app.releases, release), name),
     dropIn: readOrNull(app.dropIn),
     workers: snapshotWorkers(paths, name),
     site: readOrNull(app.site),
@@ -572,17 +740,18 @@ export async function deploy(opts) {
   const app = appPaths(paths, name);
   const ctx = { ...opts, app };
 
-  return withLock(app.lock, async () => {
+  return withAppLock(opts, name, "deploy", DEPLOY_LOCK_WAIT_MS, async () => {
     fs.mkdirSync(app.releases, { recursive: true });
     const release = releaseName(sys.now(), sha);
     const dir = path.join(app.releases, release);
     const tmp = `${dir}.tmp`;
     fs.rmSync(tmp, { recursive: true, force: true });
-    fs.mkdirSync(tmp);
     /** @type {Manifest} */
     let manifest;
+    let title = "";
     try {
-      must(sys.run, "tar", ["-xzf", archive, "-C", tmp, "--no-same-owner", "--no-same-permissions"]);
+      unpack(sys, archive, tmp);
+      title = takeTitle(tmp);
       manifest = prepareRelease({ ...ctx, dir: tmp });
       // DNS sebelum app disentuh: bentrok = deploy ditolak; Cloudflare bermasalah = peringatan saja.
       if (opts.dns !== false) await ensureAppDns(ctx, name, manifest.domains);
@@ -595,7 +764,13 @@ export async function deploy(opts) {
     sys.log(`[deploy] ${name}: release ${release} (${manifest.type}, ${manifest.domains.length > 0 ? manifest.domains.join(", ") : "tanpa domain"})`);
 
     const state = readState(app, name);
-    const ref = { release, sha, at: sys.now().toISOString(), ...(opts.repository ? { repository: opts.repository } : {}) };
+    const ref = {
+      release,
+      sha,
+      at: sys.now().toISOString(),
+      ...(opts.repository ? { repository: opts.repository } : {}),
+      ...(title ? { title } : {}),
+    };
     // Perintah release (mis. migrasi) jalan di folder release baru sebelum versi lama disentuh.
     try {
       runRelease(ctx, manifest, dir);
@@ -636,6 +811,14 @@ export async function deploy(opts) {
  * @param {DeployOptions & { name: string }} opts
  */
 export async function restartApp(opts) {
+  return withAppLock(opts, opts.name, "restart", APP_LOCK_WAIT_MS, () => restartUnlocked(opts));
+}
+
+/**
+ * Isi restartApp tanpa mengambil kunci: untuk pemanggil yang sudah memegang kunci app ini.
+ * @param {DeployOptions & { name: string }} opts
+ */
+export async function restartUnlocked(opts) {
   const { paths, sys, name } = opts;
   if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
   const app = appPaths(paths, name);
@@ -660,14 +843,15 @@ export async function rollback(opts) {
   if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
   const app = appPaths(paths, name);
   const ctx = { ...opts, app };
-  return withLock(app.lock, async () => {
+  return withAppLock(opts, name, "rollback", APP_LOCK_WAIT_MS, async () => {
     const state = readState(app, name);
     const target = state.previous;
     if (target === null || !fs.existsSync(path.join(app.releases, target.release))) {
       throw new DeployError("tidak ada release sebelumnya untuk rollback");
     }
-    const manifest = readManifestIn(path.join(app.releases, target.release));
+    const manifest = readManifestIn(path.join(app.releases, target.release), name);
     if (manifest === null) throw new DeployError(`deploy.json release ${target.release} rusak`);
+    checkOldRelease(path.join(app.releases, target.release), target.release);
     const current = readActiveManifest(paths, name);
     const before = snapshot(paths, name, app);
     try {

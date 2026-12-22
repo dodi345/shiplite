@@ -1,0 +1,117 @@
+// @ts-check
+// Perintah admin DNS sebagai fungsi yang mengembalikan data, dipakai CLI dan agent. Pertanyaan dan teks terminal ada
+// di cli.js. Token API tidak pernah masuk log atau pesan error.
+import { CloudflareError, createCloudflare } from "./cloudflare.js";
+import {
+  ensureAppDns,
+  findZone,
+  isIpv4,
+  missingCertificates,
+  originName,
+  planOriginMoves,
+  pruneAppDns,
+  readDnsConfig,
+  writeDnsConfig,
+} from "./dns.js";
+import { DeployError } from "./errors.js";
+import { PANEL_NAME, readPanelState } from "./panel.js";
+import { listAppNames, readActiveManifest } from "./registry.js";
+import { must } from "./system.js";
+
+/** @typedef {import("./dns.js").DnsContext} DnsContext */
+/** @typedef {import("./dns.js").OriginMove} OriginMove */
+
+/**
+ * Zone yang dilihat token ini.
+ * @param {DnsContext} ctx
+ * @param {string} apiToken
+ * @returns {Promise<{ name: string, status: string }[]>}
+ * @throws {DeployError} token ditolak atau tidak melihat zone apa pun
+ */
+export async function testDnsToken(ctx, apiToken) {
+  let zones;
+  try {
+    zones = await (ctx.cloudflare ?? createCloudflare)(apiToken).listZones();
+  } catch (error) {
+    if (!(error instanceof CloudflareError)) throw error;
+    const message = apiToken ? error.message.split(apiToken).join("<rahasia>") : error.message;
+    throw new DeployError(`token tidak bisa dipakai: ${message}`);
+  }
+  if (zones.length === 0) throw new DeployError("token tidak bisa melihat zone apa pun (butuh izin Zone: Read untuk zone domain kamu)");
+  return zones.map(({ name, status }) => ({ name, status }));
+}
+
+/**
+ * Simpan token + IP server ini. Tidak mengubah record; token diuji dulu lewat testDnsToken.
+ * @param {DnsContext} ctx
+ * @param {import("./dns.js").DnsConfig} config
+ */
+export async function saveDnsConfig(ctx, { apiToken, originIp }) {
+  if (!apiToken) throw new DeployError("token wajib diisi");
+  if (!isIpv4(originIp)) throw new DeployError("IP origin: bukan alamat IPv4");
+  writeDnsConfig(ctx.paths, { apiToken, originIp });
+}
+
+/**
+ * Terapkan DNS app yang sudah di-deploy (yang belum dilewati). Kegagalan satu app tidak menghentikan yang lain.
+ * @param {DnsContext} ctx
+ * @param {string[]} names
+ * @returns {Promise<boolean>} false = ada app yang DNS-nya tidak bisa diterapkan
+ */
+export async function syncDns(ctx, names) {
+  let ok = true;
+  for (const name of names) {
+    const manifest = readActiveManifest(ctx.paths, name);
+    if (manifest === null) continue;
+    try {
+      // Panel: domain dari panel.json (deploy.json panel tanpa domain; situsnya _panel.caddy).
+      const domains = name === PANEL_NAME ? [readPanelState(ctx.paths)?.domain ?? null].filter((d) => d !== null) : manifest.domains;
+      if (domains.length === 0) {
+        // App tanpa domain: tidak ada yang disinkronkan; prune dengan daftar kosong akan menghapus record-nya.
+        ctx.sys.log(`[dns] ${name}: tanpa domain, dilewati`);
+        continue;
+      }
+      const applied = await ensureAppDns(ctx, name, domains);
+      const pruned = applied && (await pruneAppDns(ctx, name, domains));
+      if (!pruned) ok = false;
+    } catch (error) {
+      if (!(error instanceof DeployError)) throw error;
+      ctx.sys.log(`✗ ${name}: ${error.message}`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/**
+ * Rencana cutover, hanya membaca. notHere: app pemilik record di zone yang dipindah tapi belum di-deploy di sini.
+ * missingCertificates: domain app di sini (di zone itu) yang belum punya sertifikat.
+ * @param {DnsContext} ctx
+ * @returns {Promise<{ moves: OriginMove[], notHere: string[], missingCertificates: string[] }>}
+ */
+export async function originPlan(ctx) {
+  const moves = await planOriginMoves(ctx);
+  if (moves.length === 0) return { moves, notHere: [], missingCertificates: [] };
+  const here = listAppNames(ctx.paths).filter((n) => readActiveManifest(ctx.paths, n) !== null);
+  const notHere = [...new Set(moves.flatMap((m) => m.apps))].filter((a) => !here.includes(a));
+  const zones = moves.map((m) => ({ id: m.zoneId, name: m.zone, status: "active" }));
+  const domains = here.flatMap((n) => readActiveManifest(ctx.paths, n)?.domains ?? []).filter((d) => findZone(zones, d) !== null);
+  return { moves, notHere, missingCertificates: missingCertificates(ctx.paths, domains) };
+}
+
+/**
+ * Arahkan origin zone di `moves` ke IP server ini, lalu reload Caddy. Pemeriksaan dan konfirmasi ada di pemanggil.
+ * @param {DnsContext} ctx
+ * @param {OriginMove[]} moves
+ */
+export async function moveOrigins(ctx, moves) {
+  const config = readDnsConfig(ctx.paths);
+  if (config === null) throw new DeployError("DNS otomatis belum diatur: sudo shiplite dns-setup");
+  const cf = (ctx.cloudflare ?? createCloudflare)(config.apiToken);
+  for (const m of moves) {
+    // Hanya isi: penanda origin (baru atau lama) dipertahankan, supaya engine lama tetap mengenalinya.
+    await cf.updateRecord(m.zoneId, m.recordId, { content: m.to });
+    ctx.sys.log(`✓ ${originName(m.zone)} → ${m.to}`);
+  }
+  must(ctx.sys.run, "systemctl", ["reload", "caddy"]);
+}

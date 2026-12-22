@@ -139,16 +139,26 @@ function checkRootLogin({ sys }) {
     : { status: "warn", label: `Login root SSH masih boleh (${value ?? "tidak diketahui"})`, fix: BOOTSTRAP };
 }
 
-/** @param {DoctorContext} ctx @returns {Check} */
-function checkPorts({ sys }) {
+/**
+ * Port TCP yang sedang didengarkan.
+ * @param {DoctorContext["sys"]} sys
+ * @returns {Set<string> | null} null = tidak bisa dicek
+ */
+export function listeningPorts(sys) {
   const result = sys.run("ss", ["-H", "-ltn"]);
-  if (result.status !== 0) return { status: "skip", label: "Port 80 dan 443: tidak bisa dicek" };
-  const listening = new Set(
+  if (result.status !== 0) return null;
+  return new Set(
     result.stdout
       .split("\n")
       .map((line) => /:(\d+)$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1])
       .filter((p) => p !== undefined),
   );
+}
+
+/** @param {DoctorContext} ctx @returns {Check} */
+function checkPorts({ sys }) {
+  const listening = listeningPorts(sys);
+  if (listening === null) return { status: "skip", label: "Port 80 dan 443: tidak bisa dicek" };
   const missing = ["80", "443"].filter((p) => !listening.has(p));
   return missing.length === 0
     ? { status: "ok", label: "Port 80 dan 443 didengarkan" }
@@ -177,7 +187,7 @@ function checkFirewall({ sys }) {
  * @returns {Check[]}
  */
 function checkServices({ sys }, panelInstalled) {
-  const units = ["caddy", "shiplite-agent.socket", ...(panelInstalled ? ["app@panel"] : [])];
+  const units = ["caddy", "shiplite-agent.socket", "shiplite-admin.socket", ...(panelInstalled ? ["app@panel"] : [])];
   return units.map((unit) => {
     const state = sys.run("systemctl", ["is-active", unit]).stdout.trim() || "tidak aktif";
     if (state === "active") return { status: "ok", label: `Layanan ${unit} aktif` };
@@ -314,23 +324,43 @@ async function checkDnsToken(ctx) {
   }
 }
 
-/** @param {DoctorContext} ctx @returns {Promise<Check>} */
-async function checkVersion({ paths, fetch: fetchFn = fetch }) {
-  const installed = readOrNull(paths.versionFile)?.trim() ?? "";
-  if (installed === "") return { status: "skip", label: "Versi: Shiplite dev (tidak dipasang dari rilis)" };
-  let latest;
+/**
+ * Tag rilis terbaru di GitHub (mis. "v0.2.0"). Tidak pernah melempar.
+ * @param {typeof fetch} fetchFn
+ * @param {number} timeoutMs
+ * @returns {Promise<string | null>} null = tidak bisa dicek
+ */
+async function latestRelease(fetchFn, timeoutMs) {
   try {
     const res = await fetchFn(RELEASE_URL, {
       method: "GET",
       headers: { accept: "application/vnd.github+json", "user-agent": "shiplite-periksa" },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    latest = String(/** @type {any} */ (await res.json()).tag_name ?? "");
+    if (!res.ok) return null;
+    return String(/** @type {any} */ (await res.json()).tag_name ?? "") || null;
   } catch {
-    return { status: "skip", label: `Versi ${installed}: rilis terbaru tidak bisa dicek` };
+    return null;
   }
-  if (latest === "") return { status: "skip", label: `Versi ${installed}: rilis terbaru tidak bisa dicek` };
+}
+
+/**
+ * Versi terpasang dan rilis terbaru, tanpa awalan "v". version/commit null = checkout dev.
+ * @param {DoctorContext} ctx
+ * @returns {Promise<{ version: string | null, commit: string | null, latest: string | null }>}
+ */
+export async function versionInfo({ paths, fetch: fetchFn = fetch }) {
+  const read = (/** @type {string} */ file) => readOrNull(file)?.trim() || null;
+  const latest = await latestRelease(fetchFn, NETWORK_TIMEOUT_MS);
+  return { version: read(paths.versionFile), commit: read(paths.commitFile), latest: latest?.replace(/^v/, "") ?? null };
+}
+
+/** @param {DoctorContext} ctx @returns {Promise<Check>} */
+async function checkVersion({ paths, fetch: fetchFn = fetch }) {
+  const installed = readOrNull(paths.versionFile)?.trim() ?? "";
+  if (installed === "") return { status: "skip", label: "Versi: Shiplite dev (tidak dipasang dari rilis)" };
+  const latest = await latestRelease(fetchFn, 5000);
+  if (latest === null) return { status: "skip", label: `Versi ${installed}: rilis terbaru tidak bisa dicek` };
   return compareVersions(latest, installed) > 0
     ? { status: "warn", label: `Ada versi baru: ${latest.replace(/^v/, "")} (terpasang ${installed})`, fix: INSTALL }
     : { status: "ok", label: `Versi ${installed} sudah yang terbaru` };
@@ -342,9 +372,18 @@ async function checkVersion({ paths, fetch: fetchFn = fetch }) {
  * @returns {Promise<Check[]>}
  */
 export async function runChecks(ctx) {
+  return (await runNamedChecks(ctx)).map(({ check }) => check);
+}
+
+/**
+ * Seperti runChecks, dengan nama cek; satu cek yang menghasilkan beberapa baris memakai nama yang sama.
+ * @param {DoctorContext} ctx
+ * @returns {Promise<{ name: string, check: Check }[]>}
+ */
+export async function runNamedChecks(ctx) {
   /** @type {import("./panel.js").PanelState | null} */
   let panel = null;
-  /** @type {Check[]} */
+  /** @type {{ name: string, check: Check }[]} */
   const checks = [];
   /**
    * @param {string} name
@@ -352,16 +391,16 @@ export async function runChecks(ctx) {
    */
   const run = async (name, fn) => {
     try {
-      checks.push(...[await fn()].flat());
+      for (const check of [await fn()].flat()) checks.push({ name, check });
     } catch (error) {
-      checks.push({ status: "skip", label: `${name}: tidak bisa dicek (${reason(error)})` });
+      checks.push({ name, check: { status: "skip", label: `${name}: tidak bisa dicek (${reason(error)})` } });
     }
   };
 
   try {
     panel = readPanelState(ctx.paths);
   } catch (error) {
-    checks.push({ status: "fail", label: `Panel: ${reason(error)}`, fix: "sudo shiplite panel-deploy" });
+    checks.push({ name: "Panel", check: { status: "fail", label: `Panel: ${reason(error)}`, fix: "sudo shiplite panel-deploy" } });
   }
   const state = panel;
 

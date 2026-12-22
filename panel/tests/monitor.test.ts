@@ -3,15 +3,18 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { type Agent, AgentError } from "../src/agent.js";
 import { ConfigError, parseConfig } from "../src/config.js";
 import {
+  certProblem,
   durationText,
   localClock,
   resolvedText,
   summaryText,
   uptimeText,
 } from "../src/monitor/messages.js";
-import { type Channel, createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
+import { createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
 import {
+  type Channel,
+  createChannels,
   createDiscordNotifier,
   createHeartbeat,
   createTelegram,
@@ -122,7 +125,7 @@ beforeEach(() => {
 function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
   const agent: Agent = {
     async call<T>(): Promise<T> {
-      if (agentDown) throw new AgentError("agent tidak bisa dihubungi");
+      if (agentDown) throw new AgentError("agent tidak dapat dihubungi");
       return structuredClone(apps) as T;
     },
   };
@@ -138,9 +141,10 @@ function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
     channels: [
       {
         name: "telegram",
+        fingerprint: "bot-lama",
         notifier: {
           async send(text) {
-            if (telegramDown) throw new NotifyError("Telegram tidak bisa dihubungi");
+            if (telegramDown) throw new NotifyError("Telegram tidak dapat dihubungi");
             sent.push(text);
           },
         },
@@ -229,7 +233,7 @@ describe("monitor: peringatan app", () => {
     await minutes(monitor, 3);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("🔴 words tidak sehat");
-    expect(sent[0]).toContain("Health /api/health: tidak menjawab");
+    expect(sent[0]).toContain("Pemeriksaan kesehatan /api/health: tidak menjawab");
     expect(sent[0]).toContain(`${ORIGIN}/apps/words`);
 
     health[4300] = 200;
@@ -263,7 +267,7 @@ describe("monitor: peringatan app", () => {
       expect.arrayContaining(["app:words", "app:situs"]),
     );
     expect(sent.join("\n")).toContain("systemd: failed");
-    expect(sent.join("\n")).toContain("Lewat Caddy (situs.example.test): tidak menjawab");
+    expect(sent.join("\n")).toContain("Melalui Caddy (situs.example.test): tidak menjawab");
   });
 
   it("app python dipantau seperti app node: health check + systemd", async () => {
@@ -279,7 +283,28 @@ describe("monitor: peringatan app", () => {
     health = { 4700: 0 };
     await minutes(monitor, 3);
     expect(store.listOpenAlerts().map((a) => a.key)).toEqual(["app:tools"]);
-    expect(sent.join("\n")).toContain("Health /api/health: tidak menjawab");
+    expect(sent.join("\n")).toContain("Pemeriksaan kesehatan /api/health: tidak menjawab");
+  });
+
+  it("app php dan binary dipantau seperti app node: health check + systemd", async () => {
+    apps = [nodeApp("blog", 4710, { type: "php" }), nodeApp("api", 4720, { type: "binary" })];
+    health = { 4710: 200, 4720: 200 };
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    for (const name of ["blog", "api"])
+      expect(store.lastAppSamples(name, 1)[0]).toMatchObject({
+        up: true,
+        status: 200,
+        memory: 50_000_000,
+      });
+    health = { 4710: 0, 4720: 0 };
+    await minutes(monitor, 3);
+    expect(
+      store
+        .listOpenAlerts()
+        .map((a) => a.key)
+        .sort(),
+    ).toEqual(["app:api", "app:blog"]);
   });
 
   it("tipe app yang belum dikenal panel tidak membuat seluruh daftar gagal dibaca", async () => {
@@ -314,7 +339,9 @@ describe("monitor: peringatan app", () => {
       }),
     ];
     await minutes(monitor, 2);
-    expect(sent).toEqual([expect.stringContaining("🟠 words crash dan dijalankan ulang systemd")]);
+    expect(sent).toEqual([
+      expect.stringContaining("🟠 words berhenti mendadak dan dimulai ulang oleh systemd"),
+    ]);
     expect(store.listRecentAlerts(10)[0]).toMatchObject({ key: "crash:words", kind: "event" });
   });
 
@@ -348,7 +375,7 @@ describe("monitor: peringatan app", () => {
     await minutes(monitor, 2);
     expect(sent).toEqual([
       expect.stringMatching(
-        /^🔴 Deploy words gagal \(1111111\)\nhealth check gagal\. Versi lama tetap jalan\./,
+        /^🔴 Deployment words gagal \(1111111\)\nhealth check gagal\. Versi sebelumnya tetap berjalan\./,
       ),
     ]);
 
@@ -363,8 +390,29 @@ describe("monitor: peringatan app", () => {
       }),
     ];
     await minutes(monitor, 1);
-    expect(sent[1]).toContain("🟠 words di-rollback ke 2222222");
+    expect(sent[1]).toContain("🟠 words dikembalikan ke versi 2222222");
     expect(sent).toHaveLength(2);
+  });
+
+  it("deployment pertama yang gagal: tidak ada versi sebelumnya yang berjalan", async () => {
+    apps = [nodeApp("words", 4300, { current: null })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    apps = [
+      nodeApp("words", 4300, {
+        current: null,
+        lastDeploy: {
+          ...release,
+          at: "2026-11-25T10:01:00.000Z",
+          result: "failed",
+          error: "npm ci gagal",
+        },
+      }),
+    ];
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("npm ci gagal.");
+    expect(sent[0]).not.toContain("Versi sebelumnya");
   });
 
   it("platform lama tanpa lastDeploy tetap jalan", async () => {
@@ -374,7 +422,7 @@ describe("monitor: peringatan app", () => {
     expect(logs).toEqual([]);
   });
 
-  it("agent tidak bisa dihubungi 3 menit → peringatan; metrik server tetap dicatat", async () => {
+  it("agent tidak dapat dihubungi 3 menit → peringatan; metrik server tetap dicatat", async () => {
     agentDown = true;
     const monitor = makeMonitor();
     await minutes(monitor, RULES.agentFailures);
@@ -409,13 +457,15 @@ describe("monitor: backup off-site", () => {
     await minutes(monitor, 2);
     expect(store.findOpenAlert("backup:words")).toMatchObject({
       level: "critical",
-      title: "Backup words gagal",
+      title: "Cadangan words gagal",
+      detail:
+        "R2 menolak PUT (403 AccessDenied). Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.",
     });
     expect(sent).toEqual([expect.stringContaining("R2 menolak PUT (403 AccessDenied)")]);
     apps = [nodeApp("words", 4300, { backup: backup({}) })];
     await minutes(monitor, 1);
     expect(store.findOpenAlert("backup:words")).toBeNull();
-    expect(sent.at(-1)).toContain("✅ Pulih: Backup words gagal");
+    expect(sent.at(-1)).toContain("✅ Pulih: Cadangan words gagal");
   });
 
   it("tidak ada yang berhasil > 26 jam → peringatan terlambat", async () => {
@@ -424,8 +474,17 @@ describe("monitor: backup off-site", () => {
     await minutes(makeMonitor(), 1);
     expect(store.findOpenAlert("backup:words")).toMatchObject({
       level: "warning",
-      title: "Backup words terlambat",
+      title: "Cadangan words terlambat",
     });
+  });
+
+  it("pesan engine yang sudah diakhiri titik tidak mendapat titik kedua", async () => {
+    apps = [nodeApp("words", 4300, { backup: backup({ ok: false, error: "Kunci ditolak." }) })];
+    await minutes(makeMonitor(), 1);
+    expect(store.findOpenAlert("backup:words")?.detail).toBe(
+      "Kunci ditolak. Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.",
+    );
+    expect(sent.at(-1)).toContain(`${ORIGIN}/backups/words`);
   });
 
   it("backup belum diatur, app tanpa backup, atau belum pernah jalan → tanpa peringatan", async () => {
@@ -449,7 +508,9 @@ describe("monitor: backup off-site", () => {
     health = { 4300: 200, 4301: 200 };
     const monitor = makeMonitor();
     await minutes(monitor, 1);
-    expect(sent.find((t) => t.startsWith("📋"))).toContain("Backup R2: 2 app OK (4.0 KB)");
+    expect(sent.find((t) => t.startsWith("📋"))).toContain(
+      "Cadangan: 2 aplikasi berhasil (4.0 KB)",
+    );
   });
 });
 
@@ -555,7 +616,8 @@ describe("monitor: sertifikat", () => {
     });
     expect(store.findOpenAlert("cert:situs.example.test")).toMatchObject({
       level: "critical",
-      detail: "CERT_HAS_EXPIRED",
+      detail:
+        "Sertifikat sudah kedaluwarsa (CERT_HAS_EXPIRED). Pastikan DNS domain mengarah ke server ini, lalu periksa log Caddy (journalctl -u caddy).",
     });
     expect(store.findOpenAlert("cert:www.situs.example.test")).toBeNull();
 
@@ -645,7 +707,7 @@ describe("monitor: pengiriman", () => {
     await minutes(monitor, 5); // 08:00–08:04 WIB
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatch(/^📋 Ringkasan 25 Nov 2026 · vm\n/);
-    expect(sent[0]).toContain("Uptime 24 jam: words 100%, situs 100%");
+    expect(sent[0]).toContain("Waktu aktif 24 jam: words 100%, situs 100%");
     expect(sent[0]).toContain("Sertifikat terdekat:");
     expect(sent[0]).toContain("Peringatan aktif: tidak ada");
 
@@ -656,7 +718,7 @@ describe("monitor: pengiriman", () => {
 
   it("pesan tes langsung terkirim", async () => {
     await makeMonitor().sendTest("admin", "telegram");
-    expect(sent[0]).toContain("Tes notifikasi panel server (dikirim oleh admin)");
+    expect(sent[0]).toContain("Pesan uji dari panel server (dikirim oleh admin)");
   });
 });
 
@@ -666,9 +728,14 @@ describe("monitor: banyak kanal (Telegram + Discord)", () => {
     let discordDown = true;
     const monitor = makeMonitor({
       channels: [
-        { name: "telegram", notifier: { send: async (text) => void sent.push(text) } },
+        {
+          name: "telegram",
+          fingerprint: "bot-lama",
+          notifier: { send: async (text) => void sent.push(text) },
+        },
         {
           name: "discord",
+          fingerprint: "webhook-lama",
           notifier: {
             async send(text) {
               if (discordDown) throw new NotifyError("Discord menolak: HTTP 429");
@@ -691,7 +758,7 @@ describe("monitor: banyak kanal (Telegram + Discord)", () => {
     expect(store.countUnsent(now)).toBe(0);
 
     await monitor.sendTest("admin", "discord");
-    expect(discord.at(-1)).toContain("Peringatan akan masuk ke Discord ini");
+    expect(discord.at(-1)).toContain("Peringatan akan dikirim ke Discord ini");
   });
 
   it("database lama (outbox tanpa kolom channel) dimigrasi; pesan lama tetap untuk Telegram", () => {
@@ -721,7 +788,7 @@ describe("monitor: alamat tunnel panel", () => {
   const changedText = (host: string) => `🔗 Alamat panel berganti: https://${host}`;
   const recoveredText = (host: string) => `✅ Tunnel panel pulih: https://${host}`;
   const downText = (time: string) =>
-    `🔴 Tunnel panel mati sejak ${time}\nCek: sudo shiplite periksa. Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600`;
+    `🔴 Tunnel panel mati sejak ${time}\nPeriksa dengan: sudo shiplite periksa. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600`;
 
   let discord: string[];
   let discordDown: boolean;
@@ -731,18 +798,20 @@ describe("monitor: alamat tunnel panel", () => {
   });
   const telegramChannel: Channel = {
     name: "telegram",
+    fingerprint: "bot-lama",
     notifier: {
       async send(text) {
-        if (telegramDown) throw new NotifyError("Telegram tidak bisa dihubungi");
+        if (telegramDown) throw new NotifyError("Telegram tidak dapat dihubungi");
         sent.push(text);
       },
     },
   };
   const discordChannel: Channel = {
     name: "discord",
+    fingerprint: "webhook-lama",
     notifier: {
       async send(text) {
-        if (discordDown) throw new NotifyError("Discord tidak bisa dihubungi");
+        if (discordDown) throw new NotifyError("Discord tidak dapat dihubungi");
         discord.push(text);
       },
     },
@@ -783,6 +852,38 @@ describe("monitor: alamat tunnel panel", () => {
     expect(discord).toEqual([firstText(A)]);
     expect(store.getValue("tunnel-announced:telegram")).toBe(A);
     expect(store.getValue("tunnel-announced:discord")).toBe(A);
+  });
+
+  it("mengganti webhook saat tunnel terbuka: alamat diumumkan sekali ke saluran baru; restart tanpa perubahan tidak mengumumkan ulang", async () => {
+    tunnel = up(A);
+    const other: string[] = [];
+    const replaced: Channel = {
+      name: "discord",
+      fingerprint: "webhook-baru",
+      notifier: { send: async (text) => void other.push(text) },
+    };
+    await minutes(makeMonitor({ channels: [telegramChannel, discordChannel] }), 2);
+    await minutes(makeMonitor({ channels: [telegramChannel, discordChannel] }), 2);
+    expect(discord).toEqual([firstText(A)]);
+    await minutes(makeMonitor({ channels: [telegramChannel, replaced] }), 2);
+    await minutes(makeMonitor({ channels: [telegramChannel, replaced] }), 2);
+    expect(other).toEqual([firstText(A)]);
+    expect(discord).toEqual([firstText(A)]);
+    expect(sent).toEqual([firstText(A)]);
+  });
+
+  it("saluran baru yang gagal dikirimi dicoba lagi; database 0.3 tanpa sidik jari tidak mengumumkan ulang", async () => {
+    tunnel = up(A);
+    store.setValue("tunnel-announced:discord", A);
+    await minutes(makeMonitor({ channels: [discordChannel] }), 2);
+    expect(discord).toEqual([]);
+
+    const changed = { ...discordChannel, fingerprint: "webhook-baru" };
+    discordDown = true;
+    await minutes(makeMonitor({ channels: [changed] }), 2);
+    discordDown = false;
+    await minutes(makeMonitor({ channels: [changed] }), 2);
+    expect(discord).toEqual([firstText(A)]);
   });
 
   it("kirim gagal: penanda tidak ditulis, dicoba terus dengan alamat terbaru, kanal lain tetap jalan", async () => {
@@ -938,6 +1039,44 @@ describe("monitor: alamat tunnel panel", () => {
   });
 });
 
+describe("saluran dari pengaturan", () => {
+  const telegram = { token: FAKE_TOKEN, chatId: "7" };
+  const discordWebhookUrl = "https://discord.com/api/webhooks/1/abc";
+
+  it("hanya saluran yang lengkap; sidik jari berganti bersama tujuannya dan tidak memuat rahasia", () => {
+    expect(
+      createChannels({ telegram: { ...telegram, chatId: null }, discordWebhookUrl: null }),
+    ).toEqual([]);
+    const prints = (config: Parameters<typeof createChannels>[0]) =>
+      createChannels(config).map((c) => `${c.name}:${c.fingerprint}`);
+    const before = prints({ telegram, discordWebhookUrl });
+    expect(before).toHaveLength(2);
+    expect(prints({ telegram, discordWebhookUrl })).toEqual(before);
+    const after = prints({
+      telegram: { ...telegram, chatId: "8" },
+      discordWebhookUrl: `${discordWebhookUrl}d`,
+    });
+    for (const print of after) expect(before).not.toContain(print);
+    for (const secret of [FAKE_TOKEN, "abc"]) expect(before.join()).not.toContain(secret);
+  });
+
+  it("pesan uji dengan nilai yang belum disimpan pergi ke saluran itu, bukan ke saluran aktif", async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (url: string) => {
+      urls.push(url);
+      return Response.json({ ok: true });
+    }) as unknown as typeof fetch;
+    const unsaved = createChannels({ telegram, discordWebhookUrl }, fetchFn);
+    await makeMonitor().sendTest("admin", "discord", unsaved);
+    await makeMonitor().sendTest("admin", "telegram", unsaved);
+    expect(urls).toEqual([
+      discordWebhookUrl,
+      `https://api.telegram.org/bot${FAKE_TOKEN}/sendMessage`,
+    ]);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("Discord (fetch palsu)", () => {
   const WEBHOOK = `https://discord.com/api/webhooks/123456/${"t".repeat(40)}`;
 
@@ -1081,8 +1220,8 @@ describe("teks pesan", () => {
       link: `${ORIGIN}/`,
     });
     expect(text).toContain("RAM 512 MB / 1.0 GB · swap 0 B · disk 60% (sisa 40 B)");
-    expect(text).toContain("App: daftar tidak bisa diambil (agent bermasalah)");
-    expect(text).toContain("Sistem: 12 update menunggu · perlu reboot");
+    expect(text).toContain("Aplikasi: daftar tidak dapat diambil (agent bermasalah)");
+    expect(text).toContain("Sistem: 12 pembaruan menunggu · server perlu dimulai ulang");
     expect(text).toContain("Peringatan aktif (1): RAM hampir habis");
   });
 });
@@ -1144,4 +1283,20 @@ describe("config peringatan", () => {
     })();
     expect(String((error as Error).message)).not.toContain("rahasia");
   });
+});
+
+it("kesalahan sertifikat ditulis dengan kata; kodenya hanya di dalam kurung", () => {
+  expect(certProblem("ECONNREFUSED")).toBe("Caddy tidak menjawab di port 443 (ECONNREFUSED)");
+  expect(certProblem("ERR_TLS_CERT_ALTNAME_INVALID")).toBe(
+    "Sertifikat yang disajikan bukan untuk domain ini (ERR_TLS_CERT_ALTNAME_INVALID)",
+  );
+  expect(certProblem("ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR")).toBe(
+    "Caddy belum memiliki sertifikat untuk domain ini (ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR)",
+  );
+  expect(certProblem("SELF_SIGNED_CERT_IN_CHAIN")).toContain("penerbit tepercaya");
+  expect(certProblem("waktu tunggu habis")).toBe("Caddy tidak menjawab dalam 5 detik");
+  expect(certProblem("masa berlaku tidak terbaca")).toBe(
+    "Masa berlaku sertifikat tidak dapat dibaca",
+  );
+  expect(certProblem("KODE_BARU")).toBe("Sertifikat tidak dapat diperiksa (KODE_BARU)");
 });

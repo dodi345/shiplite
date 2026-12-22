@@ -1,8 +1,8 @@
 import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, type RangeKey } from "./api";
-import { Segmented } from "./components";
+import { Segmented } from "./ui/controls";
 
-// Grafik garis SVG buatan sendiri (tanpa library). Warna dari CSS (--series-1..3), tanpa atribut
+// Grafik garis SVG buatan sendiri (tanpa library). Garis dari CSS (.series-1..3), tanpa atribut
 // style (CSP). Crosshair mengikuti pointer; untuk keyboard dan pembaca layar ada <input type="range">
 // tersembunyi (panah kiri/kanan memilih titik). Angka tampil di baris baca di atas grafik.
 
@@ -157,7 +157,7 @@ export function LineChart(props: ChartProps) {
   return (
     <div className={props.stale ? "chart stale" : "chart"}>
       <p className="readout">
-        <span className="muted">
+        <span className="dim">
           {shownTime === undefined || shownTime === null
             ? "-"
             : `${hover === null ? "Terakhir · " : ""}${fullTimeText(shownTime)}`}
@@ -166,9 +166,9 @@ export function LineChart(props: ChartProps) {
           const value = shown === null ? null : (s.values[shown] ?? null);
           return (
             <span key={s.key} className="readout-item">
-              <span className={`key series-${s.slot}`} aria-hidden="true" />
+              <span className={`swatch series-${s.slot}`} aria-hidden="true" />
               <strong>{value === null ? "-" : format(value)}</strong>
-              <span className="muted">{s.label}</span>
+              <span className="dim">{s.label}</span>
             </span>
           );
         })}
@@ -292,10 +292,10 @@ export function LineChart(props: ChartProps) {
         />
       </div>
       <details className="chart-table" onToggle={(e) => setShowTable(e.currentTarget.open)}>
-        <summary>Tabel {props.label.toLowerCase()}</summary>
+        <summary>{props.label}: tabel</summary>
         {showTable && (
           <div className="table-wrap">
-            <table className="table">
+            <table>
               <thead>
                 <tr>
                   <th>Waktu</th>
@@ -382,10 +382,18 @@ export function useRemote<T>(path: string, intervalMs: number) {
     };
     reloadRef.current = load;
     load();
-    const timer = setInterval(load, intervalMs);
+    // Halaman yang tidak terlihat tidak meminta apa pun; saat dibuka lagi langsung diperbarui.
+    const timer = setInterval(() => {
+      if (!document.hidden) load();
+    }, intervalMs);
+    const visible = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener("visibilitychange", visible);
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
       reloadRef.current = () => {};
     };
   }, [path, intervalMs]);

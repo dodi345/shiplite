@@ -2,9 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { AgentError, createAgent, panelDoorsSchema } from "../src/agent.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentError, agentAppSchema, createAgent, panelDoorsSchema } from "../src/agent.js";
 import { parseMeminfo, parseUpdates } from "../src/system.js";
+import { appKind, isService } from "../web/src/format.js";
 
 describe("statistik server", () => {
   it("meminfo (kB → byte) dan jumlah update", () => {
@@ -55,6 +56,20 @@ describe("klien agent (socket Unix)", () => {
     expect(received).toEqual({ op: "list", actor: "admin" });
   });
 
+  it("argumen bebas diteruskan apa adanya; batas tunggu bawaan 300 detik", async () => {
+    let received: unknown;
+    const socketPath = await fakeAgent((line, socket) => {
+      received = JSON.parse(line);
+      socket.end(`${JSON.stringify({ ok: true, data: null })}\n`);
+    });
+    const setTimeoutSpy = vi.spyOn(net.Socket.prototype, "setTimeout");
+    const request = { op: "env-set-many", name: "tools", values: { A: "1" }, restart: true };
+    await createAgent(socketPath).call(request);
+    expect(received).toEqual(request);
+    expect(setTimeoutSpy.mock.calls.map(([ms]) => ms)).toContain(300_000);
+    setTimeoutSpy.mockRestore();
+  });
+
   it("penolakan agent, socket tidak ada, dan agent diam → AgentError", async () => {
     const socketPath = await fakeAgent((_line, socket) =>
       socket.end(`${JSON.stringify({ ok: false, error: "app tidak terdaftar" })}\n`),
@@ -79,5 +94,22 @@ describe("jawaban panel-doors", () => {
     expect(panelDoorsSchema.parse({ ...view, tunnel: true }).tunnel).toBe(true);
     expect(panelDoorsSchema.parse(view).tunnel).toBe(false);
     expect(panelDoorsSchema.safeParse({ ...view, tunnel: "ya" }).success).toBe(false);
+  });
+});
+
+describe("tipe app", () => {
+  it("php dan binary dikenal dan diperlakukan sebagai service; tipe asing = null", () => {
+    const kinds = ["node", "python", "php", "binary", "static", "ruby"].map((type) => {
+      const app = agentAppSchema.parse({ name: "x", type, port: type === "static" ? null : 4700 });
+      return [app.type, isService(app), appKind(app)];
+    });
+    expect(kinds).toEqual([
+      ["node", true, "Node · port 4700"],
+      ["python", true, "Python · port 4700"],
+      ["php", true, "PHP · port 4700"],
+      ["binary", true, "Program · port 4700"],
+      ["static", false, "Situs statis"],
+      [null, false, "Menunggu deployment"],
+    ]);
   });
 });

@@ -112,3 +112,13 @@ export function unsetEnvValue(text, key) {
     .filter((line) => LINE_RE.exec(line.replace(/\r$/, ""))?.[1] !== key);
   return kept.length === 0 ? "" : `${kept.join("\n")}\n`;
 }
+
+/** Env app panel yang boleh diubah dari panel sendiri; sama dengan NOTIFICATION_KEYS di panel/src/config.ts. */
+export const PANEL_ENV_KEYS = [
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_CHAT_ID",
+  "DISCORD_WEBHOOK_URL",
+  "HEALTHCHECKS_PING_URL",
+  "ALERT_TIMEZONE",
+  "DAILY_SUMMARY_TIME",
+];

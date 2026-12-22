@@ -1,5 +1,5 @@
 // @ts-check
-// Klien S3 minimal (AWS Signature V4) untuk Cloudflare R2: put, get, list, delete.
+// Klien S3 minimal (AWS Signature V4) untuk Cloudflare R2: put, get (utuh atau sebagian), list, delete.
 // Tanpa dependency. Path-style: https://<akun>.r2.cloudflarestorage.com/<bucket>/<key>.
 // Secret tidak pernah masuk pesan error.
 import crypto from "node:crypto";
@@ -102,10 +102,13 @@ export function createS3(config, deps = {}) {
   const now = deps.now ?? (() => new Date());
   const endpoint = new URL(config.endpoint);
   const region = config.region ?? "auto";
-  const secrets = [config.secretAccessKey];
+  const secrets = [config.secretAccessKey, awsEncode(config.secretAccessKey)];
 
   /** @param {string} message */
   const hide = (message) => secrets.reduce((m, s) => (s ? m.split(s).join("<rahasia>") : m), message);
+
+  /** Koneksi gagal atau putus, juga di tengah isi jawaban. @param {unknown} error */
+  const unreachable = (error) => new S3Error(`R2 tidak bisa dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0, null);
 
   /**
    * @param {string} method
@@ -143,11 +146,12 @@ export function createS3(config, deps = {}) {
         signal: AbortSignal.timeout(deps.timeoutMs ?? 120_000),
       });
     } catch (error) {
-      throw new S3Error(`R2 tidak bisa dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0, null);
+      throw unreachable(error);
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      const code = xmlValue(text, "Code");
+      const rawCode = xmlValue(text, "Code");
+      const code = rawCode === null ? null : hide(rawCode);
       const message = xmlValue(text, "Message");
       throw new S3Error(`R2 menolak ${method} (${res.status}${code ? ` ${code}` : ""})${message ? `: ${hide(message)}` : ""}`, res.status, code);
     }
@@ -169,7 +173,43 @@ export function createS3(config, deps = {}) {
     /** @param {string} key */
     async getObject(key) {
       const res = await request("GET", key);
-      return Buffer.from(await res.arrayBuffer());
+      try {
+        return Buffer.from(await res.arrayBuffer());
+      } catch (error) {
+        throw unreachable(error);
+      }
+    },
+
+    /**
+     * Byte start..end (inklusif) dari satu objek; lebih pendek kalau objeknya habis. Server yang mengabaikan Range
+     * menjawab 200 dengan seluruh isi: dibaca seperlunya saja, sisanya dibatalkan.
+     * @param {string} key
+     * @param {number} start
+     * @param {number} end
+     */
+    async getRange(key, start, end) {
+      const res = await request("GET", key, { headers: { range: `bytes=${start}-${end}` } });
+      if (res.status !== 200 && res.status !== 206) {
+        await res.body?.cancel();
+        throw new S3Error(`R2 menjawab GET sebagian dengan status ${res.status}`, res.status, null);
+      }
+      let skip = res.status === 200 ? start : 0;
+      let left = end - start + 1;
+      /** @type {Uint8Array[]} */
+      const parts = [];
+      try {
+        // break membatalkan aliran.
+        for await (const chunk of res.body ?? []) {
+          const part = chunk.subarray(skip, skip + left);
+          skip = Math.max(0, skip - chunk.length);
+          left -= part.length;
+          parts.push(part);
+          if (left <= 0) break;
+        }
+      } catch (error) {
+        throw unreachable(error);
+      }
+      return Buffer.concat(parts);
     },
 
     /** @param {string} key */
@@ -196,7 +236,10 @@ export function createS3(config, deps = {}) {
         /** @type {Record<string, string>} */
         const query = { "list-type": "2", prefix, "max-keys": "1000" };
         if (token) query["continuation-token"] = token;
-        const xml = await (await request("GET", "", { query })).text();
+        const res = await request("GET", "", { query });
+        const xml = await res.text().catch((error) => {
+          throw unreachable(error);
+        });
         for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
           const block = /** @type {string} */ (m[1]);
           out.push({

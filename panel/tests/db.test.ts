@@ -2,7 +2,55 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createStepUp } from "../src/auth/step-up.js";
+import { codeAt, generateSecret } from "../src/auth/totp.js";
 import { inTransaction, openDatabase } from "../src/db.js";
+import { openStore, type User } from "../src/store.js";
+
+/** Tabel panel 0.3 persis seperti di rilis itu. */
+const SCHEMA_03 = `
+CREATE TABLE users (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  username       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash  TEXT    NOT NULL,
+  totp_secret    TEXT    NOT NULL,
+  totp_last_step INTEGER,
+  created_at     TEXT    NOT NULL
+);
+CREATE TABLE sessions (
+  token_hash TEXT    PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_at TEXT    NOT NULL,
+  expires_at TEXT    NOT NULL
+);
+CREATE TABLE audit (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  at       TEXT    NOT NULL,
+  username TEXT,
+  cf_email TEXT,
+  ip       TEXT,
+  action   TEXT    NOT NULL,
+  target   TEXT,
+  ok       INTEGER NOT NULL,
+  detail   TEXT
+);
+CREATE INDEX audit_at ON audit (at);
+CREATE TABLE trusted_devices (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  token_hash   TEXT    NOT NULL UNIQUE,
+  created_at   TEXT    NOT NULL,
+  last_used_at TEXT    NOT NULL
+);
+CREATE TABLE setup_codes (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash      TEXT    NOT NULL UNIQUE,
+  purpose        TEXT    NOT NULL,
+  username       TEXT    COLLATE NOCASE,
+  pending_secret TEXT,
+  expires_at     TEXT    NOT NULL
+);
+`;
 
 let dir: string;
 beforeEach(() => {
@@ -48,5 +96,30 @@ describe("db", () => {
     expect(db.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
     db.close();
+  });
+
+  it("database panel 0.3 dibuka apa adanya: data lama tetap ada dan fungsi 0.4 jalan", () => {
+    const file = path.join(dir, "panel.db");
+    const now = Date.UTC(2026, 11, 22);
+    const secret = generateSecret();
+    const old = openDatabase(file);
+    old.exec(SCHEMA_03);
+    old
+      .prepare(
+        "INSERT INTO users (username, password_hash, totp_secret, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("admin", "hash", secret, new Date(now).toISOString());
+    old.close();
+
+    const store = openStore(file, () => new Date(now));
+    const user = store.findUser("admin") as User;
+    const { token } = store.createSession(user.id, 1);
+    const stepUp = createStepUp({ store, now: () => now });
+    expect(stepUp(user, token, codeAt(secret, Math.floor(now / 30_000)))).toEqual({ ok: true });
+    store.unlock(token, "tools");
+    expect(store.isUnlocked(token, "tools")).toBe(true);
+    store.rememberExecJob(token, "job-1");
+    expect(store.ownsExecJob(token, "job-1")).toBe(true);
+    store.close();
   });
 });

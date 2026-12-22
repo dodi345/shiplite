@@ -403,6 +403,7 @@ const VALID_PACKAGE = {
   "engine/bin/shiplite-deploy": "#!/usr/bin/env node\n",
   "engine/bin/shiplite-deploy-ssh": "#!/bin/sh\n",
   "engine/bin/shiplite-agent": "#!/usr/bin/env node\n",
+  "engine/bin/shiplite-job": "#!/usr/bin/env node\n",
   "engine/lib/cli.js": "\n",
   "engine/setup/bootstrap.sh": "\n",
   "engine/setup/install.sh": "\n",
@@ -410,6 +411,8 @@ const VALID_PACKAGE = {
   "engine/setup/motd/60-shiplite-panel": "#!/bin/sh\n",
   "engine/systemd/app@.service": "\n",
   "engine/systemd/caddy-shiplite.conf": "\n",
+  "engine/systemd/shiplite-admin.socket": "\n",
+  "engine/systemd/shiplite-admin@.service": "\n",
   "engine/systemd/shiplite-tunnel.service": "\n",
   "engine/caddy/Caddyfile": "\n",
   "engine/templates/deploy.node.json": "{}\n",
@@ -456,7 +459,10 @@ describe("check-package.sh", () => {
   it("gagal: file wajib hilang, .env, folder test milik kita, dependency dev panel, isi di luar shiplite/", () => {
     for (const [label, changes, extraTop, expected] of /** @type {Array<[string, Record<string, string | null>, string[], RegExp]>} */ ([
       ["COMMIT hilang", { COMMIT: null }, [], /wajib ada: shiplite\/COMMIT$/m],
+      ["pelaksana pekerjaan hilang", { "engine/bin/shiplite-job": null }, [], /wajib ada: shiplite\/engine\/bin\/shiplite-job$/m],
       ["bundle panel hilang", { "panel/dist/index.js": null }, [], /wajib ada: shiplite\/panel\/dist\/index\.js$/m],
+      ["socket admin hilang", { "engine/systemd/shiplite-admin.socket": null }, [], /wajib ada: shiplite\/engine\/systemd\/shiplite-admin\.socket$/m],
+      ["layanan admin hilang", { "engine/systemd/shiplite-admin@.service": null }, [], /wajib ada: shiplite\/engine\/systemd\/shiplite-admin@\.service$/m],
       ["unit tunnel hilang", { "engine/systemd/shiplite-tunnel.service": null }, [], /wajib ada: shiplite\/engine\/systemd\/shiplite-tunnel\.service$/m],
       ["drop-in Caddy hilang", { "engine/systemd/caddy-shiplite.conf": null }, [], /wajib ada: shiplite\/engine\/systemd\/caddy-shiplite\.conf$/m],
       ["skrip login SSH hilang", { "engine/setup/motd/60-shiplite-panel": null }, [], /wajib ada: shiplite\/engine\/setup\/motd\/60-shiplite-panel$/m],

@@ -1251,24 +1251,57 @@ describe("lokasi Shiplite", () => {
     assert.equal(path.dirname(paths.deploySsh), bin);
     assert.equal(path.dirname(paths.deployBin), bin);
     assert.equal(paths.agentSocket, "/run/shiplite/agent.sock");
+    assert.equal(paths.adminSocket, "/run/shiplite/admin.sock");
   });
 
   it("choices.sh men-source paths.sh: bootstrap.conf bawaan di /etc/shiplite", () => {
     assert.equal(sh('echo "$SL_ETC"').out, "/etc/shiplite\n");
   });
 
-  it("install.sh memasang perintah shiplite, shiplite-deploy, shiplite-deploy-ssh, shiplite-agent, dan alias app → shiplite", () => {
+  it("install.sh memasang perintah shiplite, shiplite-deploy, shiplite-deploy-ssh, shiplite-agent, shiplite-job, dan alias app → shiplite", () => {
     const links = cliLinks();
     assert.deepEqual(links, [
       "-sfn /usr/local/lib/shiplite/bin/shiplite /usr/local/bin/shiplite",
       "-sfn /usr/local/lib/shiplite/bin/shiplite-deploy /usr/local/bin/shiplite-deploy",
       "-sfn /usr/local/lib/shiplite/bin/shiplite-deploy-ssh /usr/local/bin/shiplite-deploy-ssh",
       "-sfn /usr/local/lib/shiplite/bin/shiplite-agent /usr/local/bin/shiplite-agent",
+      "-sfn /usr/local/lib/shiplite/bin/shiplite-job /usr/local/bin/shiplite-job",
       "-sfn /usr/local/bin/shiplite /usr/local/bin/app",
     ]);
-    for (const cmd of ["shiplite", "shiplite-deploy", "shiplite-deploy-ssh", "shiplite-agent"]) {
+    for (const cmd of ["shiplite", "shiplite-deploy", "shiplite-deploy-ssh", "shiplite-agent", "shiplite-job"]) {
       assert.ok(fs.statSync(path.resolve(import.meta.dirname, "../bin", cmd)).mode & 0o100, `bin/${cmd} harus ada dan bisa dijalankan`);
     }
+  });
+
+  it("pekerjaan panel: pelaksana di paths.jobBin, folder catatan paths.jobs dibuat 700", () => {
+    const paths = platformPaths();
+    assert.ok(cliLinks().includes(`-sfn ${paths.libDir}/bin/shiplite-job ${paths.jobBin}`));
+    const log = path.join(tmp, "agent-install.log");
+    fs.rmSync(log, { force: true });
+    const PATH = fakeBin("agent-step", { getent: "exit 0", systemctl: "exit 0", install: `echo "$*" >> "${log}"` });
+    const r = installFn("step_agent", { PATH });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(fs.readFileSync(log, "utf8").split("\n").includes(`-d -m 700 ${path.dirname(paths.jobs)} ${paths.jobs}`));
+  });
+
+  it("step_agent: grup dan unit kedua socket; hanya socket yang di-restart, tidak ada app yang masuk grup admin", () => {
+    const log = path.join(tmp, "agent-units.log");
+    fs.rmSync(log, { force: true });
+    const note = (/** @type {string} */ cmd) => `echo "${cmd} $*" >> "${log}"`;
+    // Server 0.3: grup lama sudah ada, grup admin belum.
+    const PATH = fakeBin("agent-units", { getent: '[ "$2" = platform-agent ]', groupadd: note("groupadd"), usermod: note("usermod"), systemctl: note("systemctl"), install: note("install") });
+    const r = installFn("step_agent", { PATH });
+    assert.equal(r.code, 0, r.err + r.out);
+    const lines = fs.readFileSync(log, "utf8").trimEnd().split("\n");
+    assert.deepEqual(lines.filter((l) => /^(groupadd|usermod)/.test(l)), ["groupadd --system platform-admin"]);
+    for (const unit of ["shiplite-agent.socket", "shiplite-agent@.service", "shiplite-admin.socket", "shiplite-admin@.service"]) {
+      assert.ok(lines.some((l) => l.startsWith("install -m 644 ") && l.endsWith(`/systemd/${unit} /etc/systemd/system/${unit}`)), unit);
+    }
+    assert.deepEqual(lines.filter((l) => l.startsWith("systemctl")), [
+      "systemctl daemon-reload",
+      "systemctl enable --quiet shiplite-agent.socket shiplite-admin.socket",
+      "systemctl restart shiplite-agent.socket shiplite-admin.socket",
+    ]);
   });
 
   it("rantai deploy key konsisten: authorizedKeyLine memakai paths.deploySsh, shiplite-deploy-ssh exec sudo paths.deployBin, sudoers mengizinkan paths.deployBin", () => {
@@ -1424,6 +1457,25 @@ describe("install.sh step_units", () => {
     assert.ok(calls.includes(`install -D -m 755 ${engine}/setup/motd/60-shiplite-panel /etc/update-motd.d/60-shiplite-panel`), calls.join("\n"));
     assert.deepEqual(calls.filter((c) => c.startsWith("systemctl")), ["systemctl daemon-reload"]);
     assert.equal(calls.at(-1), "systemctl daemon-reload", "daemon-reload sesudah semua unit dipasang");
+  });
+
+  it("state.json yang sudah ada hanya untuk root; symlink tidak diikuti", () => {
+    const root = path.join(tmp, "state-lama");
+    const put = (/** @type {string} */ rel) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), "{}", { mode: 0o644 });
+    };
+    for (const rel of ["srv/apps/words/state.json", "srv/apps/words/app.json", "luar"]) put(rel);
+    fs.mkdirSync(path.join(root, "srv/apps/lain"));
+    fs.symlinkSync(path.join(root, "luar"), path.join(root, "srv/apps/lain/state.json"));
+    fs.mkdirSync(path.join(root, "srv/apps/baru"));
+    const PATH = fakeBin("units-state", { install: "exit 0", systemctl: "exit 0" });
+    const r = installFn("step_units", { PATH, SP_CADDY_ROOT: root });
+    assert.equal(r.code, 0, r.err + r.out);
+    const mode = (/** @type {string} */ rel) => fs.statSync(path.join(root, rel)).mode & 0o777;
+    assert.deepEqual(["srv/apps/words/state.json", "srv/apps/words/app.json", "luar"].map(mode), [0o600, 0o644, 0o644]);
+    // Server baru: belum ada /srv/apps.
+    assert.equal(installFn("step_units", { PATH, SP_CADDY_ROOT: path.join(tmp, "belum-ada") }).code, 0);
   });
 
   it("install.sh tidak pernah menyebut unit tunnel di perintah systemctl", () => {

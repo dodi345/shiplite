@@ -5,27 +5,12 @@ import { z } from "zod";
 
 export class AgentError extends Error {}
 
-export type AgentRequest = {
-  op: string;
-  name?: string;
-  key?: string;
-  value?: string;
-  lines?: number;
-  /** env-set/env-unset: agent me-restart app, dan mengembalikan nilai lama kalau gagal (engine lama tidak). */
-  restart?: boolean;
-  actor?: string;
-  /** panel-domain: null = lepas domain. */
-  domain?: string | null;
-  /** panel-access */
-  teamDomain?: string;
-  aud?: string;
-  off?: boolean;
-  /** panel-ip, panel-tunnel */
-  open?: boolean;
-};
+/** Satu operasi agent (daftarnya di engine/lib/agent.js) dengan argumennya; agent yang memeriksa isinya. */
+export type AgentRequest = { op: string; actor?: string; [arg: string]: unknown };
 export type Agent = { call<T = unknown>(request: AgentRequest): Promise<T> };
 
-export function createAgent(socketPath: string, timeoutMs = 120_000): Agent {
+/** Batas tunggu 300 detik: restart dan perubahan env boleh menunggu kunci app, lalu health check. */
+export function createAgent(socketPath: string, timeoutMs = 300_000): Agent {
   return {
     call<T>(request: AgentRequest): Promise<T> {
       return new Promise<T>((resolve, reject) => {
@@ -37,7 +22,7 @@ export function createAgent(socketPath: string, timeoutMs = 120_000): Agent {
           else resolve(value as T);
         };
         socket.setTimeout(timeoutMs, () => done(new AgentError("agent tidak menjawab")));
-        socket.on("error", () => done(new AgentError("agent tidak bisa dihubungi")));
+        socket.on("error", () => done(new AgentError("agent tidak dapat dihubungi")));
         socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
         socket.setEncoding("utf8");
         socket.on("data", (chunk: string) => {
@@ -53,7 +38,7 @@ export function createAgent(socketPath: string, timeoutMs = 120_000): Agent {
             if (response.ok) done(null, response.data as T);
             else done(new AgentError(response.error ?? "agent menolak permintaan"));
           } catch {
-            done(new AgentError("jawaban agent rusak"));
+            done(new AgentError("jawaban agent tidak dapat dibaca"));
           }
         });
         socket.on("end", () => done(new AgentError("koneksi agent tertutup tanpa jawaban")));
@@ -71,11 +56,15 @@ const releaseSchema = z.looseObject({
   repository: z.string().optional(),
 });
 
+const appTypeSchema = z.enum(["node", "python", "php", "binary", "static"]);
+/** `binary` = program satu berkas, mis. Go. */
+export type AppType = z.infer<typeof appTypeSchema>;
+
 export const agentAppSchema = z.looseObject({
   name: z.string(),
   // Tipe dari versi platform yang lebih baru = null (app tetap tampil,
   // tidak dipantau), supaya satu app tidak membuat seluruh daftar gagal dibaca.
-  type: z.enum(["node", "python", "static"]).nullable().catch(null),
+  type: appTypeSchema.nullable().catch(null),
   domains: z.array(z.string()).default([]),
   port: z.number().int().nullable().default(null),
   health: z.string().nullable().default(null),
@@ -113,7 +102,8 @@ export const agentAppSchema = z.looseObject({
 export type AgentApp = z.infer<typeof agentAppSchema>;
 
 /** App yang jalan sebagai service systemd (port + health check), bukan situs statis. */
-export const isServiceType = (type: AgentApp["type"]) => type === "node" || type === "python";
+export const isServiceType = (type: AgentApp["type"]) =>
+  type === "node" || type === "python" || type === "php" || type === "binary";
 export const agentAppListSchema = z.array(agentAppSchema);
 
 /** Jawaban operasi `panel-doors` (engine). */

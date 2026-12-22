@@ -85,7 +85,9 @@ export function checkCert(
           : { validTo, issuer, error: null },
       );
     });
-    socket.once("timeout", () => finish({ validTo: null, issuer: null, error: "timeout" }));
+    socket.once("timeout", () =>
+      finish({ validTo: null, issuer: null, error: "waktu tunggu habis" }),
+    );
     socket.once("error", (error: NodeJS.ErrnoException) =>
       finish({ validTo: null, issuer: null, error: error.code ?? error.message }),
     );

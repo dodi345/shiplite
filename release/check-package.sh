@@ -16,6 +16,7 @@ REQUIRED=(
   engine/bin/shiplite-deploy
   engine/bin/shiplite-deploy-ssh
   engine/bin/shiplite-agent
+  engine/bin/shiplite-job
   engine/lib
   engine/setup/bootstrap.sh
   engine/setup/install.sh
@@ -23,6 +24,8 @@ REQUIRED=(
   engine/setup/motd/60-shiplite-panel
   engine/systemd
   engine/systemd/caddy-shiplite.conf
+  engine/systemd/shiplite-admin.socket
+  engine/systemd/shiplite-admin@.service
   engine/systemd/shiplite-tunnel.service
   engine/caddy
   engine/templates

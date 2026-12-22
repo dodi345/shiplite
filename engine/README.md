@@ -24,14 +24,14 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/srv/apps/<nama>/current` | symlink ke release aktif |
 | `/srv/apps/<nama>/shared/.env` | env app (root, 600); dibaca systemd, **tidak pernah lewat GitHub** |
 | `/srv/apps/<nama>/shared/<folder>` | data yang bertahan antar deploy (mis. `data/` SQLite), milik user `app-<nama>` |
-| `/srv/apps/<nama>/state.json` | versi aktif, sebelumnya, riwayat deploy (dibaca `shiplite list --json`) |
+| `/srv/apps/<nama>/state.json` | versi aktif, sebelumnya, riwayat deploy (root, 600; dibaca `shiplite list --json`) |
 | `/etc/caddy/sites/<nama>.caddy` | vhost, dibuat otomatis dari `deploy.json` |
 | `/run/caddy/admin.sock` | admin API Caddy, hanya untuk user caddy (`systemctl reload caddy`); port 2019 tertutup |
 | `/etc/systemd/system/app@.service` | template service semua app yang jalan sebagai service (node, python, php, binary) |
 | `/etc/systemd/system/app-worker@.service` | template proses pendamping (`workers`) |
 | `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk pintu tunnel panel; jalan hanya kalau pintunya terbuka. Port loopback-nya (461 situs Caddy, 462 metrics) di bawah 1024, jadi tidak bisa direbut app |
 | `/opt/runtimes/<bahasa>/<versi>/` | runtime app per versi (Node, PHP); versi mayor = symlink ke versi lengkap |
-| `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
+| `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent`, `shiplite-job` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
 | `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
 | `/var/lib/shiplite/src/<versi>/` | paket rilis yang dibuka installer (sumber `install.sh`) |
 | `/etc/shiplite/setup.json` | runtime yang dipilih pemilik (root, 600), dikelola `shiplite runtime` |
@@ -46,6 +46,9 @@ Ubuntu 24.04 x86_64, setelah install ulang:
 ```bash
 curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash
 ```
+
+`latest`, di sini dan di perintah lain di dokumen ini, adalah rilis penuh terbaru; memasang rilis uji (`-rc.N`) ada di
+bagian 8.
 
 Tanpa perintah, installer memilih sendiri: `bootstrap` di server baru (atau bootstrap yang terputus, supaya
 dilanjutkan), `install` (update) kalau Shiplite sudah terpasang. Lewat `sudo`, user yang menjalankan jadi user harian
@@ -263,7 +266,7 @@ didukung.
 {
   "name": "toko", "type": "php", "php": "8.6", "domains": ["toko.example.com"],
   "build": "composer install --no-dev --optimize-autoloader",
-  "package": ["app", "bootstrap", "config", "public", "routes", "vendor", "artisan", "composer.json"],
+  "package": ["app", "bootstrap", "config", "database", "public", "resources", "routes", "vendor", "artisan", "composer.json"],
   "root": "public", "port": 4800, "health": "/up", "shared": ["storage"], "memory": "256M"
 }
 ```
@@ -273,6 +276,8 @@ didukung.
   sendiri seperti ReactPHP/Swoole, dijalankan dengan PHP CLI versi itu).
 - Folder yang harus bisa ditulis (Laravel: `storage`) lewat `shared`. `bootstrap/cache` **tidak** di-share: ia
   dibuat `composer install` saat build dan ikut rilis, jadi rollback membawa cache yang cocok.
+- Subfolder `storage` yang dibutuhkan Laravel dan belum ada dibuat saat deploy sebagai user app, hanya kalau `artisan`
+  ada di rilis dan `storage` ada di `shared`.
 - Di `build` boleh `route:cache` dan `view:cache`; **jangan** `config:cache` (env ada di server).
 - `php_ini` adalah **folder** di paket; semua `*.ini` di dalamnya dimuat lewat `PHP_INI_SCAN_DIR`.
 - **Ekstensi PHP** (binary statis FrankenPHP, tidak bisa ditambah; kebutuhan lain butuh build FrankenPHP sendiri):
@@ -379,8 +384,17 @@ sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cut
 - **User `deploy`:** tanpa password, dan hanya boleh `sudo /usr/local/bin/shiplite-deploy`.
 - **`shiplite-deploy` memvalidasi `deploy.json` secara ketat** sebelum apa pun ditulis ke Caddy atau systemd (domain, port,
   argumen start tanpa karakter khusus), dan menolak domain atau port yang dipakai app lain.
-- **Service app memakai pengamanan systemd:** `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, dan
-  tulis hanya ke `shared/`.
+- **Paket hanya boleh berisi berkas biasa, folder, dan symlink, dengan nama UTF-8.** Yang lain (node perangkat, FIFO,
+  socket) ditolak sebelum isinya dibaca; node perangkat, FIFO, dan socket juga saat rollback ke release lama. Bit
+  setuid/setgid dibuang, dan `deploy.json` harus berkas biasa (paling besar 1 MB). Tanpa ini, paket bisa membawa node
+  perangkat yang membuka disk server.
+- **Service app memakai pengamanan systemd:** `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, `PrivateDevices`
+  (hanya perangkat semu seperti `/dev/null`, `/dev/urandom`, `/dev/shm`), tanpa bus sistem (`/run/dbus`), dan tulis hanya
+  ke `shared/`.
+- **Perintah sekali jalan** (`release`, `shiplite exec`, Perintah di panel) memakai `NoNewPrivileges` dan
+  `PrivateDevices`, tanpa `/run/dbus` dan `/run/user`: `sudo`, `crontab`, `loginctl`, dan `systemd-run --user` tidak bisa
+  dipakai di sana. Untuk jadwal, pakai `workers`. `remove` juga menghapus crontab dan linger user app yang tertinggal
+  dari versi lama.
 - **IP pengunjung tidak bisa dipalsukan.** Caddy hanya memercayai `CF-Connecting-IP`/`X-Forwarded-For` dari rentang
   IP Cloudflare (`caddy/Caddyfile`), lalu mengirim IP asli ke app node sebagai `X-Real-IP` (selalu ditimpa). Pakai
   header itu untuk pembatas percobaan login.
@@ -403,37 +417,56 @@ sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cut
 
 ## 6. Agent (untuk panel)
 
-Panel ([panel](../panel)) tidak jalan sebagai root. Aksinya lewat **agent**:
+Panel ([panel](../panel)) tidak jalan sebagai root. Aksinya lewat **agent**, yang punya dua socket. Keduanya diaktifkan
+systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
 
-- **Akses:** socket `/run/shiplite/agent.sock` (`root:platform-agent`, 660), diaktifkan systemd per
-  permintaan (`shiplite-agent.socket`). Tidak ada proses yang jalan saat idle.
-- **Operasi yang ada:** `list`, `status`, `logs`, `restart`, `rollback`, `env-keys` (nama variabel saja), `env-set`,
+| Socket | Siapa | Operasi |
+|---|---|---|
+| `/run/shiplite/agent.sock` (`root:platform-agent`, 660; `shiplite-agent.socket`) | app yang diberi `sudo shiplite agent-access <nama>` | operasi dasar, tanpa perubahan env app `panel` |
+| `/run/shiplite/admin.sock` (`root:platform-admin`, 660; `shiplite-admin.socket`) | hanya panel; `panel-deploy` yang memasukkannya ke grup, `agent-access` tidak pernah | operasi dasar dan operasi admin |
+
+- **Operasi dasar:** `list`, `status`, `logs`, `restart`, `rollback`, `env-keys` (nama variabel saja), `env-set`,
   `env-unset`, lalu lima operasi pintu masuk panel: `panel-doors` (status pintu: IP, domain, Access, tunnel,
   `dnsAuto`), `panel-domain` (`domain`: teks atau `null`), `panel-access` (`off: true`, atau `teamDomain` + `aud`),
   serta `panel-ip` dan `panel-tunnel` (`open`: true/false). Keempat yang mengubah dicatat ke journald dengan nama
   pelakunya dan mengembalikan status pintu terbaru. Aturan pengunci: Access aktif menolak ganti domain (juga dari
   terminal) serta buka pintu IP dan tunnel dari panel, dan panel tidak bisa menutup pintu terakhir. `panel-tunnel`
-  tidak menunggu alamat tunnel. Tidak ada register/remove/exec, tidak ada perintah bebas, dan tidak ada operasi yang
-  mengembalikan nilai env.
-- **`env-set` / `env-unset` dengan `"restart": true` (dipakai panel):** app langsung di-restart + health check.
+  tidak menunggu alamat tunnel. `logs` menerima `worker` (nama worker di manifest aktif).
+- **Operasi admin** (`lib/agent-admin.js`): `app-register`, `app-rotate-key`, `manifest-check`, `env-set-many`, `checks`,
+  `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `backup-status`, `backup-list`, `backup-header`,
+  `backup-setup`, `runtime-list`, `job-start`, `job-list`, `job-get`, `job-stop`. Di socket lama jawabannya "operasi tidak
+  dikenal". `job-start` menyalakan pekerjaan panjang (hapus app, perintah, sinkron DNS, pencadangan, pemulihan, runtime)
+  di unit systemd sendiri; catatan dan lognya di `/var/lib/shiplite/jobs`, dan log perintah app dibuang setelah 24 jam.
+- **Batas untuk app `panel`:** tidak bisa didaftarkan, diganti key-nya, dihapus, dijalankan perintahnya, atau dipulihkan
+  dari cadangan lewat agent. Env-nya hanya bisa diubah lewat socket admin, dan hanya untuk notifikasi (`PANEL_ENV_KEYS` di
+  `lib/envfile.js`).
+- Tidak ada operasi yang mengembalikan nilai env. Private key deploy hanya dikirim sekali, di jawaban `app-register` dan
+  `app-rotate-key`.
+- **`env-set` / `env-unset` dengan `"restart": true`, dan `env-set-many` (beberapa nilai, satu restart):** app langsung di-restart + health check.
   Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
-  membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, error, reverted }`.
-- **`list` / `status`:** per app: tipe, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
+  membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, skipped, reverted, error }`; app yang
+  belum pernah di-deploy tidak di-restart (`ok: true, skipped: true`).
+- **`list` / `status`:** per app: tipe, versi runtime, nama worker, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
   (`lastDeploy`, termasuk yang gagal/rollback), dan properti systemd (status, RAM, jumlah restart otomatis).
-- **Siapa yang boleh:** hanya app yang diberi `sudo shiplite agent-access <nama>`; app lain ditolak di level socket.
-- **Audit:** setiap perubahan tercatat di journald: `journalctl -t shiplite-agent`.
+- **Siapa yang boleh:** hanya anggota grup di tabel; app lain ditolak di level socket.
+- **Audit:** setiap perubahan lewat kedua socket tercatat di journald dengan pelakunya, tanpa nilai rahasia:
+  `journalctl -t shiplite-agent`.
 
 ## 7. Backup off-site (Cloudflare R2)
 
 Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang punya `backup` di
 `deploy.json` dibackup ke R2:
 
-- **Isi:** file di `backup` (SQLite disnapshot dengan API backup SQLite **sebagai user app**, supaya file
+- **Isi:** file dan folder di `backup` (SQLite disnapshot dengan API backup SQLite **sebagai user app**, supaya file
   `-wal`/`-shm` tidak berubah jadi milik root, lalu dicek `integrity_check`), `.env` app, dan manifest
-  (checksum tiap file, versi yang sedang jalan).
+  (checksum tiap file, versi yang sedang jalan). Dibaca sebagai user app. Symlink yang keluar dari foldernya dilewati,
+  begitu juga file yang tidak dapat dibaca user app; keduanya dicatat sebagai peringatan.
 - **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**; isi backup di R2 tidak bisa
   dibaca dari server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan sekali saat
-  setup dan hanya dipakai untuk restore/verify; simpan di password manager.
+  setup dan hanya dipakai untuk restore/verify; simpan di password manager. Dari panel, kunci privat dibuat dan tetap
+  di peramban: agent hanya mengirim 48 byte kepala file (`backup-header`) dan menerima kunci untuk satu file itu.
+- **Satu pencadangan pada satu waktu:** backup malam menunggu backup manual paling lama 30 menit; backup manual ditolak
+  kalau ada yang sedang jalan.
 - **Retensi:** 14 harian, 8 mingguan, 6 bulanan (seperti `restic --keep-daily/weekly/monthly`: yang dihitung
   hari/minggu/bulan yang punya backup, jadi backup lama tidak terbuang kalau backup sempat berhenti).
   Backup < 2 hari tidak pernah dihapus. Gagal menghapus (mis. *bucket lock*) hanya dicatat.
@@ -465,6 +498,9 @@ Restore menghentikan app, memindahkan file lama ke `*.sebelum-restore-<waktu>`, 
 lalu menjalankan app lagi dengan health check. Kalau gagal di tengah (disk penuh, izin folder, dsb.), file lama
 dikembalikan ke tempatnya dan app dinyalakan lagi; pesan errornya menyebut kalau ada yang tidak bisa dikembalikan.
 Kunci privat diketik (tidak tampil) atau `--key-file <path>`.
+Restore memegang kunci backup selama data diganti: kalau backup sedang jalan, ia menunggu paling lama 60 detik lalu gagal
+tanpa mengubah apa pun. Backup lama yang memuat symlink keluar dari foldernya (atau hard link, FIFO, dan file perangkat)
+ditolak sebelum app dihentikan. Pemilik dan izin file kembali seperti saat dibackup.
 **VM hilang total:** install platform → `sudo shiplite register <nama>` → `sudo shiplite backup-setup --public-key …`
 → `sudo shiplite backup-restore <nama> --with-env` → deploy ulang (Re-run job di GitHub).
 
@@ -476,7 +512,42 @@ sudo bash shiplite-install.sh install
 sudo shiplite version     # Shiplite <versi> (<commit>)
 ```
 
-App yang sedang jalan tidak terganggu. Template systemd dan config utama Caddy diperbarui, lalu Caddy
+`latest` adalah rilis penuh terbaru, bukan rilis uji (`-rc.N`). Untuk rilis uji, atau versi tertentu, sebutkan versinya di
+dua tempat (contoh `v0.4.0-rc.1`; ganti dengan versi yang dituju). Di server baru, pakai `bootstrap` sebagai pengganti
+`install`:
+
+```bash
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.4.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.4.0-rc.1 install
+```
+
+App yang sedang jalan tidak terganggu. Dari 0.3, installer menambah grup `platform-admin`, `shiplite-admin.socket`, dan
+folder pekerjaan; panel lama tetap bekerja lewat `agent.sock` sampai panel dipasang ulang di langkah terakhir.
+`shiplite register panel` ditolak kalau panel sudah terpasang; panel tidak memakai key deploy.
+
+**Kembali dari 0.4 ke 0.3:**
+
+```bash
+# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
+#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+systemctl list-units --no-legend 'shiplite-job-*'
+# 2. Matikan socket admin; 0.3 tidak mengenalnya.
+sudo systemctl disable --now shiplite-admin.socket
+# 3. Pasang 0.3. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.3.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.3.0-rc.1 install
+# 4. Buang catatan pekerjaan 0.4: 0.3 tidak memakainya, dan log perintah app bisa memuat nilai variabel.
+sudo rm -rf /var/lib/shiplite/jobs
+# 5. Periksa, lalu masuk ke panel.
+sudo shiplite version
+sudo shiplite periksa
+```
+
+App tidak di-restart, app yang didaftarkan lewat 0.4 tetap berjalan, dan akun panel tetap berlaku. Untuk kembali ke 0.4,
+pasang dengan menyebut versinya, seperti contoh `v0.4.0-rc.1` di atas (ganti dengan versi yang dituju). Jalur bolak-balik
+ini diuji CI (`release/e2e-upgrade.sh`).
+
+Template systemd dan config utama Caddy diperbarui, lalu Caddy
 di-reload. cloudflared tidak di-restart, jadi alamat tunnel panel tidak berganti; ia diperbarui bersama paket sistem
 (`sudo apt update && sudo apt upgrade`), karena unattended-upgrades bawaan Ubuntu tidak mencakup repo Cloudflare.
 `install.sh` **tidak bertanya apa pun**: ia membaca `setup.json` dan memastikan runtime di dalamnya
@@ -508,6 +579,8 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 | Job deploy: `backup: field tidak dikenal` | Platform di server masih versi lama; perbarui platform dulu (bagian 8) |
 | Job deploy: `type: harus "node", "python", "php", "binary", atau "static"` | Server memakai platform sebelum Shiplite (belum mengenal tipe itu); perbarui platform dulu (bagian 8) |
 | Job deploy: `server belum punya <Bahasa> <versi>. Jalankan: sudo shiplite runtime add …` | Jalankan perintah itu di server, lalu Re-run job. Deploy tidak memasang runtime sendiri |
+| Job deploy: `paket hanya boleh berisi berkas biasa, folder, dan symlink` | Ada node perangkat, FIFO, socket, atau nama berkas yang bukan UTF-8 di folder yang disebut `package`; hapus atau ganti namanya di langkah build |
+| Job deploy: `deploy.json di paket harus berkas biasa …` | `deploy.json` di repo berupa symlink atau lebih dari 1 MB; ganti dengan berkas biasa |
 | Job deploy: `file start/workers.<n>/release "<file>" tidak ada di paket` | File itu tidak ikut `package` di `deploy.json`; tambahkan lalu push |
 | Job deploy: `file … "<file>" tidak bisa dijalankan (bukan file executable …)` | App binary: program harus executable (`chmod +x` di build) dan tidak menunjuk ke luar paket |
 | Job deploy: `perintah release gagal (kode N); versi lama tetap jalan` | Lihat output perintah `release` di log job; versi lama tetap jalan. Perbaiki lalu Re-run |

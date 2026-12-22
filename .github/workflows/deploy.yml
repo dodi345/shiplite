@@ -27,7 +27,7 @@ jobs:
   deploy:
     name: Build & deploy
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Satu deploy per repo pada satu waktu; deploy berikutnya menunggu, tidak membatalkan.
     concurrency:
       group: shiplite-deploy-${{ github.repository }}
@@ -94,7 +94,15 @@ jobs:
           for p in "${PATHS[@]}"; do
             [ -e "$p" ] || { echo "::error::path \"$p\" di package tidak ada setelah build"; exit 1; }
           done
-          tar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}"
+          # Judul commit untuk riwayat di panel. Teks tak tepercaya: hanya lewat berkas. Server memotong lagi.
+          mkdir -p "$RUNNER_TEMP/meta"
+          # Situs statis atau app php yang menyajikan akar paket: berkas dikosongkan, karena server 0.3 akan menyajikannya publik.
+          if node -e 'const m = JSON.parse(require("fs").readFileSync("deploy.json", "utf8")); const root = m.type === "static" ? m.root ?? "." : m.type === "php" ? m.root : null; process.exit(root != null && String(root).split("/").every((s) => s === "" || s === ".") ? 1 : 0)'; then
+            git log -1 --format=%s 2>/dev/null | cut -c1-480 > "$RUNNER_TEMP/meta/.shiplite-commit" || true
+          else
+            : > "$RUNNER_TEMP/meta/.shiplite-commit"
+          fi
+          tar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}" -C "$RUNNER_TEMP/meta" .shiplite-commit
           ls -lh "$RUNNER_TEMP/release.tgz"
 
       - name: Kirim ke server dan deploy ${{ github.sha }}

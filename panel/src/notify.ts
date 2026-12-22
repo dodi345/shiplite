@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import type { Config } from "./config.js";
+
 // Pengiriman keluar: pesan Telegram (Bot API) dan heartbeat ke Healthchecks.io.
 // Token bot dan URL ping tidak pernah masuk ke pesan error atau log.
 
@@ -6,9 +9,16 @@ export class NotifyError extends Error {}
 type FetchFn = typeof fetch;
 
 export type Notifier = { send(text: string): Promise<void> };
+export type ChannelName = "telegram" | "discord";
+export type Channel = {
+  name: ChannelName;
+  /** Sidik jari tujuannya (bot + chat, atau webhook): berganti = saluran baru yang belum tahu alamat panel. */
+  fingerprint: string;
+  notifier: Notifier;
+};
 export type TelegramChat = { id: string; type: string; name: string };
 
-function hide(message: string, secrets: string[]): string {
+export function hide(message: string, secrets: string[]): string {
   let out = message;
   for (const secret of secrets) if (secret) out = out.split(secret).join("<rahasia>");
   return out;
@@ -26,7 +36,7 @@ export function createTelegram(token: string, fetchFn: FetchFn = fetch, timeoutM
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new NotifyError(`Telegram tidak bisa dihubungi: ${hide(reason, [token])}`);
+      throw new NotifyError(`Telegram tidak dapat dihubungi: ${hide(reason, [token])}`);
     }
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
@@ -113,7 +123,7 @@ export function createDiscordNotifier(
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        throw new NotifyError(`Discord tidak bisa dihubungi: ${hide(reason, secrets)}`);
+        throw new NotifyError(`Discord tidak dapat dihubungi: ${hide(reason, secrets)}`);
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { message?: string } | null;
@@ -124,6 +134,31 @@ export function createDiscordNotifier(
       await res.body?.cancel();
     },
   };
+}
+
+const fingerprint = (...parts: string[]) =>
+  createHash("sha256").update(parts.join("\n")).digest("hex");
+
+/** Saluran yang siap mengirim menurut pengaturan; token tanpa chat ID belum mengirim. */
+export function createChannels(
+  config: Pick<Config, "telegram" | "discordWebhookUrl">,
+  fetchFn: FetchFn = fetch,
+): Channel[] {
+  const channels: Channel[] = [];
+  const { telegram, discordWebhookUrl } = config;
+  if (telegram !== null && telegram.chatId !== null)
+    channels.push({
+      name: "telegram",
+      fingerprint: fingerprint(telegram.token, telegram.chatId),
+      notifier: createTelegramNotifier(telegram.token, telegram.chatId, fetchFn),
+    });
+  if (discordWebhookUrl !== null)
+    channels.push({
+      name: "discord",
+      fingerprint: fingerprint(discordWebhookUrl),
+      notifier: createDiscordNotifier(discordWebhookUrl, fetchFn),
+    });
+  return channels;
 }
 
 /** Ping Healthchecks.io: kalau ping berhenti datang, Healthchecks.io yang memberi tahu. */

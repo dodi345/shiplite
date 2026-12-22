@@ -29,7 +29,7 @@ export function createAccessVerifier(options: {
     options.fetchJwks ??
     (async (url: string) => {
       const res = await fetch(url, { signal: AbortSignal.timeout(5_000) });
-      if (!res.ok) throw new AccessError("kunci Cloudflare Access tidak bisa diambil");
+      if (!res.ok) throw new AccessError("kunci Cloudflare Access tidak dapat diambil");
       return (await res.json()) as { keys: Jwk[] };
     });
   const now = options.now ?? (() => Date.now());

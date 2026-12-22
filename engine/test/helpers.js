@@ -89,6 +89,20 @@ export function fakeSystem(options = {}) {
 }
 
 /**
+ * Pegang berkas kunci (lib/lock.js) atas nama proses test ini, ditulis langsung supaya format di disk ikut dites.
+ * @param {string} file
+ * @param {string} kind
+ * @returns {() => void} lepaskan
+ */
+export function holdLock(file, kind) {
+  const stat = fs.readFileSync("/proc/self/stat", "utf8");
+  const start = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, start, kind }));
+  return () => fs.rmSync(file, { force: true });
+}
+
+/**
  * Buat paket tar.gz seperti hasil workflow: deploy.json + file.
  * @param {string} dir folder kerja
  * @param {Record<string, unknown>} manifest

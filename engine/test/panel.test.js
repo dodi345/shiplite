@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
 import { deploy } from "../lib/deploy.js";
@@ -24,6 +24,7 @@ import {
   createTestEnv,
   fakeCloudflare,
   fakeSystem,
+  holdLock,
   installPanelBundle,
   makeArchive,
   NODE_FILES,
@@ -280,6 +281,9 @@ describe("sudo shiplite panel-deploy", () => {
     assert.ok(!(read(env.paths.deployAuthorizedKeys) ?? "").includes("deploy-panel"), "tanpa key deploy GitHub");
     assert.ok(!r.fake.calls.some((c) => c.startsWith("ssh-keygen")), r.fake.calls.join("\n"));
     assert.ok(r.fake.calls.includes("usermod -aG platform-agent app-panel"), r.fake.calls.join("\n"));
+    // Panel yang sudah jalan baru mendapat grupnya setelah di-restart, jadi grup harus diberikan sebelum itu.
+    const joined = r.fake.calls.indexOf("usermod -aG platform-admin app-panel");
+    assert.ok(joined !== -1 && joined < r.fake.calls.indexOf("systemctl restart app@panel.service"), r.fake.calls.join("\n"));
 
     assert.deepEqual(state(), { version: 3, ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, ipTls: "acme" });
     assert.equal(fs.statSync(f.state).mode & 0o777, 0o600);
@@ -409,7 +413,7 @@ describe("sudo shiplite panel-deploy", () => {
     const keys = read(env.paths.deployAuthorizedKeys) ?? "";
     assert.ok(!/ deploy-panel$/m.test(keys), keys);
     assert.match(keys, / deploy-words$/m);
-    assert.ok(r.fake.calls.some((c) => c.startsWith(`chown deploy:deploy ${env.paths.deployAuthorizedKeys}`)), r.fake.calls.join("\n"));
+    assert.ok(r.fake.calls.some((c) => c.startsWith(`chown -h deploy:deploy ${env.paths.deployAuthorizedKeys}`)), r.fake.calls.join("\n"));
     assert.ok(r.out.split("\n").includes("key deploy panel lama dihapus"), r.out);
     assert.ok(r.fake.calls.includes("usermod -aG platform-agent app-panel"));
 
@@ -526,6 +530,59 @@ describe("sudo shiplite panel-deploy", () => {
     // Access tetap bisa dimigrasi pada percobaan berikutnya.
     assert.deepEqual(readPanelState(env.paths)?.access, { teamDomain: "tim.cloudflareaccess.com", aud: "abc123" });
     assert.notEqual(read(env.paths.deployAuthorizedKeys), keys, "key deploy-panel lama tetap dihapus");
+  });
+
+  it(".env panel dibaca dan ditulis dengan kunci app; perubahan proses lain tidak hilang", async () => {
+    installPanelBundle(env.paths);
+    await legacyServer();
+    const app = appPaths(env.paths, "panel");
+    const rename = fs.renameSync;
+    /** @type {string[]} */
+    const kinds = [];
+    const spy = mock.method(fs, "renameSync", (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+      if (to === app.env) kinds.push(fs.existsSync(app.lock) ? JSON.parse(fs.readFileSync(app.lock, "utf8")).kind : "tanpa kunci");
+      return rename(from, to);
+    });
+    try {
+      // Caddy menolak: .env dikembalikan, tapi tidak menimpa perubahan orang lain sejak itu.
+      let first = true;
+      const failed = await run(["panel-deploy"], {
+        system: {
+          runHook: (cmd) => {
+            if (cmd !== "caddy") return undefined;
+            assert.equal(fs.existsSync(app.lock), false, "kunci dilepas sebelum pintu diterapkan");
+            if (first) fs.appendFileSync(app.env, "DARI_LAIN=1\n");
+            first = false;
+            return { status: 1, stdout: "", stderr: "ditolak" };
+          },
+        },
+      });
+      assert.equal(failed.code, 1);
+      assert.match(read(app.env) ?? "", /^DARI_LAIN=1$/m);
+
+      // Sedang diubah proses lain: ditunggu, lalu isi terbarunya yang dipakai.
+      kinds.length = 0;
+      fs.writeFileSync(app.env, (read(app.env) ?? "").replace(/^PANEL_DOORS_FILE=.*\n/m, ""));
+      const free = holdLock(app.lock, "env");
+      const { fake, ctx } = context();
+      let waiting = true;
+      ctx.sys.sleep = async () => {
+        if (waiting) {
+          fs.appendFileSync(app.env, "SAAT_MENUNGGU=1\n");
+          free();
+        }
+        waiting = false;
+      };
+      assert.equal(await main(["panel-deploy"], ctx), 0, fake.logs.join("\n"));
+    } finally {
+      spy.mock.restore();
+    }
+    const text = read(app.env) ?? "";
+    assert.match(text, /^SAAT_MENUNGGU=1$/m);
+    assert.match(text, /^PANEL_DOORS_FILE=/m);
+    assert.doesNotMatch(text, /^PANEL_ORIGIN=/m);
+    assert.deepEqual(kinds, ["env", "env"]);
+    assert.equal(fs.existsSync(app.lock), false);
   });
 
   it("domain dengan DNS otomatis: CNAME dibuat, ganti domain = record lama dihapus, bentrok ditolak sebelum menulis apa pun", async () => {
@@ -1051,6 +1108,64 @@ describe("pintu tunnel", () => {
     assert.equal(read(files().site), SITE_IP);
     assert.ok(first.out.split("\n").includes("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya."), first.out);
     assert.equal(stopWarnings(first.fake.logs), 1, first.out);
+  });
+
+  it("panel yang sudah dihapus lalu dipasang lagi dihitung pasang pertama: tunnel mati → pintu IP dibuka", async () => {
+    installPanelBundle(env.paths);
+    installCloudflared();
+    const first = await run(["panel-deploy"], { fetch: liveTunnel });
+    assert.deepEqual([first.code, state().tunnel, state().ipOpen], [0, true, false], first.out);
+    const removed = context();
+    assert.equal(await main(["remove", "panel"], { ...removed.ctx, ask: async () => "panel" }), 0);
+    const again = await run(["panel-deploy"]);
+    assert.equal(again.code, 0, again.out);
+    assert.deepEqual([state().tunnel, state().ipOpen], [false, true], again.out);
+  });
+
+  it("remove panel mengeluarkan app-panel dari platform-admin, juga tanpa --purge; app lain tidak", async () => {
+    for (const purge of [[], ["--purge"]]) {
+      installPanelBundle(env.paths);
+      assert.equal((await run(["panel-deploy"])).code, 0);
+      const removed = context();
+      assert.equal(await main(["remove", "panel", ...purge], { ...removed.ctx, ask: async () => "panel" }), 0);
+      const { calls } = removed.fake;
+      const left = calls.indexOf("gpasswd -d app-panel platform-admin");
+      assert.ok(left > calls.indexOf("systemctl disable --now --quiet app@panel.service"), calls.join("\n"));
+      if (purge.length > 0) assert.ok(left < calls.indexOf("userdel app-panel"));
+    }
+    assert.equal(await main(["register", "words"], context().ctx), 0);
+    const other = context();
+    assert.equal(await main(["remove", "words"], { ...other.ctx, ask: async () => "words" }), 0);
+    assert.ok(!other.fake.calls.some((c) => c.startsWith("gpasswd")));
+  });
+
+  it("gagal keluar dari platform-admin: penghapusan tetap selesai dengan peringatan", async () => {
+    installPanelBundle(env.paths);
+    assert.equal((await run(["panel-deploy"])).code, 0);
+    for (const [status, warned] of /** @type {[number, boolean][]} */ ([[1, true], [3, false]])) {
+      if (!isRegistered(env.paths, "panel")) assert.equal((await run(["panel-deploy"])).code, 0);
+      const removed = context({ system: { runHook: (cmd) => (cmd === "gpasswd" ? { status, stdout: "", stderr: "gagal" } : undefined) } });
+      assert.equal(await main(["remove", "panel"], { ...removed.ctx, ask: async () => "panel" }), 0);
+      assert.equal(removed.fake.logs.some((line) => line.startsWith("! app-panel") && line.includes("platform-admin")), warned, String(status));
+      assert.equal(isRegistered(env.paths, "panel"), false);
+    }
+  });
+
+  it("key deploy untuk panel yang sudah terpasang ditolak dan menunjuk panel-deploy", async () => {
+    installPanelBundle(env.paths);
+    // Belum terdaftar: --rotate-key juga tidak boleh membuatnya.
+    for (const step of ["sebelum", "sesudah"]) {
+      const keys = read(env.paths.deployAuthorizedKeys);
+      for (const args of [["--rotate-key"], ...(step === "sesudah" ? [[]] : [])]) {
+        const r = await run(["register", "panel", ...args]);
+        assert.equal(r.code, 1);
+        assert.match(r.out, /sudo shiplite panel-deploy/);
+        assert.doesNotMatch(r.out, /PRIVATE KEY|--rotate-key/);
+      }
+      assert.equal(read(env.paths.deployAuthorizedKeys), keys);
+      if (step === "sebelum") assert.equal(isRegistered(env.paths, "panel"), false);
+      assert.equal((await run(["panel-deploy"])).code, 0, step);
+    }
   });
 
   it("setPanelTunnel buka: ditolak tanpa cloudflared atau sebelum panel dipasang; tidak ada file yang berubah", async () => {

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Agent, AgentError, type AgentRequest } from "../src/agent.js";
 import { AccessError } from "../src/auth/cf-access.js";
@@ -8,9 +9,10 @@ import { hashPassword } from "../src/auth/password.js";
 import { codeAt, generateSecret } from "../src/auth/totp.js";
 import type { Config } from "../src/config.js";
 import { CLOSED_DOORS, createDoorsReader, type Doors } from "../src/doors.js";
-import { createApp, type PanelDeps } from "../src/http/app.js";
+import { createApp } from "../src/http/app.js";
+import type { PanelDeps } from "../src/http/context.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
-import { openStore, type Store } from "../src/store.js";
+import { openStore, type Store, type User } from "../src/store.js";
 import { createTunnelReader, type TunnelStatus } from "../src/tunnel.js";
 
 const ORIGIN = "https://panel.example.com";
@@ -111,6 +113,7 @@ function makeApp(overrides: Partial<PanelDeps> = {}) {
       },
       lastTickAt: () => now - 30_000,
     },
+    startedAt: "2026-12-22T00:00:00.000Z",
     now: () => now,
     webRoot: null,
     log: () => {},
@@ -210,7 +213,9 @@ describe("lapis 2: login password + 2FA", () => {
     ]) {
       const res = await app.request("/api/login", json(body));
       expect(res.status).toBe(401);
-      expect(await res.json()).toEqual({ error: "Username, password, atau kode 2FA salah." });
+      expect(await res.json()).toEqual({
+        error: "Nama pengguna, kata sandi, atau kode 2FA salah.",
+      });
     }
     expect(store.listAudit(10).filter((a) => a.action === "login" && !a.ok)).toHaveLength(3);
     expect(JSON.stringify(store.listAudit(10))).not.toContain(PASSWORD);
@@ -265,7 +270,7 @@ describe("lapis 2: login password + 2FA", () => {
     );
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({
-      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 1 detik.",
+      error: "Terlalu banyak percobaan untuk pengguna ini. Coba lagi dalam 1 detik.",
     });
     now += 500;
     const after = await app.request(
@@ -298,7 +303,7 @@ describe("lapis 2: login password + 2FA", () => {
     const blocked = await attempt(PASSWORD);
     expect(blocked.status).toBe(429);
     expect(await blocked.json()).toEqual({
-      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 30 detik.",
+      error: "Terlalu banyak percobaan untuk pengguna ini. Coba lagi dalam 30 detik.",
     });
     now += 30_000;
     expect((await attempt(PASSWORD)).status).toBe(200);
@@ -363,7 +368,7 @@ describe("lapis 2: login password + 2FA", () => {
     expect(statuses.filter((s) => s === 429)).toHaveLength(17);
     const blocked = responses.find((res) => res.status === 429);
     expect(await blocked?.json()).toEqual({
-      error: "Terlalu banyak percobaan untuk user ini. Coba lagi dalam 1 detik.",
+      error: "Terlalu banyak percobaan untuk pengguna ini. Coba lagi dalam 1 detik.",
     });
   });
 
@@ -482,7 +487,7 @@ describe("lapis 2: penyerang tidak bisa mengunci pemilik", () => {
     const fresh = await ownerLogin(app, viaIp("203.0.113.60"));
     expect(fresh.status).toBe(429);
     expect(((await fresh.json()) as { error: string }).error).toMatch(
-      /^Terlalu banyak percobaan untuk user ini\. Coba lagi dalam \d+ detik\.$/,
+      /^Terlalu banyak percobaan untuk pengguna ini\. Coba lagi dalam \d+ detik\.$/,
     );
     // Perangkat tepercaya: langsung masuk, tetap butuh password + 2FA.
     const trusted = await ownerLogin(app, viaIp("203.0.113.61", token ?? ""));
@@ -561,10 +566,28 @@ describe("batas ukuran body", () => {
 });
 
 describe("pantau dan aksi", () => {
-  it("overview: statistik server + app (health check hanya untuk app node/python)", async () => {
+  it("konteks rute berisi user dan token sesi; keduanya kosong tanpa sesi", async () => {
+    const { app, cookie } = await login();
+    let seen: unknown;
+    const outer = new Hono<{ Variables: { user: User; sessionToken: string } }>();
+    outer.use("*", async (c, next) => {
+      await next();
+      seen = { user: c.get("user"), sessionToken: c.get("sessionToken") };
+    });
+    outer.route("/", app);
+    await outer.request("/api/session", { headers: { ...CF, cookie } });
+    expect(seen).toEqual({ user: store.findUser("admin"), sessionToken: cookie.split("=")[1] });
+    await outer.request("/api/session", { headers: CF });
+    expect(seen).toEqual({ user: undefined, sessionToken: undefined });
+  });
+
+  it("overview: statistik server + app (health check hanya untuk app service)", async () => {
     agentResponses.list = [
       ...(agentResponses.list as unknown[]),
       { name: "tools", type: "python", port: 4700, health: "/api/health" },
+      { name: "blog", type: "php", port: 4700, health: "/api/health" },
+      { name: "api", type: "binary", port: 4700, health: "/api/health" },
+      { name: "asing", type: "ruby", port: 4700, health: "/api/health" },
     ];
     const { app, cookie } = await login();
     const body = (await (
@@ -578,94 +601,11 @@ describe("pantau dan aksi", () => {
       ["grammar", { status: 200, ms: 12 }],
       ["portfolio", null],
       ["tools", { status: 200, ms: 12 }],
+      ["blog", { status: 200, ms: 12 }],
+      ["api", { status: 200, ms: 12 }],
+      ["asing", null],
     ]);
     expect(calls).toEqual([{ op: "list", actor: "admin" }]);
-  });
-
-  it("ubah env (agent lama, tanpa hasil restart): env-set lalu panel me-restart; audit tanpa nilai; nilai/nama tidak valid ditolak sebelum ke agent", async () => {
-    const { app, cookie } = await login();
-    const res = await app.request("/api/apps/grammar/env/TOKEN", {
-      ...json({ value: "rahasia baru" }, { cookie }),
-      method: "PUT",
-    });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ saved: "TOKEN", restart: { ok: true } });
-    expect(calls).toEqual([
-      {
-        op: "env-set",
-        name: "grammar",
-        key: "TOKEN",
-        value: "rahasia baru",
-        restart: true,
-        actor: "admin",
-      },
-      { op: "restart", name: "grammar", actor: "admin" },
-    ]);
-    const entry = store.listAudit(1)[0];
-    expect(entry).toMatchObject({
-      action: "env-set",
-      target: "grammar TOKEN",
-      ok: true,
-      username: "admin",
-      cfEmail: "admin@example.test",
-    });
-    expect(JSON.stringify(store.listAudit(50))).not.toContain("rahasia baru");
-
-    calls = [];
-    for (const [path, value] of [
-      ["/api/apps/grammar/env/TOKEN", "baris\nbaru"],
-      ["/api/apps/grammar/env/1SALAH", "x"],
-      ["/api/apps/GRAMMAR/env/TOKEN", "x"],
-    ] as const) {
-      const bad = await app.request(path, { ...json({ value }, { cookie }), method: "PUT" });
-      expect(bad.status).toBe(400);
-    }
-    expect(calls).toEqual([]);
-  });
-
-  it("agent baru me-restart sendiri (restart: true) → panel tidak memanggil restart lagi", async () => {
-    const { app, cookie } = await login();
-    agentResponses["env-set"] = { key: "TOKEN", restart: { ok: true } };
-    const res = await app.request("/api/apps/grammar/env/TOKEN", {
-      ...json({ value: "baru" }, { cookie }),
-      method: "PUT",
-    });
-    expect(await res.json()).toEqual({ saved: "TOKEN", restart: { ok: true } });
-    expect(calls.map((c) => c.op)).toEqual(["env-set"]);
-    expect(store.listAudit(1)[0]).toMatchObject({ action: "env-set", ok: true });
-  });
-
-  it("agent baru: restart gagal → nilai lama sudah dikembalikan agent; dilaporkan ke UI dan audit", async () => {
-    const { app, cookie } = await login();
-    const restart = {
-      ok: false,
-      reverted: true,
-      error: "app@grammar.service crash saat start. Nilai lama dikembalikan, grammar sehat lagi.",
-    };
-    agentResponses["env-unset"] = { key: "TOKEN", restart };
-    const res = await app.request("/api/apps/grammar/env/TOKEN", {
-      ...json({}, { cookie }),
-      method: "DELETE",
-    });
-    expect(await res.json()).toEqual({ removed: "TOKEN", restart });
-    expect(calls.map((c) => c.op)).toEqual(["env-unset"]);
-    const entry = store.listAudit(1)[0];
-    expect(entry).toMatchObject({ action: "env-unset", ok: false });
-    expect(entry?.detail).toMatch(/nilai lama dikembalikan/);
-  });
-
-  it("restart gagal setelah ubah env (agent lama) → disimpan, hasil restart dilaporkan", async () => {
-    const { app, cookie } = await login();
-    agentFailures.restart = "app@grammar.service crash saat start";
-    const res = await app.request("/api/apps/grammar/env/TOKEN", {
-      ...json({ value: "x" }, { cookie }),
-      method: "DELETE",
-    });
-    expect(await res.json()).toEqual({
-      removed: "TOKEN",
-      restart: { ok: false, error: "app@grammar.service crash saat start" },
-    });
-    expect(store.listAudit(1)[0]).toMatchObject({ action: "env-unset", ok: false });
   });
 
   it("daftar env hanya nama variabel (dari agent), tanpa nilai", async () => {
@@ -762,6 +702,8 @@ describe("metrik dan peringatan (fase 2)", () => {
 
   it("overview: sertifikat, peringatan aktif, uptime 24 jam per app", async () => {
     seed();
+    const refused = { validTo: null, issuer: null, error: "ECONNREFUSED" };
+    metrics.upsertCert({ domain: "zona.example.com", checkedAt: now, ...refused });
     const { app, cookie } = await login();
     const body = (await (
       await app.request("/api/overview", { headers: { ...CF, cookie } })
@@ -772,6 +714,10 @@ describe("metrik dan peringatan (fase 2)", () => {
     };
     expect(body.certs).toEqual([
       expect.objectContaining({ domain: "words.example.com", daysLeft: 30 }),
+      expect.objectContaining({
+        domain: "zona.example.com",
+        error: "Caddy tidak menjawab di port 443 (ECONNREFUSED)",
+      }),
     ]);
     expect(body.openAlerts.map((a) => a.key)).toEqual(["disk"]);
     expect(body.openAlerts[0]?.openedAt).toBe(new Date(now - MINUTE).toISOString());
@@ -923,11 +869,11 @@ describe("pintu masuk", () => {
     expect((await app.request("/api/session", { headers })).status).toBe(401);
   });
 
-  it("entry=domain saat domain belum dipasang: 403 'Pintu domain tidak aktif.'", async () => {
+  it("entry=domain saat domain belum dipasang: 403 'Domain panel tidak aktif.'", async () => {
     doors = { ...doors, domain: null };
     const res = await makeApp().request("/api/session", { headers: CF });
     expect(res.status).toBe(403);
-    expect(await res.text()).toBe("Pintu domain tidak aktif.");
+    expect(await res.text()).toBe("Domain panel tidak aktif.");
   });
 
   it("entry=ip saat pintu IP tertutup: 403 untuk /api/session dan halaman, /api/health tetap 200", async () => {
@@ -936,7 +882,7 @@ describe("pintu masuk", () => {
       const res = await app.request(path, { headers: IP });
       expect(res.status).toBe(403);
       expect(await res.text()).toBe(
-        "Pintu IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on",
+        "Akses melalui alamat IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on",
       );
     }
     expect((await app.request("/api/health", { headers: IP })).status).toBe(200);
@@ -1003,12 +949,12 @@ describe("pintu masuk", () => {
     expect(new Set(store.listAudit(10).map((a) => a.ip))).toEqual(new Set(["local"]));
   });
 
-  it("entry=tunnel: 403 'Pintu tunnel tertutup.' saat tertutup; saat terbuka diterima tanpa Access, tetap butuh login", async () => {
+  it("entry=tunnel: 403 'Alamat sementara ini sudah ditutup.' saat tertutup; saat terbuka diterima tanpa Access, tetap butuh login", async () => {
     const app = makeApp();
     for (const path of ["/", "/api/session", "/api/setup/status"]) {
       const res = await app.request(path, { headers: viaTunnel() });
       expect(res.status).toBe(403);
-      expect(await res.text()).toBe("Pintu tunnel tertutup.");
+      expect(await res.text()).toBe("Alamat sementara ini sudah ditutup.");
     }
     // Pintu IP yang terbuka tidak membuka pintu tunnel.
     doors = { ...doors, ipOpen: true };
@@ -1029,7 +975,7 @@ describe("pintu masuk", () => {
     expect((await logout(`https://${old}`)).status).toBe(200);
     const refused = async (res: Response) => {
       expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({ error: "Origin tidak diizinkan" });
+      expect(await res.json()).toEqual({ error: "Asal permintaan tidak diizinkan." });
     };
     const other = "lain.trycloudflare.com";
     for (const origin of [`https://${other}`, `http://${old}`, ORIGIN, ipOrigin, LOCAL_ORIGIN])
@@ -1092,7 +1038,7 @@ describe("pintu masuk", () => {
     expect(wrong.status).toBe(403);
   });
 
-  it("X-Shiplite-Entry tidak dikenal: 403 'Pintu tidak dikenal.' di semua path, juga saat semua pintu terbuka", async () => {
+  it("X-Shiplite-Entry tidak dikenal: 403 'Alamat panel tidak dikenal.' di semua path, juga saat semua pintu terbuka", async () => {
     doors = { ...doors, ipOpen: true, tunnel: true };
     const app = makeApp();
     for (const value of ["ngawur", "DOMAIN", "local", ""])
@@ -1101,7 +1047,7 @@ describe("pintu masuk", () => {
           headers: { ...CF, "x-shiplite-entry": value },
         });
         expect(res.status).toBe(403);
-        expect(await res.text()).toBe("Pintu tidak dikenal.");
+        expect(await res.text()).toBe("Alamat panel tidak dikenal.");
         expect(res.headers.get("x-frame-options")).toBe("DENY");
       }
   });
@@ -1147,7 +1093,7 @@ describe("pintu masuk", () => {
       await app.request("/api/session", { headers: { ...CF, cookie } })
     ).json()) as { doorWarning: string | null };
     expect(warned.doorWarning).toBe(
-      "Pintu IP terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-ip off",
+      "Akses melalui alamat IP masih terbuka, padahal Cloudflare Access aktif. Tutup di Pengaturan › Akses panel.",
     );
   });
 
@@ -1158,12 +1104,12 @@ describe("pintu masuk", () => {
       return ((await res.json()) as { doorWarning: string | null }).doorWarning;
     };
     const tunnelWarning =
-      "Pintu tunnel terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-tunnel off";
+      "Alamat sementara masih terbuka, padahal Cloudflare Access aktif. Tutup di Pengaturan › Akses panel.";
     doors = { ...doors, tunnel: true };
     expect(await warning()).toBe(tunnelWarning);
     doors = { ...doors, ipOpen: true };
     expect(await warning()).toBe(
-      `Pintu IP terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-ip off ${tunnelWarning}`,
+      `Akses melalui alamat IP masih terbuka, padahal Cloudflare Access aktif. Tutup di Pengaturan › Akses panel. ${tunnelWarning}`,
     );
     doors = { ...doors, access: null };
     expect(await warning()).toBeNull();
@@ -1184,7 +1130,8 @@ describe("pintu masuk", () => {
       const res = await app.request("/api/session", { headers: { ...CF, cookie } });
       return ((await res.json()) as { notice: string | null }).notice;
     };
-    const text = "Alamat panel bisa berganti. Isi Telegram supaya alamat baru sampai ke HP kamu.";
+    const text =
+      "Alamat panel dapat berubah. Isi Telegram atau Discord agar alamat baru dikirimkan kepada Anda.";
     expect(await notice("off", true)).toBe(text);
     expect(await notice("no-chat", true)).toBe(text);
     expect(await notice("on", true)).toBeNull();
@@ -1202,11 +1149,11 @@ describe("pintu masuk", () => {
     await app.request("/api/health");
     const rows = store.listAudit(50).filter((a) => a.action === "pintu");
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.detail).toBe("ip: tertutup → terbuka");
+    expect(rows[0]?.detail).toBe("alamat IP: tertutup → terbuka");
     doors = { ...doors, tunnel: true };
     await app.request("/api/health");
     expect(store.listAudit(50).find((a) => a.action === "pintu")?.detail).toBe(
-      "tunnel: tertutup → terbuka",
+      "alamat sementara: tertutup → terbuka",
     );
   });
 });
@@ -1288,7 +1235,7 @@ describe("pintu masuk (fase 1)", () => {
     expect(denied.status).toBe(409);
     expect(await denied.json()).toEqual({
       error:
-        "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on).",
+        "Cloudflare Access aktif: alamat sementara hanya dapat dibuka dari terminal (sudo shiplite panel-tunnel on).",
     });
     expect((await post({ open: "ya" })).status).toBe(400);
     expect(calls.some((c) => c.op === "panel-tunnel")).toBe(false);
@@ -1296,12 +1243,12 @@ describe("pintu masuk (fase 1)", () => {
     doors = { ...doors, access: null };
     expect((await post({ open: true })).status).toBe(200);
     expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: true, actor: "admin" });
-    expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "buka" });
+    expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "dibuka" });
     agentFailures["panel-tunnel"] = "cloudflared belum terpasang";
     expect((await post({ open: true })).status).toBe(502);
     expect(auditOf("pintu-tunnel")).toMatchObject({
       ok: false,
-      detail: "cloudflared belum terpasang",
+      detail: "dibuka — cloudflared belum terpasang",
     });
   });
 
@@ -1313,14 +1260,14 @@ describe("pintu masuk (fase 1)", () => {
     const viaTunnel = await close(TUNNEL_ENTRY);
     expect(viaTunnel.status).toBe(409);
     expect(await viaTunnel.json()).toEqual({
-      error: "Tutup pintu tunnel saat membuka panel lewat pintu lain, supaya tidak terkunci.",
+      error: "Tutup alamat ini saat membuka panel melalui alamat lain, agar Anda tidak terkunci.",
     });
     expect(calls.some((c) => c.op === "panel-tunnel")).toBe(false);
     for (const headers of [{}, IP_ENTRY]) {
       expect((await close(headers)).status).toBe(200);
       expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: false, actor: "admin" });
     }
-    expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "tutup" });
+    expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "ditutup" });
   });
 
   it("GET /api/doors: jawaban agent yang bentuknya salah → 502", async () => {
@@ -1333,7 +1280,7 @@ describe("pintu masuk (fase 1)", () => {
     const { app, cookie } = await login();
     const res = await app.request(
       "/api/doors/domain",
-      json({ domain: "baru.example.com" }, { cookie }),
+      json({ domain: "baru.example.com", confirmSsh: true }, { cookie }),
     );
     expect(res.status).toBe(200);
     expect(calls.at(-1)).toEqual({
@@ -1342,7 +1289,7 @@ describe("pintu masuk (fase 1)", () => {
       actor: "admin",
     });
     expect(auditOf("pintu-domain")).toMatchObject({ target: "baru.example.com", ok: true });
-    await app.request("/api/doors/domain", json({ domain: null }, { cookie }));
+    await app.request("/api/doors/domain", json({ domain: null, confirmSsh: true }, { cookie }));
     expect(calls.at(-1)).toEqual({ op: "panel-domain", domain: null, actor: "admin" });
     expect(auditOf("pintu-domain")).toMatchObject({ ok: true });
     const bad = await app.request(
@@ -1350,6 +1297,134 @@ describe("pintu masuk (fase 1)", () => {
       json({ domain: "bukan domain" }, { cookie }),
     );
     expect(bad.status).toBe(400);
+  });
+
+  it("POST /api/doors/domain yang dapat mengunci: 409 tanpa persetujuan, agent tidak dipanggil", async () => {
+    const ask = async (
+      state: Partial<Doors>,
+      headers: Record<string, string>,
+      body: object = { domain: "baru.example.com" },
+    ) => {
+      const open = { ...CLOSED_DOORS, ip: "203.0.113.10", domain: "panel.example.com" };
+      doors = open;
+      now += 30_000;
+      const { app, cookie } = await login();
+      doors = { ...open, ...state };
+      calls = [];
+      const request = json(body, { cookie, ...headers });
+      const sent = new Headers(request.headers);
+      // Terowongan SSH tidak lewat Caddy: tanpa penanda alamat.
+      if (sent.get("x-shiplite-entry") === "") sent.delete("x-shiplite-entry");
+      const res = await app.request("/api/doors/domain", { ...request, headers: sent });
+      return {
+        status: res.status,
+        sent: calls.length,
+        error: ((await res.json()) as { error?: string }).error,
+      };
+    };
+    // Sedang dibuka melalui domain itu, walau alamat IP juga terbuka.
+    const viaDomain = await ask({ ipOpen: true }, {});
+    expect(viaDomain).toMatchObject({ status: 409, sent: 0 });
+    expect(viaDomain.error).toContain("https://panel.example.com");
+    expect(viaDomain.error).toContain("SSH");
+    // Melepas domain mengikuti aturan yang sama.
+    expect(await ask({ ipOpen: true }, {}, { domain: null })).toMatchObject({ status: 409 });
+    // Tidak ada alamat lain: dari terowongan SSH pun perlu persetujuan.
+    const local = { "x-shiplite-entry": "", origin: "http://localhost:4600" };
+    expect(await ask({}, local)).toMatchObject({ status: 409, sent: 0 });
+    // Alamat IP yang belum diketahui bukan jalan masuk.
+    expect(await ask({ ip: null, ipOpen: true }, local)).toMatchObject({ status: 409 });
+
+    expect(await ask({ ipOpen: true }, IP_ENTRY)).toMatchObject({ status: 200, sent: 1 });
+    expect(await ask({ domain: null }, local)).toMatchObject({ status: 200, sent: 1 });
+    const agreed = { domain: "baru.example.com", confirmSsh: true };
+    expect(await ask({}, {}, agreed)).toMatchObject({ status: 200, sent: 1 });
+    expect(await ask({}, {}, { ...agreed, confirmSsh: "ya" })).toMatchObject({ status: 400 });
+  });
+
+  it("perubahan melalui panel tidak dicatat lagi sebagai perubahan dari luar", async () => {
+    doors = { ...doors, access: null };
+    let during = async () => {};
+    const agent: Agent = {
+      async call<T>(request: AgentRequest): Promise<T> {
+        if (request.op === "panel-ip") {
+          doors = { ...doors, ipOpen: request.open === true };
+          // Halaman lain meminta data sebelum aksinya selesai.
+          await during();
+          if (agentFailures["panel-ip"]) throw new AgentError(agentFailures["panel-ip"]);
+        }
+        return {} as T;
+      },
+    };
+    const { app, cookie } = await login(makeApp({ agent }));
+    const rows = () => store.listAudit(50).filter((a) => a.action === "pintu");
+    during = async () => void (await app.request("/api/health"));
+    const open = (value: boolean) =>
+      app.request("/api/doors/ip", json({ open: value }, { cookie }));
+    expect((await open(true)).status).toBe(200);
+    await app.request("/api/health");
+    expect(auditOf("pintu-ip")).toMatchObject({ ok: true, detail: "dibuka" });
+    expect(rows()).toHaveLength(0);
+
+    // Perubahan dari terminal sesudahnya tetap dicatat.
+    doors = { ...doors, tunnel: true };
+    await app.request("/api/health");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.detail).toBe("alamat sementara: tertutup → terbuka");
+
+    // Aksi yang gagal tetapi mengubah sesuatu: perubahannya tidak disembunyikan.
+    agentFailures["panel-ip"] = "gagal";
+    expect((await open(false)).status).toBe(502);
+    await app.request("/api/health");
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("perubahan di luar yang diminta tetap tercatat, juga yang terjadi bersamaan", async () => {
+    doors = { ...doors, access: null, ipOpen: true, tunnel: true };
+    let apply: (request: AgentRequest) => Partial<Doors> = () => ({});
+    const agent: Agent = {
+      async call<T>(request: AgentRequest): Promise<T> {
+        doors = { ...doors, ...apply(request) };
+        return {} as T;
+      },
+    };
+    const { app, cookie } = await login(makeApp({ agent }));
+    const rows = () => store.listAudit(50).filter((a) => a.action === "pintu");
+
+    // Mengaktifkan Access menutup alamat IP dan alamat sementara: bagian dari aksi itu.
+    const access = { teamDomain: "tim.cloudflareaccess.com", aud: "aud-baru" };
+    apply = () => ({ access, ipOpen: false, tunnel: false });
+    const res = await app.request(
+      "/api/doors/access",
+      json(access, { cookie, "cf-access-jwt-assertion": "token-baru" }),
+    );
+    expect(res.status).toBe(200);
+    expect(auditOf("pintu-access")?.detail).toBe(
+      "diaktifkan; alamat IP: terbuka → tertutup; alamat sementara: terbuka → tertutup",
+    );
+    expect(rows()).toHaveLength(0);
+
+    // Terminal membuka alamat sementara selagi domain diganti dari panel.
+    doors = { ...doors, access: null };
+    await app.request("/api/health");
+    const before = rows().length;
+    apply = ({ domain }) => ({ domain: domain as string, tunnel: true });
+    const change = { domain: "baru.example.com", confirmSsh: true };
+    expect((await app.request("/api/doors/domain", json(change, { cookie }))).status).toBe(200);
+    expect(auditOf("pintu-domain")).toMatchObject({ target: "baru.example.com", detail: null });
+    expect(rows()).toHaveLength(before + 1);
+    expect(rows()[0]?.detail).toBe("alamat sementara: tertutup → terbuka");
+
+    // Alamat IP server yang baru ditemukan saat aksesnya dibuka ikut dicatat pada aksinya.
+    doors = { ...doors, ip: null };
+    await app.request("/api/health");
+    const known = rows().length;
+    apply = () => ({ ip: "203.0.113.10", ipOpen: true });
+    const headers = { cookie, origin: "https://baru.example.com" };
+    expect((await app.request("/api/doors/ip", json({ open: true }, headers))).status).toBe(200);
+    expect(auditOf("pintu-ip")?.detail).toBe("dibuka; IP server: - → 203.0.113.10");
+    await app.request("/api/health");
+    expect(rows()).toHaveLength(known);
   });
 
   it("POST /api/doors/access lewat entry ip: 409", async () => {
@@ -1361,7 +1436,7 @@ describe("pintu masuk (fase 1)", () => {
     );
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: "Nyalakan Access saat membuka panel lewat domainnya.",
+      error: "Aktifkan Access saat membuka panel melalui domainnya.",
     });
   });
 
@@ -1391,13 +1466,13 @@ describe("pintu masuk (fase 1)", () => {
       expect(res.status).toBe(409);
       expect(await res.json()).toEqual({
         error:
-          "Request ini belum lewat Cloudflare Access dengan team dan AUD itu. Buat aplikasi Access untuk domain panel, buka panel lewat Access, lalu coba lagi.",
+          "Permintaan ini belum melewati Cloudflare Access dengan team dan AUD tersebut. Buat aplikasi Access untuk domain panel, buka panel melalui Access, lalu coba lagi.",
       });
     }
     expect(calls.length).toBe(before);
   });
 
-  it("POST /api/doors/access token sah: payload persis, audit 'nyala'", async () => {
+  it("POST /api/doors/access token sah: payload persis, audit 'diaktifkan'", async () => {
     doors = { ...doors, access: null };
     const { app, cookie } = await login();
     const res = await app.request(
@@ -1414,10 +1489,10 @@ describe("pintu masuk (fase 1)", () => {
       aud: "aud-baru",
       actor: "admin",
     });
-    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "nyala" });
+    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "diaktifkan" });
   });
 
-  it("DELETE /api/doors/access: payload off, audit 'mati'", async () => {
+  it("DELETE /api/doors/access: payload off, audit 'dinonaktifkan'", async () => {
     const { app, cookie } = await login();
     const res = await app.request("/api/doors/access", {
       method: "DELETE",
@@ -1425,7 +1500,7 @@ describe("pintu masuk (fase 1)", () => {
     });
     expect(res.status).toBe(200);
     expect(calls.at(-1)).toEqual({ op: "panel-access", off: true, actor: "admin" });
-    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "mati" });
+    expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "dinonaktifkan" });
   });
 
   it("POST /api/doors/ip: buka saat Access aktif 409; tutup lewat entry ip 409; tutup lewat pintu lain ok", async () => {
@@ -1434,7 +1509,8 @@ describe("pintu masuk (fase 1)", () => {
     const open = await app.request("/api/doors/ip", json({ open: true }, { cookie }));
     expect(open.status).toBe(409);
     expect(await open.json()).toEqual({
-      error: "Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on).",
+      error:
+        "Cloudflare Access aktif: akses melalui alamat IP hanya dapat dibuka dari terminal (sudo shiplite panel-ip on).",
     });
     const viaIp = await app.request(
       "/api/doors/ip",
@@ -1442,7 +1518,7 @@ describe("pintu masuk (fase 1)", () => {
     );
     expect(viaIp.status).toBe(409);
     expect(await viaIp.json()).toEqual({
-      error: "Tutup pintu IP saat membuka panel lewat pintu lain, supaya tidak terkunci.",
+      error: "Tutup akses ini saat membuka panel melalui alamat lain, agar Anda tidak terkunci.",
     });
     expect(calls.some((c) => c.op === "panel-ip")).toBe(false);
     for (const headers of [{}, TUNNEL_ENTRY]) {
@@ -1482,7 +1558,7 @@ describe("pintu masuk (fase 1)", () => {
     agentFailures["panel-domain"] = "Caddy menolak konfigurasi";
     const res = await app.request(
       "/api/doors/domain",
-      json({ domain: "x.example.com" }, { cookie }),
+      json({ domain: "x.example.com", confirmSsh: true }, { cookie }),
     );
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: "Caddy menolak konfigurasi" });

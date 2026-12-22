@@ -1,0 +1,22 @@
+# Shiplite: satu permintaan panel lewat socket admin (lib/agent.js + lib/agent-admin.js).
+# Operasi yang sama dengan shiplite-agent@.service: list, status, logs, restart, rollback, env-keys, env-set, env-unset,
+# panel-doors, panel-domain, panel-access, panel-ip, panel-tunnel; ditambah operasi admin: app-register, app-rotate-key,
+# manifest-check, env-set-many, checks, version, dns-status, dns-setup, dns-origin-plan, backup-status, backup-list,
+# backup-header, backup-setup, runtime-list, job-start, job-list, job-get, job-stop.
+# Setiap perubahan dicatat ke journald (journalctl -t shiplite-agent, sama dengan socket satunya).
+[Unit]
+Description=Shiplite admin agent (satu permintaan)
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/shiplite-agent --admin
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=shiplite-agent
+User=root
+# Batas pengaman saja, sengaja jauh di atas waktu tunggu panel (300 detik): env-set-many yang gagal me-restart app beserta
+# semua worker-nya dua kali, dan tidak boleh terputus sebelum nilai lama kembali. Kerja yang lebih lama jalan di unitnya
+# sendiri (job-start).
+TimeoutStartSec=0
+RuntimeMaxSec=900

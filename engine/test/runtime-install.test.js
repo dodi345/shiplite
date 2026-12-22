@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { RuntimeError } from "../lib/errors.js";
 import { appPaths } from "../lib/registry.js";
 import { formatRuntime, readSetup, writeSetup } from "../lib/runtime.js";
-import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, runtimeUsers, updateRuntime } from "../lib/runtime-install.js";
+import { addRuntime, ensureRuntimes, latestNodeVersions, listRuntimes, removeRuntime, runtimeUsers, updateRuntime } from "../lib/runtime-install.js";
 import { NODE_DIST, PYTHON_PPA } from "../lib/runtime-sources.js";
 import { realRun } from "../lib/system.js";
-import { createTestEnv, fakeSystem, nodeManifest, phpManifest, pythonManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, holdLock, nodeManifest, phpManifest, pythonManifest } from "./helpers.js";
 
 /** @typedef {import("../lib/runtime.js").RuntimeSpec} RuntimeSpec */
 
@@ -314,6 +314,61 @@ describe("app runtime update", () => {
     assert.deepEqual(setupNames(), ["node:24"]);
   });
 
+  it("runtime-update tidak mengubah symlink kalau satu app pemakai sedang dikunci", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const link = path.join(runtimeDir("node"), "24");
+    const locks = () => ["lajur", "panel"].filter((name) => fs.existsSync(appPaths(env.paths, name).lock));
+    /** @type {string[][]} */
+    const held = [];
+    const fake = nodeAwareSystem({
+      runHook: (cmd, args) => {
+        if (cmd === "systemctl" && args[0] === "restart") held.push(locks());
+        return undefined;
+      },
+    });
+    const c = ctx(fake, f);
+    await addRuntime(c, NODE24);
+    installApp("lajur", nodeManifest("lajur"));
+    installApp("panel", nodeManifest("panel", { port: 4301 }));
+
+    nodeRelease(f.routes, "24.12.0");
+    const free = holdLock(appPaths(env.paths, "panel").lock, "deploy");
+    await assert.rejects(updateRuntime(c, NODE24), /^LockBusyError: app "panel" sedang di-deploy; coba lagi nanti$/);
+    assert.equal(fs.readlinkSync(link), "24.11.1");
+    assert.deepEqual(held, []);
+    assert.deepEqual(locks(), ["panel"], "kunci lajur dilepas lagi");
+
+    free();
+    assert.deepEqual((await updateRuntime(c, NODE24)).restarted, ["lajur", "panel"]);
+    assert.equal(fs.readlinkSync(link), "24.12.0");
+    assert.deepEqual(held, [["lajur", "panel"], ["lajur", "panel"]], "semua kunci dipegang sampai selesai");
+    assert.deepEqual(locks(), []);
+  });
+
+  it("runtime-update: daftar app pemakai berubah selama menunggu kunci → gagal, tidak ada yang diubah", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const fake = nodeAwareSystem();
+    const c = ctx(fake, f);
+    await addRuntime(c, NODE24);
+    installApp("lajur", nodeManifest("lajur"));
+    nodeRelease(f.routes, "24.12.0");
+    const lock = appPaths(env.paths, "lajur").lock;
+    const free = holdLock(lock, "restart");
+    fake.sys.sleep = async () => {
+      installApp("baru", nodeManifest("baru", { port: 4301 }));
+      free();
+    };
+    await assert.rejects(
+      updateRuntime(c, NODE24),
+      (e) => e instanceof RuntimeError && e.message === "daftar app yang memakai Node 24 berubah selama menunggu; tidak ada yang diubah, coba lagi",
+    );
+    assert.equal(fs.readlinkSync(path.join(runtimeDir("node"), "24")), "24.11.1");
+    assert.ok(!fake.calls.some((call) => call.startsWith("systemctl")), fake.calls.join("\n"));
+    assert.equal(fs.existsSync(lock), false);
+  });
+
   it("update python ditolak (lewat apt)", async () => {
     await assert.rejects(updateRuntime(ctx(fakeSystem(), fakeFetch()), PY312), /^RuntimeError: Python diperbarui lewat apt \(sudo apt upgrade\)$/);
   });
@@ -432,5 +487,99 @@ describe("app runtime ensure (install.sh)", () => {
       { spec: PY312, full: "3.12.3", apps: ["tools"] },
       { spec: { lang: "go", version: null }, full: null, apps: [] },
     ]);
+  });
+});
+
+describe("latestNodeVersions", () => {
+  const INDEX = `${NODE_DIST}/index.json`;
+  const index = (/** @type {string[]} */ ...versions) => JSON.stringify(versions.map((version) => ({ version })));
+
+  function scene() {
+    const f = fakeFetch({ [INDEX]: index("v25.2.0", "v24.12.0", "v24.9.0", "v22.21.1", "v18.20.8") });
+    let now = Date.parse("2026-12-22T00:00:00.000Z");
+    const sys = { ...fakeSystem().sys, now: () => new Date(now) };
+    return { f, ctx: { paths: env.paths, sys, fetch: f.fetch }, later: (/** @type {number} */ hours) => (now += hours * 3_600_000) };
+  }
+
+  it("dua kali dalam 24 jam → satu fetch, juga untuk mayor yang belum pernah diminta", async () => {
+    const s = scene();
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" });
+    s.later(23);
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["22", "25", "26"]), { 22: "22.21.1", 25: "25.2.0", 26: null });
+    assert.deepEqual(s.f.calls, [INDEX]);
+  });
+
+  it("lewat 24 jam → diambil lagi", async () => {
+    const s = scene();
+    await latestNodeVersions(s.ctx, ["24"]);
+    s.later(25);
+    s.f.routes[INDEX] = index("v24.13.0");
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.13.0" });
+  });
+
+  it("fetch gagal: null tanpa cache, nilai lama kalau ada; tidak melempar", async () => {
+    const s = scene();
+    const good = s.f.routes[INDEX] ?? "";
+    delete s.f.routes[INDEX];
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: null });
+    s.later(1);
+    s.f.routes[INDEX] = good;
+    await latestNodeVersions(s.ctx, ["24"]);
+    s.later(48);
+    for (const bad of ["<html>", "[]"]) {
+      s.f.routes[INDEX] = bad;
+      assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" });
+      s.later(1);
+    }
+    const offline = /** @type {typeof fetch} */ (
+      async () => {
+        throw new Error("ENOTFOUND");
+      }
+    );
+    assert.deepEqual(await latestNodeVersions({ ...s.ctx, fetch: offline }, ["24"]), { 24: "24.12.0" });
+  });
+
+  it("fetch gagal → tidak dicoba lagi selama 10 menit; nilai lama dan waktu berhasil terakhir tetap", async () => {
+    const s = scene();
+    await latestNodeVersions(s.ctx, ["24"]);
+    const { at } = JSON.parse(fs.readFileSync(env.paths.nodeLatest, "utf8"));
+    s.later(25);
+    delete s.f.routes[INDEX];
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" });
+    assert.equal(JSON.parse(fs.readFileSync(env.paths.nodeLatest, "utf8")).at, at);
+    s.f.routes[INDEX] = index("v24.13.0");
+    s.later(9 / 60);
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" });
+    assert.equal(s.f.calls.length, 2);
+    s.later(2 / 60);
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.13.0" });
+    assert.equal(s.f.calls.length, 3);
+  });
+
+  it("fetch pertama gagal tanpa cache → jedanya juga berlaku", async () => {
+    const s = scene();
+    delete s.f.routes[INDEX];
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: null });
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: null });
+    assert.equal(s.f.calls.length, 1);
+  });
+
+  it("node-latest.json rusak → diambil lagi dan ditulis ulang", async () => {
+    for (const bad of ["", "{", "null", "[]", '{"at":5,"majors":{"24":"24.0.0"}}', '{"at":"2026-12-22T00:00:00.000Z","majors":null}', '{"at":"kemarin","majors":{"24":"24.0.0"}}']) {
+      const s = scene();
+      fs.mkdirSync(path.dirname(env.paths.nodeLatest), { recursive: true });
+      fs.writeFileSync(env.paths.nodeLatest, bad);
+      assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" }, bad);
+      assert.equal(JSON.parse(fs.readFileSync(env.paths.nodeLatest, "utf8")).majors["24"], "24.12.0", bad);
+    }
+  });
+
+  it("waktu di masa depan (jam server pernah salah) tidak menahan pengambilan", async () => {
+    const s = scene();
+    fs.mkdirSync(path.dirname(env.paths.nodeLatest), { recursive: true });
+    const future = "2030-01-01T00:00:00.000Z";
+    fs.writeFileSync(env.paths.nodeLatest, JSON.stringify({ at: future, majors: { 24: "24.0.0" }, failedAt: future }));
+    assert.deepEqual(await latestNodeVersions(s.ctx, ["24"]), { 24: "24.12.0" });
+    assert.equal(JSON.parse(fs.readFileSync(env.paths.nodeLatest, "utf8")).at, "2026-12-22T00:00:00.000Z");
   });
 });

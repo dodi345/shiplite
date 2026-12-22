@@ -1,14 +1,17 @@
 import { type FormEvent, useState } from "react";
-import { api } from "../api";
-import { Callout } from "../components";
+import { api, errorText } from "../api";
+import { CodeInput, Field, Notice, Spinner } from "../ui/controls";
 
-/** onLogin: dipanggil setelah login berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session. */
+/**
+ * onLogin: dipanggil setelah login berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session.
+ * notice: alasan sesi sebelumnya berakhir.
+ */
 export function LoginPage({
   onLogin,
-  firstAdmin,
+  notice,
 }: {
   onLogin: () => Promise<void>;
-  firstAdmin?: boolean;
+  notice: string | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,53 +29,42 @@ export function LoginPage({
       });
       await onLogin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal masuk");
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="login-wrap">
-      <form className="card login" onSubmit={submit}>
-        <div className="login-head">
-          <img className="brand-mark" src="/icon.svg" alt="" />
-          <div>
-            <h1>Masuk ke panel server</h1>
-            <p className="muted small">Password dan kode dari aplikasi authenticator.</p>
-          </div>
-        </div>
-        <label className="field">
-          Username
-          <input name="username" autoComplete="username" required />
-        </label>
-        <label className="field">
-          Password
-          <input name="password" type="password" autoComplete="current-password" required />
-        </label>
-        <label className="field">
-          Kode 2FA
+    <main className="gate">
+      <form className="card pad" onSubmit={submit}>
+        <img src="/icon.svg" alt="" />
+        <h1>Masuk ke Shiplite</h1>
+        <p className="dim">Gunakan kata sandi dan kode dari aplikasi autentikator Anda.</p>
+        {notice && !error && <Notice status="off">{notice}</Notice>}
+        <Field label="Nama pengguna">
           <input
-            name="code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="\d{6}"
-            maxLength={6}
-            placeholder="6 digit"
+            name="username"
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
             required
           />
-        </label>
-        {firstAdmin && (
-          <Callout tone="info">
-            Belum ada admin. Buka halaman setup dan masukkan kode dari terminal.{" "}
-            <a href="/setup">Ke halaman setup</a>
-          </Callout>
-        )}
-        {error && <Callout tone="bad">{error}</Callout>}
-        <button type="submit" className="btn primary" disabled={busy}>
+        </Field>
+        <Field label="Kata sandi">
+          <input name="password" type="password" autoComplete="current-password" required />
+        </Field>
+        <Field label="Kode 2FA">
+          <CodeInput name="code" title="6 angka" required />
+        </Field>
+        <p className="err" role="alert">
+          {error}
+        </p>
+        <button type="submit" className="btn go" disabled={busy}>
+          {busy && <Spinner />}
           {busy ? "Memeriksa…" : "Masuk"}
         </button>
       </form>
-    </div>
+    </main>
   );
 }

@@ -14,8 +14,10 @@ import { pipeline } from "node:stream/promises";
 // Format beku: MAGIC, INFO, dan kedua awalan kunci tidak boleh diganti (juga saat ganti nama produk), supaya
 // backup dan kunci lama tetap bisa dipakai. Dijaga test/backup.test.js (fixture emas) dan test/naming.test.js.
 const MAGIC = Buffer.from("SPB1");
-const HEADER_LENGTH = 4 + 32 + 12;
+export const HEADER_LENGTH = 48; // MAGIC 4 + kunci publik sementara 32 + nonce 12
 const TAG_LENGTH = 16;
+/** Kepala + tag + paling sedikit satu byte isi. */
+export const MIN_FILE_LENGTH = HEADER_LENGTH + TAG_LENGTH + 1;
 const INFO = Buffer.from("server-platform backup v1");
 export const PUBLIC_PREFIX = "spb-pub-";
 export const PRIVATE_PREFIX = "spb-priv-";
@@ -97,16 +99,12 @@ export async function encryptFile(src, dst, publicKeyText) {
 }
 
 /**
- * Buka file .spb ke `dst`. Gagal (tanpa menulis hasil setengah jadi) kalau kunci salah atau
- * file diubah.
+ * Kepala, tag GCM, dan ukuran file .spb.
  * @param {string} src
- * @param {string} dst
- * @param {string} privateKeyText
  */
-export async function decryptFile(src, dst, privateKeyText) {
-  const { privateKey, publicKey } = parsePrivateKey(privateKeyText);
+function readEnvelope(src) {
   const size = fs.statSync(src).size;
-  if (size < HEADER_LENGTH + TAG_LENGTH) throw new BackupKeyError("file backup terlalu pendek / rusak");
+  if (size < MIN_FILE_LENGTH) throw new BackupKeyError("file backup terlalu pendek / rusak");
   const fd = fs.openSync(src, "r");
   const header = Buffer.alloc(HEADER_LENGTH);
   const tag = Buffer.alloc(TAG_LENGTH);
@@ -117,12 +115,41 @@ export async function decryptFile(src, dst, privateKeyText) {
     fs.closeSync(fd);
   }
   if (!header.subarray(0, 4).equals(MAGIC)) throw new BackupKeyError("bukan file backup Shiplite (SPB1)");
-  const ephemeralRaw = header.subarray(4, 36);
-  const nonce = header.subarray(36, 48);
+  return { header, tag, size };
+}
+
+/**
+ * Buka file .spb ke `dst` dengan kunci privat pemilik. Gagal (tanpa menulis hasil setengah jadi) kalau kunci salah
+ * atau file diubah.
+ * @param {string} src
+ * @param {string} dst
+ * @param {string} privateKeyText
+ */
+export async function decryptFile(src, dst, privateKeyText) {
+  const { privateKey, publicKey } = parsePrivateKey(privateKeyText);
+  const ephemeralRaw = readEnvelope(src).header.subarray(4, 36);
   const ephemeral = crypto.createPublicKey({ key: { kty: "OKP", crv: "X25519", x: ephemeralRaw.toString("base64url") }, format: "jwk" });
   const shared = crypto.diffieHellman({ privateKey, publicKey: ephemeral });
   const recipientRaw = Buffer.from(publicKey.slice(PUBLIC_PREFIX.length), "base64url");
-  const decipher = crypto.createDecipheriv("aes-256-gcm", deriveKey(shared, ephemeralRaw, recipientRaw), nonce);
+  await decryptFileWithKey(src, dst, deriveKey(shared, ephemeralRaw, recipientRaw));
+}
+
+/** Kunci satu file: tepat 32 byte. @param {unknown} fileKey */
+export function checkFileKey(fileKey) {
+  if (!Buffer.isBuffer(fileKey) || fileKey.length !== 32) throw new BackupKeyError("kunci berkas harus 32 byte");
+}
+
+/**
+ * Buka file .spb dengan kunci AES milik file itu saja (dihitung peramban, jadi kunci privat tidak dikirim ke server).
+ * Jaminannya sama dengan decryptFile.
+ * @param {string} src
+ * @param {string} dst
+ * @param {Buffer} fileKey 32 byte
+ */
+export async function decryptFileWithKey(src, dst, fileKey) {
+  checkFileKey(fileKey);
+  const { header, tag, size } = readEnvelope(src);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", fileKey, header.subarray(36, HEADER_LENGTH));
   decipher.setAAD(header);
   decipher.setAuthTag(tag);
   const tmp = `${dst}.tmp-${process.pid}`;

@@ -27,9 +27,14 @@ export async function serveStatic(c: Context, root: string): Promise<Response> {
   if (!info?.isFile()) file = resolve(base, "index.html");
   const body = await readFile(file);
   const type = TYPES[extname(file)] ?? "application/octet-stream";
-  const immutable = file.includes(`${sep}assets${sep}`);
+  // Huruf tidak ber-hash, tetapi hampir tidak pernah berubah; tanpa cache teks berkedip setiap halaman dimuat.
+  const cache = file.includes(`${sep}assets${sep}`)
+    ? "public, max-age=31536000, immutable"
+    : extname(file) === ".woff2"
+      ? "public, max-age=2592000"
+      : "no-cache";
   return c.body(body, 200, {
     "Content-Type": type,
-    "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    "Cache-Control": cache,
   });
 }

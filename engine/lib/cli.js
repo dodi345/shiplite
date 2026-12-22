@@ -2,50 +2,28 @@
 // Perintah admin `app` (dijalankan dengan sudo di server).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import {
-  BackupError,
-  backupPlan,
-  listBackups,
-  normalizeEndpoint,
-  readBackupConfig,
-  readBackupState,
-  restoreBackup,
-  runBackup,
-  verifyBackup,
-  writeBackupConfig,
-} from "./backup.js";
+import { registerApp, removeApp } from "./app-admin.js";
+import { BackupError, listBackups, readBackupConfig, runBackup, verifyBackup } from "./backup.js";
+import { backupOverview, nextRun, openStorage, previousConfig, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
 import { BackupKeyError, generateBackupKeys, parsePublic } from "./backup-crypto.js";
-import { CloudflareError, createCloudflare, detectPublicIp } from "./cloudflare.js";
+import { CloudflareError, detectPublicIp } from "./cloudflare.js";
+import { moveOrigins, originPlan, saveDnsConfig, syncDns, testDnsToken } from "./dns-admin.js";
 import { formatChecks, runChecks } from "./doctor.js";
-import { DeployError, restartApp, rollback } from "./deploy.js";
-import {
-  dnsStatusLines,
-  ensureAppDns,
-  findZone,
-  isIpv4,
-  missingCertificates,
-  originName,
-  planOriginMoves,
-  pruneAppDns,
-  readDnsConfig,
-  writeDnsConfig,
-} from "./dns.js";
+import { APP_LOCK_WAIT_MS, DeployError, restartApp, rollback, withAppLock } from "./deploy.js";
+import { dnsStatusLines, isIpv4, originName, readDnsConfig } from "./dns.js";
 import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { RuntimeError } from "./errors.js";
-import { authorizedKeyLine, hostKeyValue, withoutAppKey } from "./keys.js";
-import { isService, NAME_RE } from "./manifest.js";
+import { isService } from "./manifest.js";
 import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor, setPanelTunnel, sshFallback } from "./panel.js";
-import { appPaths, createAppAccount, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
-import { DEFAULT_RETENTION } from "./retention.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
-import { createS3, S3Error } from "./s3.js";
+import { S3Error } from "./s3.js";
 import { must } from "./system.js";
 import { readTunnel, waitTunnel } from "./tunnel.js";
-import { appRunArgs, installedWorkers, knownWorkers, startWorkers, workerUnit } from "./workers.js";
+import { APP_RUN_SANDBOX, appCommandArgs, knownWorkers, workerUnit } from "./workers.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -181,40 +159,11 @@ function writeSecure(ctx, file, content, mode) {
  * @param {string | undefined} name
  * @param {{ rotateKey: boolean }} opts
  */
-function register(ctx, name, opts) {
-  const { paths, sys } = ctx;
-  if (name === undefined || !NAME_RE.test(name)) {
-    fail("nama app: huruf kecil/angka/'-', diawali huruf, 2–31 karakter");
-  }
-  const appName = /** @type {string} */ (name);
-  const app = appPaths(paths, appName);
-  const exists = fs.existsSync(app.registration);
-  if (exists && !opts.rotateKey) {
-    fail(`app "${appName}" sudah terdaftar. Buat key deploy baru: sudo shiplite register ${appName} --rotate-key`);
-  }
-
-  if (!exists) createAppAccount(ctx, appName);
-
-  // Key deploy khusus app ini. Private key hanya dicetak sekali, lalu dihapus dari server.
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "app-key-"));
-  let privateKey;
-  let publicKey;
-  try {
-    const keyFile = path.join(tmp, "key");
-    must(sys.run, "ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `deploy-${appName}`, "-f", keyFile]);
-    privateKey = fs.readFileSync(keyFile, "utf8");
-    publicKey = fs.readFileSync(`${keyFile}.pub`, "utf8");
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-  const current = fs.existsSync(paths.deployAuthorizedKeys) ? fs.readFileSync(paths.deployAuthorizedKeys, "utf8") : "";
-  const line = authorizedKeyLine(appName, publicKey, paths.deploySsh);
-  writeSecure(ctx, paths.deployAuthorizedKeys, `${withoutAppKey(current, appName)}${line}\n`, 0o600);
-  must(sys.run, "chown", ["deploy:deploy", paths.deployAuthorizedKeys]);
-
-  const hostKey = hostKeyValue(fs.readFileSync(paths.hostKey, "utf8"));
-  const addresses = sys.run("hostname", ["-I"]).stdout.trim().split(/\s+/).filter(Boolean);
-  sys.log(
+async function register(ctx, name, opts) {
+  const appName = name ?? "";
+  const exists = isRegistered(ctx.paths, appName);
+  const { privateKey, hostKey, addresses } = await registerApp(ctx, appName, opts);
+  ctx.sys.log(
     [
       exists ? `Key deploy baru untuk "${appName}" (key lama tidak berlaku lagi).` : `App "${appName}" terdaftar.`,
       "",
@@ -384,40 +333,29 @@ async function remove(ctx, name, opts) {
   sys.log(`Ketik nama app (${appName}) untuk konfirmasi:`);
   const answer = (await (ctx.ask ?? askLine)()).trim();
   if (answer !== appName) fail("konfirmasi tidak cocok; tidak ada yang dihapus");
-
-  await pruneAppDns(ctx, appName, []);
-
-  for (const worker of installedWorkers(paths, appName)) {
-    sys.run("systemctl", ["disable", "--now", "--quiet", workerUnit(appName, worker)]);
-    fs.rmSync(path.join(paths.systemdDir, `${workerUnit(appName, worker)}.d`), { recursive: true, force: true });
-  }
-  sys.run("systemctl", ["disable", "--now", "--quiet", app.unit]);
-  fs.rmSync(app.dropInDir, { recursive: true, force: true });
-  must(sys.run, "systemctl", ["daemon-reload"]);
-  fs.rmSync(app.site, { force: true });
-  must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
-  must(sys.run, "systemctl", ["reload", "caddy"]);
-  if (fs.existsSync(paths.deployAuthorizedKeys)) {
-    writeSecure(ctx, paths.deployAuthorizedKeys, withoutAppKey(fs.readFileSync(paths.deployAuthorizedKeys, "utf8"), appName), 0o600);
-  }
-  if (opts.purge) {
-    fs.rmSync(app.dir, { recursive: true, force: true });
-    sys.run("userdel", [app.user]);
-  } else {
-    fs.rmSync(app.registration, { force: true });
-  }
-  sys.log(`App "${appName}" dihapus.`);
+  await removeApp(ctx, appName, opts);
 }
 
 /**
- * Argumen systemd-run untuk `shiplite exec`: seperti service app, di folder release aktif.
+ * Argumen systemd-run untuk `shiplite exec`: seperti service app, di folder release aktif. Dijalankan lewat runInApp.
  * @param {PlatformPaths} paths
  * @param {string} name
  * @param {string[]} command
  * @param {boolean} tty
  */
 export function execArgs(paths, name, command, tty) {
-  return appRunArgs(paths, name, readActiveManifest(paths, name), appPaths(paths, name).current, command, { tty, exec: true });
+  return appCommandArgs(paths, name, readActiveManifest(paths, name), appPaths(paths, name).current, command, { tty, exec: true });
+}
+
+/**
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {string[]} command
+ * @param {boolean} tty
+ * @param {import("node:child_process").SpawnSyncOptions} options
+ */
+function runInApp(paths, name, command, tty, options) {
+  return spawnSync("systemd-run", [...APP_RUN_SANDBOX, ...execArgs(paths, name, command, tty)], { ...options, encoding: "utf8" });
 }
 
 /**
@@ -429,7 +367,7 @@ export function execArgs(paths, name, command, tty) {
 function runPanelCli(ctx, args) {
   if (ctx.panelCli) return ctx.panelCli(args);
   if (readActiveManifest(ctx.paths, PANEL_NAME) === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
-  const result = spawnSync("systemd-run", execArgs(ctx.paths, PANEL_NAME, ["node", "dist/cli/setup-code.js", ...args], false), { encoding: "utf8" });
+  const result = runInApp(ctx.paths, PANEL_NAME, ["node", "dist/cli/setup-code.js", ...args], false, {});
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
@@ -620,15 +558,19 @@ export function logsArgs(paths, name, opts) {
 async function envChange(ctx, name, key, mode) {
   const appName = requireApp(ctx, name);
   const file = appPaths(ctx.paths, appName).env;
-  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  // Dikunci hanya selama membaca dan menulis .env, bukan selama menunggu nilai diketik.
+  const write = (/** @type {(text: string) => string} */ change) =>
+    withAppLock(ctx, appName, "env", APP_LOCK_WAIT_MS, async () => {
+      writeSecure(ctx, file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""), 0o600);
+    });
   if (mode === "set") {
     const value = await (ctx.readSecret ?? readSecretLine)();
     const problem = envValueProblem(key ?? "", value);
     if (problem !== null) fail(problem);
-    writeSecure(ctx, file, setEnvValue(text, /** @type {string} */ (key), value), 0o600);
+    await write((text) => setEnvValue(text, /** @type {string} */ (key), value));
     ctx.sys.log(`${key} disimpan. Terapkan: sudo shiplite restart ${appName}`);
   } else {
-    writeSecure(ctx, file, unsetEnvValue(text, key ?? ""), 0o600);
+    await write((text) => unsetEnvValue(text, key ?? ""));
     ctx.sys.log(`${key} dihapus. Terapkan: sudo shiplite restart ${appName}`);
   }
 }
@@ -728,14 +670,7 @@ async function dnsSetup(ctx, opts) {
   const apiToken = input || existing?.apiToken || "";
   if (apiToken === "") fail("token wajib diisi");
 
-  let zones;
-  try {
-    zones = await (ctx.cloudflare ?? createCloudflare)(apiToken).listZones();
-  } catch (error) {
-    if (error instanceof CloudflareError) fail(`token tidak bisa dipakai: ${error.message}`);
-    throw error;
-  }
-  if (zones.length === 0) fail("token tidak bisa melihat zone apa pun (butuh izin Zone: Read untuk zone domain kamu)");
+  const zones = await testDnsToken(ctx, apiToken);
   sys.log(`Token OK. Zone: ${zones.map((z) => (z.status === "active" ? z.name : `${z.name} (${z.status})`)).join(", ")}`);
 
   let ip = opts.ip;
@@ -748,7 +683,7 @@ async function dnsSetup(ctx, opts) {
     else if (isIpv4(answer)) ip = answer;
     else fail("dibatalkan: config DNS tidak disimpan");
   }
-  writeDnsConfig(paths, { apiToken, originIp: /** @type {string} */ (ip) });
+  await saveDnsConfig(ctx, { apiToken, originIp: /** @type {string} */ (ip) });
   sys.log(`Config DNS disimpan (${paths.dnsConfig}). Belum ada record yang diubah.`);
   sys.log("Berikutnya:");
   sys.log("  sudo shiplite dns-status   lihat kondisi DNS");
@@ -764,32 +699,8 @@ async function dnsSetup(ctx, opts) {
 async function dnsSync(ctx, name) {
   if (readDnsConfig(ctx.paths) === null) fail("DNS otomatis belum diatur: sudo shiplite dns-setup");
   const names = name === undefined ? listAppNames(ctx.paths) : [requireApp(ctx, name)];
-  let ok = true;
-  for (const appName of names) {
-    const manifest = readActiveManifest(ctx.paths, appName);
-    if (manifest === null) {
-      if (name !== undefined) fail(`app "${appName}" belum pernah di-deploy`);
-      continue;
-    }
-    try {
-      // Panel: domain dari panel.json (deploy.json panel tanpa domain; situsnya _panel.caddy).
-      const domains =
-        appName === PANEL_NAME ? [readPanelState(ctx.paths)?.domain ?? null].filter((d) => d !== null) : manifest.domains;
-      if (domains.length === 0) {
-        // App tanpa domain: tidak ada yang disinkronkan; prune dengan daftar kosong akan menghapus record-nya.
-        ctx.sys.log(`[dns] ${appName}: tanpa domain, dilewati`);
-        continue;
-      }
-      const applied = await ensureAppDns(ctx, appName, domains);
-      const pruned = applied && (await pruneAppDns(ctx, appName, domains));
-      if (!pruned) ok = false;
-    } catch (error) {
-      if (!(error instanceof DeployError)) throw error;
-      ctx.sys.log(`✗ ${appName}: ${error.message}`);
-      ok = false;
-    }
-  }
-  return ok ? 0 : 1;
+  if (name !== undefined && readActiveManifest(ctx.paths, name) === null) fail(`app "${name}" belum pernah di-deploy`);
+  return (await syncDns(ctx, names)) ? 0 : 1;
 }
 
 /**
@@ -799,28 +710,21 @@ async function dnsSync(ctx, name) {
  */
 async function dnsOrigin(ctx, opts) {
   const { paths, sys } = ctx;
-  const config = readDnsConfig(paths);
-  if (config === null) fail("DNS otomatis belum diatur: sudo shiplite dns-setup");
-  const moves = await planOriginMoves(ctx);
+  const { moves, notHere, missingCertificates } = await originPlan(ctx);
   if (moves.length === 0) {
     sys.log("Semua origin sudah mengarah ke server ini.");
     return;
   }
   if (!opts.force) {
-    const here = listAppNames(paths).filter((n) => readActiveManifest(paths, n) !== null);
-    const notHere = [...new Set(moves.flatMap((m) => m.apps))].filter((a) => !here.includes(a));
     if (notHere.length > 0) {
       fail(
         `app ini punya domain di zone yang akan dipindah, tapi belum di-deploy di server ini: ${notHere.join(", ")}\n` +
           "Register + deploy dulu app itu di sini (atau hapus record-nya), lalu ulangi; --force untuk tetap lanjut.",
       );
     }
-    const zones = moves.map((m) => ({ id: m.zoneId, name: m.zone, status: "active" }));
-    const domains = here.flatMap((n) => readActiveManifest(paths, n)?.domains ?? []).filter((d) => findZone(zones, d) !== null);
-    const missing = missingCertificates(paths, domains);
-    if (missing.length > 0) {
+    if (missingCertificates.length > 0) {
       fail(
-        `server ini belum punya sertifikat untuk:\n  - ${missing.join("\n  - ")}\n` +
+        `server ini belum punya sertifikat untuk:\n  - ${missingCertificates.join("\n  - ")}\n` +
           `Salin storage sertifikat Caddy dari server lama (${paths.caddyCertificates}) lalu ulangi, ` +
           "atau pakai --force (domain itu error 526 sampai Caddy berhasil menerbitkan sertifikat).",
       );
@@ -829,24 +733,11 @@ async function dnsOrigin(ctx, opts) {
   for (const m of moves) sys.log(`${originName(m.zone)}: ${m.from} → ${m.to}`);
   sys.log("Semua domain di zone itu akan dilayani server ini. Ketik PINDAH untuk lanjut:");
   if ((await (ctx.ask ?? askLine)()).trim() !== "PINDAH") fail("dibatalkan: origin tidak diubah");
-  const cf = (ctx.cloudflare ?? createCloudflare)(/** @type {import("./dns.js").DnsConfig} */ (config).apiToken);
-  for (const m of moves) {
-    // Hanya isi: penanda origin (baru atau lama) dipertahankan, supaya engine lama tetap mengenalinya.
-    await cf.updateRecord(m.zoneId, m.recordId, { content: m.to });
-    sys.log(`✓ ${originName(m.zone)} → ${m.to}`);
-  }
-  must(sys.run, "systemctl", ["reload", "caddy"]);
+  await moveOrigins(ctx, moves);
   sys.log("Selesai. Cek: sudo shiplite dns-status");
 }
 
 // ---- Backup -------------------------------------------------------------------------------
-
-/** @param {CliContext} ctx */
-function backupS3(ctx) {
-  const config = readBackupConfig(ctx.paths);
-  if (config === null) fail("backup belum diatur: sudo shiplite backup-setup");
-  return (ctx.s3 ?? createS3)(/** @type {import("./backup.js").BackupConfig} */ (config));
-}
 
 /** @param {number | null | undefined} bytes */
 const size = (bytes) => (bytes === null || bytes === undefined ? "-" : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
@@ -859,47 +750,27 @@ async function backupSetup(ctx, opts) {
   const { paths, sys } = ctx;
   const ask = ctx.ask ?? askLine;
   const secret = ctx.readSecret ?? readSecretLine;
-  /** @type {import("./backup.js").BackupConfig | null} */
-  let existing = null;
-  try {
-    existing = readBackupConfig(paths);
-  } catch {
-    existing = null;
-  }
-  if (opts.keepKey && existing === null) fail("--keep-key: belum ada config backup sebelumnya");
+  if (opts.keepKey && previousConfig(ctx) === null) fail("--keep-key: belum ada config backup sebelumnya");
   if (opts.publicKey) parsePublic(opts.publicKey);
 
   sys.log("Endpoint R2 (https://<account-id>.r2.cloudflarestorage.com, atau account ID saja):");
-  const endpoint = normalizeEndpoint(await ask());
+  const endpoint = storageFields.endpoint(await ask());
   sys.log("Nama bucket:");
-  const bucket = (await ask()).trim();
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) fail("nama bucket: huruf kecil, angka, '-' (3–63 karakter)");
+  const bucket = storageFields.bucket(await ask());
   sys.log("Access Key ID:");
-  const accessKeyId = (await ask()).trim();
-  if (!/^[A-Za-z0-9]{16,128}$/.test(accessKeyId)) fail("Access Key ID tidak valid");
-  const secretAccessKey = (await secret("Secret Access Key (tidak tampil): ")).trim();
-  if (!/^[A-Za-z0-9/+=]{16,128}$/.test(secretAccessKey)) fail("Secret Access Key tidak valid");
+  const accessKeyId = storageFields.accessKeyId(await ask());
+  const secretAccessKey = storageFields.secretAccessKey(await secret("Secret Access Key (tidak tampil): "));
+  const storage = { endpoint, bucket, accessKeyId, secretAccessKey };
 
   sys.log("Mengetes koneksi ke R2…");
-  const s3 = (ctx.s3 ?? createS3)({ endpoint, bucket, accessKeyId, secretAccessKey, region: "auto", publicKey: "", includeEnv: true, retention: DEFAULT_RETENTION });
-  const testKey = `_setup-test/${sys.now().toISOString().replace(/[:.]/g, "-")}.txt`;
-  const content = Buffer.from("shiplite backup-setup\n");
-  await s3.putObject(testKey, content, "text/plain");
-  if (!(await s3.listObjects("_setup-test/")).some((o) => o.key === testKey)) fail("objek tes tidak muncul di daftar bucket");
-  if (!(await s3.getObject(testKey)).equals(content)) fail("isi objek tes berbeda saat diunduh");
-  try {
-    await s3.deleteObject(testKey);
-  } catch (error) {
-    sys.log(`! objek tes tidak bisa dihapus (bucket lock?): ${error instanceof Error ? error.message : String(error)}`);
-  }
+  await testStorage(ctx, storage);
   sys.log("✓ R2 bisa diunggah, didaftar, dan diunduh");
 
-  /** @type {string} */
-  let publicKey;
+  /** @type {string | null} */
+  let publicKey = null;
   if (opts.publicKey) {
-    publicKey = opts.publicKey.trim();
-  } else if (opts.keepKey && existing) {
-    publicKey = existing.publicKey;
+    publicKey = opts.publicKey;
+  } else if (opts.keepKey) {
     sys.log("Kunci enkripsi lama dipakai lagi.");
   } else {
     const keys = generateBackupKeys();
@@ -919,38 +790,27 @@ async function backupSetup(ctx, opts) {
     publicKey = keys.publicKey;
   }
 
-  writeBackupConfig(paths, {
-    endpoint,
-    bucket,
-    accessKeyId,
-    secretAccessKey,
-    region: "auto",
-    publicKey,
-    includeEnv: existing?.includeEnv ?? true,
-    retention: existing?.retention ?? DEFAULT_RETENTION,
-  });
+  writeStorage(ctx, storage, publicKey);
   sys.log(`✓ Config disimpan di ${paths.backupConfig} (hanya root).`);
   sys.log("Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now");
 }
 
 /** @param {CliContext} ctx */
 function backupStatus(ctx) {
-  const { paths, sys } = ctx;
-  const config = readBackupConfig(paths);
-  if (config === null) {
+  const { sys } = ctx;
+  const view = backupOverview(ctx);
+  if (!view.configured) {
     sys.log("Backup belum diatur: sudo shiplite backup-setup");
     return;
   }
-  sys.log(`R2: ${new URL(config.endpoint).host} / ${config.bucket}`);
-  sys.log(`Kunci publik: ${config.publicKey.slice(0, 20)}…  ·  .env ikut: ${config.includeEnv ? "ya" : "tidak"}`);
-  sys.log(`Retensi: ${config.retention.daily} harian, ${config.retention.weekly} mingguan, ${config.retention.monthly} bulanan`);
-  const next = sys.run("systemctl", ["show", "shiplite-backup.timer", "-p", "NextElapseUSecRealtime", "--value"]).stdout.trim();
+  sys.log(`R2: ${view.endpointHost} / ${view.bucket}`);
+  sys.log(`Kunci publik: ${view.publicKey.slice(0, 20)}…  ·  .env ikut: ${view.includeEnv ? "ya" : "tidak"}`);
+  sys.log(`Retensi: ${view.retention.daily} harian, ${view.retention.weekly} mingguan, ${view.retention.monthly} bulanan`);
+  const next = nextRun(sys).text;
   if (next) sys.log(`Jadwal berikutnya: ${next}`);
-  const state = readBackupState(paths);
-  for (const name of listAppNames(paths)) {
-    const last = state.apps[name];
-    if (backupPlan(paths, name, config) === null) {
-      sys.log(`  ${name.padEnd(16)} - tidak ada yang di-backup${readActiveManifest(paths, name)?.type === "static" ? " (situs statis)" : ' (isi "backup" di deploy.json)'}`);
+  for (const { name, planned, reason, last } of view.apps) {
+    if (!planned) {
+      sys.log(`  ${name.padEnd(16)} - tidak ada yang di-backup${reason === "static" ? " (situs statis)" : ' (isi "backup" di deploy.json)'}`);
       continue;
     }
     if (!last) {
@@ -1026,7 +886,7 @@ export async function main(argv, ctx) {
   try {
     switch (command) {
       case "register":
-        register(ctx, name, { rotateKey: flags.has("--rotate-key") });
+        await register(ctx, name, { rotateKey: flags.has("--rotate-key") });
         return 0;
       case "env":
         env(ctx, name, { keysOnly: flags.has("--keys") });
@@ -1053,9 +913,7 @@ export async function main(argv, ctx) {
         const command = argv.slice(2);
         if (command.length === 0) fail("perintah wajib diisi, mis.: sudo shiplite exec <nama> node dist/cli/x.js");
         if (readActiveManifest(ctx.paths, appName) === null) fail(`app "${appName}" belum pernah di-deploy`);
-        const result = spawnSync("systemd-run", execArgs(ctx.paths, appName, command, Boolean(process.stdin.isTTY)), {
-          stdio: "inherit",
-        });
+        const result = runInApp(ctx.paths, appName, command, Boolean(process.stdin.isTTY), { stdio: "inherit" });
         return result.status ?? 1;
       }
       case "env-set":
@@ -1142,7 +1000,11 @@ export async function main(argv, ctx) {
         }
         const results = await runBackup(
           { paths: ctx.paths, sys: ctx.sys, s3: ctx.s3, snapshot: ctx.snapshot },
-          { app: name === undefined ? undefined : requireApp(ctx, name) },
+          {
+            app: name === undefined ? undefined : requireApp(ctx, name),
+            // Backup malam menunggu backup manual; backup manual langsung ditolak.
+            waitMs: command === "backup-run" ? 30 * 60_000 : 0,
+          },
         );
         if (Object.keys(results).length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
         return Object.values(results).every((r) => r.ok) ? 0 : 1;
@@ -1152,14 +1014,14 @@ export async function main(argv, ctx) {
         return 0;
       case "backup-list": {
         const appName = requireApp(ctx, name);
-        const backups = await listBackups(backupS3(ctx), appName);
+        const backups = await listBackups(openStorage(ctx), appName);
         if (backups.length === 0) ctx.sys.log(`Belum ada backup untuk ${appName}.`);
         for (const b of backups) ctx.sys.log(`${new Date(/** @type {number} */ (b.time)).toISOString()}  ${size(b.size).padStart(9)}  ${path.basename(b.key)}`);
         return 0;
       }
       case "backup-verify": {
         const appName = requireApp(ctx, name);
-        const s3 = backupS3(ctx);
+        const s3 = openStorage(ctx);
         const key = await readPrivateKey(ctx, flagValue("--key-file"));
         const result = await verifyBackup({ paths: ctx.paths, sys: ctx.sys, snapshot: ctx.snapshot }, s3, appName, positional[1] ?? "latest", key);
         ctx.sys.log(`${path.basename(result.key)}: dibuat ${result.manifest.createdAt}, versi ${result.manifest.release?.sha?.slice(0, 7) ?? "-"}`);
@@ -1174,7 +1036,7 @@ export async function main(argv, ctx) {
       }
       case "backup-restore": {
         const appName = requireApp(ctx, name);
-        const s3 = backupS3(ctx);
+        openStorage(ctx); // belum diatur = ditolak sebelum bertanya
         const which = positional[1] ?? "latest";
         ctx.sys.log(
           `Data ${appName} akan diganti dengan backup "${which}"${flags.has("--with-env") ? " (termasuk .env)" : ""}. App dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.`,
@@ -1182,25 +1044,7 @@ export async function main(argv, ctx) {
         ctx.sys.log(`Ketik nama app (${appName}) untuk lanjut:`);
         if ((await (ctx.ask ?? askLine)()).trim() !== appName) fail("dibatalkan");
         const key = await readPrivateKey(ctx, flagValue("--key-file"));
-        const result = await restoreBackup({ paths: ctx.paths, sys: ctx.sys }, s3, appName, which, key, { withEnv: flags.has("--with-env") });
-        ctx.sys.log(`✓ Dipulihkan dari ${path.basename(result.key)}: ${result.restored.join(", ")}`);
-        if (result.startNeeded) {
-          try {
-            await restartApp({ ...opts, name: appName });
-          } catch (error) {
-            // Worker ikut dihentikan selama restore; restartApp baru menyalakannya setelah app sehat.
-            const failed = startWorkers(ctx.sys, ctx.paths, appName);
-            const workers =
-              installedWorkers(ctx.paths, appName).length === 0
-                ? ""
-                : failed.length === 0
-                  ? "; worker dinyalakan lagi"
-                  : `; worker ${failed.join(", ")} gagal dinyalakan lagi`;
-            const reason = error instanceof Error ? error.message : String(error);
-            throw new BackupError(`${reason}\nData sudah dipulihkan, tapi ${appName} belum sehat${workers} (sudo shiplite status ${appName}).`);
-          }
-          ctx.sys.log(`${appName} jalan lagi dan sehat ✅`);
-        }
+        await restoreAndStart({ paths: ctx.paths, sys: ctx.sys, s3: ctx.s3 }, appName, which, key, { withEnv: flags.has("--with-env") });
         return 0;
       }
       case "periksa": {

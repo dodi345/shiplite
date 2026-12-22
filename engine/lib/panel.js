@@ -8,10 +8,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { detectPublicIp } from "./cloudflare.js";
-import { DeployError, deploy, SHA_RE } from "./deploy.js";
+import { APP_LOCK_WAIT_MS, DeployError, deploy, SHA_RE, withAppLock } from "./deploy.js";
 import { ensureAppDns, isIpv4, pruneAppDns, readDnsConfig } from "./dns.js";
 import { setEnvValue, unsetEnvValue } from "./envfile.js";
-import { withoutAppKey } from "./keys.js";
+import { updateAuthorizedKeys, withoutAppKey } from "./keys.js";
 import { DOMAIN_RE } from "./manifest.js";
 import { appPaths, createAppAccount, isRegistered, readActiveManifest } from "./registry.js";
 import { must } from "./system.js";
@@ -481,10 +481,10 @@ function warnDoors(ctx, state) {
 }
 
 /**
- * @param {PanelContext} ctx
+ * @param {Pick<PanelContext, "detectIp" | "fetch">} ctx
  * @returns {Promise<string>} IPv4 publik
  */
-async function detectIp(ctx) {
+export async function detectIp(ctx) {
   const ip = ctx.detectIp ? await ctx.detectIp() : await detectPublicIp(ctx.fetch);
   if (typeof ip !== "string" || !isIpv4(ip)) throw new Error("hasil deteksi bukan IPv4");
   return ip;
@@ -602,12 +602,28 @@ function readCommit(paths) {
  * Key deploy GitHub untuk panel dari `register panel` (Shiplite 0.1): tidak pernah dipakai, dicabut.
  * @param {PanelContext} ctx
  */
-function dropLegacyDeployKey(ctx) {
+async function dropLegacyDeployKey(ctx) {
   const { paths, sys } = ctx;
   const text = readOrNull(paths.deployAuthorizedKeys);
   if (text === null || !text.split("\n").some((line) => line.endsWith(` deploy-${PANEL_NAME}`))) return;
-  writeAtomic(sys, paths.deployAuthorizedKeys, withoutAppKey(text, PANEL_NAME), 0o600, "deploy:deploy");
+  await updateAuthorizedKeys(ctx, (current) => withoutAppKey(current, PANEL_NAME));
   sys.log("key deploy panel lama dihapus");
+}
+
+/**
+ * Ubah .env panel sambil memegang kunci app (hanya selama membaca dan menulis; deploy mengambil kuncinya sendiri).
+ * @param {PanelContext} ctx
+ * @param {(text: string) => string} change
+ * @returns {Promise<{ before: string, after: string }>}
+ */
+function changePanelEnv(ctx, change) {
+  const file = appPaths(ctx.paths, PANEL_NAME).env;
+  return withAppLock(ctx, PANEL_NAME, "env", APP_LOCK_WAIT_MS, async () => {
+    const before = readOrNull(file) ?? "";
+    const after = change(before);
+    if (after !== before) writeAtomic(ctx.sys, file, after, 0o600);
+    return { before, after };
+  });
 }
 
 /**
@@ -683,20 +699,21 @@ export async function panelDeploy(ctx, opts) {
   /** @type {PanelState} */
   let next = { ip, ipOpen, domain, access, tunnel, ipTls };
   // panel.json yang dihapus juga dihitung pasang pertama: pintunya dipilih ulang, jadi cadangannya ikut berlaku.
-  const firstInstall = prev === null || readActiveManifest(paths, PANEL_NAME) === null;
+  // Panel yang dihapus juga: release lamanya tidak jalan lagi.
+  const firstInstall = prev === null || !isRegistered(paths, PANEL_NAME) || readActiveManifest(paths, PANEL_NAME) === null;
 
   // (5) Akun app tanpa key deploy GitHub; agent untuk halaman pintu dan monitoring.
   const app = appPaths(paths, PANEL_NAME);
   if (!isRegistered(paths, PANEL_NAME)) createAppAccount(ctx, PANEL_NAME);
   must(sys.run, "usermod", ["-aG", "platform-agent", app.user]);
-  dropLegacyDeployKey(ctx);
+  // Satu-satunya anggota platform-admin. Panel yang sedang jalan baru memakainya setelah di-restart oleh deploy (8).
+  must(sys.run, "usermod", ["-aG", "platform-admin", app.user]);
+  await dropLegacyDeployKey(ctx);
 
   // (6) .env: pintu dari doors.json. Nilai lain (Telegram, Discord, ...) tetap. Nilai pintu lama (LEGACY_ENV) baru
   // dibuang setelah deploy berhasil: kalau deploy gagal, release lama (Shiplite 0.1) yang dinyalakan lagi masih
   // membutuhkannya. Panel baru mengabaikannya.
-  const envBefore = readOrNull(app.env) ?? "";
-  const envAfter = setEnvValue(envBefore, "PANEL_DOORS_FILE", panelDoorsFile(paths));
-  if (envAfter !== envBefore) writeAtomic(sys, app.env, envAfter, 0o600);
+  const envChange = await changePanelEnv(ctx, (text) => setEnvValue(text, "PANEL_DOORS_FILE", panelDoorsFile(paths)));
 
   // (7)
   /** @type {string | null} */
@@ -705,16 +722,18 @@ export async function panelDeploy(ctx, opts) {
     tunnelError = await applyPanel(ctx, next, { ensureDns: true });
   } catch (error) {
     // applyPanel gagal: perubahan .env perintah ini dibatalkan juga, supaya .env sama seperti sebelum perintah ini.
-    if (envAfter !== envBefore) writeAtomic(sys, app.env, envBefore, 0o600);
+    // Yang sudah diubah proses lain sejak itu dibiarkan. Gagal membatalkan tidak menutupi error aslinya.
+    try {
+      await changePanelEnv(ctx, (text) => (text === envChange.after ? envChange.before : text));
+    } catch (undoError) {
+      sys.log(`! .env panel tidak bisa dikembalikan: ${messageOf(undoError)}`);
+    }
     throw error;
   }
 
   // (8)
   await deployBundle(ctx, bundle, sha);
-  let envClean = readOrNull(app.env) ?? "";
-  const envDeployed = envClean;
-  for (const key of LEGACY_ENV) envClean = unsetEnvValue(envClean, key);
-  if (envClean !== envDeployed) writeAtomic(sys, app.env, envClean, 0o600);
+  await changePanelEnv(ctx, (text) => LEGACY_ENV.reduce(unsetEnvValue, text));
 
   // (9) Alamat tunnel baru ditunggu sekarang, setelah panel di belakangnya jalan.
   if (next.domain !== null) sys.log(`Panel aktif: https://${next.domain}`);

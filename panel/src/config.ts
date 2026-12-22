@@ -12,7 +12,7 @@ const schema = z.object({
   WEB_HOST: z.string().trim().default("127.0.0.1"),
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(4600),
   DATABASE_PATH: z.string().trim().min(1).default("data/panel.db"),
-  AGENT_SOCKET: z.string().trim().min(1).default("/run/shiplite/agent.sock"),
+  AGENT_SOCKET: z.string().trim().min(1).default("/run/shiplite/admin.sock"),
   // Status pintu masuk, ditulis engine (sudo shiplite panel-*). Hilang/rusak = semua pintu tertutup
   // (terowongan SSH tetap bisa masuk).
   PANEL_DOORS_FILE: z.string().trim().min(1).default("data/doors.json"),
@@ -108,4 +108,40 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
     timezone,
     summaryTime: summaryOff ? null : summaryTime,
   };
+}
+
+/** Pengaturan notifikasi yang boleh diubah dari panel; daftarnya sama dengan PANEL_ENV_KEYS di engine. */
+export const NOTIFICATION_KEYS = [
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_CHAT_ID",
+  "DISCORD_WEBHOOK_URL",
+  "HEALTHCHECKS_PING_URL",
+  "ALERT_TIMEZONE",
+  "DAILY_SUMMARY_TIME",
+] as const;
+export type NotificationValues = Partial<Record<(typeof NOTIFICATION_KEYS)[number], string>>;
+export type NotificationConfig = Pick<
+  Config,
+  "telegram" | "discordWebhookUrl" | "heartbeatUrl" | "timezone" | "summaryTime"
+>;
+
+/** Pengaturan notifikasi kembali ke bentuk variabelnya; "" = tidak diisi. */
+export const notificationValues = (config: NotificationConfig): NotificationValues => ({
+  TELEGRAM_BOT_TOKEN: config.telegram?.token ?? "",
+  TELEGRAM_CHAT_ID: config.telegram?.chatId ?? "",
+  DISCORD_WEBHOOK_URL: config.discordWebhookUrl ?? "",
+  HEALTHCHECKS_PING_URL: config.heartbeatUrl ?? "",
+  ALERT_TIMEZONE: config.timezone,
+  DAILY_SUMMARY_TIME: config.summaryTime ?? "off",
+});
+
+/**
+ * Pengaturan notifikasi `saved` (null = kosong) setelah diganti `values`; "" = dihapus. Aturannya sama dengan saat
+ * panel menyala, jadi nilai yang lolos di sini tidak menghentikan panel. Melempar ConfigError.
+ */
+export function withNotifications(
+  saved: NotificationConfig | null,
+  values: NotificationValues,
+): NotificationConfig {
+  return parseConfig({ ...(saved ? notificationValues(saved) : {}), ...values });
 }

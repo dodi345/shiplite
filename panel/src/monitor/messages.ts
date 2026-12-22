@@ -27,6 +27,31 @@ export function durationText(ms: number): string {
   return `${Math.floor(hours / 24)} hari`;
 }
 
+const CERT_WORDS: [RegExp, string][] = [
+  [/^ECONNREFUSED$/, "Caddy tidak menjawab di port 443"],
+  [/^(ECONNRESET|EPIPE)$/, "Koneksi terputus sebelum sertifikat diterima"],
+  [/ALERT_INTERNAL_ERROR$/, "Caddy belum memiliki sertifikat untuk domain ini"],
+  [/^CERT_HAS_EXPIRED$/, "Sertifikat sudah kedaluwarsa"],
+  [/^CERT_NOT_YET_VALID$/, "Sertifikat belum berlaku"],
+  [/^ERR_TLS_CERT_ALTNAME_INVALID$/, "Sertifikat yang disajikan bukan untuk domain ini"],
+  [/SELF_SIGNED|^UNABLE_TO_/, "Sertifikat tidak diterbitkan oleh penerbit tepercaya"],
+];
+
+/** Kesalahan dari checkCert dengan kata; kode aslinya di dalam kurung untuk dicari. Tanpa titik di akhir. */
+export function certProblem(error: string): string {
+  if (error === "waktu tunggu habis") return "Caddy tidak menjawab dalam 5 detik";
+  if (error === "masa berlaku tidak terbaca") return "Masa berlaku sertifikat tidak dapat dibaca";
+  const words = CERT_WORDS.find(([code]) => code.test(error))?.[1];
+  return `${words ?? "Sertifikat tidak dapat diperiksa"} (${error})`;
+}
+
+/** Pesan dari engine sebagai kalimat utuh, supaya dapat disambung kalimat lain. */
+export function sentence(text: string | null | undefined): string {
+  const trimmed = text?.trim();
+  if (!trimmed) return "Tidak ada keterangan.";
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 export function alertText(
   alert: Pick<Alert, "level" | "title" | "detail">,
   link: string | null,
@@ -107,12 +132,12 @@ export function summaryText(input: SummaryInput): string {
     `RAM ${bytes(memory.totalBytes - memory.availableBytes)} / ${bytes(memory.totalBytes)} · swap ${bytes(swap.totalBytes - swap.freeBytes)} · disk ${percent(1 - disk.availableBytes / (disk.totalBytes || 1))} (sisa ${bytes(disk.availableBytes)})`,
   );
   if (input.apps === null) {
-    lines.push("App: daftar tidak bisa diambil (agent bermasalah)");
+    lines.push("Aplikasi: daftar tidak dapat diambil (agent bermasalah)");
   } else if (input.apps.length > 0) {
     const apps = input.apps.map((app) =>
       app.uptime === null ? `${app.name} -` : `${app.name} ${uptimeText(app.uptime)}`,
     );
-    lines.push(`Uptime 24 jam: ${apps.join(", ")}`);
+    lines.push(`Waktu aktif 24 jam: ${apps.join(", ")}`);
   }
   const days = input.certs
     .map((cert) => ({ cert, days: certDaysLeft(cert, input.now) }))
@@ -124,18 +149,18 @@ export function summaryText(input: SummaryInput): string {
   if (broken > 0) lines.push(`Sertifikat bermasalah: ${broken}`);
   const updates =
     input.updatesPending === null
-      ? "jumlah update tidak diketahui"
+      ? "jumlah pembaruan tidak diketahui"
       : input.updatesPending === 0
-        ? "tidak ada update"
-        : `${input.updatesPending} update menunggu`;
-  lines.push(`Sistem: ${updates}${input.rebootRequired ? " · perlu reboot" : ""}`);
+        ? "tidak ada pembaruan"
+        : `${input.updatesPending} pembaruan menunggu`;
+  lines.push(`Sistem: ${updates}${input.rebootRequired ? " · server perlu dimulai ulang" : ""}`);
   if (input.backups && input.backups.length > 0) {
     const failed = input.backups.filter((b) => b.ok === false).map((b) => b.name);
     const total = input.backups.reduce((sum, b) => sum + (b.bytes ?? 0), 0);
     lines.push(
       failed.length === 0
-        ? `Backup R2: ${input.backups.length} app OK (${bytes(total)})`
-        : `Backup R2: GAGAL untuk ${failed.join(", ")}`,
+        ? `Cadangan: ${input.backups.length} aplikasi berhasil (${bytes(total)})`
+        : `Cadangan: GAGAL untuk ${failed.join(", ")}`,
     );
   }
   lines.push(

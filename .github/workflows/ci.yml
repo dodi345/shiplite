@@ -1,8 +1,9 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
 # uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
-# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Juga dipanggil release.yml sebelum rilis
-# diterbitkan.
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Dua uji lain di runner bersih: seluruh umur
+# aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
+# Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
 on:
@@ -43,6 +44,29 @@ jobs:
       - name: Test engine
         working-directory: engine
         run: npm test
+
+      # Hak user app, balapan symlink, dan pemilik berkas hanya terbukti dengan root sungguhan. `npm test` melewati semua
+      # *-root.test.js, jadi di sini satu test yang dilewati pun menggagalkan CI.
+      - name: Test engine sebagai root (di container, tidak boleh ada yang dilewati)
+        env:
+          # Jumlah test di *-root.test.js saat ini; naikkan kalau menambah test.
+          ROOT_TESTS_MIN: "22"
+        run: |
+          node_home="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
+          rc=0
+          docker run --rm --network none -e SHIPLITE_ROOT_TEST=1 -v "$PWD/engine:/engine:ro" \
+            -v "$PWD/panel/deploy.template.json:/panel/deploy.template.json:ro" -v "$node_home:/opt/node:ro" \
+            ubuntu:24.04 /opt/node/bin/node --test --test-reporter=tap '/engine/test/*-root.test.js' \
+            | tee "$RUNNER_TEMP/engine-root.tap" || rc=$?
+          count() { sed -nE "s/^# $1 ([0-9]+)$/\1/p" "$RUNNER_TEMP/engine-root.tap"; }
+          pass="$(count pass)" fail="$(count fail)" todo="$(count todo)"
+          # `describe` yang dilewati tidak masuk hitungan "# skipped", jadi yang dicari tandanya sendiri.
+          skipped="$(grep -c '# SKIP' "$RUNNER_TEMP/engine-root.tap" || true)"
+          if [[ "$rc" != "0" || "$fail" != "0" || "$skipped" != "0" || "$todo" != "0" || "${pass:-0}" -lt "$ROOT_TESTS_MIN" ]]; then
+            echo "::error::test engine sebagai root: lolos ${pass:-0} (minimal $ROOT_TESTS_MIN), gagal ${fail:-?}, dilewati $skipped (kode keluar $rc)"
+            exit 1
+          fi
+          echo "✓ $pass test lolos, tidak ada yang dilewati"
 
       - name: Pasang shellcheck (rilis resmi, versi dan checksum dipin)
         run: |
@@ -393,3 +417,133 @@ jobs:
           sudo shiplite periksa || true
           sudo cat /etc/caddy/sites/_panel.caddy || true
           sudo tail -n 100 /var/log/shiplite/setup.log || true
+
+  apps-test:
+    name: Uji aplikasi lewat panel (daftar, deploy, variabel, perintah, cadangan, hapus)
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+      # MinIO tidak lagi menerbitkan program jadi, jadi dibangun dari sumber rilis RELEASE.2025-10-15T17-29-55Z. Go
+      # mencocokkan semua modul dengan sum.golang.org; checksum modul MinIO sendiri dipin di sini. Hanya untuk CI.
+      MINIO_VERSION: v0.0.0-20251015172955-9e49d5e7a648
+      MINIO_SUM: h1:6TdolSCLSs2nwm8i0PpWDqf9iX2Ty9WQK8wmr7dCnUM=
+      GO_VERSION: 1.24.8
+      # sha256 program hasil build itu. Kosong = belum dipin: langkah "Periksa program MinIO" mencetak nilainya.
+      MINIO_BINARY_SHA256: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Ambil MinIO dari cache
+        id: minio
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/minio-ci
+          key: minio-${{ runner.os }}-${{ env.MINIO_VERSION }}-go${{ env.GO_VERSION }}
+
+      - name: Pasang Go (untuk membangun MinIO)
+        if: steps.minio.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Bangun MinIO (versi dan checksum dipin)
+        if: steps.minio.outputs.cache-hit != 'true'
+        run: |
+          sum="$(go mod download -json "github.com/minio/minio@$MINIO_VERSION" | jq -r .Sum)"
+          if [[ "$sum" != "$MINIO_SUM" ]]; then
+            echo "::error::checksum modul MinIO \"$sum\", seharusnya \"$MINIO_SUM\""
+            exit 1
+          fi
+          CGO_ENABLED=0 GOBIN="$HOME/minio-ci" go install -trimpath "github.com/minio/minio@$MINIO_VERSION"
+          (cd "$HOME/minio-ci" && sha256sum minio > minio.sha256)
+
+      - name: Periksa program MinIO
+        run: |
+          cd "$HOME/minio-ci"
+          sha256sum -c minio.sha256
+          actual="$(sha256sum minio | cut -d' ' -f1)"
+          if [[ -z "$MINIO_BINARY_SHA256" ]]; then
+            echo "::warning::MINIO_BINARY_SHA256 belum dipin; nilainya $actual"
+          elif [[ "$actual" != "$MINIO_BINARY_SHA256" ]]; then
+            echo "::error::sha256 program MinIO $actual, seharusnya $MINIO_BINARY_SHA256"
+            exit 1
+          fi
+
+      # Disimpan sebelum uji, jadi uji yang gagal tidak memaksa build ulang, dan uji tidak bisa mengubah isi cache.
+      - name: Simpan MinIO ke cache
+        if: steps.minio.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/minio-ci
+          key: ${{ steps.minio.outputs.cache-primary-key }}
+
+      - name: Bangun dan periksa paket rilis
+        run: |
+          bash release/build.sh
+          bash release/check-package.sh "$PACKAGE"
+
+      - name: Siapkan runner seperti server baru
+        run: |
+          # Sama dengan install-test: install.sh hanya menerima /usr/bin/node dan memasangnya sendiri.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          # Deploy pertama datang lewat SSH sungguhan ke user deploy di mesin ini.
+          sudo ssh-keygen -A
+          sudo systemctl start ssh
+
+      # Alamat RFC 5737: pintu panel tidak terjangkau dari luar, dan uji memakai pintu lokal. Kode penyiapan tidak dicetak.
+      - name: Pasang Shiplite dan panel
+        run: |
+          sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
+            | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
+
+      - name: Nyalakan penyimpanan S3 (MinIO, HTTPS dari CA lokal Caddy)
+        run: sudo bash release/e2e-s3.sh start "$HOME/minio-ci/minio" "$RUNNER_TEMP/s3.env"
+
+      - name: Uji ujung ke ujung aplikasi lewat panel
+        run: S3_ENV="$RUNNER_TEMP/s3.env" bash release/e2e-apps.sh
+
+      - name: Diagnosis pemasangan dan penyimpanan
+        if: failure()
+        run: |
+          sudo tail -n 60 /var/log/shiplite/setup.log || true
+          sudo journalctl -u ci-s3 -u caddy -u ssh --no-pager -n 60 || true
+
+  upgrade-test:
+    name: Uji pembaruan dari ${{ matrix.from }}
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        # Rilis terbitan terakhir sebelum VERSION ini; ganti setiap ada rilis baru.
+        from: [v0.3.0-rc.1]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Bangun paket rilis
+        run: bash release/build.sh
+
+      - name: Siapkan runner seperti server baru
+        run: |
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          sudo ssh-keygen -A
+          sudo systemctl start ssh
+
+      - name: Pasang ${{ matrix.from }}, perbarui ke paket ini, kembali, lalu perbarui lagi
+        run: bash release/e2e-upgrade.sh "${{ matrix.from }}" release-out/shiplite.tar.gz

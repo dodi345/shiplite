@@ -28,6 +28,10 @@ try {
   } finally {
     copy.close();
   }
+  // Izin sama seperti sumbernya (tanpa setuid/setgid/sticky), supaya restore mengembalikannya. Terakhir, karena salinannya
+  // masih ditulis di atas. Izin baca pemilik selalu ada: sumbernya bisa milik user lain dan dibaca lewat grup, sedangkan
+  // salinan ini milik user app dan masih harus dibaca.
+  fs.chmodSync(target, (fs.statSync(source).mode & 0o777) | 0o400);
   process.stdout.write(`${JSON.stringify({ ok: integrity === "ok", integrity, bytes: fs.statSync(target).size })}\n`);
 } catch (error) {
   process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);

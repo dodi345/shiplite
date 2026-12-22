@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { execArgs, logsArgs, main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
@@ -16,6 +16,7 @@ import {
   createTestEnv,
   fakeCloudflare,
   fakeSystem,
+  holdLock,
   installPanelBundle,
   makeArchive,
   NODE_FILES,
@@ -162,6 +163,67 @@ describe("app remove", () => {
 
     await main(["register", "words"], ctx().context);
     assert.equal(await main(["remove", "words", "--purge"], ctx(undefined, "words").context), 0);
+    assert.equal(fs.existsSync(app.dir), false);
+  });
+});
+
+describe("remove dan env-set memakai kunci app", () => {
+  it("remove menulis authorized_keys dengan chown deploy:deploy sebelum rename", async () => {
+    await registerAndDeploy();
+    await main(["register", "lain"], ctx().context);
+    const file = env.paths.deployAuthorizedKeys;
+    const before = fs.readFileSync(file, "utf8");
+    const other = `${before.split("\n").find((line) => line.endsWith(" deploy-lain"))}\n`;
+    /** @type {{ target: string, live: string, next: string, mode: number }[]} */
+    const seen = [];
+    const fake = fakeSystem({
+      runHook: (cmd, args) => {
+        if (cmd === "chown" && args[1] === "deploy:deploy") {
+          const target = args[2] ?? "";
+          seen.push({ target, live: fs.readFileSync(file, "utf8"), next: fs.readFileSync(target, "utf8"), mode: fs.statSync(target).mode & 0o777 });
+        }
+        return undefined;
+      },
+    });
+    assert.equal(await main(["remove", "words"], { paths: env.paths, sys: fake.sys, ask: async () => "words" }), 0, fake.logs.join("\n"));
+    assert.deepEqual(seen, [{ target: `${file}.tmp`, live: before, next: other, mode: 0o600 }]);
+    assert.equal(fs.readFileSync(file, "utf8"), other);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ["authorized_keys"]);
+  });
+
+  it("remove dan env-set saat app di-deploy: tidak ada yang berubah; remove melepas kuncinya", async () => {
+    await registerAndDeploy();
+    const app = appPaths(env.paths, "words");
+    const free = holdLock(app.lock, "deploy");
+    const removing = ctx(undefined, "words");
+    assert.equal(await main(["remove", "words"], removing.context), 1);
+    assert.match(removing.fake.logs.join("\n"), /✗ app sedang di-deploy; coba lagi nanti/);
+    assert.deepEqual(removing.fake.calls, []);
+    assert.ok(fs.existsSync(app.site));
+    const setting = ctx();
+    assert.equal(await main(["env-set", "words", "TOKEN"], { ...setting.context, readSecret: async () => "baru" }), 1);
+    assert.equal(fs.readFileSync(app.env, "utf8"), "TOKEN=rahasia-sekali\n");
+    free();
+    assert.equal(await main(["remove", "words"], ctx(undefined, "words").context), 0);
+    assert.equal(fs.existsSync(app.lock), false);
+  });
+
+  it("remove --purge: registrasi hilang sebelum kunci, jadi yang menunggu tidak menghidupkan sisa app", async () => {
+    await registerAndDeploy();
+    const app = appPaths(env.paths, "words");
+    const real = fs.renameSync;
+    /** @type {boolean[]} */
+    const registered = [];
+    const spy = mock.method(fs, "renameSync", (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+      if (from === app.dir) registered.push(fs.existsSync(app.registration));
+      return real(from, to);
+    });
+    try {
+      assert.equal(await main(["remove", "words", "--purge"], ctx(undefined, "words").context), 0);
+    } finally {
+      spy.mock.restore();
+    }
+    assert.deepEqual(registered, [false]);
     assert.equal(fs.existsSync(app.dir), false);
   });
 });

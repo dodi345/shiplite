@@ -1,0 +1,17 @@
+# Shiplite: socket agent khusus panel, dengan semua operasi admin (lib/agent-admin.js). Anggota grup platform-admin
+# hanya app-panel (dimasukkan `shiplite panel-deploy`); `shiplite agent-access` tidak pernah memberikannya.
+# Path socket = platformPaths().adminSocket = default AGENT_SOCKET panel (dicek test/naming.test.js).
+# MaxConnections lebih besar daripada shiplite-agent.socket: halaman panel menanyakan log pekerjaan tiap detik.
+[Unit]
+Description=Shiplite admin socket
+
+[Socket]
+ListenStream=/run/shiplite/admin.sock
+SocketUser=root
+SocketGroup=platform-admin
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

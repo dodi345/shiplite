@@ -242,6 +242,20 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
   });
 });
 
+describe("template unit app dan worker", () => {
+  it("tanpa perangkat dan tanpa hak baru", () => {
+    for (const unit of ["app@.service", "app-worker@.service"]) {
+      const t = readFileSync(new URL(`../systemd/${unit}`, import.meta.url), "utf8");
+      assert.match(t, /^PrivateDevices=yes$/m, unit);
+      assert.match(t, /^NoNewPrivileges=yes$/m, unit);
+      // Bus sistem: logind mengizinkan siapa pun menyalakan `systemd --user` miliknya, di luar pengamanan unit ini.
+      assert.match(t, /^InaccessiblePaths=-\/run\/dbus$/m, unit);
+      // Termasuk /run/user, tempat bus user itu.
+      assert.match(t, /^ProtectHome=yes$/m, unit);
+    }
+  });
+});
+
 describe("env file", () => {
   it("komentar/baris kosong boleh; baris rusak dan ganda dilaporkan tanpa menampilkan nilai", () => {
     const { keys, problems } = checkEnvFile("# komentar\n\nTOKEN=rahasia-123\nTOKEN=lagi\nSALAH ini=rahasia-456\nURL=https://x.y/?a=b\n");

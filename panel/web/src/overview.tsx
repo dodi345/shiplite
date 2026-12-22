@@ -2,7 +2,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import type { Overview } from "./api";
 import { useRemote } from "./chart";
 
-// Data overview dipakai bersama sidebar (status app, jumlah peringatan), topbar, dan Ringkasan:
+// Data overview dipakai bersama kerangka halaman (jumlah peringatan) dan halaman yang menampilkan aplikasi:
 // satu permintaan tiap 15 detik untuk semuanya.
 
 type OverviewState = ReturnType<typeof useRemote<Overview>>;

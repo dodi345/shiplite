@@ -48,6 +48,23 @@ CREATE TABLE IF NOT EXISTS setup_codes (
   pending_secret TEXT,
   expires_at     TEXT    NOT NULL
 );
+CREATE TABLE IF NOT EXISTS panel_setup_codes (
+  code_id INTEGER PRIMARY KEY REFERENCES setup_codes (id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS code_failures (
+  user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  at      TEXT    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS unlocks (
+  session_hash TEXT NOT NULL REFERENCES sessions (token_hash) ON DELETE CASCADE,
+  app          TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  PRIMARY KEY (session_hash, app)
+);
+CREATE TABLE IF NOT EXISTS exec_jobs (
+  job_id       TEXT PRIMARY KEY,
+  session_hash TEXT NOT NULL REFERENCES sessions (token_hash) ON DELETE CASCADE
+);
 `;
 
 export type User = {
@@ -83,12 +100,28 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 /** Perangkat tepercaya berlaku 180 hari sejak terakhir dipakai login; maksimal 20 per user. */
 export const TRUSTED_DEVICE_DAYS = 180;
 const MAX_TRUSTED_DEVICES = 20;
+/** Jendela hitungan kode 2FA salah untuk aksi berisiko (src/auth/step-up.ts). */
+const CODE_FAILURE_WINDOW_MS = 15 * 60_000;
+/** Lama satu kode 2FA membuka Variabel dan Perintah satu app. */
+const UNLOCK_MS = 10 * 60_000;
 
 export function openStore(file: string, now: () => Date = () => new Date()) {
   if (file !== ":memory:") mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   const db = openDatabase(file);
   db.exec(SCHEMA);
   const iso = () => now().toISOString();
+  const codeFailuresSince = () => new Date(now().getTime() - CODE_FAILURE_WINDOW_MS).toISOString();
+  const countCodeFailures = (userId: number): number =>
+    Number(
+      (
+        db
+          // Tanggal di masa depan = jam server pernah maju; tidak boleh memblokir tanpa batas.
+          .prepare(
+            "SELECT COUNT(*) AS n FROM code_failures WHERE user_id = ? AND at > ? AND at <= ?",
+          )
+          .get(userId, codeFailuresSince(), iso()) as { n: number }
+      ).n,
+    );
 
   const toUser = (row: Record<string, unknown> | undefined): User | null =>
     row
@@ -114,7 +147,10 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
       );
     },
 
-    /** Buat admin baru, atau ganti password + secret 2FA admin yang sudah ada (semua sesi dan perangkat tepercayanya dihapus). */
+    /**
+     * Buat admin baru, atau ganti password + secret 2FA admin yang sudah ada (semua sesi, perangkat tepercaya, dan
+     * hitungan kode salahnya dihapus).
+     */
     upsertUser(username: string, passwordHash: string, totpSecret: string): void {
       inTransaction(db, () => {
         const existing = db.prepare("SELECT id FROM users WHERE username = ?").get(username) as
@@ -126,6 +162,7 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
           ).run(passwordHash, totpSecret, existing.id);
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(existing.id);
           db.prepare("DELETE FROM trusted_devices WHERE user_id = ?").run(existing.id);
+          db.prepare("DELETE FROM code_failures WHERE user_id = ?").run(existing.id);
         } else {
           db.prepare(
             "INSERT INTO users (username, password_hash, totp_secret, created_at) VALUES (?, ?, ?, ?)",
@@ -138,10 +175,37 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
       return Number((db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n);
     },
 
+    listUsers(): { id: number; username: string; createdAt: string }[] {
+      const rows = db
+        .prepare("SELECT id, username, created_at FROM users ORDER BY id")
+        .all() as Record<string, unknown>[];
+      return rows.map((row) => ({
+        id: Number(row.id),
+        username: String(row.username),
+        createdAt: String(row.created_at),
+      }));
+    },
+
+    /**
+     * Sesi, perangkat tepercaya, bukaan, dan hitungan kodenya ikut terhapus (ON DELETE CASCADE). Semua kode setup yang
+     * dibuat dari panel juga dihapus, untuk nama siapa pun: admin yang dikeluarkan tidak boleh masih memegang kode
+     * yang berlaku. Kode dari terminal untuk nama lain tetap ada.
+     */
+    deleteUser(id: number): void {
+      inTransaction(db, () => {
+        db.prepare(
+          `DELETE FROM setup_codes WHERE username = (SELECT username FROM users WHERE id = ?)
+             OR id IN (SELECT code_id FROM panel_setup_codes)`,
+        ).run(id);
+        db.prepare("DELETE FROM users WHERE id = ?").run(id);
+      });
+    },
+
     /** Kode setup baru; kode lama dengan tujuan + username sama dihapus. Database hanya menyimpan hash-nya. */
     createSetupCode(
       purpose: SetupPurpose,
       username: string | null,
+      source: "terminal" | "panel" = "terminal",
     ): { code: string; expiresAt: string } {
       const code = generateSetupCode();
       const expiresAt = new Date(now().getTime() + SETUP_CODE_MINUTES * 60_000).toISOString();
@@ -151,9 +215,13 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
           purpose,
           username,
         );
-        db.prepare(
-          "INSERT INTO setup_codes (code_hash, purpose, username, expires_at) VALUES (?, ?, ?, ?)",
-        ).run(sha256(normalizeSetupCode(code) ?? code), purpose, username, expiresAt);
+        const { lastInsertRowid } = db
+          .prepare(
+            "INSERT INTO setup_codes (code_hash, purpose, username, expires_at) VALUES (?, ?, ?, ?)",
+          )
+          .run(sha256(normalizeSetupCode(code) ?? code), purpose, username, expiresAt);
+        if (source === "panel")
+          db.prepare("INSERT INTO panel_setup_codes (code_id) VALUES (?)").run(lastInsertRowid);
       });
       return { code, expiresAt };
     },
@@ -223,6 +291,57 @@ export function openStore(file: string, now: () => Date = () => new Date()) {
 
     deleteSession(token: string): void {
       db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token));
+    },
+
+    /** Catat satu kode 2FA salah; mengembalikan jumlahnya dalam 15 menit terakhir. */
+    addCodeFailure(userId: number): number {
+      return inTransaction(db, () => {
+        db.prepare("DELETE FROM code_failures WHERE at <= ?").run(codeFailuresSince());
+        db.prepare("INSERT INTO code_failures (user_id, at) VALUES (?, ?)").run(userId, iso());
+        return countCodeFailures(userId);
+      });
+    },
+
+    countCodeFailures,
+
+    /**
+     * Buka Variabel dan Perintah satu app untuk sesi ini; mengembalikan waktu berakhirnya. Sesi yang sudah tidak ada
+     * (keluar di tengah permintaan) tidak membuka apa pun.
+     */
+    unlock(sessionToken: string, app: string): string {
+      const expiresAt = new Date(now().getTime() + UNLOCK_MS).toISOString();
+      inTransaction(db, () => {
+        db.prepare("DELETE FROM unlocks WHERE expires_at <= ?").run(iso());
+        db.prepare(
+          "INSERT OR REPLACE INTO unlocks (session_hash, app, expires_at) SELECT token_hash, ?, ? FROM sessions WHERE token_hash = ?",
+        ).run(app, expiresAt, sha256(sessionToken));
+      });
+      return expiresAt;
+    },
+
+    isUnlocked(sessionToken: string, app: string): boolean {
+      const row = db
+        .prepare(
+          "SELECT 1 FROM unlocks u JOIN sessions s ON s.token_hash = u.session_hash WHERE u.session_hash = ? AND u.app = ? AND u.expires_at > ? AND s.expires_at > ?",
+        )
+        .get(sha256(sessionToken), app, iso(), iso());
+      return row !== undefined;
+    },
+
+    /** Tandai pekerjaan `app-exec` sebagai milik sesi yang menjalankannya (hilang bersama sesi). */
+    rememberExecJob(sessionToken: string, jobId: string): void {
+      db.prepare(
+        "INSERT OR REPLACE INTO exec_jobs (job_id, session_hash) SELECT ?, token_hash FROM sessions WHERE token_hash = ?",
+      ).run(jobId, sha256(sessionToken));
+    },
+
+    ownsExecJob(sessionToken: string, jobId: string): boolean {
+      const row = db
+        .prepare(
+          "SELECT 1 FROM exec_jobs j JOIN sessions s ON s.token_hash = j.session_hash WHERE j.job_id = ? AND j.session_hash = ? AND s.expires_at > ?",
+        )
+        .get(jobId, sha256(sessionToken), iso());
+      return row !== undefined;
     },
 
     /**

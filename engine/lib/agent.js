@@ -1,17 +1,22 @@
 // @ts-check
-// Agent: pintu sempit untuk panel (atau app lain yang diberi akses lewat `shiplite agent-access`).
-// Dijalankan systemd sebagai root, satu proses per permintaan (socket activation), lewat socket
-// /run/shiplite/agent.sock (platformPaths().agentSocket) yang hanya bisa dibuka grup `platform-agent`.
+// Agent: pintu sempit ke root, satu proses per permintaan (socket activation systemd). Dua socket:
 //
-// Hanya operasi di OPERATIONS yang ada. Tidak ada register/remove/exec, tidak ada perintah bebas,
-// dan tidak ada operasi yang mengembalikan NILAI env (hanya nama variabel).
+//   /run/shiplite/agent.sock  (agentSocket, grup platform-agent)  app yang diberi `shiplite agent-access`.
+//       Hanya OPERATIONS. Tidak ada register/remove/exec atau perintah bebas, dan env panel tidak bisa diubah.
+//   /run/shiplite/admin.sock  (adminSocket, grup platform-admin)  hanya panel; ctx.admin = true.
+//       OPERATIONS + ADMIN_OPERATIONS (lib/agent-admin.js, dimuat hanya di mode ini).
+//
+// Tidak ada operasi yang mengembalikan NILAI env (hanya nama variabel).
 import fs from "node:fs";
 import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
-import { DeployError, restartApp, rollback } from "./deploy.js";
-import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
+import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, withAppLock } from "./deploy.js";
+import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
 import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
 import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
+import { runtimeOf } from "./runtime.js";
+import { CommandError } from "./system.js";
+import { workerUnit } from "./workers.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -21,6 +26,9 @@ export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env
 const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset", "panel-domain", "panel-access", "panel-ip", "panel-tunnel"]);
 const ACTOR_RE = /^[A-Za-z0-9 ._@+-]{1,80}$/;
 const MAX_LOG_LINES = 1000;
+const MAX_AUDIT_LENGTH = 4000;
+/** Karakter kontrol, pemisah baris Unicode, dan karakter tak terlihat seperti pembalik arah (bidi). */
+const UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
 
 export class AgentError extends Error {}
 
@@ -28,9 +36,40 @@ export class AgentError extends Error {}
  * @typedef {object} AgentContext
  * @property {PlatformPaths} paths
  * @property {System} sys
+ * @property {boolean} [admin] permintaan datang lewat socket admin (`shiplite-agent --admin`)
  * @property {number} [healthTimeoutMs]
  * @property {number} [stableMs]
+ * @property {typeof fetch} [fetch] (diganti di test, seperti yang di bawah)
+ * @property {() => Promise<string>} [detectIp]
+ * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare]
+ * @property {(config: import("./backup.js").BackupConfig) => import("./s3.js").S3Client} [s3]
  */
+/** @typedef {{ ok: boolean, skipped?: true, reverted?: boolean, error?: string }} EnvRestart skipped: belum pernah di-deploy */
+
+/**
+ * Satu-satunya jalan menulis baris "[agent] …": selalu satu baris, jadi isi permintaan atau pesan error tidak bisa
+ * menyerupai catatan lain. Pelaku ditulis terakhir dan tidak ikut terpotong.
+ * @param {AgentContext} ctx
+ * @param {string} text
+ * @param {string} [actor] sudah lolos ACTOR_RE
+ */
+export function agentLog(ctx, text, actor) {
+  const safe = text.slice(0, MAX_AUDIT_LENGTH).replace(UNSAFE_RE, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
+  const cut = text.length > MAX_AUDIT_LENGTH || safe.length > MAX_AUDIT_LENGTH;
+  ctx.sys.log(`[agent] ${safe.slice(0, MAX_AUDIT_LENGTH)}${cut ? "… (dipotong)" : ""}${actor === undefined ? "" : ` oleh ${actor}`}`);
+}
+
+/**
+ * Isi catatan satu perubahan yang berhasil: hanya field yang dipakai (dan sudah diperiksa) operasi itu.
+ * @param {string} op salah satu MUTATING
+ * @param {Record<string, unknown>} req
+ */
+function auditText(op, req) {
+  // Membuka dan menutup pintu harus bisa dibedakan di journal: audit panel ada di database milik panel sendiri.
+  if (op === "panel-ip" || op === "panel-tunnel") return `${op} open=${req.open}`;
+  if (op.startsWith("panel-")) return op;
+  return op === "env-set" || op === "env-unset" ? `${op} ${req.name} ${req.key}` : `${op} ${req.name}`;
+}
 
 /**
  * Properti systemd sebuah unit (KEY=VALUE per baris).
@@ -108,10 +147,12 @@ function appSummary(ctx, name) {
   return {
     name,
     type: manifest?.type ?? null,
+    runtime: manifest === null ? null : runtimeOf(manifest),
     domains: name === PANEL_NAME ? panelDomains(ctx.paths) : (manifest?.domains ?? []),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,
     memoryLimit: isService(manifest) ? manifest.memory : null,
+    workers: isService(manifest) ? manifest.workers.map((worker) => worker.name) : [],
     current: state.current,
     previous: state.previous,
     // Hasil deploy/rollback terakhir (termasuk yang gagal): panel memakainya untuk peringatan.
@@ -125,9 +166,25 @@ function appSummary(ctx, name) {
  * @param {AgentContext} ctx
  * @param {unknown} name
  */
-function requireApp(ctx, name) {
+export function requireApp(ctx, name) {
   if (typeof name !== "string" || !isRegistered(ctx.paths, name)) throw new AgentError("app tidak terdaftar");
   return name;
+}
+
+/**
+ * Env panel menentukan kode apa yang dijalankan panel dan pintu mana yang dipercayainya: hanya panel sendiri (socket
+ * admin) yang boleh mengubahnya, dan hanya nama di PANEL_ENV_KEYS.
+ * @param {AgentContext} ctx
+ * @param {string} name
+ * @param {string[]} keys
+ */
+export function checkPanelEnv(ctx, name, keys) {
+  if (name !== PANEL_NAME) return;
+  if (ctx.admin !== true) throw new AgentError(`env app "${PANEL_NAME}" tidak dapat diubah lewat socket ini`);
+  const refused = keys.find((key) => !PANEL_ENV_KEYS.includes(key));
+  if (refused !== undefined) {
+    throw new AgentError(`${refused.slice(0, 80)}: variabel ini tidak dapat diubah dari panel (sudo shiplite env ${PANEL_NAME})`);
+  }
 }
 
 /** @param {string} file */
@@ -151,48 +208,63 @@ function writeEnv(file, text) {
 }
 
 /**
- * Pesan restart yang gagal: pesan DeployError apa adanya; error lain hanya dicatat ke journald.
+ * Pesan restart yang gagal: pesan DeployError apa adanya (lewat socket admin juga alasan systemctl); error lain hanya
+ * dicatat ke journald.
  * @param {AgentContext} ctx
  * @param {unknown} error
  */
 function restartFailure(ctx, error) {
-  if (error instanceof DeployError) return error.message;
-  ctx.sys.log(`[agent] error restart: ${error instanceof Error ? error.message : String(error)}`);
+  if (error instanceof DeployError || (ctx.admin === true && error instanceof CommandError)) return error.message;
+  agentLog(ctx, `error restart: ${error instanceof Error ? error.message : String(error)}`);
   return "restart gagal (lihat journalctl -t shiplite-agent)";
 }
 
+/** @typedef {{ op: string, name: string, keys: string[], actor: string, restart: boolean }} EnvChange */
+
 /**
- * Ubah .env app. Dengan `restart` (dipakai panel): app di-restart + health check, dan kalau gagal,
+ * Ubah .env app dalam satu tulis. Dengan `restart` (dipakai panel): app di-restart + health check, dan kalau gagal,
  * isi .env lama dipasang kembali persis lalu app di-restart lagi. Jadi salah ketik dari panel tidak
  * membiarkan app mati, termasuk env panel itu sendiri. Nilai env tidak pernah ikut di pesan/log.
+ * Kunci app diambil sebelum .env dibaca dan dipegang sampai selesai: app yang sibuk = error, bukan nilai yang salah.
  * @param {AgentContext} ctx
- * @param {string} op
- * @param {string} name
- * @param {string} key
- * @param {boolean} restart
+ * @param {EnvChange} info
  * @param {(text: string) => string} change
+ * @returns {Promise<EnvRestart | null>} null = tanpa `restart`
  */
-async function changeEnv(ctx, op, name, key, restart, change) {
+export function changeEnv(ctx, info, change) {
+  return withAppLock(ctx, info.name, "env", APP_LOCK_WAIT_MS, () => changeEnvUnlocked(ctx, info, change));
+}
+
+/**
+ * @param {AgentContext} ctx
+ * @param {EnvChange} info
+ * @param {(text: string) => string} change
+ * @returns {Promise<EnvRestart | null>}
+ */
+async function changeEnvUnlocked(ctx, { op, name, keys, actor, restart }, change) {
   const file = appPaths(ctx.paths, name).env;
   const before = readText(file);
-  writeEnv(file, change(before));
-  if (!restart) return { key };
-  if (readActiveManifest(ctx.paths, name) === null) {
-    return { key, restart: { ok: false, reverted: false, error: "app belum pernah di-deploy; nilai dipakai saat deploy pertama" } };
-  }
+  const after = change(before);
+  // Dicatat sebelum ditulis: restart bisa lama, dan proses ini bisa berhenti sebelum catatan hasilnya.
+  const what = `${op} ${name} ${keys.join(", ")}`;
+  agentLog(ctx, `${what} dimulai`, actor);
+  writeEnv(file, after);
+  if (!restart) return null;
+  // Belum pernah di-deploy: tidak ada yang di-restart, nilainya dipakai saat deploy pertama.
+  if (readActiveManifest(ctx.paths, name) === null) return { ok: true, skipped: true };
   try {
-    await restartApp({ ...ctx, name });
-    return { key, restart: { ok: true } };
+    await restartUnlocked({ ...ctx, name });
+    return { ok: true };
   } catch (error) {
     const reason = restartFailure(ctx, error);
     writeEnv(file, before);
-    ctx.sys.log(`[agent] ${op} ${name} ${key}: restart gagal, nilai lama dikembalikan`);
+    agentLog(ctx, `${what}: restart gagal, nilai lama dikembalikan`, actor);
     try {
-      await restartApp({ ...ctx, name });
-      return { key, restart: { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, ${name} sehat lagi.` } };
+      await restartUnlocked({ ...ctx, name });
+      return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, ${name} sehat lagi.` };
     } catch (again) {
       const still = restartFailure(ctx, again);
-      return { key, restart: { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, tapi ${name} tetap tidak sehat: ${still}` } };
+      return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, tapi ${name} tetap tidak sehat: ${still}` };
     }
   }
 }
@@ -217,29 +289,28 @@ async function panelAction(action) {
  * @param {AgentContext} ctx
  */
 export async function handleRequest(request, ctx) {
+  /** @type {typeof import("./agent-admin.js") | null} */
+  let admin = null;
   try {
     if (typeof request !== "object" || request === null || Array.isArray(request)) throw new AgentError("permintaan harus objek JSON");
     const req = /** @type {Record<string, unknown>} */ (request);
     const op = req.op;
-    if (typeof op !== "string" || !OPERATIONS.includes(op)) throw new AgentError("operasi tidak dikenal");
+    if (ctx.admin === true) admin = await import("./agent-admin.js");
     const actor = typeof req.actor === "string" && ACTOR_RE.test(req.actor) ? req.actor : "tanpa-nama";
-    const data = await dispatch(op, req, ctx);
-    if (MUTATING.has(op)) {
-      const target = typeof req.name === "string" || !op.startsWith("panel-") ? ` ${String(req.name)}` : "";
-      const key = typeof req.key === "string" ? ` ${req.key}` : "";
-      // Membuka dan menutup pintu harus bisa dibedakan di journal: audit panel ada di database milik panel sendiri.
-      const door = op === "panel-ip" || op === "panel-tunnel" ? ` open=${String(req.open)}` : "";
-      ctx.sys.log(`[agent] ${op}${target}${key}${door} oleh ${actor}`);
-    }
+    if (typeof op === "string" && admin?.ADMIN_OPERATIONS.includes(op)) return { ok: true, data: await admin.runAdmin(op, req, ctx, actor) };
+    if (typeof op !== "string" || !OPERATIONS.includes(op)) throw new AgentError("operasi tidak dikenal");
+    // Monitor panel memanggil `list` tiap menit, jadi tidak perlu timer sendiri untuk membuang log lama.
+    if (op === "list") admin?.pruneQuietly(ctx);
+    const data = await dispatch(op, req, ctx, actor);
+    if (MUTATING.has(op)) agentLog(ctx, auditText(op, req), actor);
     return { ok: true, data };
   } catch (error) {
-    const message = error instanceof AgentError || error instanceof DeployError || error instanceof RangeError
-      ? error.message
-      : "kesalahan internal agent";
-    if (!(error instanceof AgentError || error instanceof DeployError || error instanceof RangeError)) {
-      ctx.sys.log(`[agent] error: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    return { ok: false, error: message };
+    const text = error instanceof Error ? error.message : String(error);
+    const message = admin === null ? text : admin.maskSecrets(text, request);
+    const expected = error instanceof AgentError || error instanceof DeployError || error instanceof RangeError || admin?.isExpected(error);
+    if (expected) return { ok: false, error: message };
+    agentLog(ctx, `error: ${message}`);
+    return { ok: false, error: "kesalahan internal agent" };
   }
 }
 
@@ -247,8 +318,9 @@ export async function handleRequest(request, ctx) {
  * @param {string} op
  * @param {Record<string, unknown>} req
  * @param {AgentContext} ctx
+ * @param {string} actor
  */
-async function dispatch(op, req, ctx) {
+async function dispatch(op, req, ctx, actor) {
   const { paths, sys } = ctx;
   switch (op) {
     case "list":
@@ -262,8 +334,15 @@ async function dispatch(op, req, ctx) {
 
     case "logs": {
       const name = requireApp(ctx, req.name);
+      let { unit } = appPaths(paths, name);
+      if (req.worker !== undefined && req.worker !== null) {
+        const manifest = readActiveManifest(paths, name);
+        const worker = isService(manifest) ? manifest.workers.find((w) => w.name === req.worker) : undefined;
+        if (worker === undefined) throw new AgentError("worker tidak dikenal");
+        unit = workerUnit(name, worker.name);
+      }
       const lines = typeof req.lines === "number" && Number.isInteger(req.lines) ? Math.min(Math.max(req.lines, 1), MAX_LOG_LINES) : 200;
-      const result = sys.run("journalctl", ["-u", appPaths(paths, name).unit, "-n", String(lines), "--no-pager", "-o", "json"]);
+      const result = sys.run("journalctl", ["-u", unit, "-n", String(lines), "--no-pager", "-o", "json"]);
       return result.stdout
         .split("\n")
         .filter(Boolean)
@@ -308,14 +387,18 @@ async function dispatch(op, req, ctx) {
       const key = typeof req.key === "string" ? req.key : "";
       const problem = envValueProblem(key, req.value);
       if (problem !== null) throw new AgentError(problem);
+      checkPanelEnv(ctx, name, [key]);
       const value = /** @type {string} */ (req.value);
-      return changeEnv(ctx, op, name, key, req.restart === true, (text) => setEnvValue(text, key, value));
+      const restart = await changeEnv(ctx, { op, name, keys: [key], actor, restart: req.restart === true }, (text) => setEnvValue(text, key, value));
+      return restart === null ? { key } : { key, restart };
     }
 
     case "env-unset": {
       const name = requireApp(ctx, req.name);
       const key = typeof req.key === "string" ? req.key : "";
-      return changeEnv(ctx, op, name, key, req.restart === true, (text) => unsetEnvValue(text, key));
+      checkPanelEnv(ctx, name, [key]);
+      const restart = await changeEnv(ctx, { op, name, keys: [key], actor, restart: req.restart === true }, (text) => unsetEnvValue(text, key));
+      return restart === null ? { key } : { key, restart };
     }
 
     case "panel-doors":

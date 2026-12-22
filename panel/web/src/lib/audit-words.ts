@@ -1,0 +1,57 @@
+import type { AuditEntry } from "../api";
+
+// Aksi di Riwayat dengan kata yang sama seperti tombolnya. Kuncinya dari audit() di panel/src/http.
+
+const ACTIONS = new Map([
+  ["login", "Masuk"],
+  ["logout", "Keluar"],
+  ["setup", "Siapkan akun"],
+  ["unlock", "Buka akses variabel dan perintah"],
+  ["app-register", "Tambah aplikasi"],
+  ["app-rotate-key", "Buat kunci deployment baru"],
+  ["app-remove", "Hapus aplikasi"],
+  ["app-exec", "Jalankan perintah"],
+  ["restart", "Mulai ulang"],
+  ["rollback", "Kembalikan versi sebelumnya"],
+  ["env-set", "Ubah variabel"],
+  ["env-unset", "Hapus variabel"],
+  ["job-stop", "Hentikan proses"],
+  ["dns-setup", "Ganti token Cloudflare"],
+  ["dns-sync", "Sinkronkan DNS"],
+  ["dns-origin", "Pindahkan domain ke server ini"],
+  ["backup-setup", "Ubah penyimpanan cadangan"],
+  ["backup-now", "Cadangkan"],
+  ["backup-verify", "Periksa cadangan"],
+  ["backup-restore", "Pulihkan cadangan"],
+  ["runtime-add", "Pasang runtime"],
+  ["runtime-update", "Perbarui runtime"],
+  ["runtime-remove", "Hapus runtime"],
+  ["user-add", "Tambah pengguna"],
+  ["user-reset", "Atur ulang pengguna"],
+  ["user-remove", "Hapus pengguna"],
+  ["notifications", "Ubah notifikasi"],
+  ["telegram-test", "Kirim pesan uji ke Telegram"],
+  ["discord-test", "Kirim pesan uji ke Discord"],
+  ["pintu", "Akses panel berubah"],
+  ["pintu-domain", "Ubah domain panel"],
+  ["pintu-access", "Ubah Cloudflare Access"],
+  ["pintu-ip", "Ubah akses melalui alamat IP"],
+  ["pintu-tunnel", "Ubah alamat sementara"],
+]);
+
+export const auditTitle = (action: string): string => ACTIONS.get(action) ?? action;
+
+/** Cari di semua yang tampil di barisnya; `failedOnly` = hanya yang gagal. */
+export function searchAudit<Row extends Omit<AuditEntry, "at" | "id">>(
+  rows: Row[],
+  text: string,
+  failedOnly: boolean,
+): Row[] {
+  const wanted = text.trim().toLowerCase();
+  return rows.filter((row) => {
+    if (failedOnly && row.ok) return false;
+    return [auditTitle(row.action), row.target, row.username, row.cfEmail, row.ip, row.detail].some(
+      (value) => (value ?? "").toLowerCase().includes(wanted),
+    );
+  });
+}

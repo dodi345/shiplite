@@ -68,6 +68,7 @@ function makeApp() {
       sendTest: async () => {},
       lastTickAt: () => null,
     },
+    startedAt: "2026-12-22T00:00:00.000Z",
     now: () => now,
     webRoot: null,
     log: () => {},
@@ -223,7 +224,7 @@ describe("endpoint setup", () => {
     for (let i = 0; i < 5; i++) {
       const res = await post("/api/setup/check", { code: "AAAA-BBBB" });
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Kode setup salah atau sudah kedaluwarsa." });
+      expect(await res.json()).toEqual({ error: "Kode penyiapan salah atau sudah kedaluwarsa." });
     }
     const blocked = await post("/api/setup/check", { code });
     expect(blocked.status).toBe(429);
@@ -301,7 +302,7 @@ describe("endpoint setup", () => {
         totp: "123456",
       });
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Kode setup salah atau sudah kedaluwarsa." });
+      expect(await res.json()).toEqual({ error: "Kode penyiapan salah atau sudah kedaluwarsa." });
     }
     expect(store.countUsers()).toBe(1);
   });
@@ -337,7 +338,7 @@ describe("endpoint setup", () => {
     store.upsertUser("tamu", await hashPassword(PASSWORD), generateSecret());
     const res = await finish(add.code);
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "User sudah ada." });
+    expect(await res.json()).toEqual({ error: "Pengguna sudah ada." });
   });
 
   it("finish tanpa check: 400; password pendek: 400; username jelek untuk first: 400", async () => {
@@ -349,11 +350,11 @@ describe("endpoint setup", () => {
       totp: "123456",
     });
     expect(skip.status).toBe(400);
-    expect(await skip.json()).toEqual({ error: "Mulai dari langkah kode setup." });
+    expect(await skip.json()).toEqual({ error: "Mulai dari langkah kode penyiapan." });
 
     const short = await finish(code, { password: "pendek" });
     expect(short.status).toBe(400);
-    expect(await short.json()).toEqual({ error: "Password minimal 12 karakter." });
+    expect(await short.json()).toEqual({ error: "Kata sandi minimal 12 karakter." });
     expect((await finish(code, { username: "a b" })).status).toBe(400);
     expect(store.countUsers()).toBe(0);
   });
@@ -369,7 +370,7 @@ describe("endpoint setup", () => {
         totp: "000000",
       });
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Kode 2FA salah. Cek jam di HP." });
+      expect(await res.json()).toEqual({ error: "Kode 2FA salah. Periksa jam di ponsel Anda." });
     }
     const ok = await post("/api/setup/finish", {
       code,

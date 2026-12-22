@@ -1,18 +1,22 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
 import { DeployError, deploy, KEEP_RELEASES, releaseName, restartApp, rollback } from "../lib/deploy.js";
 import { writeDnsConfig } from "../lib/dns.js";
-import { appPaths, readState } from "../lib/registry.js";
+import { appPaths, readActiveManifest, readState } from "../lib/registry.js";
+import { realRun } from "../lib/system.js";
 import {
   createTestEnv,
   fakeCloudflare,
   BINARY_FILES,
   binaryManifest,
   fakeSystem,
+  holdLock,
   makeArchive,
   NODE_FILES,
   nodeManifest,
@@ -272,6 +276,88 @@ describe("deploy app node", () => {
     fs.writeFileSync(appPaths(env.paths, "words").lock, String(process.pid));
     await assert.rejects(run("words", SHA1, nodeManifest("words"), fakeSystem()), /sedang berjalan/);
   });
+
+  it("deploy menunggu restart, menolak deploy lain, dan gagal kalau app dihapus selama menunggu", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    /** Sleep palsu: `onSleep` dipanggil tiap tidur dengan urutannya. @param {(count: number) => void} [onSleep] */
+    const sleeping = (onSleep) => {
+      const fake = fakeSystem();
+      const slept = { count: 0, ms: 0 };
+      fake.sys.sleep = async (ms) => {
+        slept.count += 1;
+        slept.ms += ms;
+        onSleep?.(slept.count);
+      };
+      return { fake, slept };
+    };
+
+    const release = holdLock(app.lock, "restart");
+    const waits = sleeping((count) => {
+      assert.ok(!waits.fake.calls.some((c) => c.startsWith("tar")), "belum menyentuh paket selama menunggu");
+      if (count === 3) release();
+    });
+    // Setelah kunci lepas, sleep berikutnya milik health check (stableMs).
+    waits.fake.sys.httpStatus = async () => {
+      waits.fake.sys.sleep = async () => {};
+      return 200;
+    };
+    await run("words", SHA1, nodeManifest("words"), waits.fake);
+    assert.equal(waits.slept.count, 3);
+    assert.equal(readState(app, "words").current?.sha, SHA1);
+    assert.equal(fs.existsSync(app.lock), false);
+
+    for (const [kind, message] of /** @type {[string, string][]} */ ([
+      ["deploy", "deploy lain untuk app ini sedang berjalan; coba lagi nanti"],
+      ["rollback", "app sedang di-deploy; coba lagi nanti"],
+    ])) {
+      const free = holdLock(app.lock, kind);
+      const refused = sleeping();
+      await assert.rejects(run("words", SHA2, nodeManifest("words"), refused.fake), (e) => e instanceof DeployError && e.message === message);
+      assert.equal(refused.slept.count, 0, `${kind}: langsung ditolak`);
+      free();
+    }
+
+    const stuck = holdLock(app.lock, "restore");
+    const late = sleeping();
+    await assert.rejects(run("words", SHA2, nodeManifest("words"), late.fake), (e) => e instanceof DeployError && e.message === "app sedang dikerjakan (restore); coba lagi nanti");
+    assert.equal(late.slept.ms, 600_000);
+    stuck();
+
+    const removing = holdLock(app.lock, "remove");
+    const gone = sleeping(() => {
+      fs.rmSync(app.registration);
+      removing();
+    });
+    const releases = fs.readdirSync(app.releases);
+    await assert.rejects(run("words", SHA2, nodeManifest("words"), gone.fake), (e) => e instanceof DeployError && /belum terdaftar/.test(e.message));
+    assert.deepEqual(fs.readdirSync(app.releases), releases);
+    assert.deepEqual(gone.fake.calls, []);
+    assert.equal(fs.existsSync(app.lock), false);
+  });
+
+  it("restart menunggu paling lama 60 detik; rollback langsung menolak deploy yang sedang jalan", async () => {
+    await register("words");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    const lock = appPaths(env.paths, "words").lock;
+    const free = holdLock(lock, "deploy");
+    const fake = fakeSystem();
+    let ms = 0;
+    fake.sys.sleep = async (n) => {
+      ms += n;
+    };
+    const opts = { paths: env.paths, sys: fake.sys, name: "words", healthTimeoutMs: 5_000, stableMs: 0 };
+    const busy = (/** @type {unknown} */ e) => e instanceof DeployError && e.message === "app sedang di-deploy; coba lagi nanti";
+    await assert.rejects(restartApp(opts), busy);
+    assert.equal(ms, 60_000);
+    ms = 0;
+    await assert.rejects(rollback(opts), busy);
+    assert.equal(ms, 0);
+    assert.deepEqual(fake.calls, []);
+    free();
+    await restartApp(opts);
+    assert.equal(fs.existsSync(lock), false);
+  });
 });
 
 describe("rollback", () => {
@@ -314,6 +400,68 @@ describe("deploy app php", () => {
     assert.ok(fake.calls.includes("systemctl restart app@toko.service"));
     // Versi PHP dicek lewat pembungkus php yang juga dipakai ExecStart/PHP_BINARY.
     assert.ok(fake.calls.includes(`${env.paths.runtimes}/php/8.4/php -r echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;`), fake.calls.join("\n"));
+  });
+
+  const LARAVEL = ["app/public", "framework/cache/data", "framework/sessions", "framework/views", "logs"];
+  /** Semua folder dan berkas di bawah dir. @param {string} dir */
+  const below = (dir) => /** @type {string[]} */ (fs.readdirSync(dir, { recursive: true })).sort();
+
+  it("Laravel: subfolder storage sudah ada sebelum service dinyalakan; tanpa keluaran tambahan", async () => {
+    await register("toko");
+    const storage = path.join(appPaths(env.paths, "toko").shared, "storage");
+    const fake = fakeSystem();
+    /** @type {string[][]} */
+    const seen = [];
+    const { run: real } = fake.sys;
+    fake.sys.run = (cmd, args, opts) => {
+      if (cmd === "systemctl" && args[0] === "restart") seen.push(below(storage));
+      return real(cmd, args, opts);
+    };
+    await run("toko", SHA1, phpManifest("toko", { shared: ["storage"] }), fake, PHP_FILES);
+    const all = ["app", ...LARAVEL, "framework", "framework/cache"].sort();
+    assert.deepEqual(seen, [all]);
+    assert.deepEqual(fake.logs.filter((l) => l.includes("storage")), []);
+
+    // Deploy berikutnya: yang ada (isi, mode, waktu) tidak disentuh.
+    fs.writeFileSync(path.join(storage, "logs", "laravel.log"), "lama");
+    fs.chmodSync(path.join(storage, "logs"), 0o700);
+    fs.utimesSync(path.join(storage, "framework", "views"), 1, 1);
+    fs.rmdirSync(path.join(storage, "framework", "sessions"));
+    const second = fakeSystem();
+    await run("toko", SHA2, phpManifest("toko", { shared: ["storage"] }), second, PHP_FILES);
+    assert.deepEqual(below(storage), [...all, "logs/laravel.log"].sort());
+    assert.equal(fs.readFileSync(path.join(storage, "logs", "laravel.log"), "utf8"), "lama");
+    assert.equal(fs.statSync(path.join(storage, "logs")).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(storage, "framework", "views")).mtimeMs, 1000);
+    assert.deepEqual(second.logs.filter((l) => l.includes("storage")), []);
+  });
+
+  it("subfolder storage tidak dibuat untuk PHP tanpa artisan, artisan yang bukan berkas, atau tanpa shared storage", async () => {
+    await register("toko");
+    const { shared } = appPaths(env.paths, "toko");
+    const cases = /** @type {[Record<string, unknown>, Record<string, string>][]} */ ([
+      [{ shared: ["storage"], package: ["public"] }, { "public/index.php": "<?php\n" }],
+      [{ shared: ["storage"] }, { "public/index.php": "<?php\n", "artisan/x": "" }],
+      [{ shared: ["data"] }, PHP_FILES],
+    ]);
+    for (const [i, [over, files]] of cases.entries()) {
+      await run("toko", `${i}${SHA1.slice(1)}`, phpManifest("toko", over), fakeSystem(), files);
+      for (const dir of fs.readdirSync(shared, { withFileTypes: true }).filter((e) => e.isDirectory())) assert.deepEqual(below(path.join(shared, dir.name)), []);
+    }
+  });
+
+  it("subfolder storage yang gagal dibuat → peringatan, deploy tetap jalan", async () => {
+    await register("toko");
+    const storage = path.join(appPaths(env.paths, "toko").shared, "storage");
+    fs.mkdirSync(storage, { recursive: true });
+    fs.writeFileSync(path.join(storage, "logs"), "berkas");
+    const fake = fakeSystem();
+    await run("toko", SHA1, phpManifest("toko", { shared: ["storage"] }), fake, PHP_FILES);
+    const warnings = fake.logs.filter((l) => l.includes("storage"));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /^\[deploy\] peringatan: folder storage\/logs tidak dapat dibuat: .*EEXIST/);
+    assert.equal(fs.readFileSync(path.join(storage, "logs"), "utf8"), "berkas");
+    assert.ok(fs.statSync(path.join(storage, "framework", "views")).isDirectory());
   });
 
   it("tanpa public/index.php ditolak", async () => {
@@ -525,6 +673,349 @@ describe("deploy situs statis", () => {
     await register("situs");
     await runWithLinks({ "dist/terbaru.html": "index.html" });
     assert.equal(fs.existsSync(appPaths(env.paths, "situs").current), true);
+  });
+});
+
+describe("judul commit (.shiplite-commit)", () => {
+  /**
+   * @param {string} content isi .shiplite-commit
+   * @param {string} [sha]
+   */
+  function runTitled(content, sha = SHA1) {
+    return run("words", sha, nodeManifest("words"), fakeSystem(), { ...NODE_FILES, ".shiplite-commit": content });
+  }
+
+  /** Folder release yang aktif. */
+  const activeDir = (name = "words") => {
+    const app = appPaths(env.paths, name);
+    return path.join(app.dir, fs.readlinkSync(app.current));
+  };
+  const state = (name = "words") => readState(appPaths(env.paths, name), name);
+
+  it("baris pertama masuk current dan history; berkasnya tidak tersisa di release", async () => {
+    await register("words");
+    await runTitled("  Perbaiki form login \r\nbaris kedua\n");
+    assert.equal(state().current?.title, "Perbaiki form login");
+    assert.equal(state().history.at(-1)?.title, "Perbaiki form login");
+    assert.equal(fs.existsSync(path.join(activeDir(), ".shiplite-commit")), false);
+  });
+
+  it("karakter kontrol dan pembalik arah teks dibuang", async () => {
+    await register("words");
+    await runTitled("a\u001b[31mb\u0000c\td\u007fe\u009bf\u202eg\u2066h\u200fi\u061cj\n");
+    assert.equal(state().current?.title, "a[31mbc defghij");
+  });
+
+  it("dipotong 120 karakter tanpa membelah pasangan surrogate", async () => {
+    await register("words");
+    await runTitled("x".repeat(500));
+    assert.equal(state().current?.title, "x".repeat(120));
+    await runTitled(`${"y".repeat(119)}😀z`, SHA2);
+    assert.equal(state().current?.title, "y".repeat(119));
+  });
+
+  it("UTF-8 rusak tidak menggagalkan deploy; huruf terpotong di ujung dibuang", async () => {
+    await register("words");
+    const archiveDir = fs.mkdtempSync(path.join(env.root, "raw-"));
+    fs.writeFileSync(path.join(archiveDir, "deploy.json"), JSON.stringify(nodeManifest("words")));
+    for (const [file, content] of Object.entries(NODE_FILES)) {
+      fs.mkdirSync(path.dirname(path.join(archiveDir, file)), { recursive: true });
+      fs.writeFileSync(path.join(archiveDir, file), content);
+    }
+    // "é" = c3 a9; `cut -c` bisa menyisakan byte pertamanya saja.
+    fs.writeFileSync(path.join(archiveDir, ".shiplite-commit"), Buffer.from([0x52, 0x69, 0x73, 0x65, 0x74, 0x20, 0xc3, 0x0a]));
+    const archive = path.join(env.root, "raw.tgz");
+    assert.equal(spawnSync("tar", ["-czf", archive, "-C", archiveDir, "."]).status, 0);
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA1, archive, healthTimeoutMs: 5_000, stableMs: 0 });
+    assert.equal(state().current?.title, "Riset");
+  });
+
+  it("tanpa berkas atau judul kosong → tanpa title, tanpa peringatan", async () => {
+    await register("words");
+    const fake = fakeSystem();
+    await run("words", SHA1, nodeManifest("words"), fake);
+    assert.equal("title" in (state().current ?? {}), false);
+    await runTitled(" \u0001 \nbaris kedua\n", SHA2);
+    assert.equal("title" in (state().current ?? {}), false);
+    assert.ok(!fake.logs.some((l) => /judul|shiplite-commit|title/i.test(l)));
+  });
+
+  it("symlink diabaikan (target tidak dibaca dan tidak disentuh), linknya dihapus", async () => {
+    await register("situs");
+    const outside = path.join(env.root, "rahasia.txt");
+    fs.writeFileSync(outside, "isi rahasia server\n");
+    const folder = path.join(env.root, "folder-luar");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "tetap"), "x");
+    const manifest = { name: "situs", type: "static", domains: ["contoh.com"], package: ["."], root: "." };
+    for (const [sha, target] of /** @type {[string, string][]} */ ([[SHA1, outside], [SHA2, folder]])) {
+      const archive = makeArchive(env.root, manifest, { "index.html": "hai" }, { ".shiplite-commit": target });
+      await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "situs", sha, archive, healthTimeoutMs: 5_000, stableMs: 0 });
+      assert.equal("title" in (state("situs").current ?? {}), false);
+      assert.equal(fs.lstatSync(path.join(activeDir("situs"), ".shiplite-commit"), { throwIfNoEntry: false }), undefined);
+    }
+    assert.equal(fs.readFileSync(outside, "utf8"), "isi rahasia server\n");
+    assert.equal(fs.existsSync(path.join(folder, "tetap")), true);
+  });
+
+  it("folder bernama .shiplite-commit: tanpa title, ikut dihapus", async () => {
+    await register("words");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem(), { ...NODE_FILES, ".shiplite-commit/isi": "x" });
+    assert.equal("title" in (state().current ?? {}), false);
+    assert.equal(fs.existsSync(path.join(activeDir(), ".shiplite-commit")), false);
+  });
+
+  it("deploy gagal tetap mencatat judul; rollback membawa judul versi itu", async () => {
+    await register("words");
+    await runTitled("versi satu");
+    await runTitled("versi dua", SHA2);
+    await assert.rejects(
+      run("words", "c".repeat(40), nodeManifest("words"), fakeSystem({ health: () => 502 }), { ...NODE_FILES, ".shiplite-commit": "versi rusak" }),
+    );
+    assert.equal(state().history.at(-1)?.title, "versi rusak");
+    await rollback({ paths: env.paths, sys: fakeSystem().sys, name: "words", healthTimeoutMs: 5_000, stableMs: 0 });
+    assert.equal(state().current?.title, "versi satu");
+    assert.equal(state().previous?.title, "versi dua");
+    assert.equal(state().history.at(-1)?.title, "versi satu");
+  });
+});
+
+describe("isi paket yang tidak biasa", () => {
+  const manifest = () => nodeManifest("words");
+  const releases = () => fs.readdirSync(appPaths(env.paths, "words").releases);
+
+  /**
+   * Deploy paket biasa; `change` mengubah folder hasil ekstrak tepat sesudah tar, `tarArgs` menambah opsi tar.
+   * @param {(dir: string) => void} change
+   * @param {string[]} [tarArgs]
+   */
+  async function unpackedAs(change, tarArgs = []) {
+    await register("words");
+    const fake = fakeSystem({
+      runHook: (cmd, args) => {
+        if (cmd !== "tar") return undefined;
+        const result = realRun(cmd, [...args, ...tarArgs]);
+        change(args[args.indexOf("-C") + 1] ?? "");
+        return result;
+      },
+    });
+    return { fake, done: run("words", SHA1, manifest(), fake) };
+  }
+
+  it("FIFO di paket ditolak sebelum apa pun dibaca; folder ekstraknya dihapus, app lama tidak disentuh", async () => {
+    for (const file of ["dist/pipa", ".shiplite-commit", "deploy.json"]) {
+      const { fake, done } = await unpackedAs((dir) => {
+        fs.rmSync(path.join(dir, file), { force: true });
+        assert.equal(spawnSync("mkfifo", [path.join(dir, file)]).status, 0);
+      });
+      await assert.rejects(done, (/** @type {Error} */ e) => {
+        assert.ok(e instanceof DeployError);
+        assert.match(e.message, /paket hanya boleh berisi berkas biasa, folder, dan symlink/);
+        assert.ok(e.message.includes(`${file} (FIFO)`), e.message);
+        return true;
+      });
+      assert.deepEqual(releases(), []);
+      assert.ok(!fake.calls.some((c) => c.startsWith("chown") || c.startsWith("systemctl")), fake.calls.join("\n"));
+      fs.rmSync(appPaths(env.paths, "words").registration);
+    }
+  });
+
+  it("FIFO sungguhan di dalam arsip juga ditolak", async () => {
+    await register("words");
+    const src = fs.mkdtempSync(path.join(env.root, "fifo-"));
+    fs.writeFileSync(path.join(src, "deploy.json"), JSON.stringify(manifest()));
+    assert.equal(spawnSync("mkfifo", [path.join(src, "pipa")]).status, 0);
+    const archive = path.join(env.root, "fifo.tgz");
+    assert.equal(spawnSync("tar", ["-czf", archive, "-C", src, "."]).status, 0);
+    await assert.rejects(deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA1, archive, stableMs: 0 }), /pipa \(FIFO\)/);
+    assert.deepEqual(releases(), []);
+  });
+
+  it("socket ditolak; karakter kontrol di namanya tidak masuk log", async () => {
+    const server = net.createServer();
+    try {
+      const { done } = await unpackedAs((dir) => {
+        // Nama relatif: path socket paling panjang 107 byte.
+        const cwd = process.cwd();
+        process.chdir(dir);
+        try {
+          server.listen("s\u001b[2Jk");
+        } finally {
+          process.chdir(cwd);
+        }
+      });
+      await assert.rejects(done, (/** @type {Error} */ e) => e.message.includes("s?[2Jk (socket)") && !e.message.includes("\u001b"));
+      assert.deepEqual(releases(), []);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("selama diekstrak, paket ada di folder 700 yang tidak bisa dimasuki app", async () => {
+    let mode = 0;
+    const { done } = await unpackedAs((dir) => {
+      mode = fs.statSync(path.dirname(dir)).mode & 0o777;
+      assert.ok(path.dirname(dir).startsWith(appPaths(env.paths, "words").releases + path.sep), dir);
+    });
+    await done;
+    assert.equal(mode, 0o700);
+    assert.equal(releases().length, 1);
+    assert.doesNotMatch(releases()[0] ?? "", /\.tmp$/);
+  });
+
+  it("bit setuid, setgid, dan sticky tidak pernah sampai ke release", async () => {
+    const { done } = await unpackedAs((dir) => {
+      fs.chmodSync(path.join(dir, "dist/server.js"), 0o6755);
+      fs.chmodSync(path.join(dir, "package.json"), 0o2644);
+      fs.chmodSync(path.join(dir, "dist"), 0o7755);
+    });
+    await done;
+    const { current } = appPaths(env.paths, "words");
+    const mode = (/** @type {string} */ file) => fs.statSync(path.join(current, file)).mode & 0o7777;
+    assert.deepEqual(["dist/server.js", "package.json", "dist"].map(mode), [0o755, 0o644, 0o755]);
+  });
+
+  it("nama yang bukan UTF-8 ditolak: byte 0xFF tidak boleh lolos sebagai U+FFFD di sebelahnya", async () => {
+    await register("situs");
+    const outside = path.join(env.root, "var/lib/caddy");
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, "k"), "private key");
+    const src = fs.mkdtempSync(path.join(env.root, "byte-"));
+    fs.writeFileSync(path.join(src, "deploy.json"), JSON.stringify({ name: "situs", type: "static", domains: ["contoh.com"], package: ["."], root: "." }));
+    fs.writeFileSync(path.join(src, "index.html"), "hai");
+    // Dibaca sebagai teks, kedua folder bernama sama, dan yang diperiksa hanya yang tidak berbahaya.
+    fs.mkdirSync(path.join(src, "\ufffd"));
+    fs.writeFileSync(path.join(src, "\ufffd", "k"), "tidak berbahaya");
+    const raw = Buffer.concat([Buffer.from(`${src}/`), Buffer.from([0xff])]);
+    fs.mkdirSync(raw);
+    fs.symlinkSync(path.join(outside, "k"), Buffer.concat([raw, Buffer.from("/k")]));
+    const archive = path.join(env.root, "byte.tgz");
+    assert.equal(spawnSync("tar", ["-czf", archive, "-C", src, "."]).status, 0);
+    await assert.rejects(
+      deploy({ paths: env.paths, sys: fakeSystem().sys, name: "situs", sha: SHA1, archive, stableMs: 0 }),
+      (/** @type {Error} */ e) => e instanceof DeployError && e.message.includes("\ufffd (nama bukan UTF-8)"),
+    );
+    assert.deepEqual(fs.readdirSync(appPaths(env.paths, "situs").releases), []);
+  });
+
+  it("nama bukan UTF-8 ditolak untuk semua tipe, juga kalau berupa symlink", async () => {
+    const name = Buffer.from([0x66, 0xe9]);
+    const { done } = await unpackedAs((dir) => fs.symlinkSync("package.json", Buffer.concat([Buffer.from(`${dir}/dist/`), name])));
+    await assert.rejects(done, /dist\/f\ufffd \(nama bukan UTF-8\)/);
+    assert.deepEqual(releases(), []);
+  });
+
+  it("nama UTF-8 di luar ASCII, termasuk U+FFFD yang ditulis benar, tetap boleh", async () => {
+    const { done } = await unpackedAs((dir) => {
+      for (const name of ["café.txt", "cafe\u0301.txt", "日本.txt", "😀", "\ufffd"]) fs.writeFileSync(path.join(dir, name), "x");
+    });
+    await done;
+    assert.equal(releases().length, 1);
+  });
+
+  it("deploy.json berupa symlink, folder, atau terlalu besar ditolak", async () => {
+    const outside = path.join(env.root, "luar.json");
+    fs.writeFileSync(outside, JSON.stringify(manifest()));
+    /** @type {((file: string) => void)[]} */
+    const cases = [
+      (file) => fs.symlinkSync(outside, file),
+      (file) => fs.mkdirSync(file),
+      (file) => fs.writeFileSync(file, JSON.stringify(manifest()) + " ".repeat(1024 * 1024)),
+    ];
+    for (const make of cases) {
+      const { done } = await unpackedAs((dir) => {
+        fs.rmSync(path.join(dir, "deploy.json"));
+        make(path.join(dir, "deploy.json"));
+      });
+      await assert.rejects(done, /deploy\.json di paket harus berkas biasa, paling besar 1 MB/);
+      assert.deepEqual(releases(), []);
+      fs.rmSync(appPaths(env.paths, "words").registration);
+    }
+  });
+});
+
+describe("deploy.json versi aktif yang tidak wajar (release lama)", () => {
+  it("symlink, FIFO, terlalu besar, atau nama app lain → seperti tidak terbaca; daftar app lain tetap jalan", async () => {
+    await register("words");
+    await register("lain");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    await run("lain", SHA1, nodeManifest("lain", { port: 4301 }), fakeSystem());
+    const file = path.join(appPaths(env.paths, "words").current, "deploy.json");
+    const text = fs.readFileSync(file, "utf8");
+    const elsewhere = path.join(appPaths(env.paths, "words").shared, "data", "deploy.json");
+    fs.writeFileSync(elsewhere, text);
+    /** @type {(() => void)[]} */
+    const cases = [
+      () => fs.symlinkSync(elsewhere, file),
+      () => assert.equal(spawnSync("mkfifo", [file]).status, 0),
+      () => fs.writeFileSync(file, text + " ".repeat(1024 * 1024)),
+      () => fs.writeFileSync(file, JSON.stringify(nodeManifest("lain", { domains: ["rebut.example.com"] }))),
+    ];
+    for (const make of cases) {
+      fs.rmSync(file);
+      make();
+      assert.equal(readActiveManifest(env.paths, "words"), null);
+      const fake = fakeSystem();
+      assert.equal(await main(["list"], { paths: env.paths, sys: fake.sys }), 0);
+      const lines = fake.logs.join("\n");
+      assert.match(lines, /^lain\s+node\s+active\s+4301/m);
+      assert.match(lines, /^words\s/m);
+    }
+    fs.rmSync(file);
+    fs.writeFileSync(file, text);
+    assert.equal(readActiveManifest(env.paths, "words")?.name, "words");
+  });
+});
+
+describe("rollback ke release dari sebelum pemeriksaan isi paket", () => {
+  /** Dua versi; mengembalikan folder versi pertama, tujuan rollback. */
+  async function twoVersions() {
+    await register("words");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    const { current } = appPaths(env.paths, "words");
+    const first = fs.realpathSync(current);
+    await run("words", SHA2, nodeManifest("words"), fakeSystem());
+    return first;
+  }
+  const back = (/** @type {ReturnType<typeof fakeSystem>} */ fake) =>
+    rollback({ paths: env.paths, sys: fake.sys, name: "words", healthTimeoutMs: 5_000, stableMs: 0 });
+
+  it("node perangkat, FIFO, atau socket di dalamnya: ditolak, versi aktif tidak disentuh", async () => {
+    const first = await twoVersions();
+    const { current } = appPaths(env.paths, "words");
+    const active = fs.readlinkSync(current);
+    assert.equal(spawnSync("mkfifo", [path.join(first, "dist/pipa")]).status, 0);
+    const fake = fakeSystem();
+    await assert.rejects(back(fake), (/** @type {Error} */ e) => {
+      assert.ok(e instanceof DeployError);
+      assert.match(e.message, new RegExp(`rollback ditolak: release ${path.basename(first)} berisi`));
+      assert.ok(e.message.includes("dist/pipa (FIFO)"), e.message);
+      return true;
+    });
+    assert.equal(fs.readlinkSync(current), active);
+    assert.ok(!fake.calls.some((c) => c.startsWith("systemctl")), fake.calls.join("\n"));
+    assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA2);
+  });
+
+  it("release lama yang wajar tetap diterima: bit khusus dan nama bukan UTF-8 diabaikan, izinnya tidak diubah", async () => {
+    const first = await twoVersions();
+    fs.chmodSync(path.join(first, "dist"), 0o2755);
+    fs.writeFileSync(Buffer.concat([Buffer.from(`${first}/`), Buffer.from([0x66, 0xe9])]), "x");
+    await back(fakeSystem());
+    assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA1);
+    assert.equal(fs.statSync(path.join(first, "dist")).mode & 0o7777, 0o2755);
+  });
+});
+
+describe("state.json", () => {
+  it("hanya root yang boleh membaca (600), juga berkas dan sisa .tmp dari versi lama", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    fs.writeFileSync(app.state, "{}", { mode: 0o644 });
+    fs.writeFileSync(`${app.state}.tmp`, "sisa", { mode: 0o644 });
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    assert.equal(fs.statSync(app.state).mode & 0o777, 0o600);
+    assert.equal(readState(app, "words").current?.sha, SHA1);
   });
 });
 

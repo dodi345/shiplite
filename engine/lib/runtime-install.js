@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { restartApp } from "./deploy.js";
+import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { RuntimeError } from "./errors.js";
 import { appPaths, listAppNames, readManifestIn, readState } from "./registry.js";
 import { NODE_DIST, PHP_BUILDS, PYTHON_PPA, SYSTEM_PYTHON } from "./runtime-sources.js";
@@ -33,6 +33,12 @@ const OLD_SERVER_RUNTIMES = [
 const LANG_ORDER = ["node", "php", "python", "go"];
 /** Batas waktu satu unduhan (binary FrankenPHP ±170 MB). */
 const DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
+const INDEX_TIMEOUT_MS = 10_000;
+const INDEX_MAX_AGE_MS = 24 * 3_600_000;
+/** Jeda setelah gagal, supaya halaman Runtime tidak menunggu batas waktu jaringan setiap kali dibuka. */
+const INDEX_RETRY_MS = 10 * 60_000;
+/** Semua mayor mulai ini disimpan, supaya mayor yang baru ditanyakan sudah ada di cache. */
+const OLDEST_CACHED_MAJOR = 20;
 /** Sama dengan cek runtime saat deploy (lib/deploy.js). */
 const PHP_VERSION_CODE = 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;';
 /**
@@ -72,7 +78,7 @@ export function runtimeUsers(paths, spec) {
     ];
     for (const [where, ref] of refs) {
       if (ref === null) continue;
-      const manifest = readManifestIn(path.join(app.releases, ref.release));
+      const manifest = readManifestIn(path.join(app.releases, ref.release), name);
       const used = manifest === null ? null : runtimeOf(manifest);
       if (used !== null && same(spec)(used)) users.push({ app: name, where });
     }
@@ -105,7 +111,7 @@ function writePhpWrapper(dir) {
  * @param {RuntimeSpec} spec
  * @returns {string | null}
  */
-function installedFull(ctx, spec) {
+export function installedFull(ctx, spec) {
   const { paths, sys } = ctx;
   if (spec.version === null) return null;
   if (spec.lang === "python") {
@@ -338,6 +344,20 @@ export async function addRuntime(ctx, spec) {
 }
 
 /**
+ * Pegang kunci semua app (berurutan sesuai daftar) selama fn.
+ * @template T
+ * @param {RuntimeContext} ctx
+ * @param {string[]} names
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withAppLocks(ctx, names, fn) {
+  const [name, ...rest] = names;
+  if (name === undefined) return fn();
+  return withAppLock(ctx, name, "runtime", APP_LOCK_WAIT_MS, () => withAppLocks(ctx, rest, fn));
+}
+
+/**
  * Pasang patch terbaru, pindahkan symlink, restart app pemakai (release aktif) satu per satu dengan health check.
  * Ada yang gagal: symlink dikembalikan dan app yang sudah di-restart di-restart lagi.
  * @param {RuntimeContext} ctx
@@ -355,37 +375,45 @@ export async function updateRuntime(ctx, spec) {
   const to = spec.lang === "node" ? await installNode(ctx, spec.version) : await installPhp(ctx, spec.version);
   if (to === from) return { from, to, restarted: [] };
 
-  pointLink(paths, spec, to);
-  const label = runtimeLabel({ lang: spec.lang, version: to });
-  const apps = [...new Set(runtimeUsers(paths, spec).filter((u) => u.where === "aktif").map((u) => u.app))];
-  /** @type {string[]} */
-  const restarted = [];
-  for (const name of apps) {
-    try {
-      await restartApp({ ...ctx, name });
-      restarted.push(name);
-    } catch (error) {
-      sys.log(`✗ ${name} dengan ${label}: ${errorText(error)}`);
-      pointLink(paths, spec, from);
-      for (const again of [...restarted, name]) {
-        try {
-          await restartApp({ ...ctx, name: again });
-        } catch (second) {
-          sys.log(`✗ ${again} gagal di-restart lagi dengan ${from}: ${errorText(second)}`);
-        }
-      }
-      throw new RuntimeError(`${label} gagal di app ${name}; dikembalikan ke ${from}`);
+  const activeUsers = () => [...new Set(runtimeUsers(paths, spec).filter((u) => u.where === "aktif").map((u) => u.app))];
+  const apps = activeUsers();
+  // Semua kunci dulu, baru symlink: satu app sibuk = tidak ada yang diubah.
+  return withAppLocks(ctx, apps, async () => {
+    // Deploy yang selesai selama menunggu bisa menambah atau mengurangi pemakai; app baru itu tidak terkunci.
+    if (activeUsers().join() !== apps.join()) {
+      throw new RuntimeError(`daftar app yang memakai ${runtimeLabel(spec)} berubah selama menunggu; tidak ada yang diubah, coba lagi`);
     }
-  }
+    pointLink(paths, spec, to);
+    const label = runtimeLabel({ lang: spec.lang, version: to });
+    /** @type {string[]} */
+    const restarted = [];
+    for (const name of apps) {
+      try {
+        await restartUnlocked({ ...ctx, name });
+        restarted.push(name);
+      } catch (error) {
+        sys.log(`✗ ${name} dengan ${label}: ${errorText(error)}`);
+        pointLink(paths, spec, from);
+        for (const again of [...restarted, name]) {
+          try {
+            await restartUnlocked({ ...ctx, name: again });
+          } catch (second) {
+            sys.log(`✗ ${again} gagal di-restart lagi dengan ${from}: ${errorText(second)}`);
+          }
+        }
+        throw new RuntimeError(`${label} gagal di app ${name}; dikembalikan ke ${from}`);
+      }
+    }
 
-  // Simpan satu versi sebelumnya (kembali cukup dengan memindah symlink); yang lebih tua dihapus.
-  const dir = path.join(paths.runtimes, spec.lang);
-  for (const name of listDir(dir)) {
-    if (!name.startsWith(`${spec.version}.`) || name === from || name === to) continue;
-    if (fs.lstatSync(path.join(dir, name)).isSymbolicLink()) continue;
-    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-  }
-  return { from, to, restarted };
+    // Simpan satu versi sebelumnya (kembali cukup dengan memindah symlink); yang lebih tua dihapus.
+    const dir = path.join(paths.runtimes, spec.lang);
+    for (const name of listDir(dir)) {
+      if (!name.startsWith(`${spec.version}.`) || name === from || name === to) continue;
+      if (fs.lstatSync(path.join(dir, name)).isSymbolicLink()) continue;
+      fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    }
+    return { from, to, restarted };
+  });
 }
 
 /**
@@ -496,4 +524,81 @@ export async function ensureRuntimes(ctx, given) {
     installed.push(runtimeLabel(spec));
   }
   return installed;
+}
+
+/**
+ * @typedef {object} NodeLatest
+ * @property {string | null} at waktu berhasil terakhir; null = belum pernah
+ * @property {Record<string, string>} majors
+ * @property {string} [failedAt] percobaan terakhir, kalau gagal
+ */
+
+/**
+ * @param {string} file
+ * @returns {NodeLatest | null}
+ */
+function readNodeLatest(file) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const at = raw?.at === null || typeof raw?.at === "string";
+    return at && typeof raw.majors === "object" && raw.majors !== null ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Patch terbaru tiap mayor dari index.json nodejs.org.
+ * @param {typeof fetch} fetchFn
+ * @returns {Promise<Record<string, string> | null>} null = tidak bisa diambil
+ */
+async function fetchNodeIndex(fetchFn) {
+  try {
+    const res = await fetchFn(`${NODE_DIST}/index.json`, { signal: AbortSignal.timeout(INDEX_TIMEOUT_MS) });
+    if (!res.ok) return null;
+    /** @type {Record<string, string>} */
+    const majors = {};
+    for (const entry of /** @type {{ version?: unknown }[]} */ (await res.json())) {
+      const match = /^v((\d+)\.\d+\.\d+)$/.exec(String(entry.version));
+      const [, full, major] = match ?? [];
+      if (full === undefined || major === undefined || Number(major) < OLDEST_CACHED_MAJOR) continue;
+      const known = majors[major];
+      if (known === undefined || full.localeCompare(known, "en", { numeric: true }) > 0) majors[major] = full;
+    }
+    return Object.keys(majors).length > 0 ? majors : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Versi Node terbaru per mayor. nodejs.org ditanya paling sering sekali per 24 jam; kalau gagal dipakai nilai lama
+ * dan baru dicoba lagi 10 menit kemudian. Tidak pernah melempar karena jaringan.
+ * @param {{ paths: PlatformPaths, sys: import("./system.js").System, fetch?: typeof fetch }} ctx
+ * @param {string[]} majors
+ * @returns {Promise<Record<string, string | null>>}
+ */
+export async function latestNodeVersions(ctx, majors) {
+  const file = ctx.paths.nodeLatest;
+  let cache = readNodeLatest(file);
+  const now = ctx.sys.now();
+  /** @param {string | null | undefined} time @param {number} ms */
+  const within = (time, ms) => {
+    const age = now.getTime() - Date.parse(time ?? "");
+    return age >= 0 && age < ms;
+  };
+  if (!within(cache?.at, INDEX_MAX_AGE_MS) && !within(cache?.failedAt, INDEX_RETRY_MS)) {
+    const fresh = await fetchNodeIndex(ctx.fetch ?? fetch);
+    const at = now.toISOString();
+    cache = fresh === null ? { at: cache?.at ?? null, majors: cache?.majors ?? {}, failedAt: at } : { at, majors: fresh };
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(cache)}\n`, { mode: 0o644 });
+      fs.renameSync(tmp, file);
+    } catch {
+      // cache tidak bisa ditulis (bukan root): nilai yang baru diambil tetap dipakai
+    }
+  }
+  return Object.fromEntries(majors.map((major) => [major, cache?.majors[major] ?? null]));
 }

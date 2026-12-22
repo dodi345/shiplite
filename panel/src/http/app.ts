@@ -1,47 +1,47 @@
-import { type Context, Hono, type MiddlewareHandler } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import {
-  type Agent,
-  type AgentApp as AgentAppFull,
-  AgentError,
-  isServiceType,
-  panelDoorsSchema,
-} from "../agent.js";
-import { AccessError, type AccessVerifier } from "../auth/cf-access.js";
+import { AgentError, type AgentRequest, panelDoorsSchema } from "../agent.js";
+import { AccessError } from "../auth/cf-access.js";
 import { hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from "../auth/password.js";
 import { USERNAME_RE } from "../auth/setup-code.js";
 import { generateSecret, otpauthUri, verifyTotp } from "../auth/totp.js";
-import type { Config } from "../config.js";
 import { inTransaction } from "../db.js";
 import {
-  type Access,
   allowedOrigins,
   type Doors,
-  type Entry,
   entryOf,
   isValidDomain,
   normalizeTeamDomain,
 } from "../doors.js";
-import type { Alert, MonitorStore } from "../monitor/store.js";
-import type { HealthResult } from "../probe.js";
-import { type Store, TRUSTED_DEVICE_DAYS } from "../store.js";
-import type { SystemReader } from "../system.js";
-import type { TunnelReader } from "../tunnel.js";
+import { certProblem } from "../monitor/messages.js";
+import type { Alert } from "../monitor/store.js";
+import { TRUSTED_DEVICE_DAYS } from "../store.js";
+import { type AppSummary, mountApps, withHealth } from "./apps.js";
+import {
+  appNameOf,
+  BAD_APP_NAME,
+  BAD_USERNAME,
+  createTools,
+  type Env,
+  type PanelContext,
+  type PanelDeps,
+  SESSION_COOKIE,
+} from "./context.js";
+import { mountInfra } from "./infra.js";
+import { mountJobs } from "./jobs.js";
 import { createUserDelay, createWindowLimiter, limiterKey } from "./limits.js";
+import { mountSettings } from "./settings.js";
 import { serveStatic } from "./static.js";
 
-export const SESSION_COOKIE = "panel_session";
 /** Cookie perangkat tepercaya: browser yang pernah berhasil login tidak ikut kena jeda per username bersama. */
 export const DEVICE_COOKIE = "shiplite_device";
-const APP_NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
-const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const LOGIN_LIMIT = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const SETUP_LIMIT = 5;
 const SETUP_WINDOW_MS = 15 * 60 * 1000;
-/** Body request API terbesar (body sah terbesar ~8 KB; Caddy juga membatasi 64 KB). */
+/** Body request API terbesar. Yang sah paling besar adalah isi .env (32 KB, MAX_ENV_BYTES); Caddy juga membatasi 64 KB. */
 const MAX_BODY_BYTES = 64 * 1024;
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -56,53 +56,15 @@ type RangeKey = keyof typeof RANGES;
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-export type PanelDeps = {
-  config: Config;
-  store: Store;
-  agent: Agent;
-  /** Status pintu masuk, dibaca ulang saat doors.json berubah. */
-  doors: () => Doors;
-  /** Alamat quick tunnel saat ini, dibaca dari cloudflared. */
-  tunnel: TunnelReader;
-  /** Verifier token Access untuk satu pengaturan Access (di-cache pemanggil). */
-  accessVerifier: (access: Access) => AccessVerifier;
-  /** Cek DNS A untuk domain panel (index.ts: dns.promises.resolve4). */
-  resolve4: (domain: string) => Promise<string[]>;
-  readStats: SystemReader;
-  checkHealth: (port: number, path: string) => Promise<HealthResult>;
-  /** Metrik, sertifikat, dan peringatan yang dicatat monitor (src/monitor). */
-  metrics: MonitorStore;
-  alerts: {
-    /** off = tanpa token; no-chat = token ada, TELEGRAM_CHAT_ID belum; on = mengirim. */
-    telegram: "off" | "no-chat" | "on";
-    discord: "off" | "on";
-    heartbeat: boolean;
-    sendTest: (username: string, channel: "telegram" | "discord") => Promise<void>;
-    lastTickAt: () => number | null;
-  };
-  now: () => number;
-  webRoot: string | null;
-  log?: (message: string) => void;
-};
-
-type Env = {
-  Variables: {
-    ip: string;
-    cfEmail: string | null;
-    username: string;
-    entry: Entry;
-    doors: Doors;
-  };
-};
-
-const IP_CLOSED = "Pintu IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on";
+const IP_CLOSED =
+  "Akses melalui alamat IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on";
 const IP_WARNING =
-  "Pintu IP terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-ip off";
+  "Akses melalui alamat IP masih terbuka, padahal Cloudflare Access aktif. Tutup di Pengaturan › Akses panel.";
 const TUNNEL_WARNING =
-  "Pintu tunnel terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-tunnel off";
+  "Alamat sementara masih terbuka, padahal Cloudflare Access aktif. Tutup di Pengaturan › Akses panel.";
 
 const TELEGRAM_NOTICE =
-  "Alamat panel bisa berganti. Isi Telegram supaya alamat baru sampai ke HP kamu.";
+  "Alamat panel dapat berubah. Isi Telegram atau Discord agar alamat baru dikirimkan kepada Anda.";
 
 /** Access aktif tapi ada pintu lain yang melewatinya; null = tidak ada. */
 function doorWarning(doors: Doors): string | null {
@@ -113,31 +75,24 @@ function doorWarning(doors: Doors): string | null {
   return warnings.length === 0 ? null : warnings.join(" ");
 }
 
-/** Ringkasan perubahan pintu untuk audit, mis. "ip: tertutup → terbuka". */
+/** Ringkasan perubahan pintu untuk audit, mis. "alamat IP: tertutup → terbuka". */
 function describeDoorChange(before: Doors, after: Doors): string {
   const parts: string[] = [];
   const state = (open: boolean) => (open ? "terbuka" : "tertutup");
+  const active = ({ access }: Doors) => (access ? "aktif" : "tidak aktif");
   if (before.ipOpen !== after.ipOpen)
-    parts.push(`ip: ${state(before.ipOpen)} → ${state(after.ipOpen)}`);
-  if (before.ip !== after.ip) parts.push(`alamat ip: ${before.ip ?? "-"} → ${after.ip ?? "-"}`);
+    parts.push(`alamat IP: ${state(before.ipOpen)} → ${state(after.ipOpen)}`);
+  if (before.ip !== after.ip) parts.push(`IP server: ${before.ip ?? "-"} → ${after.ip ?? "-"}`);
   if (before.tunnel !== after.tunnel)
-    parts.push(`tunnel: ${state(before.tunnel)} → ${state(after.tunnel)}`);
+    parts.push(`alamat sementara: ${state(before.tunnel)} → ${state(after.tunnel)}`);
   if (before.domain !== after.domain)
     parts.push(`domain: ${before.domain ?? "-"} → ${after.domain ?? "-"}`);
   if (JSON.stringify(before.access) !== JSON.stringify(after.access))
-    parts.push(`access: ${before.access ? "aktif" : "mati"} → ${after.access ? "aktif" : "mati"}`);
+    parts.push(`Access: ${active(before)} → ${active(after)}`);
   return parts.join("; ");
 }
 
 type TrustedDevice = { id: number; token: string };
-
-/** App yang dikembalikan agent (engine/lib/agent.js appSummary). */
-type AgentApp = {
-  name: string;
-  type: AgentAppFull["type"];
-  port: number | null;
-  health: string | null;
-};
 
 // Hash palsu: verifikasi password tetap memakan waktu yang sama walau username tidak ada.
 const DUMMY_HASH = await hashPassword("password-palsu-untuk-waktu-yang-sama");
@@ -157,14 +112,10 @@ const setupFinishSchema = z.object({
   password: z.string().max(256),
   totp: z.string().trim().max(16),
 });
-const envValueSchema = z.object({
-  value: z
-    .string()
-    .max(8192)
-    .refine((v) => !/[\r\n\0]/.test(v), "satu baris"),
-});
 const doorDomainSchema = z.object({
   domain: z.string().trim().refine(isValidDomain, "domain tidak valid").nullable(),
+  /** Persetujuan bahwa panel masih dapat dibuka melalui SSH jika alamat barunya tidak berfungsi. */
+  confirmSsh: z.boolean().default(false),
 });
 const doorAccessSchema = z.object({
   teamDomain: z.string().trim().min(1).max(256),
@@ -172,7 +123,6 @@ const doorAccessSchema = z.object({
 });
 /** Buka/tutup pintu IP atau tunnel. */
 const doorOpenSchema = z.object({ open: z.boolean() });
-const rollbackSchema = z.object({ confirm: z.string() });
 const testSchema = z.object({ channel: z.enum(["telegram", "discord"]).default("telegram") });
 
 export function createApp(deps: PanelDeps): Hono<Env> {
@@ -189,28 +139,18 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     now: deps.now,
   });
   const userDelay = createUserDelay({ now: deps.now });
+  const tools = createTools(deps);
+  const { audit, agentCall } = tools;
   let lastDoors: string | null = null;
   let lastDoorsValue: Doors | null = null;
+  const seeDoors = (doors: Doors) => {
+    lastDoors = JSON.stringify(doors);
+    lastDoorsValue = doors;
+  };
+  /** Aksi pintu dari panel yang sedang berjalan; perubahannya dicatat oleh aksi itu sendiri. */
+  let doorActions = 0;
 
-  const audit = (
-    c: Context<Env>,
-    action: string,
-    target: string | null,
-    ok: boolean,
-    detail: string | null = null,
-    username: string | null = c.get("username") ?? null,
-  ) =>
-    deps.store.audit({
-      username,
-      cfEmail: c.get("cfEmail") ?? null,
-      ip: c.get("ip") ?? null,
-      action,
-      target,
-      ok,
-      detail,
-    });
-
-  const setSessionCookie = (c: Context<Env>, token: string) =>
+  const setSessionCookie = (c: PanelContext, token: string) =>
     setCookie(c, SESSION_COOKIE, token, {
       httpOnly: true,
       secure: c.get("entry") !== "local",
@@ -223,7 +163,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
    * Tandai browser ini sebagai perangkat tepercaya user (setelah login atau setup berhasil). Perangkat yang sudah
    * tepercaya dipakai lagi (cookie diperpanjang), selain itu dibuat yang baru.
    */
-  const trustDevice = (c: Context<Env>, userId: number, device: TrustedDevice | null) => {
+  const trustDevice = (c: PanelContext, userId: number, device: TrustedDevice | null) => {
     let token: string;
     if (device === null) {
       token = deps.store.createTrustedDevice(userId);
@@ -246,7 +186,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
    * terpisah (`local:`): pemilik selalu punya jalan masuk. Password + 2FA tetap wajib.
    */
   const loginDelay = (
-    c: Context<Env>,
+    c: PanelContext,
     username: string,
     user: { id: number } | null,
   ): { key: string; device: TrustedDevice | null } => {
@@ -272,18 +212,18 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   // Kenali pintu asal request. Pintu yang tidak dikenal ditolak sebelum apa pun diproses.
   app.use("*", async (c, next) => {
     const entry = entryOf(c.req.header("x-shiplite-entry"));
-    if (entry === null) return c.text("Pintu tidak dikenal.", 403);
+    if (entry === null) return c.text("Alamat panel tidak dikenal.", 403);
     c.set("entry", entry);
     // IP pengunjung dari Caddy (engine selalu menimpa X-Real-IP). Pintu lokal tidak lewat Caddy, jadi header
     // kirimannya diabaikan: semua request lokal berbagi satu kunci limiter.
     c.set("ip", entry === "local" ? "local" : (c.req.header("x-real-ip") ?? "unknown"));
     const doors = deps.doors();
     c.set("doors", doors);
-    const snapshot = JSON.stringify(doors);
-    if (lastDoorsValue !== null && snapshot !== lastDoors)
-      audit(c, "pintu", null, true, describeDoorChange(lastDoorsValue, doors), null);
-    lastDoors = snapshot;
-    lastDoorsValue = doors;
+    if (doorActions === 0) {
+      if (lastDoorsValue !== null && JSON.stringify(doors) !== lastDoors)
+        audit(c, "pintu", null, true, describeDoorChange(lastDoorsValue, doors), null);
+      seeDoors(doors);
+    }
     return next();
   });
 
@@ -298,7 +238,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     const entry = c.get("entry");
     c.set("cfEmail", null);
     if (entry === "domain") {
-      if (doors.domain === null) return c.text("Pintu domain tidak aktif.", 403);
+      if (doors.domain === null) return c.text("Domain panel tidak aktif.", 403);
       if (doors.access !== null) {
         try {
           const { email } = await deps.accessVerifier(doors.access)(
@@ -314,7 +254,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     } else if (entry === "ip" && !doors.ipOpen) {
       return c.text(IP_CLOSED, 403);
     } else if (entry === "tunnel" && !doors.tunnel) {
-      return c.text("Pintu tunnel tertutup.", 403);
+      return c.text("Alamat sementara ini sudah ditutup.", 403);
     }
     return next();
   });
@@ -332,9 +272,9 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     );
     const origin = c.req.header("origin");
     if (origin === undefined || !allowed.includes(origin))
-      return c.json({ error: "Origin tidak diizinkan" }, 403);
+      return c.json({ error: "Asal permintaan tidak diizinkan." }, 403);
     if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
-      return c.json({ error: "Body harus JSON" }, 415);
+      return c.json({ error: "Isi permintaan harus berupa JSON." }, 415);
     }
     return next();
   };
@@ -350,7 +290,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   // Setup lewat kode sekali pakai (admin pertama, tambah user, atur ulang user). Publik, tapi
   // dibatasi limiter kode sendiri dan hanya berlaku selama ada kode yang dibuat CLI di server.
-  const BAD_CODE = "Kode setup salah atau sudah kedaluwarsa.";
+  const BAD_CODE = "Kode penyiapan salah atau sudah kedaluwarsa.";
   /** Kode yang valid dan masih berlaku; `first` hanya selama belum ada admin. */
   const usableSetupCode = (input: string) => {
     const found = deps.store.findSetupCode(input);
@@ -398,22 +338,18 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     }
     const body = parsed.data;
     const secret = found.pendingSecret;
-    if (secret === null) return c.json({ error: "Mulai dari langkah kode setup." }, 400);
+    if (secret === null) return c.json({ error: "Mulai dari langkah kode penyiapan." }, 400);
     const username = found.purpose === "first" ? body.username : (found.username ?? "");
-    if (!USERNAME_RE.test(username))
-      return c.json(
-        { error: "Nama user: huruf, angka, titik, garis bawah, atau strip, 3–32 karakter." },
-        400,
-      );
+    if (!USERNAME_RE.test(username)) return c.json({ error: BAD_USERNAME }, 400);
     if (found.purpose === "add" && deps.store.findUser(username))
-      return c.json({ error: "User sudah ada." }, 409);
+      return c.json({ error: "Pengguna sudah ada." }, 409);
     if (found.purpose === "reset" && !deps.store.findUser(username))
-      return c.json({ error: "User tidak ada." }, 400);
+      return c.json({ error: "Pengguna tidak ditemukan." }, 400);
     if (body.password.length < MIN_PASSWORD_LENGTH)
-      return c.json({ error: `Password minimal ${MIN_PASSWORD_LENGTH} karakter.` }, 400);
+      return c.json({ error: `Kata sandi minimal ${MIN_PASSWORD_LENGTH} karakter.` }, 400);
     // Salah 2FA tidak dihitung ke limiter dan tidak menghanguskan kode.
     const step = verifyTotp(secret, body.totp, deps.now(), null);
-    if (step === null) return c.json({ error: "Kode 2FA salah. Cek jam di HP." }, 400);
+    if (step === null) return c.json({ error: "Kode 2FA salah. Periksa jam di ponsel Anda." }, 400);
 
     const passwordHash = await hashPassword(body.password);
     // Satu transaksi: kode dan syarat `first` diperiksa ulang, supaya dua browser dengan kode yang
@@ -457,7 +393,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
       if (waitMs > 0)
         return c.json(
           {
-            error: `Terlalu banyak percobaan untuk user ini. Coba lagi dalam ${Math.ceil(waitMs / 1000)} detik.`,
+            error: `Terlalu banyak percobaan untuk pengguna ini. Coba lagi dalam ${Math.ceil(waitMs / 1000)} detik.`,
           },
           429,
         );
@@ -480,7 +416,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
       !deps.store.consumeTotpStep(user.id, step)
     ) {
       audit(c, "login", null, false, null, parsed.success ? parsed.data.username : null);
-      return c.json({ error: "Username, password, atau kode 2FA salah." }, 401);
+      return c.json({ error: "Nama pengguna, kata sandi, atau kode 2FA salah." }, 401);
     }
     ipLimiter.reset(ip);
     if (delayKey !== null) userDelay.reset(delayKey);
@@ -504,8 +440,11 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   app.use("/api/*", async (c, next) => {
     const token = getCookie(c, SESSION_COOKIE);
     const session = token ? deps.store.findSession(token) : null;
-    if (!session) return c.json({ error: "Belum login" }, 401);
-    c.set("username", session.username);
+    const user = session ? deps.store.findUser(session.username) : null;
+    if (!token || !user) return c.json({ error: "Anda belum masuk." }, 401);
+    c.set("username", user.username);
+    c.set("user", user);
+    c.set("sessionToken", token);
     return next();
   });
 
@@ -523,19 +462,6 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     }),
   );
 
-  const agentCall = async <T>(c: Context<Env>, request: Parameters<Agent["call"]>[0]) =>
-    deps.agent.call<T>({ ...request, actor: c.get("username") });
-
-  const appName = (c: Context<Env>) => {
-    const name = c.req.param("name") ?? "";
-    return APP_NAME_RE.test(name) ? name : null;
-  };
-
-  const withHealth = async (app: AgentApp) => {
-    if (!isServiceType(app.type) || app.port === null) return { ...app, healthCheck: null };
-    return { ...app, healthCheck: await deps.checkHealth(app.port, app.health ?? "/") };
-  };
-
   const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
   const alertJson = (alert: Alert) => ({
     ...alert,
@@ -544,13 +470,13 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   });
 
   app.get("/api/overview", async (c) => {
-    const apps = await agentCall<AgentApp[]>(c, { op: "list" });
+    const apps = await agentCall<AppSummary[]>(c, { op: "list" });
     const now = deps.now();
     const withUptime = await Promise.all(
       apps.map(async (a) => {
         const last = deps.metrics.lastAppSamples(a.name, 1)[0];
         return {
-          ...(await withHealth(a)),
+          ...(await withHealth(deps, a)),
           uptime24h: deps.metrics.uptime(a.name, now - DAY),
           // Hasil cek monitor terakhir (situs statis tidak punya health check langsung).
           lastCheck: last
@@ -568,14 +494,14 @@ export function createApp(deps: PanelDeps): Hono<Env> {
         validTo: iso(cert.validTo),
         daysLeft: cert.validTo === null ? null : Math.floor((cert.validTo - now) / DAY),
         issuer: cert.issuer,
-        error: cert.error,
+        error: cert.error === null ? null : certProblem(cert.error),
         checkedAt: iso(cert.checkedAt),
       })),
       openAlerts: deps.metrics.listOpenAlerts().map(alertJson),
     });
   });
 
-  const rangeOf = (c: Context<Env>) => {
+  const rangeOf = (c: PanelContext) => {
     const key = c.req.query("range") ?? "24h";
     if (!Object.hasOwn(RANGES, key)) return null;
     const { span, step } = RANGES[key as RangeKey];
@@ -585,15 +511,15 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   app.get("/api/metrics/server", (c) => {
     const range = rangeOf(c);
-    if (!range) return c.json({ error: "range harus 1h, 24h, atau 7d" }, 400);
+    if (!range) return c.json({ error: "Rentang harus 1h, 24h, atau 7d." }, 400);
     return c.json({ ...range, points: deps.metrics.serverSeries(range.from, range.step) });
   });
 
   app.get("/api/metrics/apps/:name", (c) => {
-    const name = appName(c);
+    const name = appNameOf(c.req.param("name"));
     const range = rangeOf(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    if (!range) return c.json({ error: "range harus 1h, 24h, atau 7d" }, 400);
+    if (!name) return c.json({ error: BAD_APP_NAME }, 400);
+    if (!range) return c.json({ error: "Rentang harus 1h, 24h, atau 7d." }, 400);
     return c.json({
       ...range,
       points: deps.metrics.appSeries(name, range.from, range.step),
@@ -621,15 +547,12 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   app.post("/api/alerts/test", async (c) => {
     const parsed = testSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "Kanal harus telegram atau discord" }, 400);
+    if (!parsed.success) return c.json({ error: "Saluran harus telegram atau discord." }, 400);
     const channel = parsed.data.channel;
     if (channel === "telegram" && deps.alerts.telegram !== "on")
-      return c.json(
-        { error: "Telegram belum diatur (TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID)" },
-        400,
-      );
+      return c.json({ error: "Telegram belum diatur." }, 400);
     if (channel === "discord" && deps.alerts.discord !== "on")
-      return c.json({ error: "Discord belum diatur (DISCORD_WEBHOOK_URL)" }, 400);
+      return c.json({ error: "Discord belum diatur." }, 400);
     try {
       await deps.alerts.sendTest(c.get("username"), channel);
       audit(c, `${channel}-test`, null, true);
@@ -641,124 +564,15 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     }
   });
 
-  app.get("/api/apps/:name", async (c) => {
-    const name = appName(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    const status = await agentCall<AgentApp>(c, { op: "status", name });
-    return c.json(await withHealth(status));
-  });
-
-  app.get("/api/apps/:name/logs", async (c) => {
-    const name = appName(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    const lines = Number(c.req.query("lines") ?? 200);
-    return c.json(
-      await agentCall(c, { op: "logs", name, lines: Number.isInteger(lines) ? lines : 200 }),
-    );
-  });
-
-  app.get("/api/apps/:name/env", async (c) => {
-    const name = appName(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    return c.json(await agentCall(c, { op: "env-keys", name }));
-  });
-
-  type RestartResult = { ok: true } | { ok: false; error: string; reverted?: boolean };
-
-  /**
-   * Ubah env + restart + health check. Agent engine yang baru me-restart sendiri dan
-   * mengembalikan nilai lama kalau restart gagal (hasilnya di `restart`); agent lama tidak
-   * mengembalikan `restart`, jadi panel yang me-restart (tanpa pengembalian nilai).
-   */
-  const changeEnvAndRestart = async (
-    c: Context<Env>,
-    request: { op: "env-set" | "env-unset"; name: string; key: string; value?: string },
-  ): Promise<RestartResult> => {
-    const result = await agentCall<{ restart?: RestartResult }>(c, { ...request, restart: true });
-    let restart = result?.restart;
-    if (restart === undefined) {
-      try {
-        await agentCall(c, { op: "restart", name: request.name });
-        restart = { ok: true };
-      } catch (error) {
-        if (!(error instanceof AgentError)) throw error;
-        restart = { ok: false, error: error.message };
-      }
-    }
-    // Nilai tidak pernah dicatat.
-    audit(
-      c,
-      request.op,
-      `${request.name} ${request.key}`,
-      restart.ok,
-      restart.ok
-        ? "restart sehat"
-        : restart.reverted
-          ? `restart gagal, nilai lama dikembalikan: ${restart.error}`
-          : `restart gagal: ${restart.error}`,
-    );
-    return restart;
-  };
-
-  app.put("/api/apps/:name/env/:key", async (c) => {
-    const name = appName(c);
-    const key = c.req.param("key");
-    if (!name || !ENV_KEY_RE.test(key))
-      return c.json({ error: "Nama app atau variabel tidak valid" }, 400);
-    const parsed = envValueSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success)
-      return c.json({ error: "Nilai harus teks satu baris (maks 8192 karakter)" }, 400);
-    const restart = await changeEnvAndRestart(c, {
-      op: "env-set",
-      name,
-      key,
-      value: parsed.data.value,
-    });
-    return c.json({ saved: key, restart });
-  });
-
-  app.delete("/api/apps/:name/env/:key", async (c) => {
-    const name = appName(c);
-    const key = c.req.param("key");
-    if (!name || !ENV_KEY_RE.test(key))
-      return c.json({ error: "Nama app atau variabel tidak valid" }, 400);
-    const restart = await changeEnvAndRestart(c, { op: "env-unset", name, key });
-    return c.json({ removed: key, restart });
-  });
-
-  app.post("/api/apps/:name/restart", async (c) => {
-    const name = appName(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    try {
-      await agentCall(c, { op: "restart", name });
-      audit(c, "restart", name, true);
-      return c.json({ ok: true });
-    } catch (error) {
-      if (error instanceof AgentError) audit(c, "restart", name, false, error.message);
-      throw error;
-    }
-  });
-
-  app.post("/api/apps/:name/rollback", async (c) => {
-    const name = appName(c);
-    if (!name) return c.json({ error: "Nama app tidak valid" }, 400);
-    const parsed = rollbackSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success || parsed.data.confirm !== name)
-      return c.json({ error: "Ketik nama app untuk konfirmasi" }, 400);
-    try {
-      await agentCall(c, { op: "rollback", name });
-      audit(c, "rollback", name, true);
-      return c.json({ ok: true });
-    } catch (error) {
-      if (error instanceof AgentError) audit(c, "rollback", name, false, error.message);
-      throw error;
-    }
-  });
+  mountApps(app, deps, tools);
+  mountJobs(app, deps, tools);
+  mountInfra(app, tools);
+  mountSettings(app, deps, tools);
 
   // Pintu masuk panel. Perubahan dikerjakan agent (engine); panel hanya meminta.
   app.get("/api/doors", async (c) => {
     const view = panelDoorsSchema.safeParse(await agentCall(c, { op: "panel-doors" }));
-    if (!view.success) throw new AgentError("jawaban agent rusak");
+    if (!view.success) throw new AgentError("jawaban agent tidak dapat dibaca");
     const tunnel = view.data.tunnel ? await deps.tunnel.read() : { host: null, ready: false };
     return c.json({
       ...view.data,
@@ -769,41 +583,73 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     });
   });
 
-  /** Panggil agent untuk satu aksi pintu, dengan audit ok/gagal. */
+  /**
+   * Panggil agent untuk satu aksi pintu, dengan audit ok/gagal. `asked` = yang diminta; `caused` = akibatnya pada
+   * pintu lain, dicatat di keterangan aksi. Perubahan selain itu datang dari luar dan mendapat baris `pintu`.
+   */
   const doorAction = async (
-    c: Context<Env>,
+    c: PanelContext,
     action: string,
     target: string | null,
     detail: string | null,
-    request: Parameters<Agent["call"]>[0],
+    request: AgentRequest,
+    asked: Partial<Doors>,
+    caused: (before: Doors, after: Doors) => Partial<Doors> = () => ({}),
   ) => {
+    let outside = "";
+    const done = () => {
+      const before = lastDoorsValue ?? c.get("doors");
+      const after = deps.doors();
+      const requested = { ...before, ...asked };
+      const expected = { ...requested, ...caused(before, after) };
+      outside = describeDoorChange(expected, after);
+      seeDoors(after);
+      return [detail, describeDoorChange(requested, expected)].filter(Boolean).join("; ") || null;
+    };
+    doorActions += 1;
     try {
-      await agentCall(c, request);
-    } catch (error) {
-      if (error instanceof AgentError) audit(c, action, target, false, error.message);
-      throw error;
+      await tools.act(c, { action, target, detail, done }, request);
+    } finally {
+      doorActions -= 1;
     }
-    audit(c, action, target, true, detail);
+    if (outside !== "") audit(c, "pintu", null, true, outside, null);
     return c.json({ ok: true });
   };
 
   app.post("/api/doors/domain", async (c) => {
     const parsed = doorDomainSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "Domain tidak valid" }, 400);
-    const { domain } = parsed.data;
-    return doorAction(c, "pintu-domain", domain, null, { op: "panel-domain", domain });
+    if (!parsed.success) return c.json({ error: "Domain tidak valid." }, 400);
+    const { domain, confirmSsh } = parsed.data;
+    const doors = c.get("doors");
+    // Domain lama langsung berhenti berfungsi, sedangkan yang baru belum tentu dapat dibuka.
+    if (doors.domain !== null && domain !== doors.domain && !confirmSsh) {
+      const using = c.get("entry") === "domain";
+      const otherWay = doors.tunnel || (doors.ipOpen && doors.ip !== null);
+      if (using || !otherWay)
+        return c.json(
+          {
+            error: `https://${doors.domain} langsung berhenti berfungsi, dan ${
+              using
+                ? "Anda sedang membuka panel melalui alamat itu"
+                : "belum ada alamat lain yang terbuka"
+            }. Buka panel melalui alamat lain terlebih dahulu, atau nyatakan bahwa Anda dapat membukanya melalui SSH.`,
+          },
+          409,
+        );
+    }
+    return doorAction(c, "pintu-domain", domain, null, { op: "panel-domain", domain }, { domain });
   });
 
   app.post("/api/doors/access", async (c) => {
     if (c.get("entry") !== "domain")
-      return c.json({ error: "Nyalakan Access saat membuka panel lewat domainnya." }, 409);
+      return c.json({ error: "Aktifkan Access saat membuka panel melalui domainnya." }, 409);
     const parsed = doorAccessSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "Team domain dan AUD wajib diisi" }, 400);
+    if (!parsed.success) return c.json({ error: "Team domain dan AUD wajib diisi." }, 400);
     let teamDomain: string;
     try {
       teamDomain = normalizeTeamDomain(parsed.data.teamDomain);
     } catch {
-      return c.json({ error: "Team domain Access tidak valid" }, 400);
+      return c.json({ error: "Team domain Access tidak valid." }, 400);
     }
     const { aud } = parsed.data;
     try {
@@ -813,68 +659,98 @@ export function createApp(deps: PanelDeps): Hono<Env> {
       return c.json(
         {
           error:
-            "Request ini belum lewat Cloudflare Access dengan team dan AUD itu. Buat aplikasi Access untuk domain panel, buka panel lewat Access, lalu coba lagi.",
+            "Permintaan ini belum melewati Cloudflare Access dengan team dan AUD tersebut. Buat aplikasi Access untuk domain panel, buka panel melalui Access, lalu coba lagi.",
         },
         409,
       );
     }
-    return doorAction(c, "pintu-access", teamDomain, "nyala", {
-      op: "panel-access",
+    return doorAction(
+      c,
+      "pintu-access",
       teamDomain,
-      aud,
-    });
+      "diaktifkan",
+      { op: "panel-access", teamDomain, aud },
+      { access: { teamDomain, aud } },
+      () => ({ ipOpen: false, tunnel: false }),
+    );
   });
 
   app.delete("/api/doors/access", (c) =>
-    doorAction(c, "pintu-access", null, "mati", { op: "panel-access", off: true }),
+    doorAction(
+      c,
+      "pintu-access",
+      null,
+      "dinonaktifkan",
+      { op: "panel-access", off: true },
+      { access: null },
+    ),
   );
 
   app.post("/api/doors/ip", async (c) => {
     const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "open harus true atau false" }, 400);
+    if (!parsed.success) return c.json({ error: "Nilai open harus true atau false." }, 400);
     const { open } = parsed.data;
     if (open && c.get("doors").access !== null)
       return c.json(
         {
           error:
-            "Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on).",
+            "Cloudflare Access aktif: akses melalui alamat IP hanya dapat dibuka dari terminal (sudo shiplite panel-ip on).",
         },
         409,
       );
     if (!open && c.get("entry") === "ip")
       return c.json(
-        { error: "Tutup pintu IP saat membuka panel lewat pintu lain, supaya tidak terkunci." },
+        {
+          error:
+            "Tutup akses ini saat membuka panel melalui alamat lain, agar Anda tidak terkunci.",
+        },
         409,
       );
-    return doorAction(c, "pintu-ip", null, open ? "buka" : "tutup", { op: "panel-ip", open });
+    return doorAction(
+      c,
+      "pintu-ip",
+      null,
+      open ? "dibuka" : "ditutup",
+      { op: "panel-ip", open },
+      { ipOpen: open },
+      // Engine mencari alamat IP yang belum diketahui saat aksesnya dibuka.
+      (before, after) => (open && before.ip === null ? { ip: after.ip } : {}),
+    );
   });
 
   app.post("/api/doors/tunnel", async (c) => {
     const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "open harus true atau false" }, 400);
+    if (!parsed.success) return c.json({ error: "Nilai open harus true atau false." }, 400);
     const { open } = parsed.data;
     if (open && c.get("doors").access !== null)
       return c.json(
         {
           error:
-            "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on).",
+            "Cloudflare Access aktif: alamat sementara hanya dapat dibuka dari terminal (sudo shiplite panel-tunnel on).",
         },
         409,
       );
     if (!open && c.get("entry") === "tunnel")
       return c.json(
-        { error: "Tutup pintu tunnel saat membuka panel lewat pintu lain, supaya tidak terkunci." },
+        {
+          error:
+            "Tutup alamat ini saat membuka panel melalui alamat lain, agar Anda tidak terkunci.",
+        },
         409,
       );
-    return doorAction(c, "pintu-tunnel", null, open ? "buka" : "tutup", {
-      op: "panel-tunnel",
-      open,
-    });
+    return doorAction(
+      c,
+      "pintu-tunnel",
+      null,
+      open ? "dibuka" : "ditutup",
+      { op: "panel-tunnel", open },
+      { tunnel: open },
+    );
   });
 
   app.get("/api/doors/check", async (c) => {
     const domain = c.req.query("domain") ?? "";
-    if (!isValidDomain(domain)) return c.json({ error: "Domain tidak valid" }, 400);
+    if (!isValidDomain(domain)) return c.json({ error: "Domain tidak valid." }, 400);
     const addresses = await deps.resolve4(domain).catch(() => [] as string[]);
     const ip = c.get("doors").ip;
     return c.json({ addresses, pointsHere: ip !== null && addresses.includes(ip) });
@@ -884,18 +760,18 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     c.json(deps.store.listAudit(Number(c.req.query("limit") ?? 200) || 200)),
   );
 
-  app.all("/api/*", (c) => c.json({ error: "Tidak ditemukan" }, 404));
+  app.all("/api/*", (c) => c.json({ error: "Tidak ditemukan." }, 404));
 
   // SPA (sudah lewat gerbang pintu; data tetap butuh login).
   app.get("*", async (c) => {
-    if (!deps.webRoot) return c.text("Frontend belum di-build.", 404);
+    if (!deps.webRoot) return c.text("Halaman panel belum dibangun.", 404);
     return serveStatic(c, deps.webRoot);
   });
 
   app.onError((error, c) => {
     if (error instanceof AgentError) return c.json({ error: error.message }, 502);
     log(`error: ${error instanceof Error ? error.message : String(error)}`);
-    return c.json({ error: "Kesalahan server" }, 500);
+    return c.json({ error: "Terjadi kesalahan pada server." }, 500);
   });
 
   return app;

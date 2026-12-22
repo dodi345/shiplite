@@ -1,5 +1,5 @@
 import { type Agent, type AgentApp, agentAppListSchema, isServiceType } from "../agent.js";
-import type { Notifier } from "../notify.js";
+import type { Channel, ChannelName } from "../notify.js";
 import type { CertResult, CpuTimes, HealthResult } from "../probe.js";
 import { cpuUsage } from "../probe.js";
 import type { ServerStats } from "../system.js";
@@ -8,11 +8,13 @@ import {
   alertText,
   bytes,
   certDaysLeft,
+  certProblem,
   dateText,
   durationText,
   localClock,
   percent,
   resolvedText,
+  sentence,
   summaryText,
   tunnelText,
 } from "./messages.js";
@@ -73,13 +75,13 @@ export type MonitorDeps = {
   log: (message: string) => void;
 };
 
-export type ChannelName = "telegram" | "discord";
-export type Channel = { name: ChannelName; notifier: Notifier };
 const CHANNEL_LABEL: Record<ChannelName, string> = { telegram: "Telegram", discord: "Discord" };
 
 const TUNNEL_ALERT = "tunnel";
 /** Host terakhir yang berhasil dikirim ke kanal ini. */
 const announcedKey = (channel: ChannelName) => `tunnel-announced:${channel}`;
+/** Sidik jari saluran yang menerima pengumuman terakhir itu. */
+const announcedToKey = (channel: ChannelName) => `tunnel-announced-to:${channel}`;
 /** "1" = tunnel sudah pulih, tapi kanal ini belum berhasil dikabari. */
 const recoveredKey = (channel: ChannelName) => `tunnel-recovered:${channel}`;
 
@@ -98,6 +100,14 @@ export function createMonitor(deps: MonitorDeps) {
   let lastTickAt: number | null = null;
   const lastLogged = new Map<string, number>();
 
+  // Database 0.3 belum menyimpan sidik jari: saluran yang sekarang dianggap saluran yang dulu dikabari.
+  for (const { name, fingerprint } of deps.channels)
+    if (
+      store.getValue(announcedKey(name)) !== null &&
+      store.getValue(announcedToKey(name)) === null
+    )
+      store.setValue(announcedToKey(name), fingerprint);
+
   /** Error yang sama paling sering dicatat sekali per 30 menit (log tidak banjir). */
   const logOnce = (key: string, message: string) => {
     const now = deps.now();
@@ -114,7 +124,7 @@ export function createMonitor(deps: MonitorDeps) {
     return base === null ? null : `${base}${path}`;
   };
   const appLink = (name: string) => panelLink(`/apps/${name}`);
-  const alertsLink = () => panelLink("/alerts");
+  const alertsLink = () => panelLink("/activity");
 
   const open = (
     at: number,
@@ -181,7 +191,7 @@ export function createMonitor(deps: MonitorDeps) {
         "warning",
         "RAM hampir habis",
         `Tersedia ${bytes(latest.memAvailable)} dari ${bytes(latest.memTotal)} (${percent(availableFraction(latest))}) selama ${RULES.ramLowSamples} menit`,
-        panelLink("/"),
+        panelLink("/server"),
       );
     } else if (availableFraction(latest) >= RULES.ramOk) {
       resolve(now, "ram");
@@ -195,7 +205,7 @@ export function createMonitor(deps: MonitorDeps) {
         diskUsed >= RULES.diskCritical ? "critical" : "warning",
         "Disk hampir penuh",
         `Terpakai ${percent(diskUsed)}, sisa ${bytes(latest.diskAvailable)}`,
-        panelLink("/"),
+        panelLink("/server"),
       );
     } else if (diskUsed < RULES.diskOk) {
       resolve(now, "disk");
@@ -225,7 +235,7 @@ export function createMonitor(deps: MonitorDeps) {
           TUNNEL_ALERT,
           "critical",
           `Tunnel panel mati sejak ${localClock(tunnelFailedAt, deps.timeZone).time}`,
-          "Cek: sudo shiplite periksa. Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600",
+          "Periksa dengan: sudo shiplite periksa. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600",
           null, // Tautan panel bisa berupa alamat tunnel yang sedang mati.
         );
       }
@@ -244,8 +254,9 @@ export function createMonitor(deps: MonitorDeps) {
    * putaran berikutnya tanpa batas, selalu dengan alamat terbaru.
    */
   async function announceTunnel(now: number, host: string) {
-    for (const { name, notifier } of deps.channels) {
-      const announced = store.getValue(announcedKey(name));
+    for (const { name, fingerprint, notifier } of deps.channels) {
+      const sameChannel = store.getValue(announcedToKey(name)) === fingerprint;
+      const announced = sameChannel ? store.getValue(announcedKey(name)) : null;
       const recovered = store.getValue(recoveredKey(name)) === "1";
       if (!recovered && announced === host) continue;
       // Antrean dulu: "pulih" tidak boleh mendahului "mati" yang belum terkirim.
@@ -254,6 +265,7 @@ export function createMonitor(deps: MonitorDeps) {
       try {
         await notifier.send(tunnelText(news, host));
         store.setValue(announcedKey(name), host);
+        store.setValue(announcedToKey(name), fingerprint);
         store.setValue(recoveredKey(name), "");
       } catch (error) {
         logOnce(`kirim:${name}`, `[monitor] ${errorText(error)}`);
@@ -278,8 +290,8 @@ export function createMonitor(deps: MonitorDeps) {
           now,
           "agent",
           "critical",
-          "Agent Shiplite tidak bisa dihubungi",
-          `${errorText(error)} (${agentFailures} menit berturut-turut). Status app tidak terpantau.`,
+          "Agent Shiplite tidak dapat dihubungi",
+          `${errorText(error)} (${agentFailures} menit berturut-turut). Status aplikasi tidak terpantau.`,
           panelLink("/"),
         );
       }
@@ -320,8 +332,8 @@ export function createMonitor(deps: MonitorDeps) {
 
   function downDetail(app: AgentApp, sample: AppSample): string {
     const answer = sample.status === 0 ? "tidak menjawab" : `HTTP ${sample.status}`;
-    if (app.type === "static") return `Lewat Caddy (${app.domains[0]}): ${answer}`;
-    return `Health ${app.health ?? "/"}: ${answer} · systemd: ${sample.active ?? "?"}`;
+    if (app.type === "static") return `Melalui Caddy (${app.domains[0]}): ${answer}`;
+    return `Pemeriksaan kesehatan ${app.health ?? "/"}: ${answer} · systemd: ${sample.active ?? "?"}`;
   }
 
   async function sampleApps(now: number, ts: number, apps: AgentApp[]) {
@@ -366,8 +378,8 @@ export function createMonitor(deps: MonitorDeps) {
             now,
             `crash:${app.name}`,
             "warning",
-            `${app.name} crash dan dijalankan ulang systemd`,
-            `Restart otomatis ke-${sample.restarts} sejak start terakhir. Cek log di panel.`,
+            `${app.name} berhenti mendadak dan dimulai ulang oleh systemd`,
+            `Mulai ulang otomatis ke-${sample.restarts} sejak terakhir dijalankan. Periksa log di panel.`,
             appLink(app.name),
           );
         }
@@ -387,6 +399,7 @@ export function createMonitor(deps: MonitorDeps) {
   function checkBackup(now: number, app: AgentApp) {
     const key = `backup:${app.name}`;
     const backup = app.backup;
+    const backupLink = panelLink(`/backups/${app.name}`);
     if (!backup?.enabled || backup.lastAt === null) {
       resolve(now, key);
       return;
@@ -396,9 +409,9 @@ export function createMonitor(deps: MonitorDeps) {
         now,
         key,
         "critical",
-        `Backup ${app.name} gagal`,
-        `${backup.error ?? "tanpa keterangan"}. Cek: sudo shiplite backup-status`,
-        appLink(app.name),
+        `Cadangan ${app.name} gagal`,
+        `${sentence(backup.error)} Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.`,
+        backupLink,
       );
       return;
     }
@@ -408,9 +421,9 @@ export function createMonitor(deps: MonitorDeps) {
         now,
         key,
         "warning",
-        `Backup ${app.name} terlambat`,
-        `Backup terakhir berhasil ${durationText(now - last)} lalu. Cek timer: systemctl status shiplite-backup.timer`,
-        appLink(app.name),
+        `Cadangan ${app.name} terlambat`,
+        `Cadangan terakhir yang berhasil dibuat ${durationText(now - last)} yang lalu. Pilih Cadangkan sekarang di halaman Cadangan. Jika besok masih terlambat, periksa jadwalnya di server: systemctl status shiplite-backup.timer`,
+        backupLink,
       );
       return;
     }
@@ -432,8 +445,8 @@ export function createMonitor(deps: MonitorDeps) {
         now,
         `deploy:${app.name}`,
         "critical",
-        `Deploy ${app.name} gagal (${short(last.sha)})`,
-        `${last.error ?? "tanpa keterangan"}. Versi lama tetap jalan.`,
+        `Deployment ${app.name} gagal (${short(last.sha)})`,
+        `${sentence(last.error)}${app.current === null ? "" : " Versi sebelumnya tetap berjalan."}`,
         appLink(app.name),
       );
     } else if (last.result === "rollback") {
@@ -441,7 +454,7 @@ export function createMonitor(deps: MonitorDeps) {
         now,
         `deploy:${app.name}`,
         "warning",
-        `${app.name} di-rollback ke ${short(last.sha)}`,
+        `${app.name} dikembalikan ke versi ${short(last.sha)}`,
         null,
         appLink(app.name),
       );
@@ -467,7 +480,7 @@ export function createMonitor(deps: MonitorDeps) {
           key,
           "critical",
           `Sertifikat ${domain} bermasalah`,
-          result.error ?? "masa berlaku tidak terbaca",
+          `${sentence(certProblem(result.error ?? "masa berlaku tidak terbaca"))} Pastikan DNS domain mengarah ke server ini, lalu periksa log Caddy (journalctl -u caddy).`,
           alertsLink(),
         );
       } else if (days < RULES.certWarnDays) {
@@ -476,7 +489,7 @@ export function createMonitor(deps: MonitorDeps) {
           key,
           days < RULES.certCriticalDays ? "critical" : "warning",
           `Sertifikat ${domain} tinggal ${days} hari`,
-          `Berlaku sampai ${dateText(result.validTo ?? now, deps.timeZone)}. Caddy seharusnya sudah memperpanjang; cek log Caddy (journalctl -u caddy).`,
+          `Berlaku sampai ${dateText(result.validTo ?? now, deps.timeZone)}. Caddy seharusnya sudah memperpanjang; periksa log Caddy (journalctl -u caddy).`,
           alertsLink(),
         );
       } else {
@@ -604,12 +617,16 @@ export function createMonitor(deps: MonitorDeps) {
       }
     },
 
-    /** Pesan tes langsung ke satu kanal (tanpa antrean); error dilempar ke pemanggil. */
-    async sendTest(username: string, name: ChannelName): Promise<void> {
-      const channel = deps.channels.find((c) => c.name === name);
+    /** Pesan uji langsung ke satu saluran (tanpa antrean); error dilempar ke pemanggil. */
+    async sendTest(
+      username: string,
+      name: ChannelName,
+      channels: Channel[] = deps.channels,
+    ): Promise<void> {
+      const channel = channels.find((c) => c.name === name);
       if (!channel) throw new Error(`${CHANNEL_LABEL[name]} belum diatur`);
       await channel.notifier.send(
-        `🔔 Tes notifikasi panel server (dikirim oleh ${username}). Peringatan akan masuk ke ${CHANNEL_LABEL[name]} ini.${alertsLink() === null ? "" : `\n${alertsLink()}`}`,
+        `🔔 Pesan uji dari panel server (dikirim oleh ${username}). Peringatan akan dikirim ke ${CHANNEL_LABEL[name]} ini.${alertsLink() === null ? "" : `\n${alertsLink()}`}`,
       );
     },
 

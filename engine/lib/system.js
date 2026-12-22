@@ -1,7 +1,7 @@
 // @ts-check
 // Semua efek samping (perintah, HTTP, waktu, log) lewat objek System, supaya test bisa
 // menggantinya tanpa menyentuh systemd/Caddy sungguhan.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 
 /** @typedef {{ status: number, stdout: string, stderr: string }} RunResult */
@@ -27,6 +27,23 @@ export function realRun(cmd, args, opts = {}) {
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+/** @typedef {(cmd: string, args: string[], onData: (data: Buffer) => void) => Promise<number>} Stream hasil: kode keluar */
+
+/**
+ * Jalankan perintah dan teruskan keluarannya selagi berjalan. stdout dan stderr lewat satu pipa supaya urutannya
+ * tetap; Node tidak bisa memberi satu pipa untuk keduanya, jadi sh yang menyambungkannya. Perintah dan argumennya
+ * hanya lewat "$@", tidak pernah dibaca sh sebagai skrip.
+ * @type {Stream}
+ */
+export function realStream(cmd, args, onData) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/sh", ["-c", 'exec "$@" 2>&1', "sh", cmd, ...args], { stdio: ["ignore", "pipe", "ignore"] });
+    child.stdout.on("data", onData);
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+}
+
 /** @returns {System} */
 export function realSystem() {
   return {
@@ -46,8 +63,11 @@ export function realSystem() {
   };
 }
 
+/** Perintah sistem yang gagal; pesannya memuat perintah dan alasannya, jadi argumennya tidak boleh berisi rahasia. */
+export class CommandError extends Error {}
+
 /**
- * Jalankan perintah; lempar error kalau gagal.
+ * Jalankan perintah; lempar CommandError kalau gagal.
  * @param {Run} run
  * @param {string} cmd
  * @param {string[]} args
@@ -57,7 +77,7 @@ export function must(run, cmd, args, opts) {
   const result = run(cmd, args, opts);
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout).trim().slice(-800);
-    throw new Error(`${cmd} ${args.join(" ")} gagal (kode ${result.status})${detail ? `:\n${detail}` : ""}`);
+    throw new CommandError(`${cmd} ${args.join(" ")} gagal (kode ${result.status})${detail ? `:\n${detail}` : ""}`);
   }
   return result;
 }
@@ -80,6 +100,10 @@ export function platformPaths(root = "/") {
     /** `default_sni <ip>` untuk pintu IP panel (klien tidak mengirim SNI saat membuka alamat IP). */
     panelGlobal: at("etc", "caddy", "global.d", "panel.caddy"),
     systemdDir: at("etc", "systemd", "system"),
+    /** Crontab per user (<user>), kalau cron terpasang; dihapus bersama app-nya (lib/app-admin.js). */
+    cronSpool: at("var", "spool", "cron", "crontabs"),
+    /** Satu berkas per user yang `systemd --user`-nya jalan tanpa login; dihapus bersama app-nya. */
+    lingerDir: at("var", "lib", "systemd", "linger"),
     deployAuthorizedKeys: at("home", "deploy", ".ssh", "authorized_keys"),
     hostKey: at("etc", "ssh", "ssh_host_ed25519_key.pub"),
     backupConfig: at("etc", "shiplite", "backup.json"),
@@ -101,6 +125,14 @@ export function platformPaths(root = "/") {
     /** Storage sertifikat Caddy dari paket Ubuntu (user caddy, HOME=/var/lib/caddy). */
     caddyCertificates: at("var", "lib", "caddy", ".local", "share", "caddy", "certificates"),
     backupState: at("var", "lib", "shiplite", "backup-state.json"),
+    /** Kunci pencadangan (satu pencadangan pada satu waktu) dan penulisan authorized_keys (lib/lock.js). */
+    backupLock: at("var", "lib", "shiplite", "backup.lock"),
+    keysLock: at("var", "lib", "shiplite", "keys.lock"),
+    /** Versi Node terbaru dari nodejs.org, paling lama 24 jam (lib/runtime-install.js). */
+    nodeLatest: at("var", "lib", "shiplite", "node-latest.json"),
+    /** Catatan dan log pekerjaan panel, 700; rahasianya hanya di tmpfs, 700 (lib/jobs.js). */
+    jobs: at("var", "lib", "shiplite", "jobs"),
+    jobSecrets: at("run", "shiplite", "jobs"),
     backupTmp: at("var", "tmp", "shiplite-backup"),
     nodeBin: "/usr/bin/node",
     /** Dari paket cloudflared; dipakai tunnel panel (lib/tunnel.js). */
@@ -111,8 +143,12 @@ export function platformPaths(root = "/") {
     deploySsh: "/usr/local/bin/shiplite-deploy-ssh",
     /** Satu-satunya perintah yang boleh dijalankan user deploy lewat sudo (sudoers). */
     deployBin: "/usr/local/bin/shiplite-deploy",
-    /** Socket agent untuk panel (shiplite-agent.socket). */
+    /** Pelaksana satu pekerjaan panel, dinyalakan lewat systemd-run (lib/jobs.js). */
+    jobBin: "/usr/local/bin/shiplite-job",
+    /** Socket agent untuk app yang diberi `shiplite agent-access` (shiplite-agent.socket). */
     agentSocket: "/run/shiplite/agent.sock",
+    /** Socket agent khusus panel: operasi di atas + lib/agent-admin.js (shiplite-admin.socket). */
+    adminSocket: "/run/shiplite/admin.sock",
     /** Folder milik platform di dalam tiap release app (relatif; config yang dibuat saat deploy). */
     platformDir: ".shiplite",
   };

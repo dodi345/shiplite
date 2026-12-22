@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// @ts-check
+// Kerjakan satu pekerjaan panel (lib/jobs.js): shiplite-job <id>, dinyalakan agent lewat systemd-run. Hasilnya ditulis
+// ke catatan pekerjaan; yang keluar di sini hanya kesalahan di luar pekerjaannya sendiri (journald).
+import os from "node:os";
+import { runJob } from "../lib/jobs.js";
+import { platformPaths, realStream, realSystem } from "../lib/system.js";
+
+if (process.getuid?.() !== 0) {
+  console.error("shiplite-job dijalankan oleh systemd sebagai root");
+  process.exit(1);
+}
+// Unit sementara tidak punya HOME (dipakai caddy dan add-apt-repository), dan apt tidak boleh bertanya.
+process.env.HOME ??= os.homedir();
+process.env.DEBIAN_FRONTEND ??= "noninteractive";
+try {
+  const job = await runJob({ paths: platformPaths(), sys: realSystem(), stream: realStream }, process.argv[2] ?? "");
+  process.exitCode = job.status === "ok" || job.status === "stopped" ? 0 : 1;
+} catch (error) {
+  console.error(`[job] ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

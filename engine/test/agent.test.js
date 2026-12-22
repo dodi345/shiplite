@@ -13,6 +13,7 @@ import {
   installCloudflared,
   createTestEnv,
   fakeSystem,
+  holdLock,
   installPanelBundle,
   makeArchive,
   NODE_FILES,
@@ -98,6 +99,87 @@ describe("agent: permintaan yang ditolak", () => {
   });
 });
 
+describe("agent: baris log tidak bisa dipalsukan", () => {
+  const FORGED = "x\n[agent] restart words oleh admin";
+  const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+  it("field yang tidak dipakai operasinya tidak dicatat, di kedua socket", async () => {
+    await registerAndDeploy();
+    installPanelBundle(env.paths);
+    const deployed = { paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => "203.0.113.10" };
+    assert.equal(await main(["panel-deploy", "--ip", "203.0.113.10"], deployed), 0);
+    for (const admin of [false, true]) {
+      /** @type {[Record<string, unknown>, string][]} */
+      const cases = [
+        [{ op: "restart", name: "words", key: FORGED }, "[agent] restart words oleh budi"],
+        [{ op: "panel-domain", domain: null, name: FORGED, key: FORGED }, "[agent] panel-domain oleh budi"],
+        [{ op: "panel-ip", open: true, name: FORGED, key: FORGED }, "[agent] panel-ip open=true oleh budi"],
+        [{ op: "panel-access", off: true, name: FORGED, key: FORGED }, "[agent] panel-access oleh budi"],
+        [{ op: "env-set", name: "words", key: "A", value: "1" }, "[agent] env-set words A oleh budi"],
+      ];
+      for (const [request, expected] of cases) {
+        const fake = fakeSystem();
+        const response = await handleRequest({ ...request, actor: "budi" }, { paths: env.paths, sys: fake.sys, stableMs: 0, admin });
+        assert.equal(response.ok, true, JSON.stringify([request, response]));
+        assert.equal(fake.logs.filter((line) => line.startsWith("[agent]")).at(-1), expected);
+        assert.ok(!fake.logs.join("").includes("admin"), fake.logs.join("|"));
+      }
+    }
+  });
+
+  it("baris kesalahan: karakter kontrol, pemisah baris Unicode, dan bidi ditulis sebagai kode; panjangnya dibatasi", async () => {
+    await registerAndDeploy();
+    const nasty = `${FORGED}\r\u001b[2J\u0085\u2028\u2029\u202e\u2066\u200f`;
+    const runHook = (/** @type {string} */ cmd) => {
+      if (cmd === "systemctl") throw new Error(nasty + "z".repeat(50_000));
+      return undefined;
+    };
+    for (const request of [
+      { op: "restart", name: "words" },
+      { op: "env-set", name: "words", key: "A", value: "1", restart: true },
+    ]) {
+      const { fake } = await call(request, { runHook });
+      const lines = fake.logs.filter((line) => line.startsWith("[agent] error"));
+      assert.ok(lines.length > 0, fake.logs.join("|").slice(0, 300));
+      for (const line of lines) {
+        assert.doesNotMatch(line, UNSAFE);
+        assert.ok(line.includes("\\u{a}[agent] restart words oleh admin\\u{d}\\u{1b}[2J\\u{85}\\u{2028}\\u{2029}\\u{202e}\\u{2066}\\u{200f}"), line.slice(0, 300));
+        assert.ok(line.length < 4200, String(line.length));
+      }
+    }
+  });
+});
+
+describe("agent: state.json yang rusak", () => {
+  it("satu app dengan state.json rusak tidak menggagalkan list, status, atau app lain", async () => {
+    await registerAndDeploy();
+    await main(["register", "rusak"], { paths: env.paths, sys: fakeSystem().sys });
+    const { state } = appPaths(env.paths, "rusak");
+    const ref = { release: "r1", sha: "abcdef1", at: "2026-11-24T09:00:00.000Z" };
+    /** @type {[unknown, unknown, unknown[]][]} isi, current, history */
+    const cases = [
+      [null, null, []],
+      [5, null, []],
+      [[], null, []],
+      [{ current: "r1", previous: 5, history: "x" }, null, []],
+      [{ current: { release: 1, sha: "a", at: "b" }, previous: [], history: { 0: ref, length: 1 } }, null, []],
+      [{ current: ref, history: [null, 5, "x", [], { ...ref }, { ...ref, result: "aneh" }, { ...ref, sha: null, result: "ok" }, { ...ref, result: "ok" }] }, ref, [{ ...ref, result: "ok" }]],
+      [{ current: { ...ref, title: 5, repository: null }, history: [{ ...ref, result: "failed", error: { a: 1 } }] }, ref, [{ ...ref, result: "failed" }]],
+    ];
+    for (const [content, current, history] of cases) {
+      fs.writeFileSync(state, JSON.stringify(content));
+      const label = JSON.stringify(content);
+      const { response } = await call({ op: "list" });
+      assert.equal(response.ok, true, label);
+      const [broken, words] = /** @type {any[]} */ (response.data);
+      assert.deepEqual([broken.name, broken.current, broken.previous, broken.lastDeploy], ["rusak", current, null, history.at(-1) ?? null], label);
+      assert.equal(words.current.sha, "abcdef1234");
+      const status = await call({ op: "status", name: "rusak" });
+      assert.deepEqual(/** @type {any} */ (status.response.data).history, history, label);
+    }
+  });
+});
+
 describe("agent: operasi", () => {
   it("list dan status: info app + properti systemd + repo commit, tanpa isi env", async () => {
     await registerAndDeploy();
@@ -116,6 +198,17 @@ describe("agent: operasi", () => {
 
     const status = await call({ op: "status", name: "words" });
     assert.equal(/** @type {any} */ (status.response.data).history.at(-1).result, "ok");
+  });
+
+  it("list dan status membawa judul commit di current, lastDeploy, dan history", async () => {
+    await main(["register", "words"], { paths: env.paths, sys: fakeSystem().sys });
+    const archive = makeArchive(env.root, nodeManifest("words"), { ...NODE_FILES, ".shiplite-commit": "Tambah halaman bantuan\n" });
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: "abcdef1234", archive, stableMs: 0 });
+    const [app] = /** @type {any[]} */ ((await call({ op: "list" })).response.data);
+    assert.equal(app.current.title, "Tambah halaman bantuan");
+    assert.equal(app.lastDeploy.title, "Tambah halaman bantuan");
+    const status = /** @type {any} */ ((await call({ op: "status", name: "words" })).response.data);
+    assert.equal(status.history.at(-1).title, "Tambah halaman bantuan");
   });
 
   it("app python tampil seperti app node: port, health, batas RAM, properti systemd", async () => {
@@ -204,13 +297,62 @@ describe("agent: operasi", () => {
     it("app belum pernah di-deploy → nilai disimpan tanpa restart (tidak dikembalikan)", async () => {
       await main(["register", "words"], { paths: env.paths, sys: fakeSystem().sys });
       const { response, fake } = await call({ op: "env-set", name: "words", key: "TOKEN", value: "x", restart: true });
-      const result = /** @type {any} */ (response.data).restart;
-      assert.equal(result.ok, false);
-      assert.equal(result.reverted, false);
-      assert.match(result.error, /belum pernah di-deploy/);
+      assert.deepEqual(response, { ok: true, data: { key: "TOKEN", restart: { ok: true, skipped: true } } });
       assert.match(fs.readFileSync(appPaths(env.paths, "words").env, "utf8"), /^TOKEN=x$/m);
       assert.equal(restarts(fake.calls), 0);
+      const unset = await call({ op: "env-unset", name: "words", key: "TOKEN", restart: true });
+      assert.deepEqual(unset.response, { ok: true, data: { key: "TOKEN", restart: { ok: true, skipped: true } } });
     });
+  });
+
+  it("env-set saat app sedang di-deploy: error 'app sedang di-deploy', isi .env tidak berubah, tidak ada systemctl restart", async () => {
+    await registerAndDeploy();
+    const app = appPaths(env.paths, "words");
+    const before = fs.readFileSync(app.env, "utf8");
+    const free = holdLock(app.lock, "deploy");
+    for (const request of [
+      { op: "env-set", name: "words", key: "TOKEN", value: "nilai-baru", restart: true },
+      { op: "env-set", name: "words", key: "TOKEN", value: "nilai-baru" },
+      { op: "env-unset", name: "words", key: "TOKEN", restart: true },
+      { op: "restart", name: "words" },
+    ]) {
+      const { response, fake } = await call(request);
+      assert.deepEqual(response, { ok: false, error: "app sedang di-deploy; coba lagi nanti" }, JSON.stringify(request));
+      assert.equal(fs.readFileSync(app.env, "utf8"), before);
+      assert.ok(!fake.calls.some((c) => c.startsWith("systemctl")), fake.calls.join("\n"));
+    }
+    free();
+    assert.equal((await call({ op: "env-set", name: "words", key: "TOKEN", value: "nilai-baru", restart: true })).response.ok, true);
+    assert.equal(fs.existsSync(app.lock), false);
+  });
+
+  it("env-set yang menunggu kunci memakai isi .env terbaru, dan satu kunci dipegang sampai restart selesai", async () => {
+    await registerAndDeploy();
+    const app = appPaths(env.paths, "words");
+    const free = holdLock(app.lock, "env");
+    /** @type {string[]} */
+    const kinds = [];
+    const fake = fakeSystem({
+      runHook: (cmd, args) => {
+        if (cmd === "systemctl" && args[0] === "restart") kinds.push(JSON.parse(fs.readFileSync(app.lock, "utf8")).kind);
+        return undefined;
+      },
+    });
+    let first = true;
+    fake.sys.sleep = async () => {
+      if (first) {
+        fs.appendFileSync(app.env, "DARI_LAIN=1\n");
+        free();
+      }
+      first = false;
+    };
+    const response = await handleRequest(
+      { op: "env-set", name: "words", key: "BARU", value: "x", restart: true },
+      { paths: env.paths, sys: fake.sys, healthTimeoutMs: 5_000, stableMs: 0 },
+    );
+    assert.deepEqual(response, { ok: true, data: { key: "BARU", restart: { ok: true } } });
+    assert.match(fs.readFileSync(app.env, "utf8"), /^DARI_LAIN=1\nBARU=x$/m);
+    assert.deepEqual(kinds, ["env"]);
   });
 
   it("restart dan rollback memakai alur deploy yang sama (health check)", async () => {
@@ -285,7 +427,7 @@ describe("CLI: env-set, env-unset, agent-access", () => {
     await registerAndDeploy();
     const fake = fakeSystem();
     assert.equal(await main(["agent-access", "words"], { paths: env.paths, sys: fake.sys }), 0);
-    assert.ok(fake.calls.includes("usermod -aG platform-agent app-words"));
+    assert.deepEqual(fake.calls.filter((c) => c.startsWith("usermod")), ["usermod -aG platform-agent app-words"], "grup socket admin tidak pernah diberikan");
     assert.equal(await main(["agent-access", "hantu"], { paths: env.paths, sys: fakeSystem().sys }), 1);
   });
 });

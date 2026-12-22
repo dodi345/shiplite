@@ -35,7 +35,7 @@ PANEL_JSON="${SP_PANEL_JSON:-$SL_ETC/panel.json}"
 SHIPLITE_CMD="${SP_SHIPLITE_BIN:-$SL_BIN/shiplite}"
 # Seam test: awalan path untuk step_cloudflared (keyring, sources apt, /usr/bin/cloudflared).
 APT_ROOT="${SP_APT_ROOT:-}"
-# Seam test: awalan path untuk step_caddy_config (/etc/caddy, /etc/systemd, /run/caddy, /srv/apps).
+# Seam test: awalan path untuk step_caddy_config (/etc/caddy, /etc/systemd, /run/caddy, /srv/apps) dan step_units (/srv/apps).
 CADDY_ROOT="${SP_CADDY_ROOT:-}"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -71,7 +71,7 @@ step_caddy() {
   caddy version
 }
 
-# Node milik platform (NodeSource, /usr/bin/node): menjalankan perintah shiplite, shiplite-deploy, shiplite-agent.
+# Node milik platform (NodeSource, /usr/bin/node): menjalankan perintah shiplite, shiplite-deploy, shiplite-agent, shiplite-job.
 # Runtime app ada terpisah di /opt/runtimes (shiplite runtime ensure).
 step_node() {
   if [[ "$(node --version 2> /dev/null | sed -E 's/^v([0-9]+).*/\1/')" != "$NODE_MAJOR" ]]; then
@@ -171,7 +171,7 @@ step_cli() {
   rm -rf "$SL_LIB"
   mv "$SL_LIB.new" "$SL_LIB"
   local cmd
-  for cmd in shiplite shiplite-deploy shiplite-deploy-ssh shiplite-agent; do
+  for cmd in shiplite shiplite-deploy shiplite-deploy-ssh shiplite-agent shiplite-job; do
     ln -sfn "$SL_LIB/bin/$cmd" "$SL_BIN/$cmd"
   done
   ln -sfn "$SL_BIN/shiplite" "$SL_BIN/app"
@@ -210,17 +210,31 @@ step_units() {
   install -m 644 "$SRC/systemd/app-worker@.service" /etc/systemd/system/app-worker@.service
   install -m 644 "$SRC/systemd/shiplite-tunnel.service" /etc/systemd/system/shiplite-tunnel.service
   install -D -m 755 "$SRC/setup/motd/60-shiplite-panel" /etc/update-motd.d/60-shiplite-panel
+  # Riwayat deploy dari Shiplite sebelum 0.4 bisa dibaca semua app; yang baru ditulis 600 (lib/registry.js).
+  local state
+  for state in "$CADDY_ROOT"/srv/apps/*/state.json; do
+    if [[ -f "$state" && ! -L "$state" ]]; then chmod 600 "$state"; fi
+  done
   systemctl daemon-reload
 }
 
-# Agent untuk panel: socket /run/shiplite/agent.sock (lihat systemd/shiplite-agent.socket), grup platform-agent.
+# Agent, dua socket: /run/shiplite/agent.sock (grup platform-agent, app dengan `shiplite agent-access`) dan
+# /run/shiplite/admin.sock (grup platform-admin, hanya panel). Keanggotaan panel diberikan `shiplite panel-deploy` di
+# step_panel, yang juga me-restart panel sehingga grup barunya berlaku; app lain tidak di-restart.
 step_agent() {
-  getent group platform-agent > /dev/null || groupadd --system platform-agent
+  local group
+  for group in platform-agent platform-admin; do
+    getent group "$group" > /dev/null || groupadd --system "$group"
+  done
   install -m 644 "$SRC/systemd/shiplite-agent.socket" /etc/systemd/system/shiplite-agent.socket
   install -m 644 "$SRC/systemd/shiplite-agent@.service" /etc/systemd/system/shiplite-agent@.service
+  install -m 644 "$SRC/systemd/shiplite-admin.socket" /etc/systemd/system/shiplite-admin.socket
+  install -m 644 "$SRC/systemd/shiplite-admin@.service" /etc/systemd/system/shiplite-admin@.service
+  # Catatan pekerjaan panel (lib/jobs.js); /run/shiplite/jobs dibuat saat dibutuhkan karena isi /run hilang saat reboot.
+  install -d -m 700 "$SL_VAR_LIB" "$SL_VAR_LIB/jobs"
   systemctl daemon-reload
-  systemctl enable --quiet shiplite-agent.socket
-  systemctl restart shiplite-agent.socket
+  systemctl enable --quiet shiplite-agent.socket shiplite-admin.socket
+  systemctl restart shiplite-agent.socket shiplite-admin.socket
 }
 
 # Backup off-site: timer harian, aktif setelah sudo shiplite backup-setup.

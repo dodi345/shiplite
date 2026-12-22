@@ -1,6 +1,6 @@
-# Shiplite: socket agent untuk panel. Hanya grup platform-agent yang bisa membuka socket ini
+# Shiplite: socket agent untuk app yang diberi izin (panel memakai shiplite-admin.socket). Hanya grup platform-agent yang bisa membuka socket ini
 # (diberikan per app dengan `sudo shiplite agent-access <nama>`). Satu proses agent per koneksi.
-# Path socket = platformPaths().agentSocket = default AGENT_SOCKET panel (dicek test/naming.test.js).
+# Path socket = platformPaths().agentSocket (dicek test/naming.test.js).
 [Unit]
 Description=Shiplite agent socket
 

@@ -395,28 +395,36 @@ export async function planOriginMoves(ctx) {
 /** @type {Record<RecordDecision["kind"], string>} */
 const DECISION_LABEL = { ok: "ok", create: "belum ada", fix: "perlu diperbaiki", adopt: "manual (bisa diambil alih)", conflict: "bentrok" };
 
+/** @typedef {{ kind: "missing" | "foreign" | "here" | "elsewhere", ip: string | null }} OriginView */
+/** @typedef {{ domain: string, app: string, state: RecordDecision["kind"], reason: string | null }} DomainView */
 /**
- * Kondisi DNS untuk `shiplite dns-status`: origin per zone, lalu status tiap domain app aktif.
+ * @typedef {object} ZoneView
+ * @property {string} name
+ * @property {string} status
+ * @property {string | null} ssl null = tidak terbaca
+ * @property {OriginView} origin
+ * @property {DomainView[]} domains
+ */
+/** @typedef {{ originIp: string, zones: ZoneView[], outside: { domain: string, app: string }[] }} DnsStatus */
+
+/**
+ * Kondisi DNS: origin per zone, status tiap domain app aktif, dan domain yang zone-nya di luar akun.
  * Hanya membaca.
  * @param {DnsContext} ctx
- * @returns {Promise<string[]>}
+ * @returns {Promise<DnsStatus>}
  */
-export async function dnsStatusLines(ctx) {
+export async function dnsStatusView(ctx) {
   const { config, cf } = requireDns(ctx);
   const zones = await cf.listZones();
   /** @type {Map<string, { zone: Zone, items: { app: string, domain: string }[] }>} */
   const byZone = new Map();
-  /** @type {string[]} */
+  /** @type {DnsStatus["outside"]} */
   const outside = [];
-  let apps = 0;
   for (const app of listAppNames(ctx.paths)) {
-    const manifest = readActiveManifest(ctx.paths, app);
-    if (manifest === null) continue;
-    apps += 1;
-    for (const domain of manifest.domains) {
+    for (const domain of readActiveManifest(ctx.paths, app)?.domains ?? []) {
       const zone = findZone(zones, domain);
       if (zone === null) {
-        outside.push(`${domain} (${app}): zone belum ada di akun Cloudflare`);
+        outside.push({ domain, app });
         continue;
       }
       const entry = byZone.get(zone.id) ?? { zone, items: [] };
@@ -424,32 +432,60 @@ export async function dnsStatusLines(ctx) {
       byZone.set(zone.id, entry);
     }
   }
-  if (apps === 0) return ["Belum ada app yang di-deploy."];
 
-  /** @type {string[]} */
-  const lines = [];
+  /** @type {ZoneView[]} */
+  const views = [];
   for (const { zone, items } of byZone.values()) {
-    const origin = classifyOrigin(await cf.listRecords(zone.id, { name: originName(zone.name) }));
-    const originText =
-      origin.kind === "missing"
-        ? "belum ada"
-        : origin.kind === "foreign"
-          ? "bentrok (bukan buatan platform)"
-          : `${origin.record.content} (${origin.record.content === config.originIp ? "server ini" : "server lain"})`;
-    let ssl = "";
+    const found = classifyOrigin(await cf.listRecords(zone.id, { name: originName(zone.name) }));
+    /** @type {OriginView} */
+    const origin =
+      found.kind === "owned"
+        ? { kind: found.record.content === config.originIp ? "here" : "elsewhere", ip: found.record.content }
+        : { kind: found.kind, ip: null };
+    /** @type {string | null} */
+    let ssl = null;
     try {
       ssl = await cf.sslMode(zone.id);
     } catch (error) {
       if (!(error instanceof CloudflareError) || error.status === 0) throw error;
-      ssl = "tidak terbaca";
     }
-    lines.push(`${originName(zone.name)}: ${originText} · SSL ${ssl} · zone ${zone.status}`);
-    const originIp = origin.kind === "owned" ? origin.record.content : config.originIp;
+    const originIp = origin.ip ?? config.originIp;
+    /** @type {DomainView[]} */
+    const domains = [];
     for (const { app, domain } of items) {
       const decision = decideRecord({ app, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp });
-      const label = decision.kind === "conflict" ? `bentrok: ${decision.reason}` : DECISION_LABEL[decision.kind];
-      lines.push(`  ${domain} (${app}): ${label}`);
+      domains.push({ domain, app, state: decision.kind, reason: decision.kind === "conflict" ? decision.reason : null });
+    }
+    views.push({ name: zone.name, status: zone.status, ssl, origin, domains });
+  }
+  return { originIp: config.originIp, zones: views, outside };
+}
+
+/**
+ * Teks `shiplite dns-status`, dari dnsStatusView.
+ * @param {DnsContext} ctx
+ * @returns {Promise<string[]>}
+ */
+export async function dnsStatusLines(ctx) {
+  const { zones, outside } = await dnsStatusView(ctx);
+  if (zones.length === 0 && outside.length === 0 && listAppNames(ctx.paths).every((app) => readActiveManifest(ctx.paths, app) === null)) {
+    return ["Belum ada app yang di-deploy."];
+  }
+
+  /** @type {string[]} */
+  const lines = [];
+  for (const zone of zones) {
+    const { kind, ip } = zone.origin;
+    const originText =
+      kind === "missing"
+        ? "belum ada"
+        : kind === "foreign"
+          ? "bentrok (bukan buatan platform)"
+          : `${ip} (${kind === "here" ? "server ini" : "server lain"})`;
+    lines.push(`${originName(zone.name)}: ${originText} · SSL ${zone.ssl ?? "tidak terbaca"} · zone ${zone.status}`);
+    for (const { domain, app, state, reason } of zone.domains) {
+      lines.push(`  ${domain} (${app}): ${state === "conflict" ? `bentrok: ${reason}` : DECISION_LABEL[state]}`);
     }
   }
-  return [...lines, ...outside];
+  return [...lines, ...outside.map(({ domain, app }) => `${domain} (${app}): zone belum ada di akun Cloudflare`)];
 }

@@ -8,9 +8,9 @@ import { type Config, ConfigError, parseConfig } from "./config.js";
 import { type Access, createDoorsReader, panelUrl } from "./doors.js";
 import { createApp } from "./http/app.js";
 import { webRootIfBuilt } from "./http/static.js";
-import { type Channel, createMonitor } from "./monitor/monitor.js";
+import { createMonitor } from "./monitor/monitor.js";
 import { createMonitorStore } from "./monitor/store.js";
-import { createDiscordNotifier, createHeartbeat, createTelegramNotifier } from "./notify.js";
+import { createChannels, createHeartbeat } from "./notify.js";
 import { checkCert, checkHealth, probeSite, readCpuTimes } from "./probe.js";
 import { openStore } from "./store.js";
 import { readServerStats } from "./system.js";
@@ -48,18 +48,12 @@ const store = openStore(config.databasePath);
 const metrics = createMonitorStore(store.db);
 const agent = createAgent(config.agentSocket);
 const telegram = config.telegram;
-const channels: Channel[] = [];
-if (telegram !== null && telegram.chatId !== null)
-  channels.push({
-    name: "telegram",
-    notifier: createTelegramNotifier(telegram.token, telegram.chatId),
-  });
-if (config.discordWebhookUrl !== null)
-  channels.push({ name: "discord", notifier: createDiscordNotifier(config.discordWebhookUrl) });
+const channels = createChannels(config);
 
 const monitor = createMonitor({
   store: metrics,
-  agent,
+  // Monitor hanya membaca daftar app: agent yang macet harus cepat ketahuan, tidak menunggu 300 detik.
+  agent: createAgent(config.agentSocket, 120_000),
   readStats: readServerStats,
   readCpu: readCpuTimes,
   checkHealth: (port, path) => checkHealth(port, path),
@@ -90,9 +84,11 @@ const app = createApp({
     telegram: telegram === null ? "off" : telegram.chatId === null ? "no-chat" : "on",
     discord: config.discordWebhookUrl === null ? "off" : "on",
     heartbeat: config.heartbeatUrl !== null,
-    sendTest: (username, channel) => monitor.sendTest(username, channel),
+    sendTest: (username, channel, unsaved) =>
+      monitor.sendTest(username, channel, unsaved && createChannels(unsaved)),
     lastTickAt: () => monitor.lastTickAt(),
   },
+  startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
   now: () => Date.now(),
   webRoot: webRootIfBuilt(fileURLToPath(new URL("./web", import.meta.url))),
 });
@@ -126,5 +122,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       store.close();
       process.exit(0);
     });
+    // Permintaan yang masih menunggu agent (sampai 300 detik) tidak boleh menahan restart panel.
+    setTimeout(() => {
+      if ("closeAllConnections" in server) server.closeAllConnections();
+    }, 2_000);
   });
 }

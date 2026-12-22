@@ -2,14 +2,16 @@
 
 Panel untuk app di Shiplite (engine: [../engine/README.md](../engine/README.md)):
 
-- **Dashboard:** RAM, swap, disk, load, uptime, update yang menunggu, tanda perlu reboot, dan status tiap app
-  (RAM/CPU, restart otomatis, health check, versi + link commit, waktu deploy).
-- **Aksi:** restart, rollback, dan ubah env. Env hanya menampilkan nama variabel, nilainya tidak pernah; menyimpan
-  perubahan langsung me-restart app dan menjalankan health check. Kalau restart gagal,
-  nilai lama otomatis dikembalikan dan app di-restart lagi (engine sebelum Shiplite: nilai baru tetap tersimpan).
-- **Log per app**, dan **audit** semua login dan aksi.
-- **Riwayat 7 hari** (dicatat tiap menit): grafik CPU, RAM, swap, disk, RAM tiap app, waktu respons health
-  check, dan uptime per app.
+- **Aplikasi:** status tiap aplikasi (RAM/CPU, restart otomatis, health check, versi, waktu dan judul deployment), tambah
+  aplikasi dalam tiga langkah, mulai ulang, kembali ke versi sebelumnya, dan hapus.
+- **Variabel lingkungan:** hanya nama variabel yang ditampilkan, nilainya tidak pernah. Menyimpan perubahan me-restart
+  aplikasi dan menjalankan health check. Kalau restart gagal, nilai lama dikembalikan dan aplikasi di-restart lagi.
+- **Log** per aplikasi dan worker, serta **Perintah** sekali jalan sebagai user aplikasi itu (maks. 10 menit, tanpa shell;
+  hasilnya bisa memuat nilai variabel, dan log-nya dihapus setelah 24 jam).
+- **Domain, Cadangan, dan Runtime:** padanan `dns-*`, `backup-*`, dan `runtime` di terminal.
+- **Aktivitas:** peringatan, proses beserta log-nya, dan audit semua login dan aksi.
+- **Kondisi server dan riwayat 7 hari** (dicatat tiap menit): grafik CPU, RAM, swap, disk, RAM tiap app, waktu respons
+  health check, dan uptime per app, serta hasil `shiplite periksa`.
 - **Peringatan** ke Discord (opsional; Telegram juga bisa) + halaman Peringatan: app mati, crash, deploy gagal/rollback, RAM/disk
   hampir habis, sertifikat HTTPS hampir habis atau bermasalah, agent tidak bisa dihubungi. Ringkasan harian.
 - **Heartbeat** ke Healthchecks.io (opsional): kalau seluruh VM mati, Healthchecks.io yang memberi tahu.
@@ -18,7 +20,8 @@ Stack: Hono + React (Vite) + SQLite bawaan Node (`node:sqlite`), satu proses Nod
 
 ## Keamanan
 
-Panel ini bisa merestart app dan mengubah env, jadi dijaga berlapis:
+Panel ini mengurus seluruh aplikasi di server, jadi dijaga berlapis. Yang dapat dan tidak dapat dilakukan penyerang yang
+menguasai proses panel ada di [../README.md](../README.md), bagian "Jika panel diambil alih".
 
 1. **Pintu masuk.** Panel hanya mendengar di `127.0.0.1:4600`; yang membukanya ke internet adalah Caddy, lewat
    **pintu tunnel** (`https://<acak>.trycloudflare.com`, bawaan server baru; cloudflared meneruskan ke situs Caddy di
@@ -35,15 +38,21 @@ Panel ini bisa merestart app dan mengubah env, jadi dijaga berlapis:
    dalam 15 menit = diblokir (IPv6 dihitung per prefiks /64). Gagal berulang untuk satu username memberi jeda (maks 30
    detik); browser yang pernah berhasil login (cookie perangkat `shiplite_device`, 180 hari) dan terowongan SSH dihitung
    terpisah, jadi penebak password dari internet tidak bisa mengunci pemilik. Browser baru lewat internet tetap ikut jeda.
+   Aksi berisiko (mendaftarkan dan menghapus aplikasi, kunci deployment baru, variabel, Perintah, token Cloudflare,
+   penyimpanan cadangan, pemulihan, pengguna, notifikasi) meminta kode 2FA lagi; untuk Variabel dan Perintah satu kode
+   berlaku 10 menit per aplikasi di sesi itu. Lima kode salah dalam 15 menit mengakhiri sesi.
    Body request API maksimal 64 KB. Admin pertama dibuat dengan kode setup sekali pakai dari CLI di server (halaman `/setup` hanya aktif selama belum ada admin).
 4. **Sesi:** token acak di cookie `HttpOnly`, `Secure`, `SameSite=Strict`; database hanya menyimpan hash-nya; berlaku 12 jam.
 5. **Request yang mengubah data** wajib `Origin` pintu yang dipakai (`https://<alamat tunnel saat ini>`, `https://<ip>`,
-   `https://<domain>`, atau `http://localhost:4600` lewat terowongan SSH) dan body JSON. Rollback wajib mengetik nama
-   app.
-6. **Panel tidak jalan sebagai root.** Aksi lewat agent Shiplite (socket `/run/shiplite/agent.sock`,
-   grup `platform-agent`) yang hanya mengenal: list, status, logs, restart, rollback, env-keys, env-set, env-unset, panel-doors, panel-domain, panel-access, panel-ip, panel-tunnel.
-   Tidak ada perintah bebas, dan tidak ada operasi yang membaca nilai env.
-7. **CSP ketat** (`default-src 'self'`, tanpa inline script/style), `X-Frame-Options: DENY`, `Cache-Control: no-store`
+   `https://<domain>`, atau `http://localhost:4600` lewat terowongan SSH) dan body JSON. Rollback, penghapusan, dan
+   pemulihan wajib mengetik nama app.
+6. **Panel tidak jalan sebagai root.** Aksi lewat agent Shiplite (socket `/run/shiplite/admin.sock`, grup
+   `platform-admin` yang anggotanya hanya panel) dengan daftar operasi tetap; lihat
+   [../engine/README.md](../engine/README.md) bagian 6. Perintah aplikasi dijalankan sebagai user aplikasi itu, tidak
+   pernah sebagai root, dan tidak ada operasi yang mengembalikan nilai env.
+7. **Kunci privat cadangan tidak pernah dikirim ke server.** Peramban membuatnya dan menghitung kunci per berkas dengan
+   WebCrypto (`web/src/lib/backup-key.ts`); lihat [../README.md](../README.md), bagian "Cadangan dan kunci privatnya".
+8. **CSP ketat** (`default-src 'self'`, tanpa inline script/style), `X-Frame-Options: DENY`, `Cache-Control: no-store`
    untuk API.
 
 ## Setup di server
@@ -62,14 +71,14 @@ dari cloudflared, karena alamat itu bisa berganti.
    sudo shiplite panel-setup-code
    ```
    (mencetak alamat dan kodenya; menunggu tunnel sampai 60 detik, atau sertifikat IP sampai 90 detik). Tambah atau atur ulang
-   user: `sudo shiplite panel-user add <nama>` / `sudo shiplite panel-user reset <nama>` (mencetak kode dan alamat `/setup`-nya).
+   user: **Pengaturan › Pengguna**, atau `sudo shiplite panel-user add <nama>` / `sudo shiplite panel-user reset <nama>` (mencetak kode dan alamat `/setup`-nya).
    Di balik layar semuanya memanggil CLI panel: `node dist/cli/setup-code.js first | add <nama> | reset <nama>`.
-2. **Domain dan Cloudflare Access (opsional):** dari **Pengaturan → Pintu masuk** di dashboard, atau lewat terminal:
+2. **Domain dan Cloudflare Access (opsional):** dari **Pengaturan › Akses panel**, atau lewat terminal:
    ```bash
    sudo shiplite panel-deploy --domain panel.example.com --access-team <tim> --access-aud <AUD tag>
    ```
    Buat dulu aplikasi Access (Zero Trust → Access → Applications → Self-hosted, domain panel, policy Allow untuk email
-   kamu) dan salin **Application Audience (AUD) Tag** serta nama tim. Setelah Access aktif pintu IP dan tunnel ditutup.
+   Anda) dan salin **Application Audience (AUD) Tag** serta nama tim. Setelah Access aktif pintu IP dan tunnel ditutup.
 3. **Memperbarui panel:** `sudo shiplite panel-deploy` (pengaturan pintu tersimpan), atau jalankan lagi perintah
    installer satu baris; keduanya memasang ulang panel dari paket terpasang.
 4. **Alamat panel saat ini:** `sudo shiplite panel-url` (juga tampil di setiap login SSH). Pintu tunnel dibuka dan ditutup
@@ -78,7 +87,7 @@ dari cloudflared, karena alamat itu bisa berganti.
    Selalu bisa dipakai, juga saat semua pintu tertutup. Atau `sudo shiplite panel-ip on` untuk membuka pintu IP (`off`
    menutupnya).
 
-## Peringatan (fase 2)
+## Peringatan
 
 Monitor jalan di proses panel yang sama, tiap menit:
 
@@ -98,24 +107,22 @@ Setiap masalah dikirim sekali, lalu ada pesan "Pulih" saat beres. Pesan yang gag
 jam), per kanal. Alamat tunnel dikirim saat kanal pertama kali diisi dan setiap kali berganti. Tanpa kanal, peringatan
 tetap tercatat di halaman Peringatan. Metrik disimpan 8 hari, riwayat peringatan 90 hari (di `data/panel.db`).
 
-**Discord:**
-1. Di Discord: **Edit Channel** (mis. `#server-alert`) → **Integrations** → **Webhooks** → **New Webhook** →
-   **Copy Webhook URL**. URL ini rahasia (berisi token webhook).
-2. `sudo shiplite env-set panel DISCORD_WEBHOOK_URL` (nilai: URL webhook), lalu `sudo shiplite restart panel`.
-3. Tes: tombol **Kirim pesan tes** di kartu Discord (halaman Peringatan).
+Semua saluran diatur di **Pengaturan › Notifikasi** (meminta kode 2FA). Panel dimulai ulang untuk menerapkannya; kalau gagal
+hidup dengan nilai baru, nilai lama dikembalikan dan kegagalannya ditampilkan di halaman itu.
 
-Pesan Discord dikirim tanpa mention (`@everyone` tidak pernah aktif) dan tanpa pratinjau link.
+- **Discord:** Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL. URL ini rahasia. Pesan dikirim
+  tanpa mention (`@everyone` tidak pernah aktif) dan tanpa pratinjau link.
+- **Telegram** (bisa bersamaan dengan Discord): buat bot di @BotFather, kirim `/start` ke bot itu, lalu isi token dan chat
+  ID. Chat ID akun sendiri ditampilkan @userinfobot. Untuk grup: masukkan bot ke grup, kirim `/start@<nama bot>` di grup
+  itu, simpan tokennya dengan `sudo shiplite env-set panel TELEGRAM_BOT_TOKEN`, lalu jalankan
+  `sudo shiplite exec panel node dist/cli/telegram.js chats`. Chat ID grup diawali tanda minus.
+- **Heartbeat:** buat check di [Healthchecks.io](https://healthchecks.io) dengan period **5 menit** dan grace **10 menit**,
+  lalu isi Ping URL-nya. Notifikasinya datang dari Healthchecks.io sendiri, jadi tetap sampai walau seluruh VM mati.
+- **Ringkasan harian:** jam dan zona waktu (bawaan pukul 08.00, `Asia/Jakarta`).
 
-**Telegram (opsional, bisa bersamaan dengan Discord):** buat bot di @BotFather, kirim `/start` ke bot itu,
-isi `TELEGRAM_BOT_TOKEN` (`env-set`), cari chat ID dengan `sudo shiplite exec panel node dist/cli/telegram.js chats`, isi
-`TELEGRAM_CHAT_ID`, lalu restart panel. Kartu Telegram di halaman Peringatan hanya tampil kalau env ini diisi.
-
-**Heartbeat (opsional):** buat akun [Healthchecks.io](https://healthchecks.io) (gratis), buat check dengan
-period **5 menit** dan grace **10 menit**, lalu isi `HEALTHCHECKS_PING_URL` (URL ping) dengan `sudo shiplite env-set panel HEALTHCHECKS_PING_URL`
-dan restart panel. Atur notifikasinya di Healthchecks.io (Integrations → Discord/email); notifikasi itu datang
-dari Healthchecks.io sendiri, jadi tetap sampai walau seluruh VM mati.
-
-**Lainnya:** `ALERT_TIMEZONE` (default `Asia/Jakarta`), `DAILY_SUMMARY_TIME` (default `08:00`, `off` = mati).
+Lewat terminal: `sudo shiplite env-set panel <NAMA>`, lalu `sudo shiplite restart panel`, dengan `DISCORD_WEBHOOK_URL`,
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `HEALTHCHECKS_PING_URL`, `ALERT_TIMEZONE`, atau `DAILY_SUMMARY_TIME` (`off` =
+mati). Hanya enam nama ini yang dapat diubah dari panel.
 
 ## Pengembangan
 

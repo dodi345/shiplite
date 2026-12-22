@@ -26,6 +26,10 @@ UMask=0027
 # Pengamanan: app hanya bisa menulis ke folder shared miliknya.
 NoNewPrivileges=yes
 PrivateTmp=yes
+# /dev hanya berisi perangkat semu (null, zero, random, tty, shm); node perangkat lain tidak bisa dibuka.
+PrivateDevices=yes
+# Tanpa bus sistem: lewat logind (linger), app bisa menyalakan `systemd --user` di luar pengamanan ini. DNS tidak lewat sini.
+InaccessiblePaths=-/run/dbus
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/srv/apps/%i/shared

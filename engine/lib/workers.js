@@ -221,6 +221,19 @@ export async function restartWorkers(ctx, manifest) {
 }
 
 /**
+ * Pengamanan perintah sekali jalan (opsi systemd-run), sama dengan di app@.service. Tanpa NoNewPrivileges, program
+ * setuid/setgid bisa dipakai, mis. `crontab` untuk memasang jadwal yang bertahan setelah app dihapus. Tanpa /run/dbus,
+ * user app tidak bisa meminta logind menyalakan `systemd --user` miliknya (linger), dan tanpa /run/user tidak bisa
+ * menjalankan proses lewat situ: proses itu tidak mewarisi satu pun pengamanan ini. ProtectSystem, ProtectHome, dan
+ * PrivateTmp sengaja tidak ada: perintah release seperti `php artisan config:cache` menulis ke folder release.
+ */
+export const APP_RUN_SANDBOX = [
+  ...["--property", "NoNewPrivileges=yes"],
+  ...["--property", "PrivateDevices=yes"],
+  ...["--property", "InaccessiblePaths=-/run/user -/run/dbus"],
+];
+
+/**
  * Argumen systemd-run untuk menjalankan perintah seperti service app: user app-<nama>, env dari
  * shared/.env (dibaca systemd, bukan oleh user), folder kerja = workDir.
  * @param {PlatformPaths} paths
@@ -228,10 +241,26 @@ export async function restartWorkers(ctx, manifest) {
  * @param {Manifest | null} manifest
  * @param {string} workDir
  * @param {string[]} command
- * @param {{ tty: boolean, timeoutSec?: number, exec?: boolean }} opts exec: perintah ketikan `shiplite exec` (lib/runtime.js resolveCommand)
+ * @param {{ tty: boolean, timeoutSec?: number, exec?: boolean, unit?: string, memory?: string }} opts exec: perintah
+ *   ketikan `shiplite exec` (lib/runtime.js resolveCommand); unit: nama unit, supaya bisa dihentikan dari luar;
+ *   memory: MemoryMax
  * @returns {string[]}
  */
 export function appRunArgs(paths, name, manifest, workDir, command, opts) {
+  return [...APP_RUN_SANDBOX, ...appCommandArgs(paths, name, manifest, workDir, command, opts)];
+}
+
+/**
+ * appRunArgs tanpa APP_RUN_SANDBOX; pemanggil langsung (cli.js) harus menambahkannya sendiri.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {Manifest | null} manifest
+ * @param {string} workDir
+ * @param {string[]} command
+ * @param {Parameters<typeof appRunArgs>[5]} opts
+ * @returns {string[]}
+ */
+export function appCommandArgs(paths, name, manifest, workDir, command, opts) {
   const app = appPaths(paths, name);
   const python = manifest?.type === "python" ? manifest : null;
   const php = manifest?.type === "php" ? manifest : null;
@@ -243,10 +272,15 @@ export function appRunArgs(paths, name, manifest, workDir, command, opts) {
   return [
     "--quiet",
     "--wait",
-    "--collect",
+    // Unit bernama yang gagal dibiarkan ada: pemanggil membaca penyebabnya, lalu membersihkannya (reset-failed).
+    ...(opts.unit === undefined ? ["--collect"] : []),
     opts.tty ? "--pty" : "--pipe",
     `--uid=${app.user}`,
     `--gid=${app.user}`,
+    // Bernama = perintah dari panel: argumennya diteruskan apa adanya (bawaan systemd-run mengganti ${NAMA} dan $$),
+    // dan proses yang mengabaikan SIGTERM dimatikan setelah 30 detik, sama dengan app@.service.
+    ...(opts.unit === undefined ? [] : [`--unit=${opts.unit}`, "--expand-environment=no", "--property", "TimeoutStopSec=30"]),
+    ...(opts.memory === undefined ? [] : ["--property", `MemoryMax=${opts.memory}`]),
     "--property",
     `EnvironmentFile=${app.env}`,
     "--property",

@@ -22,7 +22,7 @@ import { parseManifest } from "../lib/manifest.js";
 import { appPaths } from "../lib/registry.js";
 import { _isoWeek, backupTime, DEFAULT_RETENTION, planRetention } from "../lib/retention.js";
 import { createS3, S3Error, signV4 } from "../lib/s3.js";
-import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
 
 const DAY = 86_400_000;
 const SECRET = "rahasiaR2rahasiaR2rahasiaR2xx";
@@ -592,6 +592,68 @@ describe("CLI backup", () => {
     assert.ok(restore.fake.calls.includes("systemctl restart app@words.service"));
   });
 
+  it("kunci cadangan: backup-now langsung ditolak, backup-run menunggu paling lama 30 menit", async () => {
+    const { db } = await setupApp();
+    configure();
+    db.close();
+    const s3 = fakeS3();
+    const free = holdLock(env.paths.backupLock, "backup");
+    /** @param {string} command @param {() => void} [onSleep] */
+    const attempt = async (command, onSleep) => {
+      const fake = fakeSystem();
+      let ms = 0;
+      fake.sys.sleep = async (n) => {
+        ms += n;
+        onSleep?.();
+      };
+      const code = await main([command], cliCtx([], s3, fake).ctx);
+      return { code, ms, logs: fake.logs.join("\n") };
+    };
+    assert.deepEqual(await attempt("backup-now"), { code: 1, ms: 0, logs: "✗ pencadangan lain sedang berjalan" });
+    assert.deepEqual(await attempt("backup-run"), { code: 1, ms: 30 * 60_000, logs: "✗ pencadangan lain sedang berjalan" });
+    assert.deepEqual(s3.calls, []);
+    const waited = await attempt("backup-run", free);
+    assert.equal(waited.code, 0, waited.logs);
+    assert.equal(waited.ms, 500);
+    assert.match(waited.logs, /✓ words/);
+    assert.equal(fs.existsSync(env.paths.backupLock), false);
+  });
+
+  it("unit backup malam: batas waktu mencakup 30 menit menunggu kunci", () => {
+    const unit = fs.readFileSync(new URL("../systemd/shiplite-backup.service", import.meta.url), "utf8");
+    assert.match(unit, /^TimeoutStartSec=1h30min$/m);
+  });
+
+  it("backup-restore memegang satu kunci dari data diganti sampai app sehat; app sibuk = data tidak disentuh", async () => {
+    const { db } = await setupApp();
+    const keys = configure();
+    db.close();
+    const s3 = fakeS3();
+    const keyFile = path.join(env.root, "kunci.txt");
+    fs.writeFileSync(keyFile, `${keys.privateKey}\n`);
+    assert.equal(await main(["backup-now"], cliCtx([], s3).ctx), 0);
+    const lock = appPaths(env.paths, "words").lock;
+
+    const free = holdLock(lock, "deploy");
+    const busy = cliCtx(["words"], s3);
+    assert.equal(await main(["backup-restore", "words", "latest", "--key-file", keyFile], busy.ctx), 1);
+    assert.match(busy.fake.logs.join("\n"), /✗ app sedang di-deploy; coba lagi nanti/);
+    assert.deepEqual(busy.fake.calls, []);
+    free();
+
+    /** @type {string[]} */
+    const seen = [];
+    const fake = fakeSystem({
+      runHook: (cmd, args) => {
+        if (cmd === "systemctl" && ["stop", "restart"].includes(args[0] ?? "")) seen.push(`${args[0]} ${fs.readFileSync(lock, "utf8")}`);
+        return undefined;
+      },
+    });
+    assert.equal(await main(["backup-restore", "words", "latest", "--key-file", keyFile], cliCtx(["words"], s3, fake).ctx), 0, fake.logs.join("\n"));
+    assert.deepEqual(seen.map((s) => s.replace(/\{.*"kind":"(\w+)".*\}/, "$1")), ["stop restore", "restart restore"]);
+    assert.equal(fs.existsSync(lock), false);
+  });
+
   it("backup-restore: data pulih tapi app tidak sehat → worker tidak dibiarkan mati, dan dilaporkan", async () => {
     const { keys, s3, rows } = await setupWorkerApp(TWO_WORKERS);
     const keyFile = path.join(env.root, "kunci.txt");
@@ -616,6 +678,128 @@ describe("CLI backup", () => {
     });
     assert.equal(await main(["backup-restore", "words", "latest", "--key-file", keyFile], cliCtx(["words"], s3, failed).ctx), 1);
     assert.match(failed.logs.join("\n"), /Data sudah dipulihkan, tapi words belum sehat; worker queue gagal dinyalakan lagi \(sudo shiplite status words\)\./);
+  });
+
+  it("backup-setup: urutan dan isi teks persis, termasuk catatan objek tes yang tidak bisa dihapus", async () => {
+    const { ctx, fake } = cliCtx(["0123456789abcdef0123456789abcdef", "example-backup", "AKIA0123456789ABCDEF", "sudah"], fakeS3({ failDelete: true }));
+    assert.equal(await main(["backup-setup"], ctx), 0);
+    assert.deepEqual(
+      fake.logs.map((l) => l.replace(/spb-priv-[A-Za-z0-9_-]{43}/, "<privat>").replace(env.root, "")),
+      [
+        "Endpoint R2 (https://<account-id>.r2.cloudflarestorage.com, atau account ID saja):",
+        "Nama bucket:",
+        "Access Key ID:",
+        "Mengetes koneksi ke R2…",
+        "! objek tes tidak bisa dihapus (bucket lock?): R2 menolak DELETE (403 AccessDenied): object locked",
+        "✓ R2 bisa diunggah, didaftar, dan diunduh",
+        [
+          "",
+          "================ KUNCI PRIVAT BACKUP (tampil sekali) ================",
+          "<privat>",
+          "=====================================================================",
+          "Simpan SEKARANG di password manager. Kunci ini tidak disimpan di server.",
+          "Tanpa kunci ini, backup tidak bisa dibuka (restore tidak mungkin).",
+          "",
+          "Ketik SUDAH setelah kunci tersimpan (selain itu = batal, config tidak disimpan):",
+        ].join("\n"),
+        "✓ Config disimpan di /etc/shiplite/backup.json (hanya root).",
+        "Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now",
+      ],
+    );
+  });
+
+  it("backup-setup: isian salah berhenti di pertanyaannya; tes gagal tidak mengubah config", async () => {
+    const good = ["0123456789abcdef0123456789abcdef", "example-backup", "AKIA0123456789ABCDEF"];
+    /** @param {string[]} answers @param {string[]} [args] @param {Record<string, unknown>} [extra] */
+    const last = async (answers, args = [], extra = {}) => {
+      const { ctx, fake } = cliCtx(answers, fakeS3());
+      assert.equal(await main(["backup-setup", ...args], { ...ctx, ...extra }), 1);
+      return [fake.logs.length, fake.logs.at(-1)];
+    };
+    assert.deepEqual(await last(["salah"]), [2, "✗ endpoint harus URL https://<account-id>.r2.cloudflarestorage.com atau account ID"]);
+    assert.deepEqual(await last([good[0] ?? "", "Salah_"]), [3, "✗ nama bucket: huruf kecil, angka, '-' (3–63 karakter)"]);
+    assert.deepEqual(await last([good[0] ?? "", "example-backup", "pendek"]), [4, "✗ Access Key ID tidak valid"]);
+    assert.deepEqual(await last(good, [], { readSecret: async () => "pendek" }), [4, "✗ Secret Access Key tidak valid"]);
+    assert.deepEqual(await last(good, ["--keep-key"]), [1, "✗ --keep-key: belum ada config backup sebelumnya"]);
+    assert.deepEqual(await last(good, ["--public-key", "x"]), [1, "✗ kunci publik harus diawali spb-pub-"]);
+    const lost = { ...fakeS3(), listObjects: async () => [] };
+    assert.deepEqual(await last(good, [], { s3: () => lost }), [5, "✗ objek tes tidak muncul di daftar bucket"]);
+    const changed = { ...fakeS3(), getObject: async () => Buffer.from("lain") };
+    assert.deepEqual((await last(good, [], { s3: () => ({ ...changed, listObjects: async (/** @type {string} */ p) => [{ key: `${p}2026-11-24T10-00-01-000Z.txt`, size: 1, lastModified: "" }] }) }))[1], "✗ isi objek tes berbeda saat diunduh");
+    assert.equal(fs.existsSync(env.paths.backupConfig), false);
+  });
+
+  it("backup-setup: region lama dipakai lagi kalau endpoint sama; endpoint lain = auto", async () => {
+    const same = "0123456789abcdef0123456789abcdef";
+    for (const [endpoint, region] of [[same, "us-west-004"], ["https://s3.example.com", "auto"]]) {
+      configure(undefined, { region: "us-west-004" });
+      const s3 = fakeS3();
+      /** @type {string[]} */
+      const regions = [];
+      const { ctx, fake } = cliCtx([endpoint ?? "", "example-backup", "AKIA0123456789ABCDEF"], s3);
+      const code = await main(["backup-setup", "--keep-key"], { ...ctx, s3: (config) => (regions.push(config.region), s3) });
+      assert.equal(code, 0, fake.logs.join("\n"));
+      assert.deepEqual([regions, JSON.parse(fs.readFileSync(env.paths.backupConfig, "utf8")).region], [[region], region]);
+      assert.doesNotMatch(fake.logs.join("\n"), /region/i);
+    }
+  });
+
+  it("backup-restore saat pencadangan berjalan: menunggu 60 detik lalu ditolak, app tidak dihentikan", async () => {
+    const { db } = await setupApp();
+    const keys = configure();
+    db.close();
+    const s3 = fakeS3();
+    const keyFile = path.join(env.root, "kunci.txt");
+    fs.writeFileSync(keyFile, `${keys.privateKey}\n`);
+    assert.equal(await main(["backup-now"], cliCtx([], s3).ctx), 0);
+    const free = holdLock(env.paths.backupLock, "backup");
+    const fake = fakeSystem();
+    let ms = 0;
+    fake.sys.sleep = async (n) => void (ms += n);
+    assert.equal(await main(["backup-restore", "words", "--key-file", keyFile], cliCtx(["words"], s3, fake).ctx), 1);
+    free();
+    assert.equal(fake.logs.at(-1), "✗ pencadangan sedang berjalan; coba lagi nanti");
+    assert.deepEqual([ms, fake.calls], [60_000, []]);
+  });
+
+  it("backup-status, backup-verify, backup-restore: teks persis", async () => {
+    const { db } = await setupApp();
+    const keys = configure();
+    db.close();
+    await main(["register", "baru"], { paths: env.paths, sys: fakeSystem().sys });
+    const s3 = fakeS3();
+    const keyFile = path.join(env.root, "kunci.txt");
+    fs.writeFileSync(keyFile, `${keys.privateKey}\n`);
+    const timer = { runHook: (/** @type {string} */ _cmd, /** @type {string[]} */ args) => (args.includes("NextElapseUSecRealtime") ? { status: 0, stdout: "Wed 2026-11-25 03:00:00 WIB\n", stderr: "" } : undefined) };
+    /** @param {string[]} argv @param {string[]} [answers] */
+    const lines = async (argv, answers = []) => {
+      const { ctx, fake } = cliCtx(answers, s3, fakeSystem(timer));
+      assert.equal(await main(argv, ctx), 0, fake.logs.join("\n"));
+      return fake.logs.map((l) => l.replace(/\d{4}-\d\d-\d\dT\d\d[:-]\d\d[:-]\d\d(\.\d{3})?Z/g, "<waktu>").replace(/\b\d+ KB/, "<n> KB"));
+    };
+    await lines(["backup-now"]);
+    assert.deepEqual(await lines(["backup-status"]), [
+      "R2: 0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com / backup",
+      `Kunci publik: ${keys.publicKey.slice(0, 20)}…  ·  .env ikut: ya`,
+      "Retensi: 14 harian, 8 mingguan, 6 bulanan",
+      "Jadwal berikutnya: Wed 2026-11-25 03:00:00 WIB",
+      '  baru             - tidak ada yang di-backup (isi "backup" di deploy.json)',
+      "  words            ✓ <waktu>  <n> KB",
+    ]);
+    assert.deepEqual(await lines(["backup-verify", "words", "--key-file", keyFile]), [
+      "<waktu>.tar.gz.spb: dibuat <waktu>, versi abcdef1",
+      "  data/app.db (SQLite) <n> KB",
+      "  data/uploads/  <n> KB",
+      "  .env",
+      "✓ Backup bisa dibuka, checksum cocok, SQLite lolos integrity_check.",
+    ]);
+    assert.deepEqual(await lines(["backup-restore", "words", "--with-env", "--key-file", keyFile], ["words"]), [
+      'Data words akan diganti dengan backup "latest" (termasuk .env). App dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.',
+      "Ketik nama app (words) untuk lanjut:",
+      "✓ Dipulihkan dari <waktu>.tar.gz.spb: data/app.db, data/uploads, .env",
+      "[deploy] sehat: http://127.0.0.1:4300/api/health",
+      "words jalan lagi dan sehat ✅",
+    ]);
   });
 });
 

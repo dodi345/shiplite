@@ -1,7 +1,7 @@
 import qrcode from "qrcode-generator";
 import { type FormEvent, useMemo, useState } from "react";
-import { api } from "../api";
-import { Callout } from "../components";
+import { api, errorText } from "../api";
+import { CodeInput, Field, Spinner } from "../ui/controls";
 
 type Checked = {
   purpose: "first" | "add" | "reset";
@@ -23,7 +23,7 @@ function qrDataUrl(uri: string): string {
   return qr.createDataURL(4, 8);
 }
 
-/** onDone: dipanggil setelah setup berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session. */
+/** onDone: dipanggil setelah penyiapan berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session. */
 export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
   const [code, setCode] = useState("");
   const [checked, setChecked] = useState<Checked | null>(null);
@@ -46,7 +46,7 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
     try {
       setChecked(await api<Checked>("POST", "/api/setup/check", { code }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal memeriksa kode");
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -58,7 +58,7 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
     const form = new FormData(event.currentTarget);
     const password = String(form.get("password") ?? "");
     if (password !== String(form.get("password2") ?? "")) {
-      setError("Password dan pengulangannya tidak sama.");
+      setError("Kata sandi dan pengulangannya tidak sama.");
       return;
     }
     setBusy(true);
@@ -72,28 +72,29 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
       });
       await onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal membuat admin");
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
   };
 
+  const problem = (
+    <p className="err" role="alert">
+      {error}
+    </p>
+  );
+
   if (!checked) {
     return (
-      <div className="login-wrap">
-        <form className="card login" onSubmit={check}>
-          <div className="login-head">
-            <img className="brand-mark" src="/icon.svg" alt="" />
-            <div>
-              <h1>Setup panel</h1>
-              <p className="muted small">
-                Masukkan kode setup yang tercetak di terminal server di akhir instalasi. Kode baru:{" "}
-                <span className="mono">sudo shiplite panel-setup-code</span>
-              </p>
-            </div>
-          </div>
-          <label className="field">
-            Kode setup
+      <main className="gate">
+        <form className="card pad" onSubmit={check}>
+          <img src="/icon.svg" alt="" />
+          <h1>Siapkan panel</h1>
+          <p className="dim">
+            Masukkan kode penyiapan yang ditampilkan di terminal server pada akhir pemasangan. Untuk
+            membuat kode baru, jalankan <code>sudo shiplite panel-setup-code</code>.
+          </p>
+          <Field label="Kode penyiapan">
             <input
               name="code"
               className="mono"
@@ -105,44 +106,41 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
               onChange={(event) => setCode(event.target.value)}
               required
             />
-          </label>
-          {error && <Callout tone="bad">{error}</Callout>}
-          <button type="submit" className="btn primary" disabled={busy}>
+          </Field>
+          {problem}
+          <button type="submit" className="btn go" disabled={busy}>
+            {busy && <Spinner />}
             {busy ? "Memeriksa…" : "Lanjut"}
           </button>
         </form>
-      </div>
+      </main>
     );
   }
 
   const locked = checked.purpose !== "first";
   return (
-    <div className="login-wrap">
-      <form className="card login setup" onSubmit={finish}>
-        <div className="login-head">
-          <img className="brand-mark" src="/icon.svg" alt="" />
-          <div>
-            <h1>
-              {checked.purpose === "reset" ? `Atur ulang ${checked.username}` : "Setup panel"}
-            </h1>
-          </div>
-        </div>
-        <p className="small">Pindai QR ini dengan aplikasi authenticator, atau ketik kodenya:</p>
-        {qr && <img className="qr" src={qr} alt="QR code untuk aplikasi authenticator" />}
+    <main className="gate">
+      <form className="card pad" onSubmit={finish}>
+        <img src="/icon.svg" alt="" />
+        <h1>{checked.purpose === "reset" ? `Atur ulang ${checked.username}` : "Buat akun Anda"}</h1>
+        <p className="dim">
+          Pindai kode QR ini dengan aplikasi autentikator, atau ketik kunci di bawahnya.
+        </p>
+        {qr && <img className="qr" src={qr} alt="Kode QR untuk aplikasi autentikator" />}
         <p className="mono secret">{(checked.secret.match(/.{1,4}/g) ?? []).join(" ")}</p>
-        <label className="field">
-          Username
+        <Field label="Nama pengguna">
           <input
             name="username"
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
             value={locked ? (checked.username ?? "") : typedName}
             onChange={(event) => setTypedName(event.target.value)}
             readOnly={locked}
             required
           />
-        </label>
-        <label className="field">
-          Password (minimal 12 karakter)
+        </Field>
+        <Field label="Kata sandi" hint="Minimal 12 karakter.">
           <input
             name="password"
             type="password"
@@ -150,28 +148,19 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
             minLength={12}
             required
           />
-        </label>
-        <label className="field">
-          Ulangi password
+        </Field>
+        <Field label="Ulangi kata sandi">
           <input name="password2" type="password" autoComplete="new-password" required />
-        </label>
-        <label className="field">
-          Kode 2FA dari aplikasi
-          <input
-            name="totp"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="\d{6}"
-            maxLength={6}
-            placeholder="6 digit"
-            required
-          />
-        </label>
-        {error && <Callout tone="bad">{error}</Callout>}
-        <button type="submit" className="btn primary" disabled={busy}>
-          {busy ? "Memeriksa…" : "Buat admin dan masuk"}
+        </Field>
+        <Field label="Kode 2FA" hint="6 angka dari aplikasi autentikator Anda.">
+          <CodeInput name="totp" title="6 angka" required />
+        </Field>
+        {problem}
+        <button type="submit" className="btn go" disabled={busy}>
+          {busy && <Spinner />}
+          {busy ? "Memeriksa…" : "Simpan dan masuk"}
         </button>
       </form>
-    </div>
+    </main>
   );
 }

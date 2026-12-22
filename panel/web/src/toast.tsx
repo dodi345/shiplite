@@ -7,11 +7,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { IconCheckMark, IconExclaim, IconInfo, IconSpinner, IconWarning } from "./icons";
+import { IconAlert, IconCross, IconDash, IconSpinner, IconTick } from "./icons";
+import { isDialogOpen, subscribeDialog } from "./lib/dialog-open";
 
-// Flash notification di kanan atas untuk hasil aksi (restart, rollback, env, tes kirim).
+// Notifikasi singkat di tengah bawah untuk hasil aksi (mulai ulang, variabel, pesan uji).
 // Hilang sendiri (berhenti selama kursor di atasnya), bisa ditutup, maks. 4 sekaligus.
+// Selama dialog terbuka notifikasi menunggu, dan waktunya baru berjalan setelah dialog ditutup.
 // "loading" tidak hilang sendiri; ganti isinya dengan update() saat aksi selesai.
 
 export type ToastTone = "ok" | "bad" | "warn" | "info" | "loading";
@@ -20,7 +23,7 @@ type Toast = ToastInput & { id: number; version: number };
 
 type ToastApi = {
   show: (toast: ToastInput) => number;
-  /** Ganti isi notifikasi (mis. "Me-restart…" → "Restart berhasil"); muncul lagi kalau sudah ditutup. */
+  /** Ganti isi notifikasi (mis. "Memulai ulang…" menjadi "Berhasil"); muncul lagi jika sudah ditutup. */
   update: (id: number, toast: ToastInput) => void;
   dismiss: (id: number) => void;
 };
@@ -35,11 +38,11 @@ const DURATION: Record<ToastTone, number | null> = {
 const MAX_TOASTS = 4;
 
 const TONE_ICON: Record<ToastTone, ReactNode> = {
-  ok: <IconCheckMark />,
-  bad: <IconExclaim />,
-  warn: <IconWarning />,
-  info: <IconInfo />,
-  loading: <IconSpinner className="spin" />,
+  ok: <IconTick />,
+  bad: <IconCross />,
+  warn: <IconAlert />,
+  info: <IconDash />,
+  loading: <IconSpinner className="turn" />,
 };
 
 const ToastContext = createContext<ToastApi | null>(null);
@@ -47,6 +50,7 @@ const ToastContext = createContext<ToastApi | null>(null);
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextId = useRef(1);
+  const waiting = useSyncExternalStore(subscribeDialog, isDialogOpen);
 
   const show = useCallback((toast: ToastInput) => {
     const id = nextId.current++;
@@ -72,9 +76,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={api}>
       {children}
       <section className="toaster" aria-label="Notifikasi">
-        {toasts.map((toast) => (
-          <ToastItem key={toast.id} toast={toast} dismiss={dismiss} />
-        ))}
+        {!waiting &&
+          toasts.map((toast) => <ToastItem key={toast.id} toast={toast} dismiss={dismiss} />)}
       </section>
     </ToastContext.Provider>
   );
@@ -121,7 +124,7 @@ function ToastItem({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => 
       aria-live={urgent ? "assertive" : "polite"}
     >
       <span className="toast-icon">{TONE_ICON[toast.tone]}</span>
-      <span className="toast-text">
+      <span>
         <span className="toast-title">{toast.title}</span>
         {toast.description && <span className="toast-desc">{toast.description}</span>}
       </span>

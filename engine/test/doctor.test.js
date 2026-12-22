@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
-import { formatChecks, runChecks } from "../lib/doctor.js";
+import { formatChecks, runChecks, runNamedChecks, versionInfo } from "../lib/doctor.js";
 import { createTestEnv, fakeCloudflare, fakeSystem, installCloudflared, TUNNEL_HOST, tunnelFetch } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -182,7 +182,8 @@ describe("periksa: layanan", () => {
   it("semua aktif ✓ (termasuk app@panel)", async () => {
     healthyFiles();
     const { checks } = await run();
-    assert.deepEqual(find(checks, /Layanan/).map((c) => c.status), ["ok", "ok", "ok"]);
+    assert.deepEqual(find(checks, /Layanan/).map((c) => c.status), ["ok", "ok", "ok", "ok"]);
+    for (const unit of ["caddy", "shiplite-agent.socket", "shiplite-admin.socket"]) assert.ok(find(checks, new RegExp(`Layanan ${unit} aktif`)), unit);
     assert.ok(find(checks, /app@panel/));
   });
   it("tanpa panel terpasang tidak ada baris app@panel, sertifikat, dan IP", async () => {
@@ -530,5 +531,50 @@ describe("shiplite periksa (CLI)", () => {
     const { code, out } = await cli({ cmd: { "ss -H -ltn": ok("") } });
     assert.equal(code, 1);
     assert.match(out, /  ✗ Port 80 dan 443 tidak didengarkan\n      perbaiki: sudo systemctl restart caddy/);
+  });
+});
+
+describe("runNamedChecks dan versionInfo", () => {
+  /** Server sehat dengan jam beku, supaya dua run memberi hasil yang sama. */
+  function context() {
+    const fake = fakeSystem({ runHook: (cmd, args) => HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))] });
+    const now = new Date();
+    return { paths: env.paths, sys: { ...fake.sys, now: () => now }, fetch: LATEST("v0.1.0"), detectIp: async () => IP };
+  }
+
+  it("setiap cek bernama; isinya sama dengan runChecks", async () => {
+    healthyFiles();
+    const named = await runNamedChecks(context());
+    assert.deepEqual(named.map((n) => n.check), await runChecks(context()));
+    assert.deepEqual(
+      [...new Set(named.map((n) => n.name))],
+      ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Backup", "Token DNS", "Versi"],
+    );
+    assert.equal(named.filter((n) => n.name === "Layanan").length, 4);
+  });
+
+  it("panel.json rusak → cek bernama Panel", async () => {
+    healthyFiles();
+    put("etc/shiplite/panel.json", "{");
+    const named = await runNamedChecks(context());
+    assert.equal(named[0]?.name, "Panel");
+    assert.equal(named[0]?.check.status, "fail");
+  });
+
+  it("versi, commit, dan rilis terbaru", async () => {
+    put("usr/local/lib/shiplite/VERSION", "0.1.0\n");
+    put("usr/local/lib/shiplite/COMMIT", "a1b2c3d4\n");
+    assert.deepEqual(await versionInfo({ ...context(), fetch: LATEST("v0.2.0") }), { version: "0.1.0", commit: "a1b2c3d4", latest: "0.2.0" });
+  });
+
+  it("checkout dev → null; GitHub gagal → latest null tanpa melempar", async () => {
+    const down = /** @type {typeof fetch} */ (
+      async () => {
+        throw new Error("ENOTFOUND");
+      }
+    );
+    assert.deepEqual(await versionInfo({ ...context(), fetch: down }), { version: null, commit: null, latest: null });
+    const limited = /** @type {typeof fetch} */ (async () => new Response("{}", { status: 403 }));
+    assert.equal((await versionInfo({ ...context(), fetch: limited })).latest, null);
   });
 });

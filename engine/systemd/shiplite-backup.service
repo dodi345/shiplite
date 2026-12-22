@@ -12,4 +12,5 @@ SyslogIdentifier=shiplite-backup
 Nice=10
 IOSchedulingClass=idle
 MemoryMax=300M
-TimeoutStartSec=1h
+# Termasuk menunggu backup manual yang sedang jalan (paling lama 30 menit).
+TimeoutStartSec=1h30min

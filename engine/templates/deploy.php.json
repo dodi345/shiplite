@@ -4,7 +4,7 @@
   "php": "8.6",
   "domains": ["toko.example.com"],
   "build": "composer install --no-dev --optimize-autoloader",
-  "package": ["app", "bootstrap", "config", "public", "routes", "vendor", "artisan", "composer.json"],
+  "package": ["app", "bootstrap", "config", "database", "public", "resources", "routes", "vendor", "artisan", "composer.json"],
   "root": "public",
   "port": 4800,
   "health": "/up",

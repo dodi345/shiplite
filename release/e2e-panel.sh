@@ -24,69 +24,23 @@
 set -euo pipefail
 
 DOOR="${DOOR:-}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+E2E_NAME="e2e panel"
+# shellcheck source=release/e2e-lib.sh
+. "$HERE/e2e-lib.sh"
+
 PANEL_JSON="/etc/shiplite/panel.json"
 CA_SOURCE="/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
-TOTP_MODULE="/usr/local/lib/shiplite/panel/dist/auth/totp.js"
 TEST_DOMAIN="panel.example.test"
 TEST_TEAM="uji-ci"
 TEST_AUD="aud-uji-ci-bukan-rahasia"
 ADMIN_USER="admin-ci"
 ADMIN_PASSWORD="kata-sandi-uji-ci-panjang"
-WAIT_SECONDS=60
 TUNNEL_DNS_SECONDS=150   # alamat tunnel baru: jawaban DNS "tidak ada" di-cache resolver sampai 60 detik
 
-WORK="$(mktemp -d)"
-trap 'rm -rf -- "$WORK"' EXIT
-JAR="$WORK/cookies.txt"
 CA="$WORK/caddy-root.crt"
-BODY="$WORK/body.json"
-CURL_ERROR="$WORK/curl-error.txt"   # pesan curl dari permintaan terakhir (kosong = tersambung)
-REMOTE_IP="$WORK/remote-ip.txt"     # IP yang menjawab permintaan terakhir
-PANEL_HOST=""     # alamat panel saat ini tanpa https:// (IP atau hostname tunnel)
-CURL_DOOR=()      # opsi curl khusus pintu yang diuji
 # Nama tunnel di-resolve langsung ke DNS Cloudflare (DoH), bukan cache DNS runner.
 TUNNEL_DNS=(-4 --doh-url https://cloudflare-dns.com/dns-query)
-SECRET=""         # secret 2FA admin uji
-TOTP=""           # hasil next_totp
-LAST_STEP=0       # langkah TOTP terakhir yang sudah dipakai
-
-fail() {
-  printf '::error::e2e panel: %s\n' "$*" >&2
-  exit 1
-}
-
-ok() {
-  printf '✓ %s\n' "$*"
-}
-
-step() {
-  printf '\n==> %s\n' "$*"
-}
-
-# Request ke panel lewat pintu yang diuji. Argumen: path lalu opsi curl. Mencetak kode HTTP ke stdout dan menyimpan
-# body di $BODY; kode 000 = koneksi/TLS gagal (pintu tidak ada).
-panel_request() {
-  local path="$1" out="" status rc=0
-  shift
-  : > "$BODY"
-  out="$(curl -sS --max-time 15 "${CURL_DOOR[@]}" -o "$BODY" -w '%{http_code} %{remote_ip}' "$@" \
-    "https://$PANEL_HOST$path" 2> "$CURL_ERROR")" || rc=$?
-  status="${out%% *}"
-  printf '%s' "${out#* }" > "$REMOTE_IP"
-  if [[ "$rc" != "0" ]]; then status="000"; fi
-  printf '%s' "$status"
-}
-
-# Panel menjawab 200 untuk PATH (opsi curl tambahan sesudahnya), maksimal WAIT_SECONDS detik.
-wait_panel_ok() {
-  local path="$1" end=$((SECONDS + WAIT_SECONDS))
-  shift
-  while ((SECONDS < end)); do
-    if [[ "$(panel_request "$path" "$@")" == "200" ]]; then return 0; fi
-    sleep 1
-  done
-  return 1
-}
 
 # Panel tidak menjawab 2xx lagi di alamat ini, maksimal WAIT_SECONDS detik.
 wait_panel_gone() {
@@ -98,43 +52,9 @@ wait_panel_gone() {
   return 1
 }
 
-# POST JSON dengan Origin pintu itu dan cookie jar. Argumen: path, isi JSON. Mencetak kode HTTP.
-panel_post() {
-  panel_request "$1" -X POST -H "Origin: https://$PANEL_HOST" -H 'Content-Type: application/json' \
-    -b "$JAR" -c "$JAR" --data "$2"
-}
-
 # Satu nilai dari panel.json (root 600).
 panel_state() {
   sudo jq -r "$1" "$PANEL_JSON"
-}
-
-# Kode TOTP berikutnya dari modul panel yang terpasang (kode yang sama dengan yang dipakai aplikasi authenticator).
-# Hasil: TOTP. Panel menolak langkah yang sudah pernah dipakai dan menerima satu langkah ke depan, jadi login sesaat
-# setelah setup memakai langkah berikutnya, dan paling lama menunggu 30 detik.
-next_totp() {
-  local step
-  step=$(($(date +%s) / 30))
-  if ((step <= LAST_STEP)); then step=$((LAST_STEP + 1)); fi
-  while (($(date +%s) / 30 < step - 1)); do sleep 1; done
-  LAST_STEP="$step"
-  TOTP="$(node --input-type=module -e '
-    const { codeAt } = await import(process.argv[1]);
-    process.stdout.write(codeAt(process.argv[2], Number(process.argv[3])));
-  ' "$TOTP_MODULE" "$SECRET" "$step")" || fail "tidak bisa menghitung kode TOTP dari $TOTP_MODULE"
-  if [[ ! "$TOTP" =~ ^[0-9]{6}$ ]]; then fail "kode TOTP bukan 6 digit"; fi
-}
-
-# Login seperti browser baru (tanpa cookie lama) di alamat panel saat ini. Satu kali percobaan (limiter).
-login() {
-  local code
-  rm -f -- "$JAR"
-  next_totp
-  code="$(panel_post /api/login "$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" --arg t "$TOTP" \
-    '{username: $u, password: $p, code: $t}')")"
-  if [[ "$code" != "200" ]]; then fail "POST /api/login menjawab $code, seharusnya 200: $(cat "$BODY" "$CURL_ERROR")"; fi
-  code="$(panel_request /api/overview -b "$JAR")"
-  if [[ "$code" != "200" ]]; then fail "GET /api/overview setelah login menjawab $code, seharusnya 200"; fi
 }
 
 # /api/session harus memuat doorWarning (Access aktif dan pintu lain terbuka).
@@ -254,7 +174,7 @@ test_tunnel_doors() {
   if [[ "$(panel_state .tunnel)" != "true" ]]; then fail "pintu tunnel tidak terbuka setelah panel-tunnel on (.tunnel)"; fi
   wait_tunnel_healthy
   # Cookie sesi terikat ke alamat lama, jadi login lagi, seperti pengguna di alamat baru.
-  login
+  login "$ADMIN_USER" "$ADMIN_PASSWORD"
   ok "login di alamat baru"
   expect_door_warning
 }
@@ -304,7 +224,7 @@ test_ip_doors() {
     sleep 1
   done
   if [[ "$local_code" != "401" ]]; then fail "http://127.0.0.1:4600/api/session menjawab $local_code, seharusnya 401 (terowongan SSH selalu diterima)"; fi
-  if [[ "$(jq -r '.error // empty' "$BODY")" != "Belum login" ]]; then fail "request lokal tanpa cookie tidak dijawab \"Belum login\""; fi
+  if [[ "$(jq -r '.error // empty' "$BODY")" != "Anda belum masuk." ]]; then fail "request lokal tanpa cookie tidak dijawab \"Anda belum masuk.\""; fi
   ok "request lokal tanpa header diterima, belum login (401)"
 
   step "7. Darurat: panel-ip on / off"
@@ -331,7 +251,7 @@ step "3. Kode setup"
 
 # Hanya satu kali panggil: kode salah dihitung limiter (5 gagal per IP per 15 menit), jadi tidak ada percobaan ulang.
 SETUP_OUTPUT="$(sudo shiplite panel-setup-code)" || fail "shiplite panel-setup-code gagal"
-CODE="$(sed -nE 's/.*[Kk]ode setup:? ([2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}) .*/\1/p' <<< "$SETUP_OUTPUT")"
+CODE="$(setup_code <<< "$SETUP_OUTPUT")"
 if [[ -z "$CODE" ]]; then
   # Formatnya mungkin berubah: apa pun yang mirip kode disamarkan sebelum masuk log.
   fail "tidak ada kode setup XXXX-XXXX di keluaran panel-setup-code: $(sed -E 's/[2-9A-Z]{4}-[2-9A-Z]{4}/****-****/g' <<< "$SETUP_OUTPUT" | tr '\n' ' ')"
@@ -341,18 +261,7 @@ ok "kode setup diterima"
 # --------------------------------------------------------------------------------------------------------------
 step "4. Setup admin pertama (kode → 2FA → sesi)"
 
-code="$(panel_post /api/setup/check "$(jq -nc --arg code "$CODE" '{code: $code}')")"
-if [[ "$code" != "200" ]]; then fail "POST /api/setup/check menjawab $code, seharusnya 200: $(cat "$BODY")"; fi
-SECRET="$(jq -r '.secret // empty' "$BODY")"
-if [[ -z "$SECRET" ]]; then fail "/api/setup/check tidak mengembalikan secret 2FA"; fi
-
-next_totp
-code="$(panel_post /api/setup/finish "$(jq -nc --arg code "$CODE" --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" --arg t "$TOTP" \
-  '{code: $code, username: $u, password: $p, totp: $t}')")"
-if [[ "$code" != "200" ]]; then fail "POST /api/setup/finish menjawab $code, seharusnya 200: $(cat "$BODY")"; fi
-# Cookie HttpOnly ditulis curl dengan awalan "#HttpOnly_", jadi cari host-nya, bukan baris tanpa "#".
-if ! grep -qF "$PANEL_HOST" "$JAR" 2> /dev/null; then fail "cookie sesi tidak diterima dari /api/setup/finish"; fi
-if [[ "$(jq -r '.username // empty' "$BODY")" != "$ADMIN_USER" ]]; then fail "setup/finish tidak mengembalikan username $ADMIN_USER"; fi
+create_account "$CODE" "$ADMIN_USER" "$ADMIN_PASSWORD"
 ok "admin $ADMIN_USER dibuat, sesi aktif"
 
 # --------------------------------------------------------------------------------------------------------------
@@ -364,7 +273,7 @@ ok "/api/overview 200 dengan cookie sesi"
 
 # Jalur tunnel: login biasa (password + 2FA) lewat internet, bukan hanya sesi dari halaman setup.
 if [[ "$DOOR" == "tunnel" ]]; then
-  login
+  login "$ADMIN_USER" "$ADMIN_PASSWORD"
   ok "login lewat tunnel"
 fi
 
