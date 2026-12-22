@@ -357,7 +357,8 @@ equals "mulai ulang $A" "$(body .restart.ok)" "true"
 if [[ "$(main_pid "app@$A")" == "$pid_before" ]]; then fail "$A tidak dimulai ulang setelah variabelnya berubah"; fi
 expect 200 GET "/api/apps/$A/env"
 equals "nama variabel $A" "$(body '.keys | sort | join(",")')" "E2E_LAIN,E2E_RAHASIA,E2E_TAMPAK"
-if grep -qF -- "$secret_value" "$BODY"; then fail "daftar variabel memuat nilainya"; fi
+# Rahasia lewat berkas, bukan argumen: pencatat proses di langkah 19 juga melihat grep ini.
+if grep -qF -f <(printf '%s\n' "$secret_value") "$BODY"; then fail "daftar variabel memuat nilainya"; fi
 run_command "printenv E2E_TAMPAK"
 equals "nilai E2E_TAMPAK" "$JOB_LOG" "$visible"
 run_command "id -un"
@@ -447,7 +448,7 @@ storage="$(E2E_S3_SECRET="$S3_SECRET_KEY" jq -nc --arg e "$S3_ENDPOINT" --arg b 
 expect_with_code 200 PUT /api/backup/storage "$storage"
 expect 200 GET /api/backup
 equals "pengaturan cadangan" "$(body '"\(.configured) \(.bucket) \(.region) \(.publicKey)"')" "true $S3_BUCKET $S3_REGION $public_key"
-if grep -qF -e "$S3_SECRET_KEY" -e "$S3_ACCESS_KEY" "$BODY"; then fail "GET /api/backup memuat kredensial penyimpanan"; fi
+if grep -qF -f <(printf '%s\n' "$S3_SECRET_KEY" "$S3_ACCESS_KEY") "$BODY"; then fail "GET /api/backup memuat kredensial penyimpanan"; fi
 equals "backup.json" "$(sudo stat -c '%U:%G %a' /etc/shiplite/backup.json)" "root:root 600"
 ok "penyimpanan diuji dan disimpan"
 
