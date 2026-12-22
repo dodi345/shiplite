@@ -9,10 +9,11 @@ import {
 import { codeAt, generateSecret } from "../src/auth/totp.js";
 import { setupCodeCommand } from "../src/cli/setup-code.js";
 import type { Config } from "../src/config.js";
-import type { Doors } from "../src/doors.js";
+import { CLOSED_DOORS, type Doors } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
 import { createMonitorStore } from "../src/monitor/store.js";
 import { openStore, type Store } from "../src/store.js";
+import { createTunnelReader } from "../src/tunnel.js";
 
 const ORIGIN = "https://203.0.113.10";
 const IP_A = "198.51.100.1";
@@ -34,10 +35,11 @@ const config: Config = {
   timezone: "Asia/Jakarta",
   summaryTime: "08:00",
 };
-const doors: Doors = { ip: "203.0.113.10", ipOpen: true, domain: null, access: null };
+const TUNNEL_HOST = "abc.trycloudflare.com";
 
 let store: Store;
 let now: number;
+let doors: Doors;
 let app: ReturnType<typeof makeApp>;
 
 function makeApp() {
@@ -47,6 +49,11 @@ function makeApp() {
     store,
     agent,
     doors: () => doors,
+    tunnel: createTunnelReader({
+      metricsUrl: () => doors.tunnelMetrics,
+      fetch: (async () => Response.json({ hostname: TUNNEL_HOST })) as typeof fetch,
+      now: () => now,
+    }),
     accessVerifier: () => async () => ({ email: "x@example.test" }),
     resolve4: async () => [],
     readStats: () => {
@@ -69,6 +76,7 @@ function makeApp() {
 
 beforeEach(() => {
   now = 1_795_600_000_000;
+  doors = { ...CLOSED_DOORS, ip: "203.0.113.10", ipOpen: true };
   store = openStore(":memory:", () => new Date(now));
   app = makeApp();
 });
@@ -370,6 +378,65 @@ describe("endpoint setup", () => {
       totp: totp(info.secret),
     });
     expect(ok.status).toBe(200);
+  });
+
+  it("setup admin pertama lewat terowongan SSH (semua pintu tertutup) dan lewat pintu tunnel", async () => {
+    const cases: [Doors, Record<string, string>, boolean][] = [
+      [CLOSED_DOORS, { origin: "http://localhost:4600" }, false],
+      [
+        { ...CLOSED_DOORS, tunnel: true },
+        { "x-shiplite-entry": "tunnel", host: TUNNEL_HOST, origin: `https://${TUNNEL_HOST}` },
+        true,
+      ],
+    ];
+    for (const [state, headers, secure] of cases) {
+      store = openStore(":memory:", () => new Date(now));
+      app = makeApp();
+      doors = state;
+      const status = await app.request("/api/setup/status", { headers });
+      expect(await status.json()).toEqual({ firstAdmin: true });
+      const send = (path: string, body: unknown) =>
+        app.request(path, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      const { code } = store.createSetupCode("first", null);
+      const checked = await send("/api/setup/check", { code });
+      expect(checked.status).toBe(200);
+      const { secret } = (await checked.json()) as Check;
+      const done = await send("/api/setup/finish", {
+        code,
+        username: "owner",
+        password: PASSWORD,
+        totp: totp(secret),
+      });
+      expect(done.status).toBe(200);
+      const cookies = done.headers.getSetCookie();
+      expect(cookies.map((cookie) => cookie.split("=")[0])).toEqual([
+        "panel_session",
+        "shiplite_device",
+      ]);
+      for (const cookie of cookies) expect(/;\s*Secure/i.test(cookie)).toBe(secure);
+    }
+  });
+
+  it("lewat terowongan SSH X-Real-IP diabaikan: 5 kode salah dengan alamat berbeda, yang keenam 429", async () => {
+    doors = CLOSED_DOORS;
+    const statuses: number[] = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const res = await app.request("/api/setup/check", {
+        method: "POST",
+        headers: {
+          "x-real-ip": `198.51.100.${i}`,
+          origin: "http://localhost:4600",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ code: "AAAA-BBBB" }),
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400, 429]);
   });
 
   it("endpoint setup menolak origin asing", async () => {

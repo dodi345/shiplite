@@ -21,7 +21,16 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const open: Doors = { ip: "203.0.113.10", ipOpen: true, domain: null, access: null };
+const METRICS = "http://127.0.0.1:462";
+const TUNNEL_HOST = "abc.trycloudflare.com";
+const open: Doors = {
+  ip: "203.0.113.10",
+  ipOpen: true,
+  domain: null,
+  access: null,
+  tunnel: false,
+  tunnelMetrics: METRICS,
+};
 
 describe("doors.json", () => {
   it("file doors hilang atau rusak: semua pintu tertutup", () => {
@@ -54,32 +63,70 @@ describe("doors.json", () => {
     writeFileSync(file, JSON.stringify(closed));
     expect(read()).toEqual(CLOSED_DOORS);
   });
+
+  it("doors.json v0.2 (tanpa tunnel) tetap terbaca: pintu tunnel tertutup, metrics default", () => {
+    const old = { ip: "203.0.113.10", ipOpen: true, domain: null, access: null };
+    expect(parseDoors(old)).toEqual({ ...old, tunnel: false, tunnelMetrics: METRICS });
+    expect(parseDoors({ ...old, tunnel: true }).tunnel).toBe(true);
+    expect(() => parseDoors({ ...old, tunnel: "ya" })).toThrow();
+  });
+
+  it("tunnelMetrics hanya http://127.0.0.1:<port>; selain itu default, pintu lain tidak ikut tertutup", () => {
+    const metrics = (value: unknown) => parseDoors({ ...open, tunnelMetrics: value });
+    expect(metrics("http://127.0.0.1:4999").tunnelMetrics).toBe("http://127.0.0.1:4999");
+    for (const bad of [
+      "http://203.0.113.5:462",
+      "https://127.0.0.1:462",
+      "http://localhost:462",
+      "http://127.0.0.1",
+      "http://127.0.0.1:0",
+      "http://127.0.0.1:65536",
+      "http://127.0.0.1:462/x",
+      "http://127.0.0.1:462@evil.example.com",
+      "http://127.0.0.1:462\n",
+      "",
+      null,
+      462,
+    ])
+      expect(metrics(bad)).toEqual(open);
+  });
 });
 
 describe("turunan doors", () => {
-  it("panelUrl: domain diutamakan; ip hanya kalau ipOpen; tanpa pintu: null", () => {
-    expect(panelUrl({ ...open, domain: "panel.example.com" })).toBe("https://panel.example.com");
-    expect(panelUrl(open)).toBe("https://203.0.113.10");
-    expect(panelUrl({ ...open, ipOpen: false })).toBeNull();
-    expect(panelUrl(CLOSED_DOORS)).toBeNull();
+  it("panelUrl: domain → tunnel → ip; tunnel hanya kalau terbuka dan alamatnya diketahui", () => {
+    const all: Doors = { ...open, domain: "panel.example.com", tunnel: true };
+    expect(panelUrl(all, TUNNEL_HOST)).toBe("https://panel.example.com");
+    expect(panelUrl({ ...all, domain: null }, TUNNEL_HOST)).toBe(`https://${TUNNEL_HOST}`);
+    expect(panelUrl({ ...all, domain: null }, null)).toBe("https://203.0.113.10");
+    expect(panelUrl(open, TUNNEL_HOST)).toBe("https://203.0.113.10");
+    expect(panelUrl({ ...open, ipOpen: false }, TUNNEL_HOST)).toBeNull();
+    expect(panelUrl(CLOSED_DOORS, null)).toBeNull();
   });
 
-  it("allowedOrigins: ip => [https://203.0.113.10]; domain => [https://panel.example.com]; local => localhost:4600, 127.0.0.1:4600, devOrigin", () => {
-    const doors: Doors = { ...open, domain: "panel.example.com" };
-    expect(allowedOrigins(doors, "ip", 4600, null)).toEqual(["https://203.0.113.10"]);
-    expect(allowedOrigins(doors, "domain", 4600, null)).toEqual(["https://panel.example.com"]);
-    expect(allowedOrigins(doors, "local", 4600, "http://localhost:5174")).toEqual([
+  it("allowedOrigins: satu origin per pintu; tunnel hanya host dari metrics; local => localhost:4600, 127.0.0.1:4600, devOrigin", () => {
+    const doors: Doors = { ...open, domain: "panel.example.com", tunnel: true };
+    expect(allowedOrigins(doors, "ip", 4600, null, TUNNEL_HOST)).toEqual(["https://203.0.113.10"]);
+    expect(allowedOrigins(doors, "domain", 4600, null, TUNNEL_HOST)).toEqual([
+      "https://panel.example.com",
+    ]);
+    expect(allowedOrigins(doors, "tunnel", 4600, "http://localhost:5174", TUNNEL_HOST)).toEqual([
+      `https://${TUNNEL_HOST}`,
+    ]);
+    expect(allowedOrigins(doors, "tunnel", 4600, null, null)).toEqual([]);
+    expect(allowedOrigins(doors, "local", 4600, "http://localhost:5174", TUNNEL_HOST)).toEqual([
       "http://localhost:4600",
       "http://127.0.0.1:4600",
       "http://localhost:5174",
     ]);
-    expect(allowedOrigins(CLOSED_DOORS, "ip", 4600, null)).toEqual([]);
+    expect(allowedOrigins(CLOSED_DOORS, "ip", 4600, null, null)).toEqual([]);
   });
 
-  it("entryOf: persis 'ip' atau 'domain', selain itu local", () => {
+  it("entryOf: 'ip', 'domain', 'tunnel'; tanpa header = local; nilai lain = null", () => {
     expect(entryOf("ip")).toBe("ip");
     expect(entryOf("domain")).toBe("domain");
-    for (const v of [undefined, "", "DOMAIN", "admin"]) expect(entryOf(v)).toBe("local");
+    expect(entryOf("tunnel")).toBe("tunnel");
+    expect(entryOf(undefined)).toBe("local");
+    for (const v of ["", "DOMAIN", "admin", "local", "tunnel, ip"]) expect(entryOf(v)).toBeNull();
   });
 
   it("normalizeTeamDomain melengkapi nama tim dan menolak domain lain", () => {

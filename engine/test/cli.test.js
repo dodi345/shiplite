@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { execArgs, logsArgs, main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
+import { readPanelState } from "../lib/panel.js";
 import { appPaths, readActiveManifest } from "../lib/registry.js";
 import { PHP_BUILDS } from "../lib/runtime-sources.js";
 import { platformPaths } from "../lib/system.js";
@@ -24,6 +25,9 @@ import {
   PYTHON_FILES,
   pythonManifest,
   exampleZoneRecords,
+  installCloudflared,
+  TUNNEL_HOST,
+  tunnelFetch,
 } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -825,5 +829,234 @@ describe("panel-setup-code dan panel-user", () => {
     const fake = fakeSystem();
     assert.equal(await main(["panel-user", "add", "budi"], { paths: env.paths, sys: fake.sys, certWaitMs: 0 }), 1);
     assert.deepEqual(fake.logs, ["✗ panel belum dipasang: sudo shiplite panel-deploy"]);
+  });
+});
+
+describe("perintah pintu tunnel", () => {
+  const IP = "203.0.113.10";
+  const AUD = "aud-uji-0123456789abcdef";
+  const CODE = JSON.stringify({ code: "7KQM-2XPA", expiresAt: "2026-12-22T11:00:00.000Z", username: null });
+  const SSH = `ssh -L 4600:127.0.0.1:4600 budi@${IP}  lalu buka http://localhost:4600`;
+  const offline = /** @type {typeof fetch} */ (async () => {
+    throw new TypeError("fetch failed");
+  });
+
+  /** @param {{ fetch?: typeof fetch, env?: Record<string, string>, tunnelWaitMs?: number }} [opts] */
+  function run(opts = {}) {
+    const fake = fakeSystem();
+    /** @type {number[]} */
+    const sleeps = [];
+    fake.sys.sleep = async (ms) => {
+      sleeps.push(ms);
+    };
+    const context = {
+      paths: env.paths,
+      sys: fake.sys,
+      env: opts.env ?? { SUDO_USER: "budi" },
+      fetch: opts.fetch ?? tunnelFetch(),
+      tunnelWaitMs: opts.tunnelWaitMs ?? 0,
+      certWaitMs: 0,
+      detectIp: async () => IP,
+      panelCli: () => ({ status: 0, stdout: `${CODE}\n`, stderr: "" }),
+    };
+    return { fake, context, sleeps };
+  }
+
+  /** Panel dengan pintu IP, lalu cloudflared dipasang (tunnel masih tertutup). @param {string[]} [args] */
+  async function installPanel(args = []) {
+    installPanelBundle(env.paths);
+    const { fake, context } = run();
+    assert.equal(await main(["panel-deploy", "--ip", IP, ...args], context), 0, fake.logs.join("\n"));
+    installCloudflared(env.paths);
+  }
+
+  /** @param {string[]} argv @param {Parameters<typeof run>[0]} [opts] */
+  async function cli(argv, opts) {
+    const r = run(opts);
+    const code = await main(argv, r.context);
+    return { code, logs: r.fake.logs, calls: r.fake.calls, sleeps: r.sleeps };
+  }
+
+  /** @param {object} state */
+  function writeState(state) {
+    fs.mkdirSync(path.dirname(env.paths.panelConfig), { recursive: true });
+    fs.writeFileSync(env.paths.panelConfig, JSON.stringify({ version: 3, ip: IP, ipOpen: false, domain: null, access: null, tunnel: false, ipTls: "acme", ...state }));
+  }
+
+  it("panel-tunnel on: tunnel siap => alamat + petunjuk; off => tertutup", async () => {
+    await installPanel();
+    const on = await cli(["panel-tunnel", "on"]);
+    assert.equal(on.code, 0);
+    assert.deepEqual(on.logs, [
+      `Pintu tunnel panel terbuka: https://${TUNNEL_HOST}`,
+      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+    ]);
+    assert.equal(readPanelState(env.paths)?.tunnel, true);
+    const off = await cli(["panel-tunnel", "off"]);
+    assert.equal(off.code, 0);
+    assert.deepEqual(off.logs, ["Pintu tunnel panel tertutup."]);
+    assert.equal(readPanelState(env.paths)?.tunnel, false);
+  });
+
+  it("panel-tunnel on: habis waktu 60 detik => peringatan, exit 0", async () => {
+    await installPanel();
+    const r = run({ fetch: offline });
+    const { tunnelWaitMs: _limit, ...context } = r.context;
+    assert.equal(await main(["panel-tunnel", "on"], context), 0);
+    assert.deepEqual(r.fake.logs, ["! Tunnel belum tersambung. Cek: sudo shiplite periksa"]);
+    assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
+  });
+
+  it("panel-tunnel on saat Access aktif: tambahan peringatan Access", async () => {
+    await installPanel(["--domain", "panel.example.com", "--access-team", "tim", "--access-aud", AUD]);
+    const on = await cli(["panel-tunnel", "on"]);
+    assert.equal(on.code, 0);
+    assert.equal(
+      on.logs.at(-1),
+      "! Access aktif, tapi lewat pintu tunnel Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-tunnel off",
+    );
+  });
+
+  it("panel-tunnel: argumen salah, cloudflared tidak ada", async () => {
+    await installPanel();
+    const bad = await cli(["panel-tunnel"]);
+    assert.equal(bad.code, 1);
+    assert.deepEqual(bad.logs, ["✗ pemakaian: sudo shiplite panel-tunnel on|off"]);
+    fs.rmSync(env.paths.cloudflaredBin);
+    const missing = await cli(["panel-tunnel", "on"]);
+    assert.equal(missing.code, 1);
+    assert.match(missing.logs.join("\n"), /^✗ cloudflared belum terpasang/);
+  });
+
+  it("panel-url: satu baris per pintu terbuka, kolom rata, lalu cadangan; hanya membaca", async () => {
+    writeState({ ipOpen: true, domain: "panel.example.com", tunnel: true });
+    const all = await cli(["panel-url"]);
+    assert.equal(all.code, 0);
+    assert.deepEqual(all.logs, [
+      "Domain     https://panel.example.com",
+      `Tunnel     https://${TUNNEL_HOST}`,
+      `IP         https://${IP}`,
+      `Cadangan   ${SSH}`,
+    ]);
+    assert.deepEqual(all.calls, []);
+
+    for (const fetch of [offline, tunnelFetch(false)]) {
+      const down = await cli(["panel-url"], { fetch });
+      assert.equal(down.code, 0);
+      assert.equal(down.logs[1], "Tunnel     mati (cek: sudo shiplite periksa)");
+      assert.deepEqual(down.sleeps, []);
+    }
+  });
+
+  it("panel-url: tanpa pintu; user dan IP kosong diganti placeholder; panel belum dipasang ditolak", async () => {
+    writeState({ ip: null });
+    for (const environment of [{}, { SUDO_USER: "" }, { SUDO_USER: "root" }]) {
+      const none = await cli(["panel-url"], { env: environment });
+      assert.equal(none.code, 0);
+      assert.deepEqual(none.logs, [
+        "Tidak ada pintu panel yang terbuka.",
+        "Cadangan   ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>  lalu buka http://localhost:4600",
+      ]);
+    }
+    fs.rmSync(env.paths.panelConfig);
+    const gone = await cli(["panel-url"]);
+    assert.equal(gone.code, 1);
+    assert.deepEqual(gone.logs, ["✗ panel belum dipasang: sudo shiplite panel-deploy"]);
+  });
+
+  it("panel-url --motd: paling banyak satu baris, selalu exit 0", async () => {
+    /** @type {[object, typeof fetch | undefined, string[]][]} */
+    const cases = [
+      [{ tunnel: true, ipOpen: true, domain: "panel.example.com" }, undefined, [`Panel: https://${TUNNEL_HOST}`]],
+      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), ["! Tunnel panel mati. Cek: sudo shiplite periksa"]],
+      [{ tunnel: true }, offline, ["! Tunnel panel mati. Cek: sudo shiplite periksa"]],
+      [{ ipOpen: true, domain: "panel.example.com" }, undefined, ["Panel: https://panel.example.com"]],
+      [{ ipOpen: true }, undefined, [`Panel: https://${IP}`]],
+      [{}, undefined, []],
+    ];
+    for (const [state, fetch, expected] of cases) {
+      writeState(state);
+      const r = await cli(["panel-url", "--motd"], { fetch });
+      assert.equal(r.code, 0);
+      assert.deepEqual(r.logs, expected, JSON.stringify(state));
+      assert.deepEqual(r.calls, []);
+      assert.deepEqual(r.sleeps, []);
+    }
+    for (const content of ["{rusak", null]) {
+      if (content === null) fs.rmSync(env.paths.panelConfig);
+      else fs.writeFileSync(env.paths.panelConfig, content);
+      const r = await cli(["panel-url", "--motd"]);
+      assert.equal(r.code, 0);
+      assert.deepEqual(r.logs, []);
+    }
+  });
+
+  it("panel-setup-code saat tunnel terbuka: alamat tunnel, kode, cadangan (didahulukan dari IP dan domain)", async () => {
+    await installPanel(["--domain", "panel.example.com"]);
+    await cli(["panel-tunnel", "on"]);
+    const r = await cli(["panel-setup-code"]);
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.logs, [
+      `Panel      https://${TUNNEL_HOST}`,
+      "Kode setup 7KQM-2XPA (berlaku 60 menit)",
+      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      `Cadangan   ${SSH}`,
+    ]);
+    assert.deepEqual(r.sleeps, []);
+  });
+
+  it("panel-setup-code saat tunnel terbuka tapi belum tersambung: tunggu maks 60 detik, kode tetap dicetak", async () => {
+    await installPanel();
+    await cli(["panel-tunnel", "on"]);
+    const r = run({ fetch: offline });
+    const { tunnelWaitMs: _limit, ...context } = r.context;
+    assert.equal(await main(["panel-setup-code"], context), 0);
+    assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
+    assert.deepEqual(r.fake.logs, [
+      "! Tunnel panel belum tersambung. Cek: sudo shiplite periksa",
+      "Kode setup 7KQM-2XPA (berlaku 60 menit)",
+      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      `Cadangan   ${SSH}`,
+    ]);
+  });
+
+  it("panel-setup-code saat pintu IP terbuka tapi IP tidak diketahui: sebab yang benar, kode, cadangan; domain didahulukan", async () => {
+    await installPanel();
+    writeState({ ip: null, ipOpen: true });
+    const r = await cli(["panel-setup-code"]);
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.logs, [
+      "! IP publik tidak diketahui, jadi pintu IP belum bisa dipakai. Masuk lewat terowongan SSH:",
+      "Kode setup 7KQM-2XPA (berlaku 60 menit)",
+      "Cadangan   ssh -L 4600:127.0.0.1:4600 budi@<ip-server>  lalu buka http://localhost:4600",
+    ]);
+    assert.deepEqual(r.sleeps, []);
+    writeState({ ip: null, ipOpen: true, domain: "panel.example.com" });
+    assert.deepEqual((await cli(["panel-setup-code"])).logs, ["Buka https://panel.example.com — kode setup: 7KQM-2XPA (berlaku 60 menit)"]);
+  });
+
+  it("panel-user: alamat dipilih dari domain, lalu tunnel hidup, IP terbuka, localhost", async () => {
+    /** @type {[object, typeof fetch | undefined, string][]} */
+    const cases = [
+      [{ tunnel: true, ipOpen: true, domain: "panel.example.com" }, undefined, "https://panel.example.com"],
+      [{ tunnel: true, ipOpen: true }, undefined, `https://${TUNNEL_HOST}`],
+      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), `https://${IP}`],
+      [{ tunnel: true }, offline, "http://localhost:4600"],
+      [{ ipOpen: true }, undefined, `https://${IP}`],
+      [{}, undefined, "http://localhost:4600"],
+    ];
+    for (const [state, fetch, url] of cases) {
+      writeState(state);
+      const r = await cli(["panel-user", "add", "budi"], { fetch });
+      assert.equal(r.code, 0);
+      assert.deepEqual(r.logs, [`Kode untuk budi: 7KQM-2XPA (berlaku 60 menit). Buka ${url}/setup`], JSON.stringify(state));
+      assert.deepEqual(r.sleeps, []);
+    }
+  });
+
+  it("bantuan memuat panel-tunnel dan panel-url", async () => {
+    const help = await cli(["help"]);
+    assert.match(help.logs.join("\n"), /panel-tunnel on\|off/);
+    assert.match(help.logs.join("\n"), /panel-url \[--motd\]/);
   });
 });

@@ -14,7 +14,6 @@ import {
   IconMoon,
   IconOverview,
   IconRefresh,
-  IconServer,
   IconSun,
   IconWarning,
 } from "./icons";
@@ -121,6 +120,13 @@ function Shell({
               <Callout tone="warn">{session.doorWarning}</Callout>
             </div>
           )}
+          {session.notice && (
+            <div className="door-warning">
+              <Callout tone="info">
+                {session.notice} <Link to="/settings/doors">Lihat langkahnya</Link>
+              </Callout>
+            </div>
+          )}
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/apps/:name" element={<AppDetailPage />} />
@@ -153,11 +159,9 @@ function Sidebar({
     <aside className="sidebar" aria-label="Navigasi utama">
       <div className="sidebar-top">
         <Link to="/" className="brand">
-          <span className="brand-mark">
-            <IconServer />
-          </span>
+          <img className="brand-mark" src="/icon.svg" alt="" />
           <span className="brand-text">
-            <span className="brand-name">Panel server</span>
+            <span className="brand-name">Shiplite</span>
             <span className="brand-sub">{data?.server.hostname ?? " "}</span>
           </span>
         </Link>
@@ -295,7 +299,7 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
             <h1>{decodeURIComponent(appName)}</h1>
           </>
         ) : (
-          <h1>{PAGE_TITLES[pathname] ?? "Panel server"}</h1>
+          <h1>{PAGE_TITLES[pathname] ?? "Shiplite"}</h1>
         )}
       </nav>
       <div className="topbar-right">

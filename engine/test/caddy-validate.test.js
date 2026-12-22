@@ -88,7 +88,7 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
 
   it("situs panel domain + IP shortlived + default_sni valid", () => {
     /** @type {import("../lib/panel.js").PanelState} */
-    const state = { ip: "203.0.113.10", ipOpen: true, domain: "panel.example.com", access: null, ipTls: "acme" };
+    const state = { ip: "203.0.113.10", ipOpen: true, domain: "panel.example.com", access: null, tunnel: false, ipTls: "acme" };
     const words = parseManifest(nodeManifest("words", { domains: ["words.example.com"] }));
     for (const ipTls of /** @type {const} */ (["acme", "internal"])) {
       const site = renderPanelSite({ ...state, ipTls });
@@ -99,6 +99,18 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
         { "panel.caddy": global },
       );
       assert.equal(result.status, 0, `${ipTls}: ${result.stderr}`);
+    }
+  });
+
+  it("situs loopback tunnel valid: hanya tunnel, dan bersama domain + IP", () => {
+    /** @type {import("../lib/panel.js").PanelState} */
+    const all = { ip: "203.0.113.10", ipOpen: true, domain: "panel.example.com", access: null, tunnel: true, ipTls: "acme" };
+    for (const state of [{ ...all, ipOpen: false, domain: null }, all]) {
+      const site = renderPanelSite(state);
+      const global = renderPanelGlobal(state);
+      assert.ok(site !== null && site.includes("http://:461 {"), String(site));
+      const result = validate({ "_panel.caddy": site }, global === null ? {} : { "panel.caddy": global });
+      assert.equal(result.status, 0, result.stderr);
     }
   });
 

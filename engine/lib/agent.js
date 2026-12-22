@@ -10,15 +10,15 @@ import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
 import { DeployError, restartApp, rollback } from "./deploy.js";
 import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
-import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor } from "./panel.js";
+import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
 import { appPaths, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 
-export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset", "panel-doors", "panel-domain", "panel-access", "panel-ip"];
+export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset", "panel-doors", "panel-domain", "panel-access", "panel-ip", "panel-tunnel"];
 /** Operasi yang mengubah sesuatu: selalu dicatat ke journald. */
-const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset", "panel-domain", "panel-access", "panel-ip"]);
+const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset", "panel-domain", "panel-access", "panel-ip", "panel-tunnel"]);
 const ACTOR_RE = /^[A-Za-z0-9 ._@+-]{1,80}$/;
 const MAX_LOG_LINES = 1000;
 
@@ -227,7 +227,9 @@ export async function handleRequest(request, ctx) {
     if (MUTATING.has(op)) {
       const target = typeof req.name === "string" || !op.startsWith("panel-") ? ` ${String(req.name)}` : "";
       const key = typeof req.key === "string" ? ` ${req.key}` : "";
-      ctx.sys.log(`[agent] ${op}${target}${key} oleh ${actor}`);
+      // Membuka dan menutup pintu harus bisa dibedakan di journal: audit panel ada di database milik panel sendiri.
+      const door = op === "panel-ip" || op === "panel-tunnel" ? ` open=${String(req.open)}` : "";
+      ctx.sys.log(`[agent] ${op}${target}${key}${door} oleh ${actor}`);
     }
     return { ok: true, data };
   } catch (error) {
@@ -337,6 +339,13 @@ async function dispatch(op, req, ctx) {
       if (typeof req.open !== "boolean") throw new AgentError("open harus true atau false");
       const open = req.open;
       return panelDoorsView(paths, await panelAction(() => setPanelIpDoor(ctx, open, { fromPanel: true })));
+    }
+
+    // Tidak menunggu alamat tunnel: panel membacanya sendiri.
+    case "panel-tunnel": {
+      if (typeof req.open !== "boolean") throw new AgentError("open harus true atau false");
+      const open = req.open;
+      return panelDoorsView(paths, await panelAction(() => setPanelTunnel(ctx, open, { fromPanel: true })));
     }
 
     default:

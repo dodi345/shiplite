@@ -3,7 +3,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AgentError, createAgent } from "../src/agent.js";
+import { AgentError, createAgent, panelDoorsSchema } from "../src/agent.js";
 import { parseMeminfo, parseUpdates } from "../src/system.js";
 
 describe("statistik server", () => {
@@ -70,5 +70,14 @@ describe("klien agent (socket Unix)", () => {
     await expect(createAgent(silent, 200).call({ op: "list" })).rejects.toThrow(
       "agent tidak menjawab",
     );
+  });
+});
+
+describe("jawaban panel-doors", () => {
+  it("tunnel dibaca; engine lama tanpa kolom itu = tertutup; bentuk salah ditolak", () => {
+    const view = { ip: null, ipOpen: false, domain: null, access: null, dnsAuto: false };
+    expect(panelDoorsSchema.parse({ ...view, tunnel: true }).tunnel).toBe(true);
+    expect(panelDoorsSchema.parse(view).tunnel).toBe(false);
+    expect(panelDoorsSchema.safeParse({ ...view, tunnel: "ya" }).success).toBe(false);
   });
 });

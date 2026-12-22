@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Uji asap Shiplite di server yang sudah terpasang (dipakai CI dan alur rilis): app uji "hello" dari
 # release/fixtures/hello didaftarkan → deploy sha 1111111 → sehat → deploy 2222222 → rollback → versi aktif 1111111
-# → dihapus (--purge). Lalu RAM saat diam proses utama Caddy + panel, diukur setelah panel hidup ≥ 60 detik; gagal
-# kalau memori terpakai ≥ 100 MB. Memori terpakai = Pss_Anon + Pss_Shmem dari /proc/<pid>/smaps_rollup: memori milik
-# proses, tanpa halaman file program (binary Node/Caddy) yang dibagi dengan proses lain dan bisa dilepas kernel.
-# PSS penuh ikut dicetak sebagai pembanding. Panel tidak aktif = hanya Caddy (dengan catatan).
+# → dihapus (--purge). Lalu RAM saat diam proses utama Caddy + panel + cloudflared (tunnel panel), diukur setelah
+# panel dan cloudflared hidup ≥ 60 detik; gagal kalau memori terpakai ≥ 100 MB. Memori terpakai = Pss_Anon +
+# Pss_Shmem dari /proc/<pid>/smaps_rollup: memori milik proses, tanpa halaman file program (binary
+# Node/Caddy/cloudflared) yang dibagi dengan proses lain dan bisa dilepas kernel. PSS penuh ikut dicetak sebagai
+# pembanding. Yang tidak aktif tidak ikut diukur: panel (dengan catatan) dan cloudflared (pintu tunnel tertutup).
 #
 # Tidak menyentuh app lain. Berhenti tanpa mengubah apa pun kalau app "hello" (atau foldernya) sudah ada, atau kalau
 # DNS otomatis sudah diatur (domain uji hello.example.test pasti ditolak Cloudflare). Gagal di tengah jalan: status
@@ -23,12 +24,12 @@ BIN="/usr/local/bin"                   # = SL_BIN di engine/setup/lib/paths.sh
 APP_DIR="/srv/apps/$APP"               # = appPaths().dir di engine/lib/registry.js
 DNS_CONFIG="/etc/shiplite/dns.json"    # = platformPaths().dnsConfig di engine/lib/system.js
 RAM_LIMIT_MB=100
-PANEL_MIN_UPTIME=60
+MIN_UPTIME=60
 
 WORK=""     # folder sementara (paket app uji)
 CREATED=0   # 1 = app uji dibuat oleh skrip ini dan belum dihapus
 PORT=""
-PANEL_PID=""
+IDLE_PID=""
 
 die() {
   printf '✗ %s\n' "$*" >&2
@@ -121,46 +122,52 @@ mb() {
   awk -v kb="$1" 'BEGIN { printf "%.1f", int(kb * 10 / 1024) / 10 }'
 }
 
-# Tunggu sampai proses utama panel hidup ≥ PANEL_MIN_UPTIME detik (diukur saat diam, bukan saat start). Hasil: PANEL_PID.
-wait_panel() {
-  local pid up
+# Tunggu sampai proses utama UNIT hidup ≥ MIN_UPTIME detik (diukur saat diam, bukan saat start). Argumen: unit, nama
+# untuk pesan. Hasil: IDLE_PID.
+wait_idle() {
+  local unit="$1" label="$2" pid up
   while :; do
-    pid="$(main_pid app@panel)"
-    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then die "panel berhenti saat ditunggu"; fi
+    pid="$(main_pid "$unit")"
+    if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then die "$label berhenti saat ditunggu"; fi
     up="$(ps -o etimes= -p "$pid" 2> /dev/null | tr -d ' ' || true)"
-    if [[ ! "$up" =~ ^[0-9]+$ ]]; then die "umur proses panel (pid $pid) tidak terbaca"; fi
-    if ((up >= PANEL_MIN_UPTIME)); then
-      PANEL_PID="$pid"
+    if [[ ! "$up" =~ ^[0-9]+$ ]]; then die "umur proses $label (pid $pid) tidak terbaca"; fi
+    if ((up >= MIN_UPTIME)); then
+      IDLE_PID="$pid"
       return 0
     fi
-    printf 'Panel baru hidup %s detik; tunggu %s detik lagi.\n' "$up" "$((PANEL_MIN_UPTIME - up))"
-    sleep "$((PANEL_MIN_UPTIME - up))"
+    printf '%s baru hidup %s detik; tunggu %s detik lagi.\n' "$label" "$up" "$((MIN_UPTIME - up))"
+    sleep "$((MIN_UPTIME - up))"
   done
 }
 
 measure_ram() {
-  local caddy_pid caddy_mem panel_mem="0 0" caddy_kb panel_kb caddy_pss panel_pss total pss line pss_line note=""
-  step "RAM saat diam (memori terpakai Caddy + panel)"
+  local caddy_pid panel_pid="" tunnel_pid="" mem kb pss_kb total=0 pss=0 parts="" pss_parts="" line pss_line note="" entry
+  step "RAM saat diam (memori terpakai Caddy + panel + cloudflared)"
+  # Ditunggu dulu semuanya, baru diukur berurutan.
   if systemctl is-active --quiet app@panel; then
-    wait_panel
-    panel_mem="$(mem_kb "$PANEL_PID")" || die "memori panel (pid $PANEL_PID) tidak terbaca"
+    wait_idle app@panel panel
+    panel_pid="$IDLE_PID"
+  else
+    note="Catatan: panel tidak aktif di server ini, jadi tidak ikut diukur."
+  fi
+  if systemctl is-active --quiet shiplite-tunnel; then
+    wait_idle shiplite-tunnel cloudflared
+    tunnel_pid="$IDLE_PID"
   fi
   caddy_pid="$(main_pid caddy)"
   if [[ ! "$caddy_pid" =~ ^[1-9][0-9]*$ ]]; then die "Caddy tidak jalan"; fi
-  caddy_mem="$(mem_kb "$caddy_pid")" || die "memori Caddy (pid $caddy_pid) tidak terbaca"
-  read -r caddy_kb caddy_pss <<< "$caddy_mem"
-  read -r panel_kb panel_pss <<< "$panel_mem"
 
-  total=$((caddy_kb + panel_kb))
-  pss=$((caddy_pss + panel_pss))
-  if [[ -n "$PANEL_PID" ]]; then
-    line="RAM saat diam: $(mb "$total") MB terpakai (Caddy $(mb "$caddy_kb"), panel $(mb "$panel_kb"))"
-    pss_line="PSS termasuk file program: $(mb "$pss") MB (Caddy $(mb "$caddy_pss"), panel $(mb "$panel_pss"))"
-  else
-    line="RAM saat diam: $(mb "$total") MB terpakai (Caddy $(mb "$caddy_kb"))"
-    pss_line="PSS termasuk file program: $(mb "$pss") MB (Caddy $(mb "$caddy_pss"))"
-    note="Catatan: panel tidak aktif di server ini; yang diukur hanya Caddy."
-  fi
+  for entry in "Caddy:$caddy_pid" "panel:$panel_pid" "cloudflared:$tunnel_pid"; do
+    if [[ -z "${entry#*:}" ]]; then continue; fi
+    mem="$(mem_kb "${entry#*:}")" || die "memori ${entry%%:*} (pid ${entry#*:}) tidak terbaca"
+    read -r kb pss_kb <<< "$mem"
+    total=$((total + kb))
+    pss=$((pss + pss_kb))
+    parts+="${parts:+, }${entry%%:*} $(mb "$kb")"
+    pss_parts+="${pss_parts:+, }${entry%%:*} $(mb "$pss_kb")"
+  done
+  line="RAM saat diam: $(mb "$total") MB terpakai ($parts)"
+  pss_line="PSS termasuk file program: $(mb "$pss") MB ($pss_parts)"
   printf '%s\n' "$line" "$pss_line"
   if [[ -n "$note" ]]; then printf '%s\n' "$note"; fi
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

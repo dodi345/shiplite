@@ -85,8 +85,8 @@ export function platformPaths(root = "/") {
     backupConfig: at("etc", "shiplite", "backup.json"),
     dnsConfig: at("etc", "shiplite", "dns.json"),
     setupConfig: at("etc", "shiplite", "setup.json"),
-    /** Status pintu panel ({"version": 2, ip, ipOpen, domain, access, ipTls}; versi lama: {"domain": …}); ada setelah
-     * sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */
+    /** Status pintu panel ({"version": 3, ip, ipOpen, domain, access, tunnel, ipTls}; versi 2 tanpa tunnel, versi
+     * lama: {"domain": …}); ada setelah sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */
     panelConfig: at("etc", "shiplite", "panel.json"),
     /** Kode Shiplite terpasang (bin/, lib/); perintah di /usr/local/bin adalah symlink ke sini. */
     libDir: at("usr", "local", "lib", "shiplite"),
@@ -103,6 +103,8 @@ export function platformPaths(root = "/") {
     backupState: at("var", "lib", "shiplite", "backup-state.json"),
     backupTmp: at("var", "tmp", "shiplite-backup"),
     nodeBin: "/usr/bin/node",
+    /** Dari paket cloudflared; dipakai tunnel panel (lib/tunnel.js). */
+    cloudflaredBin: at("usr", "bin", "cloudflared"),
     /** + versi dari deploy.json, mis. /usr/bin/python3.12 (paket python3 Ubuntu). */
     pythonPrefix: "/usr/bin/python",
     /** Perintah paksa key deploy di authorized_keys; meneruskan ke deployBin lewat sudo. */

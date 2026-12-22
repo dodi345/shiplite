@@ -4,7 +4,7 @@
 # pernah build. Wajib root.
 #
 #   Pasang atau perbarui:  curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash
-#   Dengan opsi:           curl -fsSL …/shiplite-install.sh | sudo bash -s -- --user budi --runtime node:24,php:8.6
+#   Dengan opsi:           curl -fsSL …/shiplite-install.sh | sudo bash -s -- bootstrap --user budi --runtime node:24,php:8.6
 #
 # Tanpa perintah: bootstrap di server baru (atau bootstrap yang terputus, ada /var/lib/shiplite/bootstrap.state), dan
 # install (update) kalau Shiplite sudah terpasang (/usr/local/lib/shiplite/VERSION ada). Seluruh isi skrip ada di
@@ -31,7 +31,7 @@ main() {
   --file <path>      paket yang sudah diunduh; SHA256SUMS dari rilis yang sama harus ada di folder yang sama
 
 Opsi lain diteruskan apa adanya ke skrip setup, mis.:
-  curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- --user budi --runtime node:24"
+  curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user budi --runtime node:24"
 
   RELEASES="https://github.com/dodi345/shiplite/releases"
   PACKAGE="shiplite.tar.gz"

@@ -1,9 +1,11 @@
 // @ts-check
 // Panel Shiplite: status pintu masuk dan pemasangan dari bundle paket rilis (tanpa GitHub, tanpa build di server).
-// /etc/shiplite/panel.json adalah sumber kebenaran pintu panel (IP, pintu IP buka/tutup, domain, Access). Dari situ
-// diturunkan tiga hal, hanya oleh file ini: situs Caddy sites/_panel.caddy (pintu domain dan pintu IP, masing-masing
-// menimpa header X-Shiplite-Entry), default_sni di global.d/panel.caddy, dan doors.json yang dibaca panel.
+// /etc/shiplite/panel.json adalah sumber kebenaran pintu panel (IP, pintu IP buka/tutup, domain, Access, tunnel). Dari
+// situ diturunkan, hanya oleh file ini: situs Caddy sites/_panel.caddy (pintu domain, IP, dan tunnel, masing-masing
+// menimpa header X-Shiplite-Entry), default_sni di global.d/panel.caddy, doors.json yang dibaca panel, dan nyala/mati
+// layanan cloudflared.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { detectPublicIp } from "./cloudflare.js";
 import { DeployError, deploy, SHA_RE } from "./deploy.js";
@@ -11,8 +13,9 @@ import { ensureAppDns, isIpv4, pruneAppDns, readDnsConfig } from "./dns.js";
 import { setEnvValue, unsetEnvValue } from "./envfile.js";
 import { withoutAppKey } from "./keys.js";
 import { DOMAIN_RE } from "./manifest.js";
-import { appPaths, createAppAccount, isRegistered } from "./registry.js";
+import { appPaths, createAppAccount, isRegistered, readActiveManifest } from "./registry.js";
 import { must } from "./system.js";
+import { startTunnel, stopTunnel, TUNNEL_METRICS_URL, TUNNEL_PORT, tunnelInstalled, waitTunnel } from "./tunnel.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -20,9 +23,10 @@ import { must } from "./system.js";
 /**
  * @typedef {object} PanelState
  * @property {string | null} ip IPv4 publik server (null = tidak diketahui)
- * @property {boolean} ipOpen pintu IP terbuka (juga syarat terowongan SSH: request tanpa header dianggap pintu IP)
+ * @property {boolean} ipOpen pintu IP terbuka
  * @property {string | null} domain domain panel (pintu domain)
  * @property {PanelAccess | null} access Cloudflare Access di pintu domain
+ * @property {boolean} tunnel pintu quick tunnel cloudflared terbuka (alamatnya tidak disimpan, lihat tunnel.js)
  * @property {"acme" | "internal"} ipTls sertifikat pintu IP: Let's Encrypt shortlived, atau CA lokal Caddy (uji CI)
  */
 /**
@@ -30,18 +34,24 @@ import { must } from "./system.js";
  * @property {PlatformPaths} paths
  * @property {System} sys
  * @property {() => Promise<string>} [detectIp] deteksi IP publik (diganti di test)
+ * @property {() => Record<string, os.NetworkInterfaceInfo[] | undefined>} [networkInterfaces] default os.networkInterfaces (diganti di test)
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
- * @property {typeof fetch} [fetch] untuk detectPublicIp (diganti di test)
- * @property {Record<string, string | undefined>} [env] default process.env (SHIPLITE_PANEL_IP_TLS)
+ * @property {typeof fetch} [fetch] untuk detectPublicIp dan status tunnel (diganti di test)
+ * @property {Record<string, string | undefined>} [env] default process.env (SHIPLITE_PANEL_IP_TLS, SHIPLITE_PANEL_TUNNEL, SUDO_USER)
+ * @property {number} [tunnelWaitMs] batas tunggu alamat tunnel di panel-deploy (default 60000; test: 0)
  */
 
 export const PANEL_NAME = "panel";
 const PANEL_PORT = 4600;
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 const SITE_HEADER = "# Shiplite: pintu masuk panel, dibuat otomatis oleh `shiplite panel-deploy`. Jangan diedit manual.";
 const HINT_INSTALL = "sudo shiplite panel-deploy";
-const LOCKED = "! Panel tidak bisa dibuka sampai: sudo shiplite panel-ip on";
-const TUNNEL =
+/** Pasang atau perbarui Shiplite (satu baris di README). */
+export const INSTALL = "curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash";
+const LOCKED =
+  "! Semua pintu panel tertutup. Yang tersisa terowongan SSH: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
+const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite periksa, atau buka pintu IP: sudo shiplite panel-ip on";
+const SSH_ONLY =
   "! IP publik tidak diketahui: panel hanya bisa dibuka lewat terowongan SSH (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
 /** Variabel .env panel dari Shiplite 0.1 (pintu sekarang dari doors.json). */
 const LEGACY_ENV = ["PANEL_ORIGIN", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "PANEL_INSECURE_DEV"];
@@ -158,10 +168,11 @@ function newAccess(team, aud) {
  */
 function validState(raw) {
   if (raw === null || typeof raw !== "object") return null;
-  const { ip, ipOpen, domain, access, ipTls } = raw;
+  const { ip, ipOpen, domain, access, tunnel, ipTls } = raw;
   if (!(ip === null || (typeof ip === "string" && isIpv4(ip)))) return null;
   if (typeof ipOpen !== "boolean") return null;
   if (!(domain === null || (typeof domain === "string" && DOMAIN_RE.test(domain)))) return null;
+  if (typeof tunnel !== "boolean") return null;
   if (ipTls !== "acme" && ipTls !== "internal") return null;
   /** @type {PanelAccess | null} */
   let cleanAccess = null;
@@ -175,7 +186,7 @@ function validState(raw) {
     }
     cleanAccess = { teamDomain: access.teamDomain, aud: access.aud };
   }
-  return { ip, ipOpen, domain, access: cleanAccess, ipTls };
+  return { ip, ipOpen, domain, access: cleanAccess, tunnel, ipTls };
 }
 
 /**
@@ -200,7 +211,8 @@ function legacyAccess(paths) {
 
 /**
  * Status pintu panel. Format lama Shiplite 0.1 ({"domain": d}) dibaca sebagai domain + Access dari .env panel dengan
- * pintu IP tertutup (seperti sebelumnya); file baru ditulis oleh applyPanel.
+ * pintu IP tertutup (seperti sebelumnya); versi 2 (sebelum ada tunnel) = tunnel tertutup. File baru ditulis oleh
+ * applyPanel.
  * @param {PlatformPaths} paths
  * @returns {PanelState | null} null = panel belum pernah dipasang
  * @throws {DeployError} kalau file rusak
@@ -216,11 +228,11 @@ export function readPanelState(paths) {
     raw = null;
   }
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-    if (raw.version === STATE_VERSION) {
-      const state = validState(raw);
+    if (raw.version === STATE_VERSION || raw.version === 2) {
+      const state = validState(raw.version === 2 ? { ...raw, tunnel: false } : raw);
       if (state !== null) return state;
     } else if (!("version" in raw) && typeof raw.domain === "string" && DOMAIN_RE.test(raw.domain)) {
-      return { ip: null, ipOpen: false, domain: raw.domain, access: legacyAccess(paths), ipTls: "acme" };
+      return { ip: null, ipOpen: false, domain: raw.domain, access: legacyAccess(paths), tunnel: false, ipTls: "acme" };
     }
   }
   throw new DeployError(`${paths.panelConfig} rusak; perbaiki isinya, atau hapus lalu pasang ulang: ${HINT_INSTALL}`);
@@ -254,12 +266,12 @@ export function renderPanelSite(state, port = PANEL_PORT) {
   if (state.ip !== null && !isIpv4(state.ip)) throw new DeployError("IP panel bukan IPv4");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError(`port panel tidak valid: ${port}`);
   // Body permintaan dibatasi 64 KB (body sah terbesar ~8 KB): satu POST raksasa tanpa login tidak bisa menghabiskan RAM panel.
-  const proxy = (/** @type {string} */ entry) => [
+  const proxy = (/** @type {string} */ entry, clientIp = "{client_ip}") => [
     "\trequest_body {",
     "\t\tmax_size 64KB",
     "\t}",
     `\treverse_proxy 127.0.0.1:${port} {`,
-    "\t\theader_up X-Real-IP {client_ip}",
+    `\t\theader_up X-Real-IP ${clientIp}`,
     `\t\theader_up X-Shiplite-Entry ${entry}`,
     "\t}",
   ];
@@ -275,6 +287,11 @@ export function renderPanelSite(state, port = PANEL_PORT) {
         ? ["\ttls internal"]
         : ["\ttls {", "\t\tissuer acme {", "\t\t\tprofile shortlived", "\t\t}", "\t}"];
     blocks.push([`https://${state.ip} {`, ...tls, "\tencode zstd gzip", "\theader -Server", ...proxy("ip"), "}"].join("\n"));
+  }
+  if (state.tunnel) {
+    // Hanya loopback: cloudflared meneruskan ke sini. Cf-Connecting-IP diisi Cloudflare, jadi hanya dipercaya di situs ini.
+    const proxied = proxy("tunnel", "{header.Cf-Connecting-IP}");
+    blocks.push([`http://:${TUNNEL_PORT} {`, "\tbind 127.0.0.1", "\tencode zstd gzip", "\theader -Server", ...proxied, "}"].join("\n"));
   }
   if (blocks.length === 0) return null;
   return `${SITE_HEADER}\n${blocks.join("\n\n")}\n`;
@@ -304,7 +321,7 @@ export function panelDoorsFile(paths) {
  * Status pintu untuk halaman Pintu masuk (aksi agent panel-doors). Tidak memuat rahasia (AUD bukan rahasia).
  * @param {PlatformPaths} paths
  * @param {PanelState | null} state null = panel belum dipasang (semua pintu tertutup)
- * @returns {{ ip: string | null, ipOpen: boolean, domain: string | null, access: PanelAccess | null, dnsAuto: boolean }}
+ * @returns {{ ip: string | null, ipOpen: boolean, domain: string | null, access: PanelAccess | null, tunnel: boolean, dnsAuto: boolean }}
  */
 export function panelDoorsView(paths, state) {
   let dnsAuto = false;
@@ -313,15 +330,16 @@ export function panelDoorsView(paths, state) {
   } catch {
     dnsAuto = false; // dns.json rusak: memasang domain akan gagal dengan pesan dari dns-setup
   }
-  if (state === null) return { ip: null, ipOpen: false, domain: null, access: null, dnsAuto };
-  return { ip: state.ip, ipOpen: state.ipOpen, domain: state.domain, access: state.access, dnsAuto };
+  if (state === null) return { ip: null, ipOpen: false, domain: null, access: null, tunnel: false, dnsAuto };
+  return { ip: state.ip, ipOpen: state.ipOpen, domain: state.domain, access: state.access, tunnel: state.tunnel, dnsAuto };
 }
 
 /**
- * Tulis situs panel dan default_sni, hapus situs panel lama (sites/panel.caddy dari deploy.json Shiplite 0.1), lalu
- * validasi seluruh config Caddy. Ditolak = ketiga file dikembalikan persis seperti semula.
+ * Tulis situs panel dan default_sni, hapus situs panel lama (sites/panel.caddy dari deploy.json Shiplite 0.1),
+ * validasi seluruh config Caddy, lalu reload. Gagal = ketiga file dikembalikan persis seperti semula.
  * @param {PanelContext} ctx
  * @param {PanelState} state
+ * @returns {() => void} kembalikan ketiga file dan muat ulang Caddy (langkah sesudahnya gagal)
  */
 function applyPanelCaddy(ctx, state) {
   const { paths, sys } = ctx;
@@ -333,10 +351,7 @@ function applyPanelCaddy(ctx, state) {
   ];
   /** @type {[string, string | null][]} */
   const before = wanted.map(([file]) => [file, readOrNull(file)]);
-  try {
-    for (const [file, content] of wanted) writeOrRemove(file, content);
-    must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
-  } catch (error) {
+  const restore = () => {
     for (const [file, content] of before) {
       try {
         writeOrRemove(file, content);
@@ -344,42 +359,125 @@ function applyPanelCaddy(ctx, state) {
         sys.log(`! ${file} tidak bisa dikembalikan: ${messageOf(restoreError)}`);
       }
     }
+  };
+  try {
+    for (const [file, content] of wanted) writeOrRemove(file, content);
+    must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
+  } catch (error) {
+    restore();
     throw new DeployError(`config Caddy panel ditolak; file Caddy dikembalikan seperti semula:\n${messageOf(error)}`);
   }
-  must(sys.run, "systemctl", ["reload", "caddy"]);
+  try {
+    must(sys.run, "systemctl", ["reload", "caddy"]);
+  } catch (error) {
+    restore(); // reload gagal = Caddy masih memakai config lama
+    throw error;
+  }
+  return () => {
+    restore();
+    if (sys.run("systemctl", ["reload", "caddy"]).status !== 0) sys.log("! Caddy gagal dimuat ulang setelah file dikembalikan");
+  };
 }
 
 /**
- * Terapkan status pintu, berurutan: DNS domain (bentrok = ditolak sebelum menulis apa pun), Caddy, doors.json,
- * panel.json, lalu record DNS domain lama dibersihkan kalau domain berubah.
+ * Tulis Caddy, doors.json, lalu panel.json. Salah satunya gagal = yang sudah ditulis dikembalikan.
+ * @param {PanelContext} ctx
+ * @param {PanelState} state
+ */
+function writePanelFiles(ctx, state) {
+  const { paths, sys } = ctx;
+  const doorsFile = panelDoorsFile(paths);
+  const writeDoors = (/** @type {string} */ text) => writeAtomic(sys, doorsFile, text, 0o640, `root:${appPaths(paths, PANEL_NAME).user}`);
+  const doorsBefore = readOrNull(doorsFile);
+  const undoCaddy = applyPanelCaddy(ctx, state);
+  try {
+    const { ip, ipOpen, domain, access, tunnel } = state;
+    writeDoors(`${JSON.stringify({ ip, ipOpen, domain, access, tunnel, tunnelMetrics: TUNNEL_METRICS_URL }, null, 2)}\n`);
+    fs.mkdirSync(path.dirname(paths.panelConfig), { recursive: true, mode: 0o700 });
+    writeAtomic(sys, paths.panelConfig, `${JSON.stringify({ version: STATE_VERSION, ...state }, null, 2)}\n`, 0o600);
+  } catch (error) {
+    undoCaddy();
+    try {
+      if (doorsBefore === null) fs.rmSync(doorsFile, { force: true });
+      else if (readOrNull(doorsFile) !== doorsBefore) writeDoors(doorsBefore);
+    } catch (restoreError) {
+      sys.log(`! ${doorsFile} tidak bisa dikembalikan: ${messageOf(restoreError)}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Terapkan status pintu, berurutan: DNS domain (bentrok = ditolak sebelum menulis apa pun), layanan tunnel dimatikan
+ * kalau pintunya tertutup, Caddy, doors.json, panel.json, layanan tunnel dinyalakan kalau pintunya terbuka, lalu record
+ * DNS domain lama dibersihkan kalau domain berubah.
  * Cloudflare hanya dihubungi kalau domain berubah (atau `ensureDns`, dipakai panel-deploy untuk menyelaraskan DNS
  * setiap kali): aksi pintu lain, termasuk `panel-ip on` darurat, tidak boleh gagal karena DNS domain sedang bermasalah.
+ * Layanan tunnel yang gagal dihentikan hanya diberi peringatan: tanpa situs loopback-nya pintu itu tetap tertutup, dan
+ * `panel-ip on` darurat harus tetap jalan. cloudflared tidak pernah di-restart di sini: proses baru = alamat baru.
  * @param {PanelContext} ctx
  * @param {PanelState} next
  * @param {{ ensureDns?: boolean }} [opts] ensureDns: periksa/terapkan DNS domain walau domainnya tidak berubah
- * @returns {Promise<void>}
+ * @returns {Promise<string | null>} pesan kalau layanan tunnel gagal dinyalakan (pintu lain dan semua file sudah
+ *   diterapkan; pemanggil yang memutuskan akibatnya); null = beres
  */
 export async function applyPanel(ctx, next, opts = {}) {
   const { paths, sys } = ctx;
   if (next.access !== null && next.domain === null) throw new DeployError("Access butuh domain panel");
   const state = validState(next);
   if (state === null) throw new DeployError("status pintu panel tidak valid");
-  /** @type {string | null | undefined} undefined = tidak terbaca (bersihkan saja; prune hanya menghapus yang tidak dipakai) */
-  let previousDomain;
+  /** @type {PanelState | null | undefined} undefined = tidak terbaca (bersihkan saja; prune hanya menghapus yang tidak dipakai) */
+  let previous;
   try {
-    previousDomain = readPanelState(paths)?.domain ?? null;
+    previous = readPanelState(paths);
   } catch {
-    previousDomain = undefined;
+    previous = undefined;
   }
 
-  const domainChanged = previousDomain !== state.domain;
+  const domainChanged = previous === undefined || (previous?.domain ?? null) !== state.domain;
   if (state.domain !== null && (domainChanged || opts.ensureDns === true)) await ensureAppDns(ctx, PANEL_NAME, [state.domain]);
-  applyPanelCaddy(ctx, state);
-  const { ip, ipOpen, domain, access } = state;
-  writeAtomic(sys, panelDoorsFile(paths), `${JSON.stringify({ ip, ipOpen, domain, access }, null, 2)}\n`, 0o640, `root:${appPaths(paths, PANEL_NAME).user}`);
-  fs.mkdirSync(path.dirname(paths.panelConfig), { recursive: true, mode: 0o700 });
-  writeAtomic(sys, paths.panelConfig, `${JSON.stringify({ version: STATE_VERSION, ...state }, null, 2)}\n`, 0o600);
+  if (!state.tunnel) {
+    try {
+      stopTunnel(paths, sys);
+    } catch (error) {
+      sys.log(`! Layanan tunnel gagal dihentikan: ${messageOf(error)}`);
+    }
+  }
+  try {
+    writePanelFiles(ctx, state);
+  } catch (error) {
+    if (previous?.tunnel && !state.tunnel) {
+      // panel.json masih bilang tunnel terbuka: nyalakan lagi (alamatnya berganti). Error aslinya tetap yang diteruskan.
+      try {
+        startTunnel(sys);
+      } catch (startError) {
+        sys.log(`! layanan tunnel tidak bisa dinyalakan lagi: ${messageOf(startError)}`);
+      }
+    }
+    throw error;
+  }
+  /** @type {string | null} */
+  let tunnelError = null;
+  if (state.tunnel) {
+    try {
+      startTunnel(sys);
+    } catch (error) {
+      tunnelError = messageOf(error);
+    }
+  }
   if (domainChanged) await pruneAppDns(ctx, PANEL_NAME, state.domain === null ? [] : [state.domain]);
+  return tunnelError;
+}
+
+/**
+ * Peringatan setelah pintu diubah: tidak ada pintu, atau yang tersisa hanya pintu IP tanpa IP.
+ * @param {PanelContext} ctx
+ * @param {PanelState} state
+ */
+function warnDoors(ctx, state) {
+  if (state.tunnel) return;
+  if (state.ipOpen && state.ip === null) ctx.sys.log(SSH_ONLY);
+  if (!state.ipOpen && state.domain === null) ctx.sys.log(LOCKED);
 }
 
 /**
@@ -390,6 +488,73 @@ async function detectIp(ctx) {
   const ip = ctx.detectIp ? await ctx.detectIp() : await detectPublicIp(ctx.fetch);
   if (typeof ip !== "string" || !isIpv4(ip)) throw new Error("hasil deteksi bukan IPv4");
   return ip;
+}
+
+/**
+ * IPv4 pertama di antarmuka jaringan server yang bisa dibuka dari internet; null = tidak ada (mis. server di balik NAT).
+ * Dilewati: loopback, jaringan privat, CGNAT, link-local, dan rentang khusus lain. Rentang contoh dokumentasi
+ * (RFC 5737) tidak dilewati: tidak ada server yang memakainya, dan uji memakainya sebagai IP publik.
+ * @param {Record<string, os.NetworkInterfaceInfo[] | undefined>} interfaces
+ * @returns {string | null}
+ */
+export function publicInterfaceIp(interfaces) {
+  for (const { address, family, internal } of Object.values(interfaces).flatMap((list) => list ?? [])) {
+    if (family !== "IPv4" || internal || !isIpv4(address)) continue;
+    const [a = 0, b = 0, c = 0] = address.split(".").map(Number);
+    const special =
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 || // multicast dan cadangan
+      (a === 100 && b >= 64 && b <= 127) || // CGNAT
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 0 && c === 0) ||
+      (a === 192 && b === 88 && c === 99) || // relay 6to4
+      (a === 198 && (b === 18 || b === 19)); // uji kinerja jaringan
+    if (!special) return address;
+  }
+  return null;
+}
+
+/**
+ * IP publik server. Deteksinya lewat Cloudflare, yang bisa gagal bersama tunnel; penggantinya IP tersimpan, lalu IP
+ * publik di antarmuka jaringan server.
+ * @param {PanelContext} ctx
+ * @param {string | null} stored
+ * @returns {Promise<string | null>} null = tidak diketahui
+ */
+async function findIp(ctx, stored) {
+  try {
+    return await detectIp(ctx);
+  } catch (error) {
+    const failed = `! IP publik tidak terdeteksi (${messageOf(error)})`;
+    if (stored !== null) {
+      ctx.sys.log(`${failed}; memakai IP tersimpan`);
+      return stored;
+    }
+    const ip = publicInterfaceIp((ctx.networkInterfaces ?? os.networkInterfaces)());
+    ctx.sys.log(ip === null ? failed : `${failed}; memakai IP antarmuka jaringan server: ${ip}`);
+    return ip;
+  }
+}
+
+/**
+ * Pintu IP yang benar-benar bisa dibuka: tanpa IP yang diketahui, pintu itu tidak punya situs Caddy.
+ * @param {PanelState} state
+ */
+const ipDoorUsable = (state) => state.ipOpen && state.ip !== null;
+
+/**
+ * Jalan cadangan lewat terowongan SSH, untuk disalin apa adanya.
+ * @param {{ env?: Record<string, string | undefined> }} ctx
+ * @param {string | null} ip
+ */
+export function sshFallback(ctx, ip) {
+  const sudoUser = (ctx.env ?? process.env).SUDO_USER;
+  const user = !sudoUser || sudoUser === "root" ? "<user>" : sudoUser;
+  return `ssh -L 4600:127.0.0.1:4600 ${user}@${ip ?? "<ip-server>"}  lalu buka http://localhost:4600`;
 }
 
 /**
@@ -471,8 +636,8 @@ async function deployBundle(ctx, bundle, sha) {
 
 /**
  * `sudo shiplite panel-deploy`: pasang atau perbarui panel dari bundle paket rilis. Server baru: akun app dibuat
- * (tanpa key deploy GitHub) dan pintu IP dibuka. Server lama (Shiplite 0.1): domain dan Access dipindah dari .env
- * ke panel.json, pintu IP tetap tertutup.
+ * (tanpa key deploy GitHub) dan pintu tunnel dibuka; pintu IP menggantikannya kalau tunnel tidak bisa dipakai. Server
+ * lama: pintu tidak berubah (Shiplite 0.1: domain dan Access dipindah dari .env ke panel.json, pintu IP tetap tertutup).
  * @param {PanelContext} ctx
  * @param {{ domain?: string | null, ip?: string, accessTeam?: string, accessAud?: string, noAccess?: boolean }} opts
  *   domain null = lepas domain; tanpa opsi = pengaturan tersimpan
@@ -500,31 +665,25 @@ export async function panelDeploy(ctx, opts) {
   if (prev?.access && domain !== prev.domain && !accessGiven && !opts.noAccess) {
     throw new DeployError("matikan Access dulu (--no-access) atau isi Access baru di perintah yang sama");
   }
-  let ipOpen = prev === null ? true : prev.ipOpen;
+  // Server baru: tunnel, atau pintu IP kalau tunnel dimatikan atau cloudflared tidak ada.
+  let tunnel = prev === null ? env.SHIPLITE_PANEL_TUNNEL !== "off" && tunnelInstalled(paths) : prev.tunnel;
+  let ipOpen = prev === null ? !tunnel : prev.ipOpen;
   let access = prev?.access ?? null;
   if (givenAccess !== null) {
     access = givenAccess;
     ipOpen = false;
+    tunnel = false;
   } else if (opts.noAccess) {
     access = null;
   }
   if (access !== null && domain === null) throw new DeployError("Access butuh domain panel");
   /** @type {PanelState["ipTls"]} */
   const ipTls = prev === null ? (env.SHIPLITE_PANEL_IP_TLS === "internal" ? "internal" : "acme") : prev.ipTls;
-  /** @type {string | null} */
-  let ip;
-  if (opts.ip !== undefined) {
-    ip = opts.ip;
-  } else {
-    try {
-      ip = await detectIp(ctx);
-    } catch (error) {
-      sys.log(`! IP publik tidak terdeteksi (${messageOf(error)}); memakai IP tersimpan`);
-      ip = prev?.ip ?? null;
-    }
-  }
+  const ip = opts.ip ?? (await findIp(ctx, prev?.ip ?? null));
   /** @type {PanelState} */
-  const next = { ip, ipOpen, domain, access, ipTls };
+  let next = { ip, ipOpen, domain, access, tunnel, ipTls };
+  // panel.json yang dihapus juga dihitung pasang pertama: pintunya dipilih ulang, jadi cadangannya ikut berlaku.
+  const firstInstall = prev === null || readActiveManifest(paths, PANEL_NAME) === null;
 
   // (5) Akun app tanpa key deploy GitHub; agent untuk halaman pintu dan monitoring.
   const app = appPaths(paths, PANEL_NAME);
@@ -540,8 +699,10 @@ export async function panelDeploy(ctx, opts) {
   if (envAfter !== envBefore) writeAtomic(sys, app.env, envAfter, 0o600);
 
   // (7)
+  /** @type {string | null} */
+  let tunnelError;
   try {
-    await applyPanel(ctx, next, { ensureDns: true });
+    tunnelError = await applyPanel(ctx, next, { ensureDns: true });
   } catch (error) {
     // applyPanel gagal: perubahan .env perintah ini dibatalkan juga, supaya .env sama seperti sebelum perintah ini.
     if (envAfter !== envBefore) writeAtomic(sys, app.env, envBefore, 0o600);
@@ -555,11 +716,27 @@ export async function panelDeploy(ctx, opts) {
   for (const key of LEGACY_ENV) envClean = unsetEnvValue(envClean, key);
   if (envClean !== envDeployed) writeAtomic(sys, app.env, envClean, 0o600);
 
-  // (9)
+  // (9) Alamat tunnel baru ditunggu sekarang, setelah panel di belakangnya jalan.
   if (next.domain !== null) sys.log(`Panel aktif: https://${next.domain}`);
+  if (next.tunnel) {
+    if (tunnelError !== null) sys.log(`! Layanan tunnel gagal dinyalakan: ${tunnelError}`);
+    const host = tunnelError === null ? await waitTunnel({ sys, fetch: ctx.fetch }, ctx.tunnelWaitMs ?? 60_000) : null;
+    if (host !== null) {
+      sys.log(`Panel aktif: https://${host}`);
+    } else if (firstInstall && next.ip === null) {
+      // Pintu IP tidak bisa menggantikan. Tunnel dibiarkan terbuka: cloudflared terus mencoba menyambung.
+      // Satu baris: installer hanya meneruskan baris yang diawali "! ".
+      sys.log(`! Tunnel panel tidak hidup dan IP publik tidak diketahui. Masuk lewat terowongan SSH: ${sshFallback(ctx, null)}`);
+    } else if (firstInstall) {
+      next = { ...next, tunnel: false, ipOpen: true };
+      await applyPanel(ctx, next);
+      sys.log("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya.");
+    } else {
+      sys.log(TUNNEL_DOWN);
+    }
+  }
   if (next.ipOpen && next.ip !== null) sys.log(`Panel aktif: https://${next.ip}`);
-  if (next.ipOpen && next.ip === null) sys.log(TUNNEL);
-  if (!next.ipOpen && next.domain === null) sys.log(LOCKED);
+  warnDoors(ctx, next);
   return next;
 }
 
@@ -574,9 +751,18 @@ function installedState(paths) {
 }
 
 /**
+ * applyPanel untuk aksi pintu selain tunnel: layanan tunnel yang gagal menyala tidak menggagalkannya.
+ * @param {PanelContext} ctx
+ * @param {PanelState} next
+ */
+async function applyDoors(ctx, next) {
+  if ((await applyPanel(ctx, next)) !== null) ctx.sys.log(TUNNEL_DOWN);
+}
+
+/**
  * Buka atau tutup pintu IP. Dari terminal (`panel-ip on|off`) selalu boleh: darurat saat Access aktif, dan menutup
- * tanpa domain hanya diberi peringatan. Dari panel (aksi agent) tidak boleh membuka saat Access aktif atau menutup
- * tanpa domain (pengguna akan terkunci).
+ * pintu terakhir hanya diberi peringatan. Dari panel (aksi agent) tidak boleh membuka saat Access aktif atau menutup
+ * tanpa domain dan tanpa tunnel (pengguna akan terkunci).
  * @param {PanelContext} ctx
  * @param {boolean} open
  * @param {{ fromPanel?: boolean }} [opts]
@@ -591,24 +777,56 @@ export async function setPanelIpDoor(ctx, open, opts = {}) {
     if (fromPanel && prev.access !== null) {
       throw new DeployError("Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on)");
     }
-    let ip = prev.ip;
-    if (ip === null) {
-      try {
-        ip = await detectIp(ctx);
-      } catch (error) {
-        ctx.sys.log(`! IP publik tidak terdeteksi (${messageOf(error)})`);
-      }
-    }
-    next = { ...prev, ip, ipOpen: true };
+    next = { ...prev, ip: prev.ip ?? (await findIp(ctx, null)), ipOpen: true };
   } else {
-    if (fromPanel && prev.domain === null) {
+    if (fromPanel && prev.domain === null && !prev.tunnel) {
       throw new DeployError("pintu IP tidak bisa ditutup dari panel selama belum ada domain panel (panel akan terkunci)");
     }
     next = { ...prev, ipOpen: false };
   }
-  await applyPanel(ctx, next);
-  if (next.ipOpen && next.ip === null) ctx.sys.log(TUNNEL);
-  if (!next.ipOpen && next.domain === null) ctx.sys.log(LOCKED);
+  await applyDoors(ctx, next);
+  warnDoors(ctx, next);
+  return next;
+}
+
+/**
+ * Buka atau tutup pintu tunnel. Aturannya seperti pintu IP: dari terminal (`panel-tunnel on|off`) selalu boleh, dari
+ * panel tidak boleh membuka saat Access aktif atau menutup pintu terakhir. Tidak menunggu alamatnya muncul (aksi agent
+ * harus cepat); layanan yang gagal menyala = pintu ditutup lagi.
+ * @param {PanelContext} ctx
+ * @param {boolean} open
+ * @param {{ fromPanel?: boolean }} [opts]
+ * @returns {Promise<PanelState>}
+ */
+export async function setPanelTunnel(ctx, open, opts = {}) {
+  const { paths, sys } = ctx;
+  const prev = installedState(paths);
+  const fromPanel = opts.fromPanel === true;
+  /** @type {PanelState} */
+  const next = { ...prev, tunnel: open };
+  if (!open) {
+    if (fromPanel && prev.domain === null && !ipDoorUsable(prev)) {
+      throw new DeployError("pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain");
+    }
+    await applyPanel(ctx, next);
+    warnDoors(ctx, next);
+    return next;
+  }
+  if (fromPanel && prev.access !== null) {
+    throw new DeployError("Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on)");
+  }
+  if (!tunnelInstalled(paths)) throw new DeployError(`cloudflared belum terpasang; jalankan installer lagi: ${INSTALL}`);
+  const tunnelError = await applyPanel(ctx, next);
+  if (tunnelError !== null) {
+    if (!prev.tunnel) {
+      try {
+        await applyPanel(ctx, prev);
+      } catch (error) {
+        sys.log(`! pintu tunnel tidak bisa ditutup lagi: ${messageOf(error)}`);
+      }
+    }
+    throw new DeployError(`tunnel panel gagal dinyalakan: ${tunnelError}`);
+  }
   return next;
 }
 
@@ -624,20 +842,20 @@ export async function setPanelDomain(ctx, domain) {
   /** @type {PanelState} */
   let next;
   if (domain === null) {
-    // Pintu domain hilang dan pintu IP tertutup = panel tidak bisa dibuka lagi.
-    if (!prev.ipOpen) throw new DeployError("buka pintu IP dulu sebelum melepas domain panel, supaya panel tetap bisa dibuka");
+    // Pintu domain hilang sementara pintu IP dan tunnel tertutup = panel tidak bisa dibuka lagi.
+    if (!ipDoorUsable(prev) && !prev.tunnel) throw new DeployError("buka pintu IP dulu sebelum melepas domain panel, supaya panel tetap bisa dibuka");
     next = { ...prev, domain: null };
   } else {
     const clean = String(domain).trim().toLowerCase();
     if (!DOMAIN_RE.test(clean)) throw new DeployError(`domain "${clean}" bukan nama domain yang valid (mis. panel.contoh.com)`);
     next = { ...prev, domain: clean };
   }
-  await applyPanel(ctx, next);
+  await applyDoors(ctx, next);
   return next;
 }
 
 /**
- * Nyalakan Access (butuh domain; pintu IP ditutup) atau matikan (null; pintu IP dibiarkan apa adanya).
+ * Nyalakan Access (butuh domain; pintu IP dan tunnel ditutup) atau matikan (null; pintu lain dibiarkan apa adanya).
  * @param {PanelContext} ctx
  * @param {PanelAccess | null} access
  * @returns {Promise<PanelState>}
@@ -650,8 +868,8 @@ export async function setPanelAccess(ctx, access) {
     next = { ...prev, access: null };
   } else {
     if (prev.domain === null) throw new DeployError("Access butuh domain panel");
-    next = { ...prev, access: newAccess(access.teamDomain, access.aud), ipOpen: false };
+    next = { ...prev, access: newAccess(access.teamDomain, access.aud), ipOpen: false, tunnel: false };
   }
-  await applyPanel(ctx, next);
+  await applyDoors(ctx, next);
   return next;
 }

@@ -9,7 +9,7 @@ import {
   summaryText,
   uptimeText,
 } from "../src/monitor/messages.js";
-import { createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
+import { type Channel, createMonitor, type MonitorDeps, RULES } from "../src/monitor/monitor.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
 import {
   createDiscordNotifier,
@@ -21,6 +21,7 @@ import {
 } from "../src/notify.js";
 import type { CertResult, CpuTimes } from "../src/probe.js";
 import type { ServerStats } from "../src/system.js";
+import type { TunnelStatus } from "../src/tunnel.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -97,6 +98,8 @@ let sent: string[];
 let telegramDown: boolean;
 let agentDown: boolean;
 let pings: number;
+/** Keadaan tunnel menurut cloudflared; null = pintu tunnel tertutup. */
+let tunnel: TunnelStatus | null;
 let logs: string[];
 
 beforeEach(() => {
@@ -112,6 +115,7 @@ beforeEach(() => {
   telegramDown = false;
   agentDown = false;
   pings = 0;
+  tunnel = null;
   logs = [];
 });
 
@@ -147,6 +151,7 @@ function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
     },
     now: () => now,
     panelUrl: () => ORIGIN,
+    tunnel: async () => tunnel,
     timeZone: "Asia/Jakarta",
     summaryTime: "08:00",
     log: (message) => logs.push(message),
@@ -702,6 +707,234 @@ describe("monitor: banyak kanal (Telegram + Discord)", () => {
     expect(migrated.pendingMessages("discord", START + MINUTE, 5)).toEqual([]);
     migrated.enqueue("discord", "baru", START);
     expect(migrated.pendingMessages("discord", START + MINUTE, 5)).toHaveLength(1);
+  });
+});
+
+describe("monitor: alamat tunnel panel", () => {
+  const A = "a.trycloudflare.com";
+  const B = "b.trycloudflare.com";
+  const up = (host: string): TunnelStatus => ({ host, ready: true });
+  /** cloudflared hidup tapi putus dari Cloudflare: hostname tetap dijawab. */
+  const cut = (host: string): TunnelStatus => ({ host, ready: false });
+  const DEAD: TunnelStatus = { host: null, ready: false };
+  const firstText = (host: string) => `🔗 Alamat panel: https://${host}`;
+  const changedText = (host: string) => `🔗 Alamat panel berganti: https://${host}`;
+  const recoveredText = (host: string) => `✅ Tunnel panel pulih: https://${host}`;
+  const downText = (time: string) =>
+    `🔴 Tunnel panel mati sejak ${time}\nCek: sudo shiplite periksa. Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600`;
+
+  let discord: string[];
+  let discordDown: boolean;
+  beforeEach(() => {
+    discord = [];
+    discordDown = false;
+  });
+  const telegramChannel: Channel = {
+    name: "telegram",
+    notifier: {
+      async send(text) {
+        if (telegramDown) throw new NotifyError("Telegram tidak bisa dihubungi");
+        sent.push(text);
+      },
+    },
+  };
+  const discordChannel: Channel = {
+    name: "discord",
+    notifier: {
+      async send(text) {
+        if (discordDown) throw new NotifyError("Discord tidak bisa dihubungi");
+        discord.push(text);
+      },
+    },
+  };
+
+  it("alamat pertama sekali; berganti sekali, juga setelah panel restart", async () => {
+    tunnel = up(A);
+    await minutes(makeMonitor(), 3);
+    expect(sent).toEqual([firstText(A)]);
+    await minutes(makeMonitor(), 2);
+    expect(sent).toHaveLength(1);
+
+    tunnel = up(B);
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    expect(sent).toEqual([firstText(A), changedText(B)]);
+    tunnel = up(A);
+    await minutes(monitor, 2);
+    expect(sent.slice(2)).toEqual([changedText(A)]);
+  });
+
+  it("alamat baru diumumkan hanya kalau tunnel sudah tersambung", async () => {
+    tunnel = cut(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    expect(sent).toEqual([]);
+    tunnel = up(A);
+    await minutes(monitor, 1);
+    expect(sent).toEqual([firstText(A)]);
+  });
+
+  it("kanal yang ditambahkan belakangan: alamat saat itu sekali, ke kanal itu saja", async () => {
+    tunnel = up(A);
+    await minutes(makeMonitor({ channels: [discordChannel] }), 2);
+    expect(discord).toEqual([firstText(A)]);
+    await minutes(makeMonitor({ channels: [telegramChannel, discordChannel] }), 3);
+    expect(sent).toEqual([firstText(A)]);
+    expect(discord).toEqual([firstText(A)]);
+    expect(store.getValue("tunnel-announced:telegram")).toBe(A);
+    expect(store.getValue("tunnel-announced:discord")).toBe(A);
+  });
+
+  it("kirim gagal: penanda tidak ditulis, dicoba terus dengan alamat terbaru, kanal lain tetap jalan", async () => {
+    tunnel = up(A);
+    telegramDown = true;
+    const monitor = makeMonitor({ channels: [telegramChannel, discordChannel] });
+    await minutes(monitor, 15);
+    expect(discord).toEqual([firstText(A)]);
+    expect(store.getValue("tunnel-announced:telegram")).toBeNull();
+    tunnel = up(B);
+    await minutes(monitor, 1);
+    telegramDown = false;
+    await minutes(monitor, 2);
+    expect(sent).toEqual([firstText(B)]);
+    expect(discord).toEqual([firstText(A), changedText(B)]);
+  });
+
+  it("satu pemeriksaan gagal tidak memicu pesan, juga kalau berselang-seling", async () => {
+    tunnel = up(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    for (const status of [DEAD, up(A), cut(A), up(A)]) {
+      tunnel = status;
+      await minutes(monitor, 1);
+    }
+    expect(sent).toEqual([firstText(A)]);
+    expect(store.listRecentAlerts(10)).toEqual([]);
+  });
+
+  it("dua kali gagal → satu alert dengan jam kegagalan pertama; hidup lagi → satu pesan pulih berisi alamat", async () => {
+    tunnel = up(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1); // 17:00 WIB
+    tunnel = cut(A);
+    await minutes(monitor, 1); // 17:01
+    expect(sent).toHaveLength(1);
+    tunnel = DEAD;
+    await minutes(monitor, 4);
+    expect(sent.slice(1)).toEqual([downText("17:01")]);
+    expect(store.listOpenAlerts()).toMatchObject([
+      { level: "critical", title: "Tunnel panel mati sejak 17:01" },
+    ]);
+
+    tunnel = up(B);
+    await minutes(monitor, 3);
+    expect(sent.slice(2)).toEqual([recoveredText(B)]);
+    expect(store.listOpenAlerts()).toEqual([]);
+    expect(store.getValue("tunnel-announced:telegram")).toBe(B);
+  });
+
+  it("alamat sama setelah putus: tetap dikabari pulih", async () => {
+    tunnel = up(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    tunnel = cut(A);
+    await minutes(monitor, 2);
+    tunnel = up(A);
+    await minutes(monitor, 2);
+    expect(sent.slice(2)).toEqual([recoveredText(A)]);
+  });
+
+  it("panel restart saat alert terbuka: jam alert tetap, pulih dikirim sekali", async () => {
+    tunnel = DEAD;
+    await minutes(makeMonitor(), 2);
+    await minutes(makeMonitor(), 3);
+    expect(store.listOpenAlerts().map((a) => a.title)).toEqual(["Tunnel panel mati sejak 17:00"]);
+    tunnel = up(B);
+    await minutes(makeMonitor(), 2);
+    await minutes(makeMonitor(), 1);
+    expect(sent).toEqual([downText("17:00"), recoveredText(B)]);
+  });
+
+  it("kanal mati selama gangguan: urutan mati lalu pulih, pulih satu kali per kanal walau panel restart", async () => {
+    tunnel = up(A);
+    const channels = [telegramChannel, discordChannel];
+    const monitor = makeMonitor({ channels });
+    await minutes(monitor, 1);
+    telegramDown = true;
+    tunnel = DEAD;
+    await minutes(monitor, 2);
+    tunnel = up(A);
+    await minutes(monitor, 2);
+    expect(discord).toEqual([firstText(A), downText("17:01"), recoveredText(A)]);
+    expect(sent).toEqual([firstText(A)]);
+
+    telegramDown = false;
+    await minutes(makeMonitor({ channels }), 3);
+    expect(sent).toEqual([firstText(A), downText("17:01"), recoveredText(A)]);
+    expect(discord).toHaveLength(3);
+  });
+
+  it("antrean kanal lebih dari satu putaran: pulih tidak mendahului pesan mati", async () => {
+    for (let i = 0; i < 6; i += 1) store.enqueue("telegram", `antre ${i}`, now);
+    telegramDown = true;
+    tunnel = DEAD;
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    telegramDown = false;
+    tunnel = up(A);
+    await minutes(monitor, 3);
+    expect(sent.slice(6)).toEqual([downText("17:00"), recoveredText(A)]);
+  });
+
+  it("pintu ditutup saat alert terbuka: alert ditutup tanpa pesan; dibuka lagi = berganti", async () => {
+    tunnel = up(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    tunnel = DEAD;
+    await minutes(monitor, 2);
+    tunnel = null;
+    await minutes(monitor, 2);
+    expect(sent).toEqual([firstText(A), downText("17:01")]);
+    expect(store.listOpenAlerts()).toEqual([]);
+    tunnel = up(B);
+    await minutes(monitor, 2);
+    expect(sent.slice(2)).toEqual([changedText(B)]);
+  });
+
+  it("pintu ditutup: hitungan gagal mulai dari nol, pesan pulih yang belum terkirim dibatalkan", async () => {
+    tunnel = up(A);
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    tunnel = DEAD;
+    await minutes(monitor, 1);
+    tunnel = null;
+    await minutes(monitor, 1);
+    tunnel = DEAD;
+    await minutes(monitor, 1);
+    expect(store.listOpenAlerts()).toEqual([]);
+
+    await minutes(monitor, 1); // mati sejak 17:03, terkirim
+    telegramDown = true;
+    tunnel = up(A);
+    await minutes(monitor, 1);
+    tunnel = null;
+    await minutes(monitor, 1);
+    telegramDown = false;
+    tunnel = up(B);
+    await minutes(monitor, 2);
+    expect(sent).toEqual([firstText(A), downText("17:03"), changedText(B)]);
+  });
+
+  it("tanpa kanal: tidak ada yang dikirim, alert tetap tercatat dan ditutup", async () => {
+    tunnel = DEAD;
+    const monitor = makeMonitor({ channels: [] });
+    await minutes(monitor, 2);
+    expect(store.listOpenAlerts()).toHaveLength(1);
+    tunnel = up(A);
+    await minutes(monitor, 1);
+    expect(store.listOpenAlerts()).toEqual([]);
+    expect(store.countUnsent(now)).toBe(0);
+    expect(logs).toEqual([]);
   });
 });
 

@@ -28,6 +28,7 @@ import type { Alert, MonitorStore } from "../monitor/store.js";
 import type { HealthResult } from "../probe.js";
 import { type Store, TRUSTED_DEVICE_DAYS } from "../store.js";
 import type { SystemReader } from "../system.js";
+import type { TunnelReader } from "../tunnel.js";
 import { createUserDelay, createWindowLimiter, limiterKey } from "./limits.js";
 import { serveStatic } from "./static.js";
 
@@ -61,6 +62,8 @@ export type PanelDeps = {
   agent: Agent;
   /** Status pintu masuk, dibaca ulang saat doors.json berubah. */
   doors: () => Doors;
+  /** Alamat quick tunnel saat ini, dibaca dari cloudflared. */
+  tunnel: TunnelReader;
   /** Verifier token Access untuk satu pengaturan Access (di-cache pemanggil). */
   accessVerifier: (access: Access) => AccessVerifier;
   /** Cek DNS A untuk domain panel (index.ts: dns.promises.resolve4). */
@@ -93,8 +96,22 @@ type Env = {
 };
 
 const IP_CLOSED = "Pintu IP tertutup. Buka dari terminal server: sudo shiplite panel-ip on";
-const DOOR_WARNING =
+const IP_WARNING =
   "Pintu IP terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-ip off";
+const TUNNEL_WARNING =
+  "Pintu tunnel terbuka sementara Cloudflare Access aktif. Tutup dengan: sudo shiplite panel-tunnel off";
+
+const TELEGRAM_NOTICE =
+  "Alamat panel bisa berganti. Isi Telegram supaya alamat baru sampai ke HP kamu.";
+
+/** Access aktif tapi ada pintu lain yang melewatinya; null = tidak ada. */
+function doorWarning(doors: Doors): string | null {
+  if (doors.access === null) return null;
+  const warnings: string[] = [];
+  if (doors.ipOpen) warnings.push(IP_WARNING);
+  if (doors.tunnel) warnings.push(TUNNEL_WARNING);
+  return warnings.length === 0 ? null : warnings.join(" ");
+}
 
 /** Ringkasan perubahan pintu untuk audit, mis. "ip: tertutup → terbuka". */
 function describeDoorChange(before: Doors, after: Doors): string {
@@ -103,6 +120,8 @@ function describeDoorChange(before: Doors, after: Doors): string {
   if (before.ipOpen !== after.ipOpen)
     parts.push(`ip: ${state(before.ipOpen)} → ${state(after.ipOpen)}`);
   if (before.ip !== after.ip) parts.push(`alamat ip: ${before.ip ?? "-"} → ${after.ip ?? "-"}`);
+  if (before.tunnel !== after.tunnel)
+    parts.push(`tunnel: ${state(before.tunnel)} → ${state(after.tunnel)}`);
   if (before.domain !== after.domain)
     parts.push(`domain: ${before.domain ?? "-"} → ${after.domain ?? "-"}`);
   if (JSON.stringify(before.access) !== JSON.stringify(after.access))
@@ -151,7 +170,8 @@ const doorAccessSchema = z.object({
   teamDomain: z.string().trim().min(1).max(256),
   aud: z.string().trim().min(1).max(256),
 });
-const doorIpSchema = z.object({ open: z.boolean() });
+/** Buka/tutup pintu IP atau tunnel. */
+const doorOpenSchema = z.object({ open: z.boolean() });
 const rollbackSchema = z.object({ confirm: z.string() });
 const testSchema = z.object({ channel: z.enum(["telegram", "discord"]).default("telegram") });
 
@@ -240,16 +260,6 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   // Header keamanan untuk semua respons.
   app.use("*", async (c, next) => {
-    // IP pengunjung dari Caddy (engine selalu menimpa X-Real-IP).
-    c.set("ip", c.req.header("x-real-ip") ?? "unknown");
-    c.set("entry", entryOf(c.req.header("x-shiplite-entry")));
-    const doors = deps.doors();
-    c.set("doors", doors);
-    const snapshot = JSON.stringify(doors);
-    if (lastDoorsValue !== null && snapshot !== lastDoors)
-      audit(c, "pintu", null, true, describeDoorChange(lastDoorsValue, doors), null);
-    lastDoors = snapshot;
-    lastDoorsValue = doors;
     await next();
     c.header("Content-Security-Policy", CSP);
     c.header("X-Content-Type-Options", "nosniff");
@@ -259,15 +269,35 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     if (c.req.path.startsWith("/api/")) c.header("Cache-Control", "no-store");
   });
 
+  // Kenali pintu asal request. Pintu yang tidak dikenal ditolak sebelum apa pun diproses.
+  app.use("*", async (c, next) => {
+    const entry = entryOf(c.req.header("x-shiplite-entry"));
+    if (entry === null) return c.text("Pintu tidak dikenal.", 403);
+    c.set("entry", entry);
+    // IP pengunjung dari Caddy (engine selalu menimpa X-Real-IP). Pintu lokal tidak lewat Caddy, jadi header
+    // kirimannya diabaikan: semua request lokal berbagi satu kunci limiter.
+    c.set("ip", entry === "local" ? "local" : (c.req.header("x-real-ip") ?? "unknown"));
+    const doors = deps.doors();
+    c.set("doors", doors);
+    const snapshot = JSON.stringify(doors);
+    if (lastDoorsValue !== null && snapshot !== lastDoors)
+      audit(c, "pintu", null, true, describeDoorChange(lastDoorsValue, doors), null);
+    lastDoors = snapshot;
+    lastDoorsValue = doors;
+    return next();
+  });
+
   // Health check platform (dari 127.0.0.1): tanpa login.
   app.get("/api/health", (c) => c.json({ ok: true }));
 
-  // Lapis 1: gerbang pintu. Domain wajib token Access (kalau Access dipasang); IP dan lokal
-  // wajib pintu IP terbuka dan tidak dicek Access.
+  // Lapis 1: gerbang pintu. Domain wajib token Access (kalau Access dipasang); IP dan tunnel wajib pintunya
+  // terbuka dan tidak dicek Access. Lokal (terowongan SSH) selalu diterima, supaya jalan darurat tidak perlu
+  // membuka pintu ke internet; password + 2FA dan batas percobaan tetap berlaku.
   app.use("*", async (c, next) => {
     const doors = c.get("doors");
+    const entry = c.get("entry");
     c.set("cfEmail", null);
-    if (c.get("entry") === "domain") {
+    if (entry === "domain") {
       if (doors.domain === null) return c.text("Pintu domain tidak aktif.", 403);
       if (doors.access !== null) {
         try {
@@ -281,8 +311,10 @@ export function createApp(deps: PanelDeps): Hono<Env> {
           throw error;
         }
       }
-    } else if (!doors.ipOpen) {
+    } else if (entry === "ip" && !doors.ipOpen) {
       return c.text(IP_CLOSED, 403);
+    } else if (entry === "tunnel" && !doors.tunnel) {
+      return c.text("Pintu tunnel tertutup.", 403);
     }
     return next();
   });
@@ -290,11 +322,13 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   // Request yang mengubah data: Origin harus salah satu origin pintu ini dan body JSON.
   const sameOrigin: MiddlewareHandler<Env> = async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "HEAD") return next();
+    const entry = c.get("entry");
     const allowed = allowedOrigins(
       c.get("doors"),
-      c.get("entry"),
+      entry,
       deps.config.port,
       deps.config.devOrigin,
+      entry === "tunnel" ? await deps.tunnel.hostFor(c.req.header("host")) : null,
     );
     const origin = c.req.header("origin");
     if (origin === undefined || !allowed.includes(origin))
@@ -475,15 +509,19 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return next();
   });
 
-  app.get("/api/session", (c) => {
-    const doors = c.get("doors");
-    return c.json({
+  app.get("/api/session", (c) =>
+    c.json({
       username: c.get("username"),
       cfEmail: c.get("cfEmail"),
       entry: c.get("entry"),
-      doorWarning: doors.ipOpen && doors.access !== null ? DOOR_WARNING : null,
-    });
-  });
+      doorWarning: doorWarning(c.get("doors")),
+      // Kanal mana pun yang aktif sudah menerima alamat baru.
+      notice:
+        c.get("doors").tunnel && deps.alerts.telegram !== "on" && deps.alerts.discord !== "on"
+          ? TELEGRAM_NOTICE
+          : null,
+    }),
+  );
 
   const agentCall = async <T>(c: Context<Env>, request: Parameters<Agent["call"]>[0]) =>
     deps.agent.call<T>({ ...request, actor: c.get("username") });
@@ -721,7 +759,14 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   app.get("/api/doors", async (c) => {
     const view = panelDoorsSchema.safeParse(await agentCall(c, { op: "panel-doors" }));
     if (!view.success) throw new AgentError("jawaban agent rusak");
-    return c.json({ ...view.data, entry: c.get("entry") });
+    const tunnel = view.data.tunnel ? await deps.tunnel.read() : { host: null, ready: false };
+    return c.json({
+      ...view.data,
+      entry: c.get("entry"),
+      tunnelHost: tunnel.host,
+      tunnelReady: tunnel.ready,
+      telegram: deps.alerts.telegram,
+    });
   });
 
   /** Panggil agent untuk satu aksi pintu, dengan audit ok/gagal. */
@@ -785,7 +830,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   );
 
   app.post("/api/doors/ip", async (c) => {
-    const parsed = doorIpSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "open harus true atau false" }, 400);
     const { open } = parsed.data;
     if (open && c.get("doors").access !== null)
@@ -796,12 +841,35 @@ export function createApp(deps: PanelDeps): Hono<Env> {
         },
         409,
       );
-    if (!open && c.get("entry") !== "domain")
+    if (!open && c.get("entry") === "ip")
       return c.json(
-        { error: "Tutup pintu IP saat membuka panel lewat domain, supaya tidak terkunci." },
+        { error: "Tutup pintu IP saat membuka panel lewat pintu lain, supaya tidak terkunci." },
         409,
       );
     return doorAction(c, "pintu-ip", null, open ? "buka" : "tutup", { op: "panel-ip", open });
+  });
+
+  app.post("/api/doors/tunnel", async (c) => {
+    const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "open harus true atau false" }, 400);
+    const { open } = parsed.data;
+    if (open && c.get("doors").access !== null)
+      return c.json(
+        {
+          error:
+            "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on).",
+        },
+        409,
+      );
+    if (!open && c.get("entry") === "tunnel")
+      return c.json(
+        { error: "Tutup pintu tunnel saat membuka panel lewat pintu lain, supaya tidak terkunci." },
+        409,
+      );
+    return doorAction(c, "pintu-tunnel", null, open ? "buka" : "tutup", {
+      op: "panel-tunnel",
+      open,
+    });
   });
 
   app.get("/api/doors/check", async (c) => {

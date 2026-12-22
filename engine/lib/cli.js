@@ -37,13 +37,14 @@ import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue }
 import { RuntimeError } from "./errors.js";
 import { authorizedKeyLine, hostKeyValue, withoutAppKey } from "./keys.js";
 import { isService, NAME_RE } from "./manifest.js";
-import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor } from "./panel.js";
+import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor, setPanelTunnel, sshFallback } from "./panel.js";
 import { appPaths, createAppAccount, isRegistered, listAppNames, readActiveManifest, readState } from "./registry.js";
 import { DEFAULT_RETENTION } from "./retention.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { createS3, S3Error } from "./s3.js";
 import { must } from "./system.js";
+import { readTunnel, waitTunnel } from "./tunnel.js";
 import { appRunArgs, installedWorkers, knownWorkers, startWorkers, workerUnit } from "./workers.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -67,9 +68,12 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
   rollback <nama>                 kembali ke release sebelumnya
   panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>]
                [--access-team <team> --access-aud <aud> | --no-access]
-                                  pasang/perbarui panel dari paket Shiplite (server baru: panel di https://<ip>);
+                                  pasang/perbarui panel dari paket Shiplite (server baru: panel di alamat tunnel
+                                  https://<acak>.trycloudflare.com, pintu IP kalau tunnel tidak bisa dipakai);
                                   tanpa opsi: pintu tersimpan di /etc/shiplite/panel.json, IP dideteksi ulang
   panel-ip on|off                 buka/tutup pintu IP panel (darurat: on tetap bisa walau Access aktif)
+  panel-tunnel on|off             buka/tutup pintu tunnel panel (alamat https sementara lewat Cloudflare)
+  panel-url [--motd]              alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris)
   panel-setup-code                cetak kode setup admin pertama panel (sekali pakai, berlaku 60 menit)
   panel-user add|reset <nama>     kode setup untuk pengguna panel baru, atau reset password + 2FA-nya
   remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
@@ -116,8 +120,9 @@ Runtime app (/opt/runtimes; versi yang didukung ada di lib/runtimes.txt):
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
  * @property {() => Promise<string>} [detectIp] deteksi IP publik server (diganti di test)
  * @property {typeof fetch} [fetch] unduhan runtime dan deteksi IP (diganti di test)
- * @property {Record<string, string | undefined>} [env] default process.env (panel-deploy: SHIPLITE_PANEL_IP_TLS)
+ * @property {Record<string, string | undefined>} [env] default process.env (panel-deploy: SHIPLITE_PANEL_IP_TLS, SHIPLITE_PANEL_TUNNEL; alamat SSH: SUDO_USER)
  * @property {(args: string[]) => { status: number, stdout: string, stderr: string }} [panelCli] CLI panel setup-code (diganti di test)
+ * @property {number} [tunnelWaitMs] batas tunggu alamat tunnel panel (default 60000; test: 0)
  * @property {number} [certWaitMs] batas tunggu sertifikat IP di panel-setup-code (default 90000; test: 0)
  */
 
@@ -463,12 +468,93 @@ function hasIpCertificate(paths, ip) {
 }
 
 /**
+ * Alamat tunnel kalau sedang hidup, satu kali cek tanpa menunggu.
+ * @param {CliContext} ctx
+ */
+async function liveTunnelHost(ctx) {
+  const { host, ready } = await readTunnel(ctx.fetch);
+  return ready ? host : null;
+}
+
+/**
+ * `shiplite panel-url`: alamat tiap pintu panel yang terbuka + jalan cadangan. Hanya membaca.
+ * @param {CliContext} ctx
+ */
+async function panelUrlCommand(ctx) {
+  const state = readPanelState(ctx.paths);
+  if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
+  /** @type {[string, string][]} */
+  const rows = [];
+  if (state.domain !== null) rows.push(["Domain", `https://${state.domain}`]);
+  if (state.tunnel) {
+    const host = await liveTunnelHost(ctx);
+    rows.push(["Tunnel", host === null ? "mati (cek: sudo shiplite periksa)" : `https://${host}`]);
+  }
+  if (state.ipOpen) rows.push(["IP", `https://${state.ip ?? "<ip-server>"}`]);
+  if (rows.length === 0) ctx.sys.log("Tidak ada pintu panel yang terbuka.");
+  rows.push(["Cadangan", sshFallback(ctx, state.ip)]);
+  for (const [label, value] of rows) ctx.sys.log(`${label.padEnd(11)}${value}`);
+}
+
+/**
+ * `shiplite panel-url --motd`: paling banyak satu baris untuk login SSH. Error apa pun = tidak mencetak apa-apa.
+ * @param {CliContext} ctx
+ */
+async function panelMotd(ctx) {
+  try {
+    const state = readPanelState(ctx.paths);
+    if (state === null) return;
+    if (state.tunnel) {
+      const host = await liveTunnelHost(ctx);
+      ctx.sys.log(host === null ? "! Tunnel panel mati. Cek: sudo shiplite periksa" : `Panel: https://${host}`);
+      return;
+    }
+    const address = state.domain ?? (state.ipOpen ? state.ip : null);
+    if (address !== null) ctx.sys.log(`Panel: https://${address}`);
+  } catch {
+    // Pesan error di setiap login SSH tidak berguna; `shiplite periksa` yang menjelaskannya.
+  }
+}
+
+/**
+ * `shiplite panel-tunnel on|off`.
+ * @param {CliContext} ctx
+ * @param {boolean} open
+ */
+async function panelTunnelCommand(ctx, open) {
+  const state = await setPanelTunnel(ctx, open);
+  if (!open) {
+    ctx.sys.log("Pintu tunnel panel tertutup.");
+    return;
+  }
+  const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
+  if (host === null) {
+    ctx.sys.log("! Tunnel belum tersambung. Cek: sudo shiplite periksa");
+  } else {
+    ctx.sys.log(`Pintu tunnel panel terbuka: https://${host}`);
+    ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
+  }
+  if (state.access !== null) {
+    ctx.sys.log("! Access aktif, tapi lewat pintu tunnel Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-tunnel off");
+  }
+}
+
+/**
  * `shiplite panel-setup-code`: kode untuk admin pertama + alamat membukanya.
  * @param {CliContext} ctx
  */
 async function panelSetupCodeCommand(ctx) {
   const state = readPanelState(ctx.paths);
   if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
+  if (state.tunnel) {
+    const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
+    const code = panelSetupCode(ctx, ["first"]);
+    ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Cek: sudo shiplite periksa" : `Panel      https://${host}`);
+    ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
+    ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
+    ctx.sys.log(`Cadangan   ${sshFallback(ctx, state.ip)}`);
+    return;
+  }
   const ip = state.ipOpen ? state.ip : null;
   if (ip !== null) {
     // Sertifikat IP baru terbit beberapa detik setelah situsnya dimuat Caddy.
@@ -479,12 +565,16 @@ async function panelSetupCodeCommand(ctx) {
   const valid = `kode setup: ${code} (berlaku 60 menit)`;
   if (ip !== null && hasIpCertificate(ctx.paths, ip)) {
     ctx.sys.log(`Buka https://${ip} — ${valid}`);
-  } else if (!state.ipOpen && state.domain !== null) {
+  } else if (ip === null && state.domain !== null) {
     ctx.sys.log(`Buka https://${state.domain} — ${valid}`);
+  } else if (state.ipOpen && ip === null) {
+    ctx.sys.log("! IP publik tidak diketahui, jadi pintu IP belum bisa dipakai. Masuk lewat terowongan SSH:");
+    ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
+    ctx.sys.log(`Cadangan   ${sshFallback(ctx, null)}`);
   } else {
     ctx.sys.log(`Kode setup: ${code} (berlaku 60 menit)`);
     if (state.ipOpen) {
-      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip ?? "<ip-server>"} (sertifikat belum terbit). Cek: sudo shiplite periksa`);
+      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip} (sertifikat belum terbit). Cek: sudo shiplite periksa`);
       ctx.sys.log("  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600");
     }
   }
@@ -501,7 +591,8 @@ async function panelUserCommand(ctx, action, user) {
   const state = readPanelState(ctx.paths);
   if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
   const code = panelSetupCode(ctx, [action, user]);
-  const url = state.domain !== null ? `https://${state.domain}` : state.ip !== null ? `https://${state.ip}` : "http://localhost:4600";
+  const host = state.domain ?? (state.tunnel ? await liveTunnelHost(ctx) : null) ?? (state.ipOpen ? state.ip : null);
+  const url = host === null ? "http://localhost:4600" : `https://${host}`;
   ctx.sys.log(`Kode untuk ${user}: ${code} (berlaku 60 menit). Buka ${url}/setup`);
   if (action === "reset") ctx.sys.log(`Password dan 2FA lama ${user} tidak berlaku lagi setelah kode dipakai.`);
 }
@@ -992,6 +1083,14 @@ export async function main(argv, ctx) {
         await panelDeploy(ctx, panelOpts);
         return 0;
       }
+      case "panel-tunnel":
+        if (name !== "on" && name !== "off") fail("pemakaian: sudo shiplite panel-tunnel on|off");
+        await panelTunnelCommand(ctx, name === "on");
+        return 0;
+      case "panel-url":
+        if (flags.has("--motd")) await panelMotd(ctx);
+        else await panelUrlCommand(ctx);
+        return 0;
       case "panel-setup-code":
         await panelSetupCodeCommand(ctx);
         return 0;

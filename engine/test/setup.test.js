@@ -3,6 +3,7 @@
 // setup/bootstrap.sh dan setup/install.sh: hanya SP_DRY_RUN=1 (tanpa root, tanpa mengubah sistem).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -849,6 +850,7 @@ if ssh_password_chosen; then echo "dipilih $CH_SSH_PASSWORD"; else echo "tetap $
    * @param {string} [o.vars] variabel tambahan sebelum plan_steps
    * @param {string} [o.fakes] definisi fungsi palsu tambahan (menimpa yang standar)
    * @param {string} [o.shiplite] isi shiplite palsu sesudah pencatatan argumen
+   * @param {Record<string, string>} [o.env] environment tambahan (seperti `sudo VAR=nilai bash`)
    */
   const runSteps = (o) => {
     const dir = path.join(tmp, `run-${o.name}`);
@@ -882,6 +884,7 @@ exit 0`}
       SP_SHIPLITE_BIN: shiplite,
       SP_LOG: path.join(dir, "setup.log"),
       CALLS_FILE: calls,
+      ...o.env,
     });
     const read = (/** @type {string} */ f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").trimEnd().split("\n") : null);
     return { ...r, calls: read(calls), state: read(state), stateFile: state };
@@ -896,8 +899,8 @@ exit 0`}
     assert.equal(r.state, null, "file status dihapus setelah semua selesai");
     assert.ok(!r.err.includes("Terputus"), r.err);
     // Penutup: kode setup panel langkah 1, lalu uji SSH (ada user harian), reboot, dan Daftarkan app.
-    // Sebelum kode setup (bisa menunggu sertifikat IP sampai 90 detik): layar tidak diam.
-    assert.match(r.out, /^==> Kode setup panel\nmenunggu sertifikat IP \(maks 90 detik\)…$/m);
+    // Sebelum kode setup (bisa menunggu tunnel atau sertifikat IP sampai 90 detik): layar tidak diam.
+    assert.match(r.out, /^==> Kode setup panel\nmenunggu alamat panel \(maks 90 detik\)…$/m);
     const next = r.out.split("Langkah berikutnya\n")[1] ?? "";
     assert.match(next, /^ {2}1\. Buka https:\/\/203\.0\.113\.10 — kode setup: ABCD-EFGH \(berlaku 60 menit\)$/m);
     assert.match(next, /^ {2}2\. Dari terminal LAIN di laptop, tes: ssh budi@<ip-server> {2}lalu {2}sudo -v$/m);
@@ -977,6 +980,30 @@ exit 0`}
     );
     assert.ok(!next.includes("ssh "), next);
     assert.match(next, /Daftarkan app: sudo shiplite register <nama-app>$/m);
+  });
+
+  it("pintu tunnel: empat baris panel-setup-code tampil utuh sebagai langkah 1", () => {
+    const lines = [
+      "Panel      https://kata-acak-contoh.trycloudflare.com",
+      "Kode setup ABCD-EFGH (berlaku 60 menit)",
+      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      "Cadangan   ssh -L 4600:127.0.0.1:4600 budi@203.0.113.10, lalu buka http://localhost:4600",
+    ];
+    const r = runSteps({ name: "tunnel", shiplite: `[ "$1" = panel-setup-code ] && cat <<'X'\n${lines.join("\n")}\nX\nexit 0` });
+    assert.equal(r.code, 0, r.err + r.out);
+    const next = (r.out.split("Langkah berikutnya\n")[1] ?? "").split("\n");
+    assert.deepEqual(next.slice(0, 4), [`  1. ${lines[0]}`, ...lines.slice(1).map((l) => `     ${l}`)]);
+    assert.match(next[4] ?? "", /^ {2}2\. Dari terminal LAIN/);
+  });
+
+  it("SHIPLITE_PANEL_TUNNEL=off dari environment sampai ke panel-deploy", () => {
+    const r = runSteps({
+      name: "tunnel-off",
+      env: { SHIPLITE_PANEL_TUNNEL: "off" },
+      shiplite: '[ "$1" = panel-deploy ] && echo "tunnel=$SHIPLITE_PANEL_TUNNEL" >> "$CALLS_FILE"\nexit 0',
+    });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(r.calls?.includes("tunnel=off"), String(r.calls));
   });
 
   it("dry-run memuat shiplite panel-deploy dan shiplite panel-setup-code", () => {
@@ -1276,26 +1303,245 @@ describe("lokasi Shiplite", () => {
   });
 });
 
-describe("install.sh step_caddy_config", () => {
-  it("install.sh step_caddy_config membuat /etc/caddy/global.d", () => {
-    const log = path.join(tmp, "caddy-config.log");
+describe("install.sh step_cloudflared", () => {
+  const FAILED = "! cloudflared gagal dipasang; pintu tunnel panel belum bisa dipakai. Ulangi nanti dengan installer yang sama.";
+  /** PATH berisi perintah palsu + alat dasar saja: cloudflared milik mesin test tidak boleh terlihat. */
+  const TOOLS = ["bash", "sh", "dirname", "cat", "chmod", "mv", "rm"];
+
+  /**
+   * Jalankan step_cloudflared dengan akar palsu (SP_APT_ROOT).
+   * @param {object} o
+   * @param {string} o.name nama unik
+   * @param {Record<string, string>} [o.fakes] perintah palsu yang menimpa bawaan (semua berhasil)
+   * @param {Record<string, string>} [o.files] file yang sudah ada di server (relatif ke akar)
+   */
+  const run = (o) => {
+    const root = path.join(tmp, `cf-${o.name}`);
+    fs.rmSync(root, { recursive: true, force: true });
+    for (const dir of ["usr/share/keyrings", "etc/apt/sources.list.d", "usr/bin"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    for (const [rel, content] of Object.entries(o.files ?? {})) fs.writeFileSync(path.join(root, rel), content, { mode: 0o755 });
+    const log = path.join(root, "calls");
+    const bin = (fakeBin(`cf-${o.name}`, {
+      // curl palsu: menulis ke argumen sesudah -o (juga saat gagal, seperti unduhan yang putus di tengah).
+      curl: `echo "curl $*" >> "${log}"\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo KUNCI > "$2"; fi; shift; done`,
+      "apt-get": `echo "apt-get $*" >> "${log}"`,
+      ...o.fakes,
+    }).split(":")[0] ?? "");
+    for (const tool of TOOLS) {
+      const real = (process.env.PATH ?? "").split(":").map((d) => path.join(d, tool)).find((f) => fs.existsSync(f));
+      assert.ok(real, tool);
+      fs.rmSync(path.join(bin, tool), { force: true });
+      fs.symlinkSync(real, path.join(bin, tool));
+    }
+    const r = installFn("step_cloudflared; echo LANJUT", { PATH: bin, SP_APT_ROOT: root });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trimEnd().split("\n") : [];
+    const apt = [...fs.readdirSync(path.join(root, "usr/share/keyrings")), ...fs.readdirSync(path.join(root, "etc/apt/sources.list.d"))];
+    return { ...r, root, calls, apt };
+  };
+  const KEYRING = "usr/share/keyrings/cloudflare-public-v2.gpg";
+  const LIST = "etc/apt/sources.list.d/cloudflared.list";
+
+  it("sudah terpasang: tidak mengunduh, tidak menyentuh apt", () => {
+    const version = "#!/bin/sh\necho cloudflared version 2026.12.2\n";
+    const r = run({ name: "ada", fakes: { cloudflared: "echo cloudflared version 2026.12.2" }, files: { "usr/bin/cloudflared": version } });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.equal(r.out, "cloudflared version 2026.12.2\nLANJUT\n");
+    assert.deepEqual(r.calls, []);
+    assert.deepEqual(r.apt, []);
+  });
+
+  it("terpasang sendiri di tempat lain: dibiarkan, dengan peringatan (unit memakai /usr/bin/cloudflared)", () => {
+    const r = run({ name: "lain", fakes: { cloudflared: "echo cloudflared version 2026.12.2" } });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.match(r.out, /^! cloudflared ada di .*\/cloudflared, bukan \/usr\/bin\/cloudflared; pintu tunnel panel belum bisa dipakai\.$/m);
+    assert.deepEqual(r.calls, []);
+    assert.deepEqual(r.apt, []);
+  });
+
+  it("berhasil: kunci diunduh dengan batas waktu, repo memakai signed-by, lalu apt-get update dan install", () => {
+    const r = run({ name: "baru" });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(!r.out.includes("! "), r.out);
+    assert.equal(fs.readFileSync(path.join(r.root, LIST), "utf8"), `deb [signed-by=${r.root}/${KEYRING}] https://pkg.cloudflare.com/cloudflared any main\n`);
+    assert.equal(fs.readFileSync(path.join(r.root, KEYRING), "utf8"), "KUNCI\n");
+    for (const rel of [KEYRING, LIST]) assert.equal(fs.statSync(path.join(r.root, rel)).mode & 0o777, 0o644, rel);
+    assert.equal(r.calls.length, 3, r.calls.join("\n"));
+    assert.match(r.calls[0] ?? "", /^curl .*--max-time \d+ .*https:\/\/pkg\.cloudflare\.com\/cloudflare-public-v2\.gpg$/);
+    assert.match(r.calls[1] ?? "", /^apt-get -o DPkg::Lock::Timeout=600 update/);
+    assert.match(r.calls[2] ?? "", /^apt-get -o DPkg::Lock::Timeout=600 .*install cloudflared$/);
+    assert.deepEqual(r.apt, ["cloudflare-public-v2.gpg", "cloudflared.list"]);
+  });
+
+  it("unduh kunci, apt-get update, atau apt-get install gagal: peringatan, exit 0, sources dan keyring dihapus lagi", () => {
+    const cases = {
+      curl: { curl: 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo SEBAGIAN > "$2"; fi; shift; done\nexit 28' },
+      update: { "apt-get": 'case "$*" in *update*) exit 100 ;; esac' },
+      install: { "apt-get": 'case "$*" in *install*) exit 100 ;; esac' },
+    };
+    for (const [name, fakes] of Object.entries(cases)) {
+      const r = run({ name: `gagal-${name}`, fakes });
+      assert.equal(r.code, 0, `${name}: ${r.err}${r.out}`);
+      assert.deepEqual(r.out.trimEnd().split("\n"), [FAILED, "LANJUT"], name);
+      assert.deepEqual(r.apt, [], name);
+    }
+    // Kunci gagal diunduh: apt tidak dijalankan.
+    assert.deepEqual(run({ name: "tanpa-kunci", fakes: { curl: "exit 6" } }).calls, []);
+  });
+
+  it("repo cloudflared milik pemilik server dipakai apa adanya dan tidak dihapus saat gagal", () => {
+    const files = { [KEYRING]: "KUNCI PEMILIK\n", [LIST]: "# milik pemilik\n" };
+    const r = run({ name: "repo-ada", fakes: { "apt-get": "exit 100" }, files });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.ok(r.out.includes(FAILED), r.out);
+    for (const [rel, content] of Object.entries(files)) assert.equal(fs.readFileSync(path.join(r.root, rel), "utf8"), content, rel);
+  });
+
+  it("dry-run: langkah 'cloudflared (tunnel panel)' tepat sesudah Node.js", () => {
+    const PATH = fakeBin("ss-cf", { ss: "exit 0" });
+    const r = dryRun("install.sh", [], { PATH, SP_SETUP_JSON: path.join(tmp, "tidak-ada.json"), SP_LOG: path.join(tmp, "cf-dry.log"), NO_COLOR: "1" });
+    assert.equal(r.code, 0, r.err + r.out);
+    const lines = planOf(r.out).split("\n");
+    const at = lines.indexOf("cloudflared (tunnel panel)");
+    assert.ok(at > 0, r.out);
+    assert.match(lines[at - 1] ?? "", /^Node\.js 24/);
+    // Label dan fungsi langkah berpasangan menurut urutan.
+    const pair = installFn('for i in "${!STEP_LABELS[@]}"; do echo "${STEP_LABELS[i]}=${STEP_FUNCS[i]}"; done; echo "${#STEP_LABELS[@]} ${#STEP_FUNCS[@]}"', {});
+    assert.match(pair.out, /^cloudflared \(tunnel panel\)=step_cloudflared$/m);
+    assert.match(pair.out, /^12 12$/m);
+  });
+});
+
+describe("install.sh step_units", () => {
+  it("unit tunnel dan baris login SSH dipasang; tunnel tidak dinyalakan atau di-restart (alamatnya akan berganti)", () => {
+    const log = path.join(tmp, "units.log");
     fs.rmSync(log, { force: true });
     const record = (/** @type {string} */ cmd) => `echo "${cmd} $*" >> "${log}"`;
-    const PATH = fakeBin("caddy-config", {
-      install: record("install"),
-      cmp: "exit 0",
-      cp: record("cp"),
-      caddy: record("caddy"),
-      systemctl: record("systemctl"),
-    });
-    const r = installFn("step_caddy_config", { PATH });
+    const r = installFn("step_units", { PATH: fakeBin("units", { install: record("install"), systemctl: record("systemctl") }) });
     assert.equal(r.code, 0, r.err + r.out);
     const calls = fs.readFileSync(log, "utf8").trimEnd().split("\n");
-    const dirs = calls.findIndex((c) => c.startsWith("install -d -m 755 "));
-    assert.ok(dirs >= 0, calls.join("\n"));
-    const created = (calls[dirs] ?? "").split(" ").slice(4);
-    for (const dir of ["/etc/caddy/sites", "/etc/caddy/global.d", "/srv/apps"]) assert.ok(created.includes(dir), `${dir}: ${calls[dirs]}`);
-    assert.ok(dirs < calls.findIndex((c) => c.startsWith("caddy validate")), calls.join("\n"));
+    const engine = path.resolve(SETUP, "..");
+    assert.ok(calls.includes(`install -m 644 ${engine}/systemd/shiplite-tunnel.service /etc/systemd/system/shiplite-tunnel.service`), calls.join("\n"));
+    assert.ok(calls.includes(`install -D -m 755 ${engine}/setup/motd/60-shiplite-panel /etc/update-motd.d/60-shiplite-panel`), calls.join("\n"));
+    assert.deepEqual(calls.filter((c) => c.startsWith("systemctl")), ["systemctl daemon-reload"]);
+    assert.equal(calls.at(-1), "systemctl daemon-reload", "daemon-reload sesudah semua unit dipasang");
+  });
+
+  it("install.sh tidak pernah menyebut unit tunnel di perintah systemctl", () => {
+    const lines = fs.readFileSync(path.join(SETUP, "install.sh"), "utf8").split("\n");
+    assert.deepEqual(lines.filter((l) => l.includes("systemctl") && l.includes("tunnel")), []);
+  });
+});
+
+describe("motd/60-shiplite-panel (baris login SSH)", () => {
+  const MOTD = path.join(SETUP, "motd", "60-shiplite-panel");
+  /** @param {string} bin SP_SHIPLITE_BIN */
+  const motd = (bin) => {
+    // Jam monoton: Date.now() bisa melompat (penyesuaian jam WSL2/NTP).
+    const started = performance.now();
+    // Seperti pam_motd: environment hampir kosong.
+    const r = spawnSync("sh", [MOTD], { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", SP_SHIPLITE_BIN: bin }, encoding: "utf8", timeout: 10000 });
+    return { code: r.status, out: r.stdout, err: r.stderr, ms: performance.now() - started };
+  };
+  /** @param {string} name @param {string} body */
+  const fake = (name, body) => {
+    const file = path.join(tmp, `motd ${name}`); // spasi: path harus dikutip
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+
+  it("mencetak keluaran `shiplite panel-url --motd`", () => {
+    const r = motd(fake("ok", 'echo "Panel: $*"'));
+    assert.deepEqual([r.code, r.out, r.err], [0, "Panel: panel-url --motd\n", ""]);
+  });
+
+  it("shiplite tidak ada, gagal, atau menggantung: tidak mencetak apa pun, exit 0, paling lama 5 detik", () => {
+    for (const bin of [path.join(tmp, "motd-tidak-ada"), fake("gagal", "echo rusak >&2; exit 1"), fake("gantung", "sleep 30; echo terlambat")]) {
+      const r = motd(bin);
+      assert.deepEqual([r.code, r.out, r.err], [0, "", ""], bin);
+      assert.ok(r.ms <= 5000, `${bin}: ${r.ms} ms`);
+    }
+  });
+
+  it("bawaan: path tetap /usr/local/bin/shiplite; file bisa dijalankan", () => {
+    assert.ok(fs.readFileSync(MOTD, "utf8").includes("/usr/local/bin/shiplite"));
+    assert.equal(fs.statSync(MOTD).mode & 0o111, 0o111);
+  });
+});
+
+describe("install.sh step_caddy_config", () => {
+  const BASE = path.resolve(import.meta.dirname, "../caddy/Caddyfile");
+  const DROP_IN = "etc/systemd/system/caddy.service.d/10-shiplite.conf";
+  /**
+   * Jalankan step_caddy_config dengan akar palsu (SP_CADDY_ROOT); install, cp, mv, cmp sungguhan.
+   * @param {object} o
+   * @param {string} o.name nama unik
+   * @param {string} [o.caddyfile] Caddyfile yang sudah ada di server
+   * @param {boolean} [o.socket] Caddy yang jalan sudah punya socket admin
+   * @param {string} [o.validate] isi perintah caddy palsu
+   */
+  const run = async (o) => {
+    const root = path.join(tmp, `cc-${o.name}`);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(path.join(root, "etc/caddy"), { recursive: true });
+    fs.mkdirSync(path.join(root, "run/caddy"), { recursive: true });
+    if (o.caddyfile !== undefined) fs.writeFileSync(path.join(root, "etc/caddy/Caddyfile"), o.caddyfile);
+    const server = net.createServer();
+    if (o.socket) await new Promise((resolve) => server.listen(path.join(root, "run/caddy/admin.sock"), () => resolve(null)));
+    const log = path.join(root, "calls");
+    // caddy palsu juga mencatat file apa yang divalidasi, dan apakah drop-in serta Caddyfile lama masih di tempatnya.
+    const PATH = fakeBin(`cc-${o.name}`, {
+      caddy: `echo "caddy $1" >> "${log}"\ncp "$3" "${root}/validated"\ncat "${root}/etc/caddy/Caddyfile" > "${root}/live-while-validating" 2>/dev/null\n${o.validate ?? ":"}`,
+      systemctl: `echo "systemctl $*" >> "${log}"\nif [ "$1" = daemon-reload ]; then test -f "${root}/${DROP_IN}" || echo "drop-in belum ada" >> "${log}"; fi`,
+    });
+    const r = installFn("step_caddy_config", { PATH, SP_CADDY_ROOT: root });
+    if (o.socket) await new Promise((resolve) => server.close(() => resolve(null)));
+    const read = (/** @type {string} */ rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    return { ...r, root, read, calls: read("calls").trimEnd().split("\n"), etc: fs.readdirSync(path.join(root, "etc/caddy")).sort() };
+  };
+  const RESTART = ["systemctl daemon-reload", "caddy validate", "systemctl enable --quiet caddy", "systemctl restart caddy"];
+
+  it("Caddy yang jalan belum punya socket admin: drop-in, daemon-reload, validasi, lalu tepat satu restart (bukan reload)", async () => {
+    const r = await run({ name: "lama", caddyfile: "# config lama\n" });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(r.calls, RESTART);
+    assert.match(r.read(DROP_IN), /^\[Service\]\nRuntimeDirectory=caddy$/m);
+    // Yang divalidasi config baru, sementara Caddyfile lama masih di tempatnya; sesudahnya diganti dengan cadangan.
+    assert.equal(r.read("validated"), fs.readFileSync(BASE, "utf8"));
+    assert.equal(r.read("live-while-validating"), "# config lama\n");
+    assert.equal(r.read("etc/caddy/Caddyfile"), fs.readFileSync(BASE, "utf8"));
+    assert.equal(r.etc.length, 4, r.etc.join(" "));
+    assert.match(r.etc[1] ?? "", /^Caddyfile\.bak-\d{14}$/);
+    assert.equal(r.read(`etc/caddy/${r.etc[1]}`), "# config lama\n");
+    assert.deepEqual([r.etc[0], ...r.etc.slice(2)], ["Caddyfile", "global.d", "sites"]);
+    assert.ok(fs.existsSync(path.join(r.root, "srv/apps")));
+  });
+
+  it("socket admin belum ada walau Caddyfile sudah baru (install terputus sebelum restart): tetap restart", async () => {
+    const r = await run({ name: "terputus", caddyfile: fs.readFileSync(BASE, "utf8") });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(r.calls, RESTART);
+    assert.deepEqual(r.etc, ["Caddyfile", "global.d", "sites"]);
+  });
+
+  it("socket admin sudah ada: reload, tanpa restart", async () => {
+    const r = await run({ name: "baru", caddyfile: fs.readFileSync(BASE, "utf8"), socket: true });
+    assert.equal(r.code, 0, r.err + r.out);
+    assert.deepEqual(r.calls, [...RESTART.slice(0, 3), "systemctl reload-or-restart caddy"]);
+  });
+
+  it("config tidak lolos validasi: gagal, Caddy tidak disentuh, Caddyfile lama tetap terpasang", async () => {
+    for (const socket of [false, true]) {
+      const r = await run({ name: `rusak-${socket}`, caddyfile: "# config lama\n", socket, validate: "echo 'Error: adapting config' >&2; exit 1" });
+      assert.notEqual(r.code, 0);
+      assert.deepEqual(r.calls, ["systemctl daemon-reload", "caddy validate"]);
+      assert.equal(r.read("etc/caddy/Caddyfile"), "# config lama\n");
+      assert.deepEqual(r.etc, ["Caddyfile", "global.d", "sites"]);
+    }
+  });
+
+  it("Caddyfile: admin API hanya lewat socket milik user caddy, di folder yang dibuat drop-in", () => {
+    const lines = fs.readFileSync(BASE, "utf8").split("\n");
+    assert.deepEqual(lines.filter((l) => /^\s*admin\b/.test(l)), ["\tadmin unix//run/caddy/admin.sock|0600"]);
   });
 
   it("Caddyfile: blok global diawali import global.d/*.caddy; situs dari sites/*.caddy", () => {

@@ -20,7 +20,7 @@ export type AgentRequest = {
   teamDomain?: string;
   aud?: string;
   off?: boolean;
-  /** panel-ip */
+  /** panel-ip, panel-tunnel */
   open?: boolean;
 };
 export type Agent = { call<T = unknown>(request: AgentRequest): Promise<T> };
@@ -123,5 +123,7 @@ export const panelDoorsSchema = z.object({
   domain: z.string().nullable(),
   access: z.object({ teamDomain: z.string(), aud: z.string() }).nullable(),
   dnsAuto: z.boolean(),
+  /** Tidak ada di engine lama. */
+  tunnel: z.boolean().default(false),
 });
 export type PanelDoorsView = z.infer<typeof panelDoorsSchema>;

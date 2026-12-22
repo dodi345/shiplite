@@ -13,7 +13,8 @@ const schema = z.object({
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(4600),
   DATABASE_PATH: z.string().trim().min(1).default("data/panel.db"),
   AGENT_SOCKET: z.string().trim().min(1).default("/run/shiplite/agent.sock"),
-  // Status pintu masuk, ditulis engine (sudo shiplite panel-*). Hilang/rusak = semua pintu tertutup.
+  // Status pintu masuk, ditulis engine (sudo shiplite panel-*). Hilang/rusak = semua pintu tertutup
+  // (terowongan SSH tetap bisa masuk).
   PANEL_DOORS_FILE: z.string().trim().min(1).default("data/doors.json"),
   // Hanya development: origin dev server Vite yang boleh memanggil API lewat pintu lokal.
   PANEL_DEV_ORIGIN: optional,

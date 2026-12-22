@@ -2,7 +2,6 @@ import qrcode from "qrcode-generator";
 import { type FormEvent, useMemo, useState } from "react";
 import { api } from "../api";
 import { Callout } from "../components";
-import { IconServer } from "../icons";
 
 type Checked = {
   purpose: "first" | "add" | "reset";
@@ -84,9 +83,7 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
       <div className="login-wrap">
         <form className="card login" onSubmit={check}>
           <div className="login-head">
-            <span className="brand-mark">
-              <IconServer />
-            </span>
+            <img className="brand-mark" src="/icon.svg" alt="" />
             <div>
               <h1>Setup panel</h1>
               <p className="muted small">
@@ -123,9 +120,7 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
     <div className="login-wrap">
       <form className="card login setup" onSubmit={finish}>
         <div className="login-head">
-          <span className="brand-mark">
-            <IconServer />
-          </span>
+          <img className="brand-mark" src="/icon.svg" alt="" />
           <div>
             <h1>
               {checked.purpose === "reset" ? `Atur ulang ${checked.username}` : "Setup panel"}

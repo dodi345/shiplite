@@ -14,6 +14,7 @@ import { createDiscordNotifier, createHeartbeat, createTelegramNotifier } from "
 import { checkCert, checkHealth, probeSite, readCpuTimes } from "./probe.js";
 import { openStore } from "./store.js";
 import { readServerStats } from "./system.js";
+import { createTunnelReader } from "./tunnel.js";
 
 let config: Config;
 try {
@@ -26,6 +27,12 @@ try {
 const readDoors = createDoorsReader(config.doorsFile, (message) =>
   console.warn(`[panel] ${message}`),
 );
+const tunnel = createTunnelReader({
+  metricsUrl: () => readDoors().tunnelMetrics,
+  fetch,
+  // Jam monoton: jam server yang dimundurkan tidak boleh menahan penyegaran alamat.
+  now: () => performance.now(),
+});
 const verifiers = new Map<string, AccessVerifier>();
 const accessVerifier = (access: Access): AccessVerifier => {
   const key = `${access.teamDomain}|${access.aud}`;
@@ -61,7 +68,8 @@ const monitor = createMonitor({
   channels,
   heartbeat: config.heartbeatUrl ? createHeartbeat(config.heartbeatUrl) : null,
   now: () => Date.now(),
-  panelUrl: () => panelUrl(readDoors()),
+  panelUrl: () => panelUrl(readDoors(), tunnel.cached()),
+  tunnel: async () => (readDoors().tunnel ? tunnel.read() : null),
   timeZone: config.timezone,
   summaryTime: config.summaryTime,
   log: (message) => console.log(message),
@@ -72,6 +80,7 @@ const app = createApp({
   store,
   agent,
   doors: readDoors,
+  tunnel,
   accessVerifier,
   resolve4: (domain) => dns.promises.resolve4(domain),
   readStats: readServerStats,

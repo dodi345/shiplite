@@ -20,7 +20,10 @@ REQUIRED=(
   engine/setup/bootstrap.sh
   engine/setup/install.sh
   engine/setup/lib
+  engine/setup/motd/60-shiplite-panel
   engine/systemd
+  engine/systemd/caddy-shiplite.conf
+  engine/systemd/shiplite-tunnel.service
   engine/caddy
   engine/templates
   engine/package.json

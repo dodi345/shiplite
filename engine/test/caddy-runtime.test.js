@@ -76,6 +76,7 @@ describe("situs statis disajikan Caddy", { skip: hasDocker ? false : "Docker tid
     fs.chmodSync(dir, 0o755);
     const started = realRun("docker", [
       "run", "-d", "--rm", "-p", "127.0.0.1::443",
+      "--tmpfs", "/run/caddy", // di server: RuntimeDirectory=caddy (systemd/caddy-shiplite.conf)
       "-v", `${path.join(dir, "etc")}:/etc/caddy:ro`,
       "-v", `${release}:/srv/current:ro`,
       "caddy:2",
@@ -177,5 +178,21 @@ describe("situs statis disajikan Caddy", { skip: hasDocker ? false : "Docker tid
     const www = get("/halaman?a=1", [], "www.situs.localhost");
     assert.equal(www.status, 301);
     assert.equal(www.headers.location, "https://situs.localhost/halaman?a=1");
+  });
+
+  it("admin API: reload berulang lewat socket jalan, port 2019 tertutup, socket hanya untuk pemiliknya", () => {
+    const inside = (/** @type {string[]} */ ...args) => realRun("docker", ["exec", container, ...args]);
+    const site = path.join(dir, "etc", "sites", "echo.caddy");
+    for (const n of [1, 2, 3]) {
+      fs.writeFileSync(site, `http://:8080 {\n\trespond "reload-${n}"\n}\n`);
+      // Persis ExecReload di caddy.service bawaan paket.
+      const reload = inside("caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--force");
+      assert.equal(reload.status, 0, reload.stderr);
+      assert.equal(get("/", [], "api.localhost").body, `reload-${n}`);
+      assert.equal(inside("stat", "-c", "%F %a", "/run/caddy/admin.sock").stdout, "socket 600\n");
+    }
+    // 7 = sambungan ditolak; lewat socket API yang sama menjawab.
+    assert.equal(inside("curl", "-s", "--max-time", "5", "http://127.0.0.1:2019/config/").status, 7);
+    assert.equal(inside("curl", "-sf", "--max-time", "5", "-o", "/dev/null", "--unix-socket", "/run/caddy/admin.sock", "http://localhost/config/").status, 0);
   });
 });

@@ -176,6 +176,10 @@ pre {
   font-family: var(--mono);
   font-size: 12.5px;
 }
+.wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -232,18 +236,9 @@ pre {
   text-decoration: none;
 }
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--text);
-  color: var(--surface);
-  display: grid;
-  place-items: center;
+  width: 34px;
+  height: 34px;
   flex: none;
-}
-.brand-mark .icon {
-  width: 17px;
-  height: 17px;
 }
 .brand-text {
   display: flex;
@@ -953,6 +948,10 @@ input[type="checkbox"] {
 .callout.info {
   background: var(--info-soft);
   color: var(--accent-text);
+}
+.callout a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 .empty {

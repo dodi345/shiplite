@@ -3,6 +3,7 @@ import type { Notifier } from "../notify.js";
 import type { CertResult, CpuTimes, HealthResult } from "../probe.js";
 import { cpuUsage } from "../probe.js";
 import type { ServerStats } from "../system.js";
+import type { TunnelStatus } from "../tunnel.js";
 import {
   alertText,
   bytes,
@@ -13,11 +14,12 @@ import {
   percent,
   resolvedText,
   summaryText,
+  tunnelText,
 } from "./messages.js";
 import type { AlertLevel, AppSample, MonitorStore } from "./store.js";
 
 // Satu putaran per menit: catat metrik server + app, nilai aturan peringatan, cek sertifikat
-// (tiap 12 jam), ringkasan harian, heartbeat, lalu kirim antrean pesan Telegram.
+// (tiap 12 jam), ringkasan harian, heartbeat, lalu kirim antrean pesan dan alamat tunnel panel.
 // Setiap langkah berdiri sendiri: satu yang gagal tidak menghentikan yang lain.
 
 const MINUTE = 60_000;
@@ -42,6 +44,8 @@ export const RULES = {
   certCriticalDays: 7,
   certIntervalMs: 12 * HOUR,
   agentFailures: 3,
+  /** Tunnel panel dianggap mati setelah dua pemeriksaan gagal berturut-turut. */
+  tunnelFailures: 2,
   heartbeatIntervalMs: 5 * MINUTE,
   pruneIntervalMs: HOUR,
   /** Ringkasan harian hanya dikirim dalam satu jam setelah jamnya (panel mati = dilewati). */
@@ -62,6 +66,8 @@ export type MonitorDeps = {
   now: () => number;
   /** URL panel untuk tautan di pesan; null = tidak ada pintu terbuka (tautan dihilangkan). */
   panelUrl: () => string | null;
+  /** Status tunnel panel, dibaca ulang tiap putaran; null = pintu tunnel tertutup. */
+  tunnel: () => Promise<TunnelStatus | null>;
   timeZone: string;
   summaryTime: string | null;
   log: (message: string) => void;
@@ -71,6 +77,12 @@ export type ChannelName = "telegram" | "discord";
 export type Channel = { name: ChannelName; notifier: Notifier };
 const CHANNEL_LABEL: Record<ChannelName, string> = { telegram: "Telegram", discord: "Discord" };
 
+const TUNNEL_ALERT = "tunnel";
+/** Host terakhir yang berhasil dikirim ke kanal ini. */
+const announcedKey = (channel: ChannelName) => `tunnel-announced:${channel}`;
+/** "1" = tunnel sudah pulih, tapi kanal ini belum berhasil dikabari. */
+const recoveredKey = (channel: ChannelName) => `tunnel-recovered:${channel}`;
+
 const healthy = (status: number) => status >= 200 && status < 400;
 const short = (sha: string) => sha.slice(0, 7);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -79,6 +91,8 @@ export function createMonitor(deps: MonitorDeps) {
   const { store } = deps;
   let previousCpu: CpuTimes | null = null;
   let agentFailures = 0;
+  let tunnelFailures = 0;
+  let tunnelFailedAt = 0;
   let lastHeartbeat = Number.NEGATIVE_INFINITY;
   let running = false;
   let lastTickAt: number | null = null;
@@ -185,6 +199,65 @@ export function createMonitor(deps: MonitorDeps) {
       );
     } else if (diskUsed < RULES.diskOk) {
       resolve(now, "disk");
+    }
+  }
+
+  // --- Tunnel panel ---------------------------------------------------------------------
+
+  /** Alert tunnel mati/pulih. Mengembalikan host yang boleh diumumkan; null = tertutup atau tidak tersambung. */
+  async function checkTunnel(now: number): Promise<string | null> {
+    const status = await deps.tunnel();
+    if (status === null) {
+      // Ditutup pengguna, bukan pulih: alert ditutup tanpa pesan.
+      tunnelFailures = 0;
+      store.resolveAlert(TUNNEL_ALERT, now);
+      for (const { name } of deps.channels)
+        if (store.getValue(recoveredKey(name))) store.setValue(recoveredKey(name), "");
+      return null;
+    }
+    if (!status.ready || status.host === null) {
+      tunnelFailures += 1;
+      if (tunnelFailures === 1) tunnelFailedAt = now;
+      // Alert yang masih terbuka dari sebelum panel restart tidak diperbarui, supaya jamnya tetap.
+      if (tunnelFailures >= RULES.tunnelFailures && store.findOpenAlert(TUNNEL_ALERT) === null) {
+        open(
+          now,
+          TUNNEL_ALERT,
+          "critical",
+          `Tunnel panel mati sejak ${localClock(tunnelFailedAt, deps.timeZone).time}`,
+          "Cek: sudo shiplite periksa. Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600",
+          null, // Tautan panel bisa berupa alamat tunnel yang sedang mati.
+        );
+      }
+      return null;
+    }
+    tunnelFailures = 0;
+    if (store.findOpenAlert(TUNNEL_ALERT) !== null) {
+      for (const { name } of deps.channels) store.setValue(recoveredKey(name), "1");
+      store.resolveAlert(TUNNEL_ALERT, now);
+    }
+    return status.host;
+  }
+
+  /**
+   * Kabari tiap kanal yang belum tahu alamat ini. Dikirim langsung, tidak lewat antrean: yang gagal dicoba lagi
+   * putaran berikutnya tanpa batas, selalu dengan alamat terbaru.
+   */
+  async function announceTunnel(now: number, host: string) {
+    for (const { name, notifier } of deps.channels) {
+      const announced = store.getValue(announcedKey(name));
+      const recovered = store.getValue(recoveredKey(name)) === "1";
+      if (!recovered && announced === host) continue;
+      // Antrean dulu: "pulih" tidak boleh mendahului "mati" yang belum terkirim.
+      if (store.pendingMessages(name, now, 1).length > 0) continue;
+      const news = recovered ? "recovered" : announced === null ? "first" : "changed";
+      try {
+        await notifier.send(tunnelText(news, host));
+        store.setValue(announcedKey(name), host);
+        store.setValue(recoveredKey(name), "");
+      } catch (error) {
+        logOnce(`kirim:${name}`, `[monitor] ${errorText(error)}`);
+      }
     }
   }
 
@@ -509,6 +582,8 @@ export function createMonitor(deps: MonitorDeps) {
       try {
         const now = deps.now();
         const ts = Math.floor(now / MINUTE) * MINUTE;
+        // Paling awal, supaya tautan panel di pesan putaran ini memakai alamat terbaru.
+        const tunnelHost = await step("tunnel", () => checkTunnel(now));
         const stats = await step("server", () => sampleServer(ts));
         if (stats) await step("aturan server", () => evaluateServer(now, ts));
         const apps = await listApps(now);
@@ -522,6 +597,7 @@ export function createMonitor(deps: MonitorDeps) {
           store.setValue("pruned-at", String(now));
         });
         await step("kirim pesan", () => flushOutbox(now));
+        if (tunnelHost !== null) await step("alamat tunnel", () => announceTunnel(now, tunnelHost));
         lastTickAt = now;
       } finally {
         running = false;

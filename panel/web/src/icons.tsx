@@ -46,14 +46,6 @@ export const IconAudit = (p: IconProps) => (
   </Svg>
 );
 
-export const IconServer = (p: IconProps) => (
-  <Svg {...p}>
-    <rect x="3.5" y="4" width="17" height="7" rx="1.5" />
-    <rect x="3.5" y="13" width="17" height="7" rx="1.5" />
-    <path d="M7 7.5h.01M7 16.5h.01" />
-  </Svg>
-);
-
 export const IconMenu = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 7h16M4 12h16M4 17h16" />

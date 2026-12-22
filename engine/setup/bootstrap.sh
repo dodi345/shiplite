@@ -542,8 +542,9 @@ step_install() {
   bash "$HERE/install.sh" --runtime "$CH_RUNTIME"
 }
 
-# Panel: server baru = pintu IP dibuka (SHIPLITE_PANEL_IP_TLS diteruskan lewat environment). Satu perintah saja, tidak
-# bergantung pada set -e, jadi ui_step-nya boleh dicek di if (gagal = peringatan, bukan berhenti).
+# Panel: server baru = pintu tunnel, atau pintu IP kalau tunnel tidak bisa dipakai (SHIPLITE_PANEL_TUNNEL dan
+# SHIPLITE_PANEL_IP_TLS diteruskan lewat environment). Satu perintah saja, tidak bergantung pada set -e, jadi
+# ui_step-nya boleh dicek di if (gagal = peringatan, bukan berhenti).
 step_panel() {
   "$SHIPLITE_CMD" panel-deploy
 }
@@ -621,14 +622,14 @@ finish() {
   local panel_ok="$1" out="" rc=0 line first=1 n=1 reboot
   local -a next=()
   if [[ "$panel_ok" == "1" ]]; then
-    # Bisa menunggu sertifikat IP (paling lama 90 detik): dikatakan, supaya layar yang diam tidak di-Ctrl-C. Kode setup
-    # tidak ditulis ke log.
+    # Bisa menunggu tunnel atau sertifikat IP (paling lama 90 detik): dikatakan, supaya layar yang diam tidak
+    # di-Ctrl-C. Kode setup tidak ditulis ke log.
     if [[ "$UI_FANCY" == "1" ]]; then
       printf '\n  %s›%s Kode setup panel\n' "$UI_CYAN" "$UI_RESET"
-      printf '    %smenunggu sertifikat IP (maks 90 detik)…%s\n' "$UI_DIM" "$UI_RESET"
+      printf '    %smenunggu alamat panel (maks 90 detik)…%s\n' "$UI_DIM" "$UI_RESET"
     else
       printf '\n==> Kode setup panel\n'
-      printf 'menunggu sertifikat IP (maks 90 detik)…\n'
+      printf 'menunggu alamat panel (maks 90 detik)…\n'
     fi
     out="$("$SHIPLITE_CMD" panel-setup-code < /dev/null 2>&1)" || rc=$?
     if [[ "$rc" == "0" && -n "$out" ]]; then

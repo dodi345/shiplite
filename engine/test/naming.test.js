@@ -92,10 +92,12 @@ describe("nama Shiplite", () => {
     assert.deepEqual(fs.readdirSync(path.join(ENGINE, "systemd")).sort(), [
       "app-worker@.service",
       "app@.service",
+      "caddy-shiplite.conf",
       "shiplite-agent.socket",
       "shiplite-agent@.service",
       "shiplite-backup.service",
       "shiplite-backup.timer",
+      "shiplite-tunnel.service",
     ]);
     assert.ok(lines("shiplite-agent.socket").includes(`ListenStream=${paths.agentSocket}`));
     assert.ok(lines("shiplite-agent@.service").includes(`ExecStart=${bin}/shiplite-agent`));

@@ -5,6 +5,10 @@
 {
 	import global.d/*.caddy
 
+	# Admin API (dipakai `systemctl reload caddy`) hanya lewat socket milik user caddy. Bawaannya, 127.0.0.1:2019 tanpa
+	# password, bisa dipakai semua app di server untuk mengganti seluruh config ini.
+	admin unix//run/caddy/admin.sock|0600
+
 	# Opsional: email untuk pemberitahuan sertifikat (Let's Encrypt/ZeroSSL).
 	# email kamu@contoh.com
 

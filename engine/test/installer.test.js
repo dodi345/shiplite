@@ -407,7 +407,10 @@ const VALID_PACKAGE = {
   "engine/setup/bootstrap.sh": "\n",
   "engine/setup/install.sh": "\n",
   "engine/setup/lib/paths.sh": "\n",
+  "engine/setup/motd/60-shiplite-panel": "#!/bin/sh\n",
   "engine/systemd/app@.service": "\n",
+  "engine/systemd/caddy-shiplite.conf": "\n",
+  "engine/systemd/shiplite-tunnel.service": "\n",
   "engine/caddy/Caddyfile": "\n",
   "engine/templates/deploy.node.json": "{}\n",
   "engine/package.json": "{}\n",
@@ -454,6 +457,9 @@ describe("check-package.sh", () => {
     for (const [label, changes, extraTop, expected] of /** @type {Array<[string, Record<string, string | null>, string[], RegExp]>} */ ([
       ["COMMIT hilang", { COMMIT: null }, [], /wajib ada: shiplite\/COMMIT$/m],
       ["bundle panel hilang", { "panel/dist/index.js": null }, [], /wajib ada: shiplite\/panel\/dist\/index\.js$/m],
+      ["unit tunnel hilang", { "engine/systemd/shiplite-tunnel.service": null }, [], /wajib ada: shiplite\/engine\/systemd\/shiplite-tunnel\.service$/m],
+      ["drop-in Caddy hilang", { "engine/systemd/caddy-shiplite.conf": null }, [], /wajib ada: shiplite\/engine\/systemd\/caddy-shiplite\.conf$/m],
+      ["skrip login SSH hilang", { "engine/setup/motd/60-shiplite-panel": null }, [], /wajib ada: shiplite\/engine\/setup\/motd\/60-shiplite-panel$/m],
       ["smoke-test hilang", { "release/smoke-test.sh": null }, [], /wajib ada: shiplite\/release\/smoke-test\.sh$/m],
       [
         "fixture smoke-test hilang",

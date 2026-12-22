@@ -8,7 +8,8 @@ import path from "node:path";
 import { readBackupConfig, readBackupState } from "./backup.js";
 import { createCloudflare, detectPublicIp } from "./cloudflare.js";
 import { readDnsConfig } from "./dns.js";
-import { readPanelState } from "./panel.js";
+import { INSTALL, readPanelState } from "./panel.js";
+import { readTunnel, tunnelInstalled } from "./tunnel.js";
 
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -22,7 +23,6 @@ import { readPanelState } from "./panel.js";
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare]
  */
 
-const INSTALL = "curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash";
 const BOOTSTRAP = INSTALL.replace("sudo bash", "sudo bash -s -- bootstrap --user <nama>");
 const RELEASE_URL = "https://api.github.com/repos/dodi345/shiplite/releases/latest";
 const DAY_MS = 86_400_000;
@@ -228,6 +228,23 @@ async function checkPublicIp(ctx, panel) {
   };
 }
 
+/**
+ * Pintu tertutup dan cloudflared ada = tidak ada yang perlu dilaporkan.
+ * @param {DoctorContext} ctx
+ * @param {import("./panel.js").PanelState} panel
+ * @returns {Promise<Check | Check[]>}
+ */
+async function checkTunnel({ paths, fetch: fetchFn }, panel) {
+  const installed = tunnelInstalled(paths);
+  if (!panel.tunnel) {
+    return installed ? [] : { status: "warn", label: "cloudflared belum terpasang (pintu tunnel tidak bisa dibuka)", fix: INSTALL };
+  }
+  const down = /** @type {const} */ ({ status: "fail", label: "Tunnel panel tidak tersambung" });
+  if (!installed) return { ...down, fix: INSTALL };
+  const { host, ready } = await readTunnel(fetchFn);
+  return ready && host ? { status: "ok", label: `Tunnel panel jalan: https://${host}` } : { ...down, fix: "sudo systemctl restart shiplite-tunnel" };
+}
+
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkDisk({ sys }) {
   const result = sys.run("df", ["-P", "/"]);
@@ -355,6 +372,7 @@ export async function runChecks(ctx) {
   await run("Layanan", () => checkServices(ctx, state !== null));
   if (state !== null) {
     await run("Sertifikat", () => checkCertificates(ctx, state));
+    await run("Tunnel panel", () => checkTunnel(ctx, state));
     await run("IP publik", () => checkPublicIp(ctx, state));
   }
   await run("Disk", () => checkDisk(ctx));

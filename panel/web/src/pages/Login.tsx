@@ -1,7 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { api } from "../api";
 import { Callout } from "../components";
-import { IconServer } from "../icons";
 
 /** onLogin: dipanggil setelah login berhasil (cookie sesi sudah ada); App memuat sesi lengkap dari /api/session. */
 export function LoginPage({
@@ -37,9 +36,7 @@ export function LoginPage({
     <div className="login-wrap">
       <form className="card login" onSubmit={submit}>
         <div className="login-head">
-          <span className="brand-mark">
-            <IconServer />
-          </span>
+          <img className="brand-mark" src="/icon.svg" alt="" />
           <div>
             <h1>Masuk ke panel server</h1>
             <p className="muted small">Password dan kode dari aplikasi authenticator.</p>

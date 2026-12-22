@@ -42,6 +42,15 @@ export function resolvedText(alert: Alert): string {
   return `✅ Pulih: ${alert.title}${after}`;
 }
 
+export type TunnelNews = "first" | "changed" | "recovered";
+const TUNNEL_NEWS: Record<TunnelNews, string> = {
+  first: "🔗 Alamat panel",
+  changed: "🔗 Alamat panel berganti",
+  recovered: "✅ Tunnel panel pulih",
+};
+export const tunnelText = (news: TunnelNews, host: string) =>
+  `${TUNNEL_NEWS[news]}: https://${host}`;
+
 /** Tanggal (YYYY-MM-DD), jam (HH:MM), dan menit sejak tengah malam di zona waktu tertentu. */
 export function localClock(ms: number, timeZone: string) {
   const parts = Object.fromEntries(

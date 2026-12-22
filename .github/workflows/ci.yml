@@ -1,7 +1,8 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
-# uji asap → install kedua kali = update → uji asap lagi), termasuk batas RAM terpakai saat diam Caddy + panel
-# (< 100 MB). Juga dipanggil release.yml sebelum rilis diterbitkan.
+# uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Juga dipanggil release.yml sebelum rilis
+# diterbitkan.
 name: CI
 
 on:
@@ -55,7 +56,7 @@ jobs:
       - name: shellcheck
         run: |
           "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" \
-            engine/setup/*.sh engine/setup/lib/*.sh engine/bin/shiplite-deploy-ssh release/*.sh
+            engine/setup/*.sh engine/setup/lib/*.sh engine/setup/motd/60-shiplite-panel engine/bin/shiplite-deploy-ssh release/*.sh
 
   panel:
     name: Panel (lint, typecheck, test, build)
@@ -119,11 +120,19 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" git --config .gitleaks.toml --redact --verbose --exit-code 1 .
 
   install-test:
-    name: Uji pasang (installer, panel, uji asap, update, RAM)
+    name: Uji pasang lewat ${{ matrix.door }} (installer, panel, uji asap, update, RAM)
     needs: [engine, panel]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      # Jalur yang satu tetap selesai walau yang lain gagal (mis. Cloudflare tidak memberi alamat).
+      fail-fast: false
+      matrix:
+        # tunnel = default server baru; ip = pintu cadangan (SHIPLITE_PANEL_TUNNEL=off).
+        door: [tunnel, ip]
     env:
+      # Dibaca langkah-langkah di bawah dan release/e2e-panel.sh.
+      DOOR: ${{ matrix.door }}
       COMMIT: ${{ github.sha }}
       PACKAGE: release-out/shiplite.tar.gz
       SMOKE_TEST: /usr/local/lib/shiplite/release/smoke-test.sh
@@ -160,13 +169,18 @@ jobs:
           cat ~/.ssh/ci_key.pub >> ~/.ssh/authorized_keys
           chmod 600 ~/.ssh/authorized_keys
 
-      # Persis perintah di README, dari paket yang baru dibangun. SHIPLITE_PANEL_IP_TLS ditaruh setelah sudo (sudo
-      # mereset environment): sertifikat IP dari CA lokal Caddy, karena Let's Encrypt tidak bisa menerbitkan untuk
-      # IP runner. Tanpa perintah, installer memilih bootstrap (server baru).
+      # Persis perintah di README, dari paket yang baru dibangun. Tanpa perintah, installer memilih bootstrap (server
+      # baru). Jalur ip menaruh variabel uji setelah sudo (sudo mereset environment): tanpa tunnel, dan sertifikat IP
+      # dari CA lokal Caddy, karena Let's Encrypt tidak bisa menerbitkan untuk IP runner. Kode setup disamarkan di log:
+      # selama e2e belum membuat admin, siapa pun yang punya alamat dan kodenya bisa masuk.
       - name: Pasang satu baris
         run: |
+          code='[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}'
+          door_env=()
+          if [[ "$DOOR" == "ip" ]]; then door_env=(SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal); fi
           start="$(date +%s)"
-          cat release-out/shiplite-install.sh | sudo SHIPLITE_PANEL_IP_TLS=internal bash -s -- --file "$PACKAGE" | tee install-1.txt
+          cat release-out/shiplite-install.sh | sudo "${door_env[@]}" bash -s -- --file "$PACKAGE" \
+            | tee install-1.txt | sed -uE "s/(ode setup:? )$code/\1****-****/"
           seconds=$(( $(date +%s) - start ))
           echo "Waktu pasang: $seconds detik"
           echo "Waktu pasang: $seconds detik" >> "$GITHUB_STEP_SUMMARY"
@@ -174,12 +188,31 @@ jobs:
             echo "::error::installer tanpa perintah seharusnya memilih bootstrap di server baru"
             exit 1
           fi
-          if ! grep -q 'kode setup:' install-1.txt; then
-            echo "::error::keluaran installer tidak memuat \"kode setup:\" (panel tidak terpasang atau kode tidak dicetak)"
+          # Tunnel: "Kode setup XXXX-XXXX"; pintu IP (juga cadangan jalur tunnel): "kode setup: XXXX-XXXX". Kodenya ikut
+          # dicocokkan, karena judul langkah dan pesan gagalnya juga memuat "Kode setup ".
+          if ! grep -qE "[Kk]ode setup:? $code " install-1.txt; then
+            echo "::error::keluaran installer tidak memuat kode setup (panel tidak terpasang atau kode tidak dicetak)"
             exit 1
           fi
 
-      # Admin pertama lewat kode setup + TOTP, pintu IP dan domain, Access, panel-ip on/off, periksa.
+      # App di server tidak boleh bisa mengganti config Caddy: admin API hanya lewat socket milik user caddy, dan reload
+      # (dipakai setiap deploy) tetap jalan lewat socket itu.
+      - name: Admin API Caddy tertutup untuk app
+        run: |
+          rc=0
+          curl -sS --max-time 5 -o /dev/null http://127.0.0.1:2019/config/ || rc=$?
+          if [[ "$rc" != "7" ]]; then
+            echo "::error::127.0.0.1:2019 tidak menolak sambungan (curl keluar $rc, seharusnya 7)"
+            exit 1
+          fi
+          if [[ "$(sudo stat -c '%F %U %a' /run/caddy/admin.sock)" != "socket caddy 600" ]]; then
+            echo "::error::/run/caddy/admin.sock bukan socket milik caddy dengan izin 600"
+            exit 1
+          fi
+          sudo systemctl reload caddy
+          echo "✓ admin API Caddy hanya lewat socket, reload jalan"
+
+      # Admin pertama lewat kode setup + TOTP, pintu tunnel/IP dan domain, Access, panel-tunnel/panel-ip, periksa.
       - name: Uji ujung ke ujung panel
         run: bash release/e2e-panel.sh
 
@@ -188,6 +221,10 @@ jobs:
           sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash "$SMOKE_TEST" | tee "$RUNNER_TEMP/smoke-1.txt"
           if ! grep -q '^RAM saat diam: .*, panel ' "$RUNNER_TEMP/smoke-1.txt"; then
             echo "::error::RAM panel tidak terukur (panel tidak aktif?)"
+            exit 1
+          fi
+          if [[ "$DOOR" == "tunnel" ]] && ! grep -q '^RAM saat diam: .*, cloudflared ' "$RUNNER_TEMP/smoke-1.txt"; then
+            echo "::error::RAM cloudflared tidak terukur (shiplite-tunnel tidak aktif?)"
             exit 1
           fi
 
@@ -209,6 +246,25 @@ jobs:
           echo "HELLO_PID_BEFORE=$(systemctl show -p MainPID --value app@hello)" >> "$GITHUB_ENV"
           echo "✓ hello $HELLO_SHA jalan (release $release)"
 
+      # EADDRINUSE juga gagal: port yang kebetulan terisi bukan bukti kernel menolak app.
+      - name: App tidak bisa memakai port tunnel panel
+        run: |
+          listen='require("node:net").createServer().on("error", (e) => { console.log(e.code); process.exit(1); }).listen(Number(process.argv[1]), "127.0.0.1", () => { console.log("LISTEN"); process.exit(0); })'
+          for port in 461 462; do
+            got="$(sudo shiplite exec hello node -e "$listen" "$port" < /dev/null || true)"
+            if [[ "$got" != "EACCES" ]]; then
+              echo "::error::app di 127.0.0.1:$port mendapat \"$got\", seharusnya EACCES"
+              exit 1
+            fi
+          done
+          # Pembanding: port 0 = port tinggi mana pun yang kosong.
+          got="$(sudo shiplite exec hello node -e "$listen" 0 < /dev/null || true)"
+          if [[ "$got" != "LISTEN" ]]; then
+            echo "::error::app di port tinggi mendapat \"$got\", seharusnya LISTEN"
+            exit 1
+          fi
+          echo "✓ port 461 dan 462 ditolak kernel untuk app"
+
       - name: Install kedua kali (update)
         run: |
           # Catat deploy panel sebelum update: install harus memasang ulang panel dengan domain tersimpan.
@@ -218,6 +274,19 @@ jobs:
             exit 1
           fi
           echo "PANEL_DEPLOYED_BEFORE=$before" >> "$GITHUB_ENV"
+          if [[ "$DOOR" == "tunnel" ]]; then
+            # Tunnel boleh sedang tersambung ulang: tunggu sebentar, sama seperti pemeriksaan sesudah update.
+            tunnel=""
+            for _ in {1..15}; do
+              if tunnel="$(sudo shiplite panel-url | grep -E '^Tunnel +https://')"; then break; fi
+              sleep 2
+            done
+            if [[ -z "$tunnel" ]]; then
+              echo "::error::tunnel tidak hidup sebelum update"
+              exit 1
+            fi
+            echo "TUNNEL_BEFORE=$tunnel" >> "$GITHUB_ENV"
+          fi
           # Perintah yang sama dengan pasang pertama: kali ini Shiplite sudah terpasang, jadi installer memilih update.
           cat release-out/shiplite-install.sh | sudo bash -s -- --file "$PACKAGE" | tee install-2.txt
           if ! grep -q 'install (update' install-2.txt; then
@@ -238,12 +307,29 @@ jobs:
           if [[ "$(jq -r '.domains | join(",")' <<< "$panel")" != "panel.example.test" ]]; then
             fail "domain panel tersimpan tidak dipakai saat update"
           fi
-          # Pengaturan pintu dari e2e (domain uji, pintu IP ditutup lagi) bertahan lewat update.
+          # Pengaturan pintu dari e2e (domain uji, pintu IP tertutup, tunnel hidup di jalur tunnel) bertahan lewat update.
           if [[ "$(sudo jq -r '.domain // empty' /etc/shiplite/panel.json)" != "panel.example.test" ]]; then
             fail "panel.json .domain bukan panel.example.test setelah update"
           fi
           if [[ "$(sudo jq -r '.ipOpen' /etc/shiplite/panel.json)" != "false" ]]; then
             fail "panel.json .ipOpen bukan false setelah update (update tidak boleh membuka pintu IP)"
+          fi
+          expected_tunnel=false
+          if [[ "$DOOR" == "tunnel" ]]; then expected_tunnel=true; fi
+          if [[ "$(sudo jq -r '.tunnel' /etc/shiplite/panel.json)" != "$expected_tunnel" ]]; then
+            fail "panel.json .tunnel bukan $expected_tunnel setelah update"
+          fi
+          # Update tidak me-restart cloudflared, jadi alamatnya sama. Tunnel boleh sedang tersambung ulang: tunggu sebentar.
+          if [[ "$DOOR" == "tunnel" ]]; then
+            tunnel=""
+            for _ in {1..15}; do
+              if tunnel="$(sudo shiplite panel-url | grep -E '^Tunnel +https://')"; then break; fi
+              sleep 2
+            done
+            if [[ "$tunnel" != "$TUNNEL_BEFORE" ]]; then
+              fail "alamat tunnel berubah karena update: \"$TUNNEL_BEFORE\" → \"$tunnel\""
+            fi
+            echo "✓ alamat tunnel tidak berubah ($tunnel)"
           fi
           if [[ "$(jq -r .deployed_at <<< "$panel")" == "$PANEL_DEPLOYED_BEFORE" ]]; then
             fail "panel tidak dipasang ulang oleh install kedua"
@@ -291,11 +377,18 @@ jobs:
             echo "::error::RAM panel tidak terukur (panel tidak aktif?)"
             exit 1
           fi
+          if [[ "$DOOR" == "tunnel" ]] && ! grep -q '^RAM saat diam: .*, cloudflared ' "$RUNNER_TEMP/smoke-2.txt"; then
+            echo "::error::RAM cloudflared tidak terukur (shiplite-tunnel tidak aktif?)"
+            exit 1
+          fi
 
       - name: Diagnosis
         if: failure()
         run: |
           sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
+          sudo systemctl status shiplite-tunnel --no-pager || true
+          sudo journalctl -u shiplite-tunnel --no-pager -n 100 || true
+          sudo shiplite panel-url || true
           sudo shiplite list || true
           sudo shiplite periksa || true
           sudo cat /etc/caddy/sites/_panel.caddy || true

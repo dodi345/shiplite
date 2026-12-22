@@ -10,6 +10,7 @@ import { deploy } from "../lib/deploy.js";
 import { envValueProblem, formatEnvLine, missingEnv, setEnvValue, unsetEnvValue } from "../lib/envfile.js";
 import { appPaths } from "../lib/registry.js";
 import {
+  installCloudflared,
   createTestEnv,
   fakeSystem,
   installPanelBundle,
@@ -64,7 +65,9 @@ describe("agent: permintaan yang ditolak", () => {
       "panel-domain",
       "panel-access",
       "panel-ip",
+      "panel-tunnel",
     ]);
+    assert.equal(OPERATIONS.length, 13);
     for (const request of [null, [], "list", { op: "exec", name: "words" }, { op: "register", name: "x" }, { op: "env-get" }]) {
       const { response } = await call(request);
       assert.equal(response.ok, false, JSON.stringify(request));
@@ -302,12 +305,12 @@ describe("agent: pintu masuk panel", () => {
   it("agent panel-doors memuat dnsAuto", async () => {
     assert.deepEqual((await call({ op: "panel-doors" })).response, {
       ok: true,
-      data: { ip: null, ipOpen: false, domain: null, access: null, dnsAuto: false },
+      data: { ip: null, ipOpen: false, domain: null, access: null, tunnel: false, dnsAuto: false },
     });
     await deployPanel();
     assert.deepEqual((await call({ op: "panel-doors" })).response, {
       ok: true,
-      data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false },
+      data: { ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, dnsAuto: false },
     });
     writeDnsConfig(env.paths, { apiToken: "cf-token", originIp: IP });
     const { response } = await call({ op: "panel-doors" });
@@ -325,10 +328,10 @@ describe("agent: pintu masuk panel", () => {
   it("panel-domain: pasang, lepas, input salah", async () => {
     await deployPanel();
     const set = await call({ op: "panel-domain", domain: "Panel.Example.com", actor: "budi" });
-    assert.deepEqual(set.response, { ok: true, data: { ip: IP, ipOpen: true, domain: "panel.example.com", access: null, dnsAuto: false } });
+    assert.deepEqual(set.response, { ok: true, data: { ip: IP, ipOpen: true, domain: "panel.example.com", access: null, tunnel: false, dnsAuto: false } });
     assert.ok(set.fake.logs.some((line) => line.includes("[agent] panel-domain") && line.includes("oleh budi")), set.fake.logs.join("\n"));
     const gone = await call({ op: "panel-domain", domain: null });
-    assert.deepEqual(gone.response, { ok: true, data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false } });
+    assert.deepEqual(gone.response, { ok: true, data: { ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, dnsAuto: false } });
     for (const domain of [undefined, 5, true, "bukan domain"]) {
       const { response } = await call({ op: "panel-domain", domain });
       assert.equal(response.ok, false, String(domain));
@@ -351,14 +354,14 @@ describe("agent: pintu masuk panel", () => {
     const on = await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
     assert.deepEqual(on.response, {
       ok: true,
-      data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: { teamDomain: "tim.cloudflareaccess.com", aud: AUD }, dnsAuto: false },
+      data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: { teamDomain: "tim.cloudflareaccess.com", aud: AUD }, tunnel: false, dnsAuto: false },
     });
     const moved = await call({ op: "panel-domain", domain: "baru.example.com" });
     assert.equal(moved.response.ok, false);
     assert.match(String(!moved.response.ok && moved.response.error), /Access/);
 
     const off = await call({ op: "panel-access", off: true });
-    assert.deepEqual(off.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, dnsAuto: false } });
+    assert.deepEqual(off.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, tunnel: false, dnsAuto: false } });
   });
 
   it("agent panel-ip open saat Access aktif ditolak; tutup tanpa domain ditolak", async () => {
@@ -371,13 +374,13 @@ describe("agent: pintu masuk panel", () => {
     for (const open of [undefined, "ya", 1, null]) assert.equal((await call({ op: "panel-ip", open })).response.ok, false, String(open));
     assert.deepEqual((await call({ op: "panel-ip", open: true })).response, {
       ok: true,
-      data: { ip: IP, ipOpen: true, domain: null, access: null, dnsAuto: false },
+      data: { ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, dnsAuto: false },
     });
 
     await call({ op: "panel-domain", domain: "panel.example.com" });
     const closed = await call({ op: "panel-ip", open: false, actor: "budi" });
-    assert.deepEqual(closed.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, dnsAuto: false } });
-    assert.ok(closed.fake.logs.some((line) => line.includes("[agent] panel-ip")));
+    assert.deepEqual(closed.response, { ok: true, data: { ip: IP, ipOpen: false, domain: "panel.example.com", access: null, tunnel: false, dnsAuto: false } });
+    assert.ok(closed.fake.logs.some((line) => line.startsWith("[agent] panel-ip open=false oleh ")), closed.fake.logs.join("\n"));
 
     await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
     const open = await call({ op: "panel-ip", open: true });
@@ -387,8 +390,45 @@ describe("agent: pintu masuk panel", () => {
     });
   });
 
+  it("agent panel-tunnel: open wajib boolean; tidak menunggu tunnel; perubahan dicatat", async () => {
+    await deployPanel();
+    installCloudflared(env.paths);
+    for (const open of [undefined, "ya", 1, null]) {
+      assert.deepEqual((await call({ op: "panel-tunnel", open })).response, { ok: false, error: "open harus true atau false" }, String(open));
+    }
+    const fake = fakeSystem();
+    /** @type {number[]} */
+    const sleeps = [];
+    fake.sys.sleep = async (ms) => {
+      sleeps.push(ms);
+    };
+    const response = await handleRequest({ op: "panel-tunnel", open: true, actor: "budi" }, { paths: env.paths, sys: fake.sys });
+    assert.deepEqual(response, { ok: true, data: { ip: IP, ipOpen: true, domain: null, access: null, tunnel: true, dnsAuto: false } });
+    assert.deepEqual(sleeps, []);
+    assert.ok(fake.logs.includes("[agent] panel-tunnel open=true oleh budi"), fake.logs.join("\n"));
+    const closed = await call({ op: "panel-tunnel", open: false });
+    assert.deepEqual(closed.response, { ok: true, data: { ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, dnsAuto: false } });
+  });
+
+  it("agent panel-tunnel memakai aturan panel: Access aktif menolak buka, pintu terakhir tidak bisa ditutup", async () => {
+    await deployPanel(["--ip", IP, "--domain", "panel.example.com"]);
+    installCloudflared(env.paths);
+    await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
+    assert.deepEqual((await call({ op: "panel-tunnel", open: true })).response, {
+      ok: false,
+      error: "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on)",
+    });
+    await call({ op: "panel-access", off: true });
+    await call({ op: "panel-tunnel", open: true });
+    await call({ op: "panel-domain", domain: null });
+    assert.deepEqual((await call({ op: "panel-tunnel", open: false })).response, {
+      ok: false,
+      error: "pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain",
+    });
+  });
+
   it("panel belum dipasang: panel-domain/-access/-ip ditolak dengan petunjuk", async () => {
-    for (const request of [{ op: "panel-domain", domain: null }, { op: "panel-access", off: true }, { op: "panel-ip", open: true }]) {
+    for (const request of [{ op: "panel-domain", domain: null }, { op: "panel-access", off: true }, { op: "panel-ip", open: true }, { op: "panel-tunnel", open: true }]) {
       assert.deepEqual((await call(request)).response, { ok: false, error: "panel belum dipasang: sudo shiplite panel-deploy" });
     }
   });

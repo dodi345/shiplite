@@ -331,6 +331,15 @@ describe("parseManifest: php, binary, workers, release", () => {
   });
 });
 
+describe("port tunnel panel", () => {
+  it("461 dan 462 ditolak untuk semua app: di bawah 1024", () => {
+    for (const port of [461, 462, 1023]) {
+      assert.throws(() => parseManifest(nodeManifest("satu", { port })), /port: bilangan bulat 1024–65535/, String(port));
+    }
+    assert.equal(parseManifest(nodeManifest("satu", { port: 1024 })).type, "node");
+  });
+});
+
 describe("conflicts", () => {
   it("domain atau port yang sama dengan app lain; app sendiri diabaikan", () => {
     const a = parseManifest(nodeManifest("satu", { domains: ["x.com"], port: 4300 }));

@@ -26,8 +26,10 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/srv/apps/<nama>/shared/<folder>` | data yang bertahan antar deploy (mis. `data/` SQLite), milik user `app-<nama>` |
 | `/srv/apps/<nama>/state.json` | versi aktif, sebelumnya, riwayat deploy (dibaca `shiplite list --json`) |
 | `/etc/caddy/sites/<nama>.caddy` | vhost, dibuat otomatis dari `deploy.json` |
+| `/run/caddy/admin.sock` | admin API Caddy, hanya untuk user caddy (`systemctl reload caddy`); port 2019 tertutup |
 | `/etc/systemd/system/app@.service` | template service semua app yang jalan sebagai service (node, python, php, binary) |
 | `/etc/systemd/system/app-worker@.service` | template proses pendamping (`workers`) |
+| `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk pintu tunnel panel; jalan hanya kalau pintunya terbuka. Port loopback-nya (461 situs Caddy, 462 metrics) di bawah 1024, jadi tidak bisa direbut app |
 | `/opt/runtimes/<bahasa>/<versi>/` | runtime app per versi (Node, PHP); versi mayor = symlink ke versi lengkap |
 | `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
 | `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
@@ -49,8 +51,10 @@ Tanpa perintah, installer memilih sendiri: `bootstrap` di server baru (atau boot
 dilanjutkan), `install` (update) kalau Shiplite sudah terpasang. Lewat `sudo`, user yang menjalankan jadi user harian
 (harus sudah punya password atau key SSH). Dari root langsung, pakai `--user <nama>` untuk membuat user harian dan
 mematikan login root. Perintah eksplisit tetap bisa: `sudo bash shiplite-install.sh bootstrap --user <nama-user>`.
-Di akhir bootstrap, panel sudah terpasang di `https://<ip-server>` dan installer mencetak kode setup admin pertama
-(`Buka https://<ip> — kode setup: XXXX-XXXX (berlaku 60 menit)`).
+Di akhir bootstrap, panel sudah terpasang di alamat tunnel `https://<acak>.trycloudflare.com` dan installer mencetak
+alamat itu beserta kode setup admin pertama dan jalan cadangan lewat SSH (`sudo shiplite panel-setup-code`). Alamat
+tunnel bisa berganti; lihat lagi dengan `sudo shiplite panel-url`. Kalau tunnel tidak bisa dipakai, pintu IP
+(`https://<ip-server>`) dibuka sebagai gantinya.
 
 Installer mengunduh paket rilis (`shiplite.tar.gz`) dan `SHA256SUMS` dari rilis yang sama, berhenti kalau checksum
 tidak cocok, membuka paket ke `/var/lib/shiplite/src/<versi>/`, lalu menjalankan `bootstrap.sh` dari situ. Opsi
@@ -346,13 +350,16 @@ sudo shiplite agent-access <nama>    izinkan app ini memakai agent (untuk panel 
 sudo shiplite panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>] [--access-team <tim> --access-aud <aud> | --no-access]
                                      pasang/perbarui panel dari paket terpasang; tanpa opsi: pintu tersimpan di
                                      /etc/shiplite/panel.json dipakai, IP publik dideteksi ulang. Access aktif = pintu
-                                     IP ditutup. Server baru: panel di https://<ip> (SHIPLITE_PANEL_IP_TLS=internal =
-                                     sertifikat CA lokal Caddy, hanya untuk uji)
+                                     IP dan tunnel ditutup. Server baru: panel di alamat tunnel, pintu IP kalau
+                                     tunnel tidak bisa dipakai (SHIPLITE_PANEL_TUNNEL=off = langsung pintu IP;
+                                     SHIPLITE_PANEL_IP_TLS=internal = sertifikat CA lokal Caddy, hanya untuk uji)
 sudo shiplite panel-ip on|off        buka/tutup pintu IP panel; `on` tetap bisa walau Access aktif (darurat)
+sudo shiplite panel-tunnel on|off    buka/tutup pintu tunnel panel (quick tunnel Cloudflare, alamat bisa berganti)
+sudo shiplite panel-url [--motd]     alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris saja)
 sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) + alamat membukanya
 sudo shiplite panel-user add|reset <nama>   kode setup untuk pengguna panel baru / reset password + 2FA-nya
-sudo shiplite periksa                kesehatan server (layanan, sertifikat panel, port, firewall, IP publik, disk, RAM);
-                                     hanya membaca, kode keluar 1 kalau ada ✗
+sudo shiplite periksa                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
+                                     IP publik, disk, RAM); hanya membaca, kode keluar 1 kalau ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
 sudo shiplite register <nama> --rotate-key   key deploy baru (key lama langsung tidak berlaku)
 sudo shiplite remove <nama> [--purge]        cabut app (--purge: termasuk data)
@@ -401,12 +408,13 @@ Panel ([panel](../panel)) tidak jalan sebagai root. Aksinya lewat **agent**:
 - **Akses:** socket `/run/shiplite/agent.sock` (`root:platform-agent`, 660), diaktifkan systemd per
   permintaan (`shiplite-agent.socket`). Tidak ada proses yang jalan saat idle.
 - **Operasi yang ada:** `list`, `status`, `logs`, `restart`, `rollback`, `env-keys` (nama variabel saja), `env-set`,
-  `env-unset`, lalu empat operasi pintu masuk panel: `panel-doors` (status pintu: IP, domain, Access, `dnsAuto`),
-  `panel-domain` (`domain`: teks atau `null`), `panel-access` (`off: true`, atau `teamDomain` + `aud`), dan
-  `panel-ip` (`open`: true/false). Ketiga yang mengubah dicatat ke journald dengan nama pelakunya dan mengembalikan
-  status pintu terbaru; aturan pengunci (Access aktif menolak ganti domain dan buka pintu IP dari panel, tutup
-  pintu IP tanpa domain ditolak) sama dengan di terminal. Tidak ada register/remove/exec, tidak ada perintah bebas,
-  dan tidak ada operasi yang mengembalikan nilai env.
+  `env-unset`, lalu lima operasi pintu masuk panel: `panel-doors` (status pintu: IP, domain, Access, tunnel,
+  `dnsAuto`), `panel-domain` (`domain`: teks atau `null`), `panel-access` (`off: true`, atau `teamDomain` + `aud`),
+  serta `panel-ip` dan `panel-tunnel` (`open`: true/false). Keempat yang mengubah dicatat ke journald dengan nama
+  pelakunya dan mengembalikan status pintu terbaru. Aturan pengunci: Access aktif menolak ganti domain (juga dari
+  terminal) serta buka pintu IP dan tunnel dari panel, dan panel tidak bisa menutup pintu terakhir. `panel-tunnel`
+  tidak menunggu alamat tunnel. Tidak ada register/remove/exec, tidak ada perintah bebas, dan tidak ada operasi yang
+  mengembalikan nilai env.
 - **`env-set` / `env-unset` dengan `"restart": true` (dipakai panel):** app langsung di-restart + health check.
   Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
   membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, error, reverted }`.
@@ -469,7 +477,9 @@ sudo shiplite version     # Shiplite <versi> (<commit>)
 ```
 
 App yang sedang jalan tidak terganggu. Template systemd dan config utama Caddy diperbarui, lalu Caddy
-di-reload. `install.sh` **tidak bertanya apa pun**: ia membaca `setup.json` dan memastikan runtime di dalamnya
+di-reload. cloudflared tidak di-restart, jadi alamat tunnel panel tidak berganti; ia diperbarui bersama paket sistem
+(`sudo apt update && sudo apt upgrade`), karena unattended-upgrades bawaan Ubuntu tidak mencakup repo Cloudflare.
+`install.sh` **tidak bertanya apa pun**: ia membaca `setup.json` dan memastikan runtime di dalamnya
 terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan file dibuat).
 
 - App node lama tetap memakai `/usr/bin/node` sampai deploy berikutnya; deploy itu memindahkannya ke

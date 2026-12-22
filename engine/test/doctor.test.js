@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
 import { formatChecks, runChecks } from "../lib/doctor.js";
-import { createTestEnv, fakeCloudflare, fakeSystem } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, installCloudflared, TUNNEL_HOST, tunnelFetch } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
 let env;
@@ -74,6 +74,7 @@ function healthyFiles() {
   put("etc/shiplite/backup.json", JSON.stringify({ endpoint: "https://example.r2.test", bucket: "b", accessKeyId: "k", secretAccessKey: "s", publicKey: "spb-pub-x" }));
   put("var/lib/shiplite/backup-state.json", JSON.stringify({ lastRun: { at: new Date(Date.now() - 3_600_000).toISOString(), ok: true }, apps: {} }));
   put("usr/local/lib/shiplite/VERSION", "0.1.0\n");
+  installCloudflared(env.paths);
 }
 
 /** @param {Scenario} [s] */
@@ -201,6 +202,48 @@ describe("periksa: layanan", () => {
     const c = one((await run({ activeState: (u) => (u === "app@panel" ? "inactive" : "active") })).checks, /Layanan app@panel/);
     assert.equal(c.status, "fail");
     assert.equal(c.fix, "sudo shiplite panel-deploy");
+  });
+});
+
+describe("periksa: tunnel panel", () => {
+  const openTunnel = () =>
+    put("etc/shiplite/panel.json", JSON.stringify({ version: 3, ip: IP, ipOpen: true, domain: null, access: null, tunnel: true, ipTls: "acme" }));
+  /** @param {boolean} ready metrics cloudflared + rilis terbaru */
+  const metrics = (ready) =>
+    /** @type {typeof fetch} */ (async (url, init) => (String(url).startsWith("http://127.0.0.1:462/") ? tunnelFetch(ready)(url, init) : LATEST("v0.1.0")(url, init)));
+
+  it("terbuka dan hidup ✓ dengan alamatnya", async () => {
+    healthyFiles();
+    openTunnel();
+    const c = one((await run({ fetch: metrics(true) })).checks, /Tunnel panel/);
+    assert.deepEqual(c, { status: "ok", label: `Tunnel panel jalan: https://${TUNNEL_HOST}` });
+  });
+  it("terbuka tapi putus ✗ dengan restart unit", async () => {
+    healthyFiles();
+    openTunnel();
+    const c = one((await run({ fetch: metrics(false) })).checks, /Tunnel panel/);
+    assert.deepEqual(c, { status: "fail", label: "Tunnel panel tidak tersambung", fix: "sudo systemctl restart shiplite-tunnel" });
+  });
+  it("tertutup dan cloudflared ada: tidak ada baris", async () => {
+    healthyFiles();
+    const { checks } = await run();
+    assert.equal(checks.some((c) => /tunnel|cloudflared/i.test(c.label)), false);
+  });
+  it("cloudflared tidak ada: ! dengan installer", async () => {
+    healthyFiles();
+    fs.rmSync(env.paths.cloudflaredBin);
+    const c = one((await run()).checks, /cloudflared/);
+    assert.deepEqual(c, { status: "warn", label: "cloudflared belum terpasang (pintu tunnel tidak bisa dibuka)", fix: INSTALL });
+  });
+  it("terbuka tapi cloudflared tidak ada: satu baris ✗ dengan installer, periksa keluar 1", async () => {
+    healthyFiles();
+    openTunnel();
+    fs.rmSync(env.paths.cloudflaredBin);
+    const { checks } = await run();
+    assert.deepEqual(checks.filter((c) => /tunnel|cloudflared/i.test(c.label)), [{ status: "fail", label: "Tunnel panel tidak tersambung", fix: INSTALL }]);
+    const fake = fakeSystem({ runHook: (cmd, args) => HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))] });
+    const sys = { ...fake.sys, now: () => new Date() };
+    assert.equal(await main(["periksa"], { paths: env.paths, sys, fetch: LATEST("v0.1.0"), detectIp: async () => IP }), 1);
   });
 });
 

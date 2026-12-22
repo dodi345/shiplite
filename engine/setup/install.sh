@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pasang atau perbarui Shiplite: dbus, Caddy, Node.js untuk perintah `shiplite`, perintah `shiplite` (alias `app`),
-# user deploy, template systemd, agent panel, timer backup, config Caddy, lalu runtime app (`shiplite runtime ensure`).
+# Pasang atau perbarui Shiplite: dbus, Caddy, Node.js untuk perintah `shiplite`, cloudflared (tunnel panel), perintah
+# `shiplite` (alias `app`), user deploy, template systemd, agent panel, timer backup, config Caddy, lalu runtime app
+# (`shiplite runtime ensure`).
 # Aman dijalankan ulang dan tidak pernah bertanya. Biasanya dijalankan oleh installer, yang mengunduh paket rilis,
 # mencocokkan checksum, membukanya ke /var/lib/shiplite/src/<versi>/, lalu menjalankan skrip ini dari situ.
 # Perbarui Shiplite ke rilis terbaru:
@@ -32,6 +33,10 @@ SETUP_JSON="${SP_SETUP_JSON:-$SL_ETC/setup.json}"
 # Seam test: panel.json dan perintah shiplite untuk step_panel.
 PANEL_JSON="${SP_PANEL_JSON:-$SL_ETC/panel.json}"
 SHIPLITE_CMD="${SP_SHIPLITE_BIN:-$SL_BIN/shiplite}"
+# Seam test: awalan path untuk step_cloudflared (keyring, sources apt, /usr/bin/cloudflared).
+APT_ROOT="${SP_APT_ROOT:-}"
+# Seam test: awalan path untuk step_caddy_config (/etc/caddy, /etc/systemd, /run/caddy, /srv/apps).
+CADDY_ROOT="${SP_CADDY_ROOT:-}"
 export DEBIAN_FRONTEND=noninteractive
 
 die() {
@@ -83,6 +88,50 @@ step_node() {
     return 1
   fi
   node --version
+}
+
+# cloudflared dari repo resmi Cloudflare: cloudflared_from_repo KEYRING LIST. Dipanggil di dalam if (set -e tidak
+# berlaku), jadi setiap perintah dicek sendiri. File yang sudah ada (repo dari pemilik server) dipakai apa adanya.
+cloudflared_from_repo() {
+  local keyring="$1" list="$2"
+  if [[ ! -e "$keyring" ]]; then
+    curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$keyring.new" \
+      https://pkg.cloudflare.com/cloudflare-public-v2.gpg || return 1
+    chmod 644 "$keyring.new" || return 1
+    mv -f "$keyring.new" "$keyring" || return 1
+  fi
+  if [[ ! -e "$list" ]]; then
+    echo "deb [signed-by=$keyring] https://pkg.cloudflare.com/cloudflared any main" > "$list" || return 1
+    chmod 644 "$list" || return 1
+  fi
+  apt-get -o DPkg::Lock::Timeout=600 update -q || return 1
+  apt-get -o DPkg::Lock::Timeout=600 -y -q install cloudflared || return 1
+}
+
+# cloudflared untuk pintu tunnel panel (systemd/shiplite-tunnel.service). Gagal tidak menggagalkan install: pintu
+# panel lain tetap jalan, dan file apt yang ditambahkan di sini dihapus lagi supaya apt-get update berikutnya tidak rusak.
+step_cloudflared() {
+  local keyring="$APT_ROOT/usr/share/keyrings/cloudflare-public-v2.gpg"
+  local list="$APT_ROOT/etc/apt/sources.list.d/cloudflared.list"
+  local file found
+  local -a added=("$keyring.new")
+  if found="$(command -v cloudflared)"; then
+    if [[ ! -x "$APT_ROOT/usr/bin/cloudflared" ]]; then
+      echo "! cloudflared ada di $found, bukan /usr/bin/cloudflared; pintu tunnel panel belum bisa dipakai."
+      return 0
+    fi
+    cloudflared --version || true
+    return 0
+  fi
+  for file in "$keyring" "$list"; do
+    if [[ ! -e "$file" ]]; then added+=("$file"); fi
+  done
+  if cloudflared_from_repo "$keyring" "$list"; then
+    cloudflared --version || true
+  else
+    rm -f -- "${added[@]}"
+    echo "! cloudflared gagal dipasang; pintu tunnel panel belum bisa dipakai. Ulangi nanti dengan installer yang sama."
+  fi
 }
 
 # Isi paket selain kode engine, ke folder DEST: VERSION dan COMMIT (untuk `shiplite version`), bundle panel siap pakai
@@ -154,9 +203,13 @@ step_sudoers() {
   rm -f "$tmp"
 }
 
+# Template app, unit tunnel panel, dan baris alamat panel saat login SSH. Unit tunnel hanya dipasang: dinyalakan oleh
+# `shiplite panel-deploy`/`panel-tunnel on`, dan tidak di-restart saat update (proses baru = alamat baru).
 step_units() {
   install -m 644 "$SRC/systemd/app@.service" /etc/systemd/system/app@.service
   install -m 644 "$SRC/systemd/app-worker@.service" /etc/systemd/system/app-worker@.service
+  install -m 644 "$SRC/systemd/shiplite-tunnel.service" /etc/systemd/system/shiplite-tunnel.service
+  install -D -m 755 "$SRC/setup/motd/60-shiplite-panel" /etc/update-motd.d/60-shiplite-panel
   systemctl daemon-reload
 }
 
@@ -180,15 +233,34 @@ step_backup() {
   systemctl enable --quiet --now shiplite-backup.timer
 }
 
+# Caddyfile utama selalu versi paket ini; yang berbeda (config lama atau diedit pemilik) disimpan sebagai .bak-<waktu>.
+# Config baru divalidasi di folder yang sama (import-nya relatif) sebelum menggantikan yang lama: gagal = tidak ada yang
+# berubah. Admin API Caddy ada di socket /run/caddy/admin.sock, dan `caddy reload` mencarinya di alamat menurut config
+# baru. Jadi Caddy yang masih jalan tanpa socket itu (baru dipasang apt, atau dari Shiplite sebelum 0.3) harus di-restart
+# sekali; sesudahnya cukup reload.
 step_caddy_config() {
-  install -d -m 755 /etc/caddy/sites /etc/caddy/global.d /srv/apps
-  if ! cmp -s "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile; then
-    if [[ -f /etc/caddy/Caddyfile ]]; then cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak-$(date +%Y%m%d%H%M%S)"; fi
-    install -m 644 "$SRC/caddy/Caddyfile" /etc/caddy/Caddyfile
+  local etc="$CADDY_ROOT/etc/caddy"
+  install -d -m 755 "$etc/sites" "$etc/global.d" "$CADDY_ROOT/srv/apps"
+  install -D -m 644 "$SRC/systemd/caddy-shiplite.conf" "$CADDY_ROOT/etc/systemd/system/caddy.service.d/10-shiplite.conf"
+  systemctl daemon-reload
+  install -m 644 "$SRC/caddy/Caddyfile" "$etc/Caddyfile.new"
+  if ! caddy validate --config "$etc/Caddyfile.new" --adapter caddyfile; then
+    rm -f "$etc/Caddyfile.new"
+    echo "config Caddy tidak valid; Caddy yang sedang jalan dan $etc/Caddyfile tidak diubah"
+    return 1
   fi
-  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  if cmp -s "$etc/Caddyfile.new" "$etc/Caddyfile"; then
+    rm -f "$etc/Caddyfile.new"
+  else
+    if [[ -f "$etc/Caddyfile" ]]; then cp "$etc/Caddyfile" "$etc/Caddyfile.bak-$(date +%Y%m%d%H%M%S)"; fi
+    mv -f "$etc/Caddyfile.new" "$etc/Caddyfile"
+  fi
   systemctl enable --quiet caddy
-  systemctl reload-or-restart caddy
+  if [[ -S "$CADDY_ROOT/run/caddy/admin.sock" ]]; then
+    systemctl reload-or-restart caddy
+  else
+    systemctl restart caddy
+  fi
 }
 
 # Panel: dipasang ulang dari paket ini kalau sebelumnya sudah pernah (ada panel.json, domain tersimpan). Gagal tidak
@@ -208,6 +280,7 @@ STEP_LABELS=(
   "dbus"
   "Caddy"
   "Node.js $NODE_MAJOR (untuk perintah shiplite)"
+  "cloudflared (tunnel panel)"
   "Perintah shiplite dan shiplite-deploy"
   "User deploy"
   "sudoers untuk deploy"
@@ -221,6 +294,7 @@ STEP_FUNCS=(
   step_dbus
   step_caddy
   step_node
+  step_cloudflared
   step_cli
   step_deploy_user
   step_sudoers

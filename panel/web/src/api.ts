@@ -140,8 +140,9 @@ export type AuditEntry = {
 export type Session = {
   username: string;
   cfEmail: string | null;
-  entry: "ip" | "domain" | "local";
+  entry: "ip" | "domain" | "tunnel" | "local";
   doorWarning: string | null;
+  notice: string | null;
 };
 export type DoorsView = {
   ip: string | null;
@@ -149,7 +150,12 @@ export type DoorsView = {
   domain: string | null;
   access: { teamDomain: string; aud: string } | null;
   dnsAuto: boolean;
-  entry: "ip" | "domain" | "local";
+  entry: "ip" | "domain" | "tunnel" | "local";
+  tunnel: boolean;
+  tunnelHost: string | null;
+  /** Tunnel tersambung ke Cloudflare. tunnelHost bisa terisi walau false. */
+  tunnelReady: boolean;
+  telegram: "off" | "no-chat" | "on";
 };
 /** reverted: agent engine yang baru sudah mengembalikan nilai env lama karena restart gagal. */
 export type RestartResult = { ok: true } | { ok: false; error: string; reverted?: boolean };

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Alamat panel Shiplite saat login SSH (dijalankan pam_motd sebagai root): paling banyak satu baris, paling lama
+# 4 detik, dan tidak pernah gagal. SP_SHIPLITE_BIN: seam test (pam_motd menjalankannya dengan environment kosong).
+timeout 4 "${SP_SHIPLITE_BIN:-/usr/local/bin/shiplite}" panel-url --motd 2> /dev/null || true

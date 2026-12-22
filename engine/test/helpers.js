@@ -201,6 +201,26 @@ export function binaryManifest(name, overrides = {}) {
 
 export const BINARY_FILES = { api: "#!/bin/sh\n" };
 
+export const TUNNEL_HOST = "abc-def.trycloudflare.com";
+
+/** Server metrics cloudflared palsu: hostname TUNNEL_HOST; `ready` false = tunnel putus. */
+export function tunnelFetch(ready = true) {
+  return /** @type {typeof fetch} */ (
+    async (url) =>
+      String(url).endsWith("/ready")
+        ? new Response("{}", { status: ready ? 200 : 503 })
+        : new Response(JSON.stringify({ hostname: TUNNEL_HOST }))
+  );
+}
+
+/** Paket cloudflared + unit tunnel terpasang (seperti install.sh). @param {import("../lib/system.js").PlatformPaths} paths */
+export function installCloudflared(paths) {
+  fs.mkdirSync(path.dirname(paths.cloudflaredBin), { recursive: true });
+  fs.writeFileSync(paths.cloudflaredBin, "");
+  fs.mkdirSync(paths.systemdDir, { recursive: true });
+  fs.writeFileSync(path.join(paths.systemdDir, "shiplite-tunnel.service"), "");
+}
+
 /** COMMIT paket rilis palsu untuk bundle panel. */
 export const PANEL_COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0";
 /** Template deploy.json panel yang asli (panel/deploy.template.json). */
