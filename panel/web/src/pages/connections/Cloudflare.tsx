@@ -20,7 +20,7 @@ export function CloudflarePage() {
   const connected = row !== undefined && row.state !== "none";
   return (
     <div className="wiz">
-      <Crumb to="/connections" label="Sambungan" current="Cloudflare DNS" />
+      <Crumb to="/connections/domains" label="Sambungan" current="Cloudflare DNS" />
       <PageHead
         title="Cloudflare DNS"
         text="Catatan DNS untuk domain aplikasi Anda dibuat dan diperbarui otomatis."

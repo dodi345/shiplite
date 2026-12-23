@@ -23,9 +23,9 @@ import { BackupsPage } from "./pages/Backups";
 import { ConnectionsPage } from "./pages/Connections";
 import { CloudflarePage } from "./pages/connections/Cloudflare";
 import { GithubPage } from "./pages/connections/Github";
-import { NotificationsPage } from "./pages/connections/Notifications";
 import { DomainsPage } from "./pages/Domains";
 import { GithubReturnPage } from "./pages/GithubReturn";
+import { GuidePage, GuideTopicPage } from "./pages/Guide";
 import { LoginPage } from "./pages/Login";
 import { MorePage } from "./pages/More";
 import { NewAppPage } from "./pages/NewApp";
@@ -146,22 +146,30 @@ function App() {
               <Route path="/backups" element={<BackupsPage />} />
               <Route path="/backups/:name" element={<AppBackupsPage />} />
               <Route path="/activity/:tab?" element={<ActivityPage />} />
-              <Route path="/connections" element={<ConnectionsPage onSaved={refreshSession} />} />
+              <Route
+                path="/connections/:tab?"
+                element={<ConnectionsPage onSaved={refreshSession} />}
+              />
               <Route path="/connections/github" element={<GithubPage />} />
               <Route path="/connections/cloudflare" element={<CloudflarePage />} />
               <Route path="/connections/storage" element={<BackupStoragePage />} />
-              <Route
-                path="/connections/notifications"
-                element={<NotificationsPage onSaved={refreshSession} />}
-              />
               <Route path={RETURN_PATH} element={<GithubReturnPage />} />
               <Route path="/server" element={<ServerPage />} />
               <Route path="/runtimes" element={<RuntimesPage />} />
               <Route
                 path="/settings/:tab?"
-                element={<SettingsPage session={session} onDoorsChanged={refreshSession} />}
+                element={
+                  <SettingsPage
+                    session={session}
+                    onDoorsChanged={refreshSession}
+                    onLogout={askLogout}
+                  />
+                }
               />
               <Route path="/more" element={<MorePage session={session} onLogout={askLogout} />} />
+              <Route path="/guide" element={<GuidePage />} />
+              <Route path="/guide/:topic" element={<GuideTopicPage />} />
+              <Route path="/docs" element={<Navigate to="/guide" replace />} />
               {/* Alamat 0.3: masih ada di pesan notifikasi lama dan bookmark. */}
               <Route path="/alerts" element={<Navigate to="/activity" replace />} />
               <Route path="/audit" element={<Navigate to="/activity/history" replace />} />

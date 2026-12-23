@@ -7,11 +7,13 @@ import {
   IconBackup,
   IconConnections,
   IconDomain,
+  IconGuide,
   IconLogout,
   IconRuntime,
   IconServer,
   IconSettings,
 } from "../icons";
+import { connectionTab } from "../lib/connection-tabs";
 import { useOverview } from "../overview";
 import { Notice } from "./controls";
 import { ThemeButton } from "./theme";
@@ -44,8 +46,9 @@ export const SERVER: (Entry & { text: string })[] = [
     to: "/settings",
     label: "Pengaturan",
     Icon: IconSettings,
-    text: "Akses panel, ringkasan harian, dan pengguna",
+    text: "Akun, akses panel, ringkasan harian, dan pengguna",
   },
+  { to: "/guide", label: "Panduan", Icon: IconGuide, text: "Cara menggunakan panel ini" },
 ];
 const MORE: Entry = { to: "/more", label: "Lainnya", Icon: IconSettings };
 
@@ -61,6 +64,7 @@ function sectionOf(pathname: string): string {
 /** Halaman tanpa bagiannya: berpindah tab bukan berpindah halaman. */
 function pageOf(pathname: string): string {
   const [, first, second] = pathname.split("/");
+  if (first === "connections" && connectionTab(second) !== null) return "/connections";
   return first === "activity" || first === "settings" ? `/${first}` : `/${first}/${second ?? ""}`;
 }
 
@@ -95,14 +99,12 @@ export function Shell({
         <h2>Server</h2>
         <nav aria-label="Server">{SERVER.map((entry) => link(entry))}</nav>
         <div className="who">
-          <span className="face" aria-hidden="true">
-            {session.username.slice(0, 1).toUpperCase()}
-          </span>
-          <span className="name">
+          <Link to="/settings/account" title="Akun">
+            <span className="face" aria-hidden="true">
+              {session.username.slice(0, 1).toUpperCase()}
+            </span>
             <strong className="cut">{session.username}</strong>
-            {session.cfEmail && <span className="email">{session.cfEmail}</span>}
-            <span className="cut">{data?.server.hostname ?? "\u00a0"}</span>
-          </span>
+          </Link>
           <ThemeButton />
           <button
             type="button"

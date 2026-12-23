@@ -47,6 +47,7 @@ export const IconConnections = icon(
 );
 export const IconShield = icon("M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z");
 export const IconSettings = icon("M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4");
+export const IconGuide = icon("M6 4h13v16H6a2 2 0 01-2-2V6a2 2 0 012-2zM4 18a2 2 0 012-2h13M9 8h6");
 export const IconSun = icon(
   "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
 );

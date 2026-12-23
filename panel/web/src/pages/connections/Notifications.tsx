@@ -4,7 +4,6 @@ import {
   api,
   type Connections,
   errorText,
-  getConnections,
   getNotifications,
   type LastTest,
   type NotificationKey,
@@ -16,7 +15,7 @@ import { ago, sentence } from "../../format";
 import { valuesProblem } from "../../lib/channel-values";
 import { testText, type Words } from "../../lib/connection-words";
 import { useToast, withToast } from "../../toast";
-import { Card, Crumb, Field, PageHead, Spinner } from "../../ui/controls";
+import { Card, Field, Spinner } from "../../ui/controls";
 import { useConfirm } from "../../ui/dialog";
 import { FieldProblem, FormDialog } from "../../ui/form-dialog";
 import { type Save, SaveState, useNotificationSave } from "../../ui/notify-save";
@@ -345,18 +344,6 @@ export function Channels({
       {editing !== null && (
         <ValuesDialog key={editing} what={editing} save={save} onClose={() => setEditing(null)} />
       )}
-    </>
-  );
-}
-
-export function NotificationsPage({ onSaved }: { onSaved: () => void }) {
-  // Only for the last test times; the channels stay editable if other connections cannot be read.
-  const { data, reload } = useLive(getConnections, 60_000);
-  return (
-    <>
-      <Crumb to="/connections" label="Sambungan" current="Notifikasi" />
-      <PageHead title="Notifikasi" />
-      <Channels connections={data} onTested={reload} onSaved={onSaved} />
     </>
   );
 }

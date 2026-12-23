@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import type { Check } from "../../web/src/api";
-import { checkHelp, checkLink, fixParts, sortChecks } from "../../web/src/lib/check-links";
+import {
+  checkHelp,
+  checkLink,
+  checkSummary,
+  fixParts,
+  sortChecks,
+} from "../../web/src/lib/check-links";
 
 it("pemeriksaan yang dapat diselesaikan dari panel punya halamannya", () => {
   expect(checkLink("Backup")?.to).toBe("/backups");
@@ -56,8 +62,9 @@ it("tunnel yang rusak: perintah dari engine tampil di samping halamannya", () =>
   });
 });
 
+const check = (name: string, status: Check["status"]): Check => ({ name, status, label: name });
+
 it("yang bermasalah di atas, urutan lainnya tetap", () => {
-  const check = (name: string, status: Check["status"]): Check => ({ name, status, label: name });
   const sorted = sortChecks([
     check("a", "ok"),
     check("b", "warn"),
@@ -67,4 +74,27 @@ it("yang bermasalah di atas, urutan lainnya tetap", () => {
     check("f", "warn"),
   ]);
   expect(sorted.map(({ name }) => name)).toEqual(["d", "b", "f", "c", "a", "e"]);
+});
+
+it("only the checks that need handling are listed; the rest is a count", () => {
+  const healthy = checkSummary([check("a", "ok"), check("b", "skip"), check("c", "ok")]);
+  expect(healthy).toMatchObject({
+    status: "ok",
+    title: "Server berjalan normal",
+    text: "2 pemeriksaan normal, 1 tidak diperiksa.",
+    problems: [],
+  });
+  expect(healthy.rest.map(({ name }) => name)).toEqual(["b", "a", "c"]);
+
+  const warned = checkSummary([check("a", "ok"), check("b", "warn")]);
+  expect(warned).toMatchObject({ status: "warn", title: "1 hal perlu perhatian" });
+  const failed = checkSummary([check("a", "warn"), check("b", "ok"), check("c", "fail")]);
+  expect(failed).toMatchObject({
+    status: "bad",
+    title: "2 hal perlu ditangani",
+    text: "1 pemeriksaan lainnya normal.",
+  });
+  expect(failed.problems.map(({ name }) => name)).toEqual(["c", "a"]);
+  // Nothing was read: that is not a healthy server.
+  expect(checkSummary([])).toMatchObject({ status: "off", title: "Belum ada hasil pemeriksaan" });
 });

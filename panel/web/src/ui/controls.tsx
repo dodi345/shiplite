@@ -187,7 +187,16 @@ export function CodeInput({
 export const Spinner = () => <span className="spin" aria-hidden="true" />;
 
 /** Bagian halaman yang punya alamat sendiri: [alamat, teks]. */
-export function NavTabs({ label, tabs }: { label: string; tabs: [string, string][] }) {
+export function NavTabs({
+  label,
+  tabs,
+  attention = [],
+}: {
+  label: string;
+  tabs: [string, string][];
+  /** Addresses of tabs whose content needs attention. */
+  attention?: string[];
+}) {
   const ref = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
   // Di layar sempit barisnya dapat digeser; bagian yang baru aktif harus terlihat.
@@ -202,6 +211,11 @@ export function NavTabs({ label, tabs }: { label: string; tabs: [string, string]
       {tabs.map(([to, text]) => (
         <NavLink key={to} to={to} end>
           {text}
+          {attention.includes(to) && (
+            <span className="tab-mark" title="Perlu diperiksa">
+              <span className="sr-only"> (perlu diperiksa)</span>
+            </span>
+          )}
         </NavLink>
       ))}
     </nav>

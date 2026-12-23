@@ -10,11 +10,11 @@ import {
 } from "../api";
 import { LineChart, RangePicker, useRemote } from "../chart";
 import { ago, bytes, dateTime, duration, percent } from "../format";
-import { checkHelp, sortChecks } from "../lib/check-links";
+import { checkHelp, checkSummary } from "../lib/check-links";
 import { type RamPart, ramParts } from "../lib/ram";
 import { useOverview } from "../overview";
 import { CertPill, CertProblem } from "../ui/cert";
-import { Card, Empty, PageHead, Spinner, type Status, Tick } from "../ui/controls";
+import { Card, Empty, Meter, PageHead, Spinner, type Status, Tick } from "../ui/controls";
 import { CopyButton } from "../ui/copy";
 import { type Column, Table } from "../ui/table";
 import { useLive } from "./app/use-live";
@@ -30,6 +30,7 @@ export function ServerPage() {
         title="Kondisi server"
         text={data && `${data.server.hostname}, menyala ${duration(data.server.uptimeSeconds)}`}
       />
+      {data && <Usage server={data.server} cpu={data.cpu} />}
       <Checks />
       {!data && error !== null && (
         <RetryNotice title="Data server tidak dapat dibaca" reason={error} onRetry={reload} />
@@ -40,7 +41,7 @@ export function ServerPage() {
       {data && (
         <div className="grid2">
           <Certs data={data} />
-          <System server={data.server} cpu={data.cpu} />
+          <System server={data.server} />
         </div>
       )}
     </>
@@ -54,22 +55,19 @@ const CHECK_STATUS: Record<Check["status"], [Status, string]> = {
   ok: ["ok", "Normal"],
 };
 
-/** "11 normal, 1 perlu perhatian". */
-function countText(checks: Check[]): string {
-  const count = (status: Check["status"]) => checks.filter((c) => c.status === status).length;
-  return (["ok", "fail", "warn", "skip"] as const)
-    .map((status) => [count(status), CHECK_STATUS[status][1].toLowerCase()] as const)
-    .filter(([number]) => number > 0)
-    .map(([number, text]) => `${number} ${text}`)
-    .join(", ");
-}
-
+/** Problems are listed at once. What is normal stays one line until it is opened. */
 function Checks() {
   const { data, error, loading, reload } = useLive(getChecks, null);
+  const summary = data && checkSummary(data);
   return (
     <Card
-      title="Hasil pemeriksaan"
-      text={data ? countText(data) : "Memeriksa layanan, jaringan, dan kapasitas server"}
+      title={
+        <span className="check-title">
+          {summary ? <Tick status={summary.status} /> : error === null && <Spinner />}
+          {summary?.title ?? (error === null ? "Memeriksa server…" : "Hasil pemeriksaan")}
+        </span>
+      }
+      text={summary ? summary.text : "Layanan, jaringan, dan kapasitas server."}
       actions={
         <button
           type="button"
@@ -77,7 +75,7 @@ function Checks() {
           aria-disabled={loading}
           onClick={() => loading || reload()}
         >
-          {loading && <Spinner />}
+          {loading && data && <Spinner />}
           {loading ? "Memeriksa…" : "Periksa lagi"}
         </button>
       }
@@ -87,14 +85,76 @@ function Checks() {
           <RetryNotice title="Server tidak dapat diperiksa" reason={error} onRetry={reload} />
         </div>
       )}
-      {data && (
+      {summary && summary.problems.length > 0 && (
         <ul className="list">
-          {sortChecks(data).map((check) => (
+          {summary.problems.map((check) => (
             // Satu nama dapat memiliki beberapa hasil (Layanan, Sertifikat); labelnya selalu berbeda.
             <CheckRow key={`${check.name} ${check.label}`} check={check} />
           ))}
         </ul>
       )}
+      {summary && summary.rest.length > 0 && (
+        <details className="check-rest">
+          <summary>
+            {summary.problems.length > 0 ? "Lihat pemeriksaan lainnya" : "Lihat rincian"}
+          </summary>
+          <ul>
+            {summary.rest.map((check) => {
+              const [tone, word] = CHECK_STATUS[check.status];
+              const { link } = checkHelp(check);
+              return (
+                <li key={`${check.name} ${check.label}`}>
+                  <Tick status={tone} />
+                  <span>
+                    <span className="sr-only">{word}: </span>
+                    {check.label}
+                    {link && (
+                      <>
+                        {" "}
+                        <Link to={link.to}>{link.label}</Link>
+                      </>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+    </Card>
+  );
+}
+
+/** The numbers people open this page for. */
+function Usage({ server, cpu }: { server: ServerStats; cpu: number | null }) {
+  const { memory, disk } = server;
+  const used = (part: { totalBytes: number; availableBytes: number }) =>
+    part.totalBytes - part.availableBytes;
+  return (
+    <Card>
+      <div className="stats three">
+        <div>
+          <span>CPU</span>
+          <strong>
+            {cpu === null ? "-" : percent(cpu)} <small>dari {server.cpus} vCPU</small>
+          </strong>
+          <Meter value={cpu ?? 0} max={1} label="CPU terpakai" />
+        </div>
+        <div>
+          <span>RAM</span>
+          <strong>
+            {bytes(used(memory))} <small>dari {bytes(memory.totalBytes)}</small>
+          </strong>
+          <Meter value={used(memory)} max={memory.totalBytes} label="RAM terpakai" />
+        </div>
+        <div>
+          <span>Disk</span>
+          <strong>
+            {bytes(used(disk))} <small>dari {bytes(disk.totalBytes)}</small>
+          </strong>
+          <Meter value={used(disk)} max={disk.totalBytes} label="Disk terpakai" />
+        </div>
+      </div>
     </Card>
   );
 }
@@ -159,13 +219,8 @@ function RamBar({ parts, total }: { parts: RamPart[]; total: number }) {
 function Ram({ data }: { data: Overview }) {
   const { memory } = data.server;
   const parts = ramParts(memory, data.apps);
-  const used = memory.totalBytes - memory.availableBytes;
   return (
-    <Card
-      title="Pemakaian RAM"
-      text={`${bytes(used)} terpakai dari ${bytes(memory.totalBytes)}`}
-      pad
-    >
+    <Card title="Pembagian RAM" text="Aplikasi, sistem, dan yang masih tersedia" pad>
       <RamBar parts={parts} total={memory.totalBytes} />
       <ul className="ram-list">
         {parts.map(({ key, label, bytes: size, kind }) => (
@@ -287,12 +342,10 @@ function Certs({ data }: { data: Overview }) {
   );
 }
 
-function System({ server, cpu }: { server: ServerStats; cpu: number | null }) {
-  const { disk, swap, updatesPending } = server;
+function System({ server }: { server: ServerStats }) {
+  const { swap, updatesPending } = server;
   const facts: [string, string][] = [
-    ["CPU", `${cpu === null ? "-" : percent(cpu)} dari ${server.cpus} vCPU`],
     ["Beban rata-rata", server.load.map((n) => n.toFixed(2).replace(".", ",")).join(" / ")],
-    ["Disk", `${bytes(disk.availableBytes)} tersisa dari ${bytes(disk.totalBytes)}`],
     [
       "Swap",
       swap.totalBytes === 0

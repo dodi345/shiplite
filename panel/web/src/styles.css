@@ -113,7 +113,7 @@ a {
 a:hover {
   text-decoration: underline;
 }
-:is(p, td, .facts, .card > footer, .pad, .dns-manual) a:not(.n, .btn, .row-link) {
+:is(p, td, .facts, .card > footer, .pad, .dns-manual, .check-rest) a:not(.n, .btn, .row-link) {
   color: var(--accent);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
@@ -292,9 +292,15 @@ main:focus {
   color: var(--ink);
   font-weight: 600;
 }
-.who .name {
+.who > a:hover {
+  text-decoration: none;
+}
+.who > a {
+  display: flex;
   flex: 1;
-  display: grid;
+  align-items: center;
+  min-width: 0;
+  color: inherit;
 }
 .who strong {
   color: var(--ink);
@@ -990,6 +996,15 @@ td p.sm-t {
 .tabs a:focus-visible {
   outline-offset: -3px;
 }
+.tab-mark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  vertical-align: 1px;
+}
 .seg {
   display: flex;
   margin: 0;
@@ -1626,8 +1641,9 @@ dialog::backdrop {
     padding: 0 8px;
     font-size: 13px;
   }
+  /* Four short tabs fit next to each other on a phone. */
   .tabs a {
-    padding: 8px 13px;
+    padding: 8px 7px;
   }
 
   /* 16 px: di bawah itu peramban HP memperbesar halaman saat isian dipilih. */
@@ -2236,6 +2252,70 @@ dialog[open]::backdrop,
   font-size: 22px;
   font-weight: 600;
   letter-spacing: 0.08em;
+}
+/* Kondisi server: normal checks in columns, small, only when opened. */
+.check-title {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.check-rest {
+  margin: 0;
+}
+.check-rest summary {
+  padding: 13px 22px;
+  color: var(--ink2);
+}
+.check-rest summary:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.check-rest ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: 10px 24px;
+  padding: 6px 22px 20px;
+}
+.check-rest li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.check-rest .tick {
+  width: 20px;
+  height: 20px;
+}
+
+/* Panduan */
+.guide-body h2 {
+  margin: 30px 0 8px;
+  font-size: 17px;
+}
+.guide-body > :first-child {
+  margin-top: 0;
+}
+.guide-body p,
+.guide-body li {
+  line-height: 1.65;
+}
+.guide-body p + :is(p, ul, ol),
+.guide-body :is(ul, ol) + p {
+  margin-top: 10px;
+}
+.guide-body ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+  list-style: disc;
+}
+.guide-next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin-top: 20px;
 }
 .numbered {
   display: grid;

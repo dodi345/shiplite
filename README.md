@@ -233,10 +233,11 @@ daftar berkas dan beberapa berkas kecil lewat API GitHub.
 | Domain | Status DNS dan sertifikat, sinkronkan DNS, pemeriksaan domain manual, pindahkan domain ke server ini |
 | Cadangan | Cadangkan sekarang, periksa, pulihkan |
 | Aktivitas | Peringatan, proses yang berjalan beserta log-nya, dan riwayat tindakan semua pengguna |
-| Kondisi server | RAM, disk, grafik tujuh hari, dan hasil `shiplite periksa` |
+| Kondisi server | CPU, RAM, disk, grafik tujuh hari, dan hasil `shiplite periksa`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
 | Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Program Go, Rust, dan Bun tidak memerlukan runtime di server |
-| Sambungan | GitHub, Cloudflare, penyimpanan cadangan, dan notifikasi: hubungkan, tes, putuskan |
-| Pengaturan | Akses panel, ringkasan harian, pengguna, versi |
+| Sambungan | Satu tab untuk setiap jenis: repositori (GitHub), domain (Cloudflare), cadangan, dan notifikasi. Hubungkan, tes, putuskan |
+| Pengaturan | Akun, akses panel, ringkasan harian, pengguna, versi |
+| Panduan | Cara menggunakan panel, per topik (`/guide`) |
 
 Tindakan berisiko meminta kode 2FA lagi. Untuk Variabel dan Perintah, satu kode berlaku 10 menit untuk satu aplikasi.
 Pekerjaan panjang tetap berjalan walaupun tab ditutup atau panel dimulai ulang, dan hanya satu pekerjaan berjalan pada

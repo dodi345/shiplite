@@ -855,7 +855,7 @@ function StorageForm({
         )}
         <div className="acts">
           {missing !== null && <p className="dim">{missing}</p>}
-          <Link className="btn" to="/connections">
+          <Link className="btn" to="/connections/backups">
             Batal
           </Link>
           <button type="submit" className="btn go" disabled={missing !== null}>
@@ -891,7 +891,7 @@ export function BackupStoragePage() {
   const ready = status !== null && supported !== null;
   return (
     <div className="wiz">
-      <Crumb to="/connections" label="Sambungan" current="Penyimpanan cadangan" />
+      <Crumb to="/connections/backups" label="Sambungan" current="Penyimpanan cadangan" />
       <PageHead
         title="Penyimpanan cadangan"
         text="Mendukung Cloudflare R2, Backblaze B2, AWS S3, MinIO, dan layanan lain yang kompatibel dengan S3."

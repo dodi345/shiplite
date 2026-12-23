@@ -29,8 +29,9 @@ export function MorePage({ session, onLogout }: { session: Session; onLogout: ()
           <li>
             <IconLogout />
             <div>
-              <strong>{session.username}</strong>
-              {session.cfEmail && <p className="dim email">{session.cfEmail}</p>}
+              <Link to="/settings/account">
+                <strong>{session.username}</strong>
+              </Link>
             </div>
             <button type="button" className="btn sm" onClick={onLogout}>
               Keluar
