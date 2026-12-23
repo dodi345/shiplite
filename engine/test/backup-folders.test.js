@@ -134,7 +134,8 @@ describe("databases in a folder of the backup", () => {
     assert.equal(fs.statSync(path.join(files, "app.sqlite")).mode & 0o7777, 0o640);
     // 0.6.0 reads "files" and refuses what a "backup" in deploy.json could not name; it does not look at "databases".
     assert.deepEqual(manifest.files.map((/** @type {any} */ file) => file.path), ["data/", "data/listed.db"]);
-    assert.deepEqual(manifest.databases, ["data/app.sqlite", "data/spasi ada.db3", "data/a/b/Mine.SQLITE3"]);
+    // Those nearest to the top come first; within one folder the order is that of the file system.
+    assert.deepEqual([manifest.databases.slice(0, 2).sort(), manifest.databases.slice(2)], [["data/app.sqlite", "data/spasi ada.db3"], ["data/a/b/Mine.SQLITE3"]]);
 
     const checked = await verify();
     assert.deepEqual([checked.problems, checked.databases], [[], manifest.databases]);
@@ -478,10 +479,12 @@ describe("a database beside the listed parts", () => {
     const result = await backup();
     assert.deepEqual([result.ok, result.warnings], [true, [`writable/database.db: ${LEFT_OUT}`]]);
     for (const rel of ["other/a.db", "other/b.db", "other/sub/c.db", "other/sub/d\ne.db"]) database(rel).close();
-    assert.deepEqual((await backup()).warnings, [`writable/database.db, other/a.db, other/b.db, dan 2 lainnya: ${LEFT_OUT}`]);
+    // Within one folder the order is that of the file system.
+    const inOrder = async () => (await backup()).warnings.map((text) => text.replace("other/b.db, other/a.db", "other/a.db, other/b.db"));
+    assert.deepEqual(await inOrder(), [`writable/database.db, other/a.db, other/b.db, dan 2 lainnya: ${LEFT_OUT}`]);
     // What a restore put aside is an old copy, not data that is missing.
     for (const rel of ["other/app.sebelum-restore-20261224-010203/a.db", "other/sub/x.sebelum-restore-20261224-010203/y/b.db"]) database(rel).close();
-    assert.deepEqual((await backup()).warnings, [`writable/database.db, other/a.db, other/b.db, dan 2 lainnya: ${LEFT_OUT}`]);
+    assert.deepEqual(await inOrder(), [`writable/database.db, other/a.db, other/b.db, dan 2 lainnya: ${LEFT_OUT}`]);
     // Also when only the variables are backed up.
     await setup([], ["writable"]);
     fs.writeFileSync(appPaths(env.paths, "words").env, "TOKEN=x\n");
