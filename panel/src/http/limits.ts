@@ -97,6 +97,11 @@ export function createWindowLimiter(opts: { limit: number; windowMs: number; now
   };
 }
 
+export const TOO_MANY_TESTS = "Terlalu banyak tes koneksi. Coba lagi dalam satu menit.";
+/** Tests of a connection or a channel: 10 per minute and key. Every test counts, successful or not. */
+export const createTestLimiter = (now: () => number) =>
+  createWindowLimiter({ limit: 10, windowMs: 60_000, now });
+
 /** Jeda setelah `failures` kegagalan berturut-turut: 0 sampai 2 gagal, lalu 1 s, 2 s, 4 s, ... maks 30 s. */
 export function userDelayMs(failures: number): number {
   if (failures < 3) return 0;

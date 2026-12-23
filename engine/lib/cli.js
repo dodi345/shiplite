@@ -6,23 +6,49 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { registerApp, removeApp } from "./app-admin.js";
 import { BackupError, listBackups, readBackupConfig, readSettings, runBackup, setupCommand, verifyBackup } from "./backup.js";
-import { backupOverview, nextRun, openStorage, previousSettings, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
+import { backupAllSpaces, backupOverview, backupSpace, nextRun, openStorage, previousSettings, reportWithoutSpace, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
 import { BackupKeyError, generateBackupKeys, parsePublic } from "./backup-crypto.js";
 import { CloudflareError, detectPublicIp } from "./cloudflare.js";
 import { moveOrigins, originPlan, saveDnsConfig, syncDns, testDnsToken } from "./dns-admin.js";
 import { formatChecks, runChecks } from "./doctor.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, rollback, withAppLock } from "./deploy.js";
-import { setDnsMode } from "./dns-modes.js";
-import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig } from "./dns.js";
+import { modeSpaces, setDnsMode, storeDnsMode } from "./dns-modes.js";
+import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig, setupHint } from "./dns.js";
 import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { RuntimeError } from "./errors.js";
 import { linkRepo } from "./github-setup.js";
+import { requireNotRemoving, runHere } from "./jobs.js";
 import { isService } from "./manifest.js";
 import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor, setPanelTunnel, sshFallback } from "./panel.js";
 import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState } from "./registry.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { S3Error } from "./s3.js";
+import { planMove } from "./space-admin.js";
+import { allowDomain, disallowDomain } from "./space-domains.js";
+import { checkSpaceWork } from "./space-freeze.js";
+import { measureDisk, readSpaceUsage, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
+import {
+  appsHere,
+  appsOf,
+  appsWithoutSpace,
+  connectionSpace,
+  createSpace,
+  inFrozenSpace,
+  inSpace,
+  inSpaceOf,
+  leftFolders,
+  MAIN_SPACE,
+  moveSource,
+  ownerOf,
+  readSpaces,
+  requireActive,
+  sliceOf,
+  spaceOf,
+  spaceOption,
+  STOPPED_BY_FREEZE,
+  updateSpace,
+} from "./spaces.js";
 import { must } from "./system.js";
 import { readTunnel, waitTunnel } from "./tunnel.js";
 import { APP_RUN_SANDBOX, appCommandArgs, knownWorkers, workerUnit } from "./workers.js";
@@ -55,16 +81,38 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
   panel-tunnel on|off             buka/tutup pintu tunnel panel (alamat https sementara lewat Cloudflare)
   panel-url [--motd]              alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris)
   panel-setup-code                cetak kode setup admin pertama panel (sekali pakai, berlaku 60 menit)
-  panel-user add|reset <nama>     kode setup untuk pengguna panel baru, atau reset password + 2FA-nya
+  panel-user add <nama> [manager | member <ruang>]
+                                  kode setup untuk pengguna panel baru: pengelola server, atau anggota satu ruang
+                                  (server dengan beberapa ruang: perannya wajib disebut)
+  panel-user reset <nama>         kode untuk mengatur ulang password + 2FA pengguna itu
   github-link <nama> <pemilik/repo>
                                   hubungkan app dengan repositori GitHub-nya, atau pindahkan; secret DEPLOY_* di
                                   repositori itu selanjutnya diisi Shiplite
   remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
 
+Ruang (beberapa orang memakai satu server; <ruang> = nama atau id-nya):
+  space list                      ruang, pemakaian RAM dan disk, jatah, app
+  space add <nama>                buat ruang baru, tanpa jatah
+  space rename <ruang> <nama>     ganti nama ruang
+  space limit <ruang> --ram <MB> --disk <MB> | --no-limit
+                                  batasi RAM dan disk ruang itu, atau hapus batasnya
+  space freeze <ruang>            hentikan semua app ruang itu dan tolak deploy; data tetap
+  space unfreeze <ruang>          jalankan lagi yang tadinya berjalan
+  space move <nama app> <ruang>   pindahkan app beserta datanya ke ruang lain
+  space remove <ruang> [--without-backup]
+                                  hapus ruang beserta app dan datanya, setelah cadangan terakhir
+                                  (--without-backup: tanpa cadangan terakhir)
+  space domain allow | disallow <ruang> <domain>
+                                  izinkan domain di atas atau di bawah domain ruang lain, atau cabut izinnya
+  space sync                      pasang ulang batas RAM dan CPU semua ruang; app tidak di-restart
+
+  --space <ruang>                 pada register, github-link, dns-*, dan backup-*: untuk ruang itu. Tanpa opsi ini:
+                                  ruang app yang disebut, atau ruang utama
+
 Backup off-site (penyimpanan S3, mis. Cloudflare R2; terenkripsi; otomatis tiap hari 03:00 WIB):
   backup-setup [--keep-key | --public-key <spb-pub-...>]
                                   atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali)
-  backup-now [nama]               backup sekarang (semua app, atau satu)
+  backup-now [nama]               backup sekarang (semua app ruang utama, atau satu)
   backup-status                   hasil backup terakhir per app + jadwal berikutnya
   backup-list <nama>              daftar backup app di penyimpanan
   backup-verify <nama> [latest|file] [--key-file <path>]
@@ -148,6 +196,56 @@ function requireApp(ctx, name) {
   return appName;
 }
 
+/** Changes from the terminal in the journal: `journalctl -t shiplite`. @param {CliContext} ctx @param {string} text */
+const audit = (ctx, text) => ctx.sys.run("logger", ["-t", "shiplite", "--", `[cli] ${text}`]);
+
+/**
+ * A space by its id or its name.
+ * @param {PlatformPaths} paths
+ * @param {string} text
+ * @returns {import("./spaces.js").Space}
+ */
+function findSpace(paths, text) {
+  const wanted = text.normalize("NFC").trim().toLowerCase();
+  const [space, other] = readSpaces(paths).filter(({ id, name }) => id === wanted || name.toLowerCase() === wanted);
+  if (space === undefined) throw new DeployError(`ruang "${text}" tidak ada; lihat: sudo shiplite space list`);
+  if (other !== undefined) throw new DeployError(`"${text}" adalah id satu ruang dan nama ruang lain, jadi cocok dengan dua ruang; sebutkan nama atau id yang satunya`);
+  return space;
+}
+
+/** Commands about connections, backups and registration. The others act on one app, or on the server. */
+const WITH_SPACE = /^(register|github-link|dns-.+|backup-.+)$/;
+
+/**
+ * The space of --space; null = not given. Never ignored: a token would then be stored in the main space.
+ * @param {CliContext} ctx
+ * @param {string} command
+ * @param {string[]} args
+ * @returns {string | null}
+ */
+function spaceFlag(ctx, command, args) {
+  const given = args.filter((arg) => arg === "--space" || arg.startsWith("--space="));
+  if (given.length === 0) return null;
+  if (!WITH_SPACE.test(command)) fail(`--space tidak berlaku untuk perintah "${command}"`);
+  const value = args[args.indexOf("--space") + 1];
+  if (given.length > 1 || given[0] !== "--space" || value === undefined || value.startsWith("-")) fail("tulis satu kali: --space <nama atau id ruang>");
+  return findSpace(ctx.paths, /** @type {string} */ (value)).id;
+}
+
+/**
+ * A registered app, which must be in the space of --space when that is given. The panel app counts as main's.
+ * @param {CliContext} ctx
+ * @param {string | undefined} name
+ * @param {string | null} space
+ */
+function requireAppIn(ctx, name, space) {
+  const appName = requireApp(ctx, name);
+  if (space !== null && connectionSpace(inSpaceOf(ctx, appName).paths) !== space) {
+    fail(`app "${appName}" tidak berada di ruang "${readSpaces(ctx.paths).find(({ id }) => id === space)?.name}"`);
+  }
+  return appName;
+}
+
 /**
  * @param {CliContext} ctx
  * @param {string} file
@@ -164,12 +262,17 @@ function writeSecure(ctx, file, content, mode) {
 /**
  * @param {CliContext} ctx
  * @param {string | undefined} name
- * @param {{ rotateKey: boolean }} opts
+ * @param {{ rotateKey: boolean, space: string | null }} opts
  */
 async function register(ctx, name, opts) {
   const appName = name ?? "";
   const exists = isRegistered(ctx.paths, appName);
-  const { privateKey, hostKey, addresses } = await registerApp(ctx, appName, opts);
+  const rotate = exists && opts.rotateKey && appName !== PANEL_NAME;
+  if (rotate) requireAppIn(ctx, appName, opts.space);
+  // A key is rotated for the app wherever it is. Without a space registerApp takes main, and answers the terminal in full.
+  const chosen = opts.space === MAIN_SPACE ? null : opts.space;
+  const space = rotate ? spaceOf(ctx.paths, appName) : (chosen ?? undefined);
+  const { privateKey, hostKey, addresses } = await registerApp(ctx, appName, { rotateKey: opts.rotateKey, space });
   const { repo } = readAppOrigin(ctx.paths, appName);
   ctx.sys.log(
     [
@@ -199,15 +302,16 @@ async function register(ctx, name, opts) {
  * @param {CliContext} ctx
  * @param {string | undefined} name
  * @param {string | undefined} fullName
+ * @param {string | null} space
  */
-async function githubLink(ctx, name, fullName) {
-  const appName = requireApp(ctx, name);
+async function githubLink(ctx, name, fullName, space) {
+  const appName = requireAppIn(ctx, name, space);
   if (appName === PANEL_NAME) fail(`app "${PANEL_NAME}" tidak di-deploy dari GitHub`);
   if (fullName === undefined) throw new DeployError("pemakaian: sudo shiplite github-link <nama> <pemilik/repo>");
   const { repo, previous } = await linkRepo(ctx, appName, fullName);
   // The other changes to a repository reach the journal through the agent or a job; this one only prints to the terminal.
   const before = previous === null ? "" : `, sebelumnya ${previous.id} ${previous.fullName}`;
-  ctx.sys.run("logger", ["-t", "shiplite", "--", `[cli] github-link ${appName}: repositori ${repo.id} ${repo.fullName}${before}`]);
+  audit(ctx, `github-link ${appName}: repositori ${repo.id} ${repo.fullName}${before}`);
   ctx.sys.log(
     [
       `App "${appName}" terhubung dengan ${repo.fullName}. Belum ada yang diubah di GitHub.`,
@@ -251,6 +355,7 @@ function env(ctx, name, opts) {
     const edited = fs.readFileSync(draft, "utf8");
     const { keys, problems } = checkEnvFile(edited);
     if (problems.length > 0) fail(`.env TIDAK disimpan:\n  - ${problems.join("\n  - ")}`);
+    requireNotRemoving(ctx, appName);
     writeSecure(ctx, app.env, edited.endsWith("\n") || edited === "" ? edited : `${edited}\n`, 0o600);
     sys.log(`.env disimpan (${keys.length} variabel): ${keys.join(", ") || "-"}`);
     const missing = missingEnv(edited, required);
@@ -307,7 +412,8 @@ function appInfo(ctx, name) {
  * @param {{ json: boolean }} opts
  */
 function list(ctx, opts) {
-  const apps = listAppNames(ctx.paths).map((name) => appInfo(ctx, name));
+  const { names, problem } = spaceNames(ctx.paths);
+  const apps = listAppNames(ctx.paths).map((name) => ({ ...appInfo(ctx, name), ...(names === null ? {} : { space: name === PANEL_NAME ? null : ownerOf(ctx.paths, name) }) }));
   if (opts.json) {
     ctx.sys.log(JSON.stringify(apps, null, 2));
     return;
@@ -316,10 +422,13 @@ function list(ctx, opts) {
     ctx.sys.log("Belum ada app. Daftarkan: sudo shiplite register <nama>");
     return;
   }
+  /** @param {{ name: string, space?: string | null }} app */
+  const spaceCell = ({ name, space }) => (names === null ? [] : [name === PANEL_NAME ? "-" : (names.get(space ?? "") ?? "?")]);
   const rows = [
-    ["APP", "TIPE", "STATUS", "PORT", "VERSI", "DEPLOY (UTC)", "REPOSITORI", "DOMAIN"],
+    ["APP", ...(names === null ? [] : ["RUANG"]), "TIPE", "STATUS", "PORT", "VERSI", "DEPLOY (UTC)", "REPOSITORI", "DOMAIN"],
     ...apps.map((a) => [
       a.name,
+      ...spaceCell(a),
       a.type ?? "-",
       a.status,
       a.port === null ? "-" : String(a.port),
@@ -330,6 +439,22 @@ function list(ctx, opts) {
     ]),
   ];
   printTable(ctx, rows);
+  if (problem !== null) ctx.sys.log(`! ${problem}`);
+}
+
+/**
+ * Names of the spaces by id, for `list`.
+ * @param {PlatformPaths} paths
+ * @returns {{ names: Map<string, string> | null, problem: string | null }} names null = one space, or the list is broken
+ */
+function spaceNames(paths) {
+  try {
+    const spaces = readSpaces(paths);
+    return { names: spaces.length === 1 ? null : new Map(spaces.map(({ id, name }) => [id, name])), problem: null };
+  } catch (error) {
+    if (error instanceof DeployError) return { names: null, problem: error.message };
+    throw error;
+  }
 }
 
 /**
@@ -389,7 +514,8 @@ async function remove(ctx, name, opts) {
  * @param {boolean} tty
  */
 export function execArgs(paths, name, command, tty) {
-  return appCommandArgs(paths, name, readActiveManifest(paths, name), appPaths(paths, name).current, command, { tty, exec: true });
+  requireActive(paths, spaceOf(paths, name));
+  return appCommandArgs(paths, name, readActiveManifest(paths, name), appPaths(paths, name).current, command, { tty, exec: true, slice: sliceOf(paths, name) });
 }
 
 /**
@@ -569,16 +695,19 @@ async function panelSetupCodeCommand(ctx) {
 }
 
 /**
- * `shiplite panel-user add|reset <nama>`.
+ * `shiplite panel-user add <nama> [manager | member <ruang>]` and `panel-user reset <nama>`.
  * @param {CliContext} ctx
- * @param {string | undefined} action
- * @param {string | undefined} user
+ * @param {string[]} args
  */
-async function panelUserCommand(ctx, action, user) {
-  if ((action !== "add" && action !== "reset") || !user) fail("pemakaian: sudo shiplite panel-user add|reset <nama>");
+async function panelUserCommand(ctx, [action, user, role, space, ...rest]) {
+  const wellFormed = role === undefined || (action === "add" && rest.length === 0 && (role === "manager" ? space === undefined : role === "member" && space !== undefined));
+  if ((action !== "add" && action !== "reset") || !user || !wellFormed) {
+    throw new DeployError("pemakaian: sudo shiplite panel-user add <nama> [manager | member <ruang>] | reset <nama>");
+  }
+  const grant = role === undefined ? [] : space === undefined ? [role] : [role, findSpace(ctx.paths, space).id];
   const state = readPanelState(ctx.paths);
   if (state === null) throw new DeployError("panel belum dipasang: sudo shiplite panel-deploy");
-  const code = panelSetupCode(ctx, [action, user]);
+  const code = panelSetupCode(ctx, [action, user, ...grant]);
   const host = state.domain ?? (state.tunnel ? await liveTunnelHost(ctx) : null) ?? (state.ipOpen ? state.ip : null);
   const url = host === null ? "http://localhost:4600" : `https://${host}`;
   ctx.sys.log(`Kode untuk ${user}: ${code} (berlaku 60 menit). Buka ${url}/setup`);
@@ -611,6 +740,7 @@ async function envChange(ctx, name, key, mode) {
   // Dikunci hanya selama membaca dan menulis .env, bukan selama menunggu nilai diketik.
   const write = (/** @type {(text: string) => string} */ change) =>
     withAppLock(ctx, appName, "env", APP_LOCK_WAIT_MS, async () => {
+      requireNotRemoving(ctx, appName);
       writeSecure(ctx, file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""), 0o600);
     });
   if (mode === "set") {
@@ -701,6 +831,205 @@ async function runtime(ctx, args, runtimeList) {
   }
 }
 
+// ---- Spaces ----------------------------------------------------------------------------------
+
+/** Form of every subcommand: how many names it takes, and its options. */
+const SPACE_COMMANDS = /** @type {const} */ ({
+  list: { names: 0, options: [], form: "" },
+  add: { names: 1, options: [], form: ' "<nama>"' },
+  rename: { names: 2, options: [], form: ' <ruang> "<nama baru>"' },
+  limit: { names: 1, options: ["--ram", "--disk", "--no-limit"], form: " <ruang> --ram <MB> --disk <MB> | <ruang> --no-limit" },
+  freeze: { names: 1, options: [], form: " <ruang>" },
+  unfreeze: { names: 1, options: [], form: " <ruang>" },
+  move: { names: 2, options: [], form: " <nama app> <ruang>" },
+  remove: { names: 1, options: ["--without-backup"], form: " <ruang> [--without-backup]" },
+  domain: { names: 3, options: [], form: " allow | disallow <ruang> <domain>" },
+  sync: { names: 0, options: [], form: "" },
+});
+
+/**
+ * `sudo shiplite space …`.
+ * @param {CliContext} ctx
+ * @param {string[]} positional [subcommand, …names]
+ * @param {Set<string>} flags
+ * @param {(flag: string) => string | null} flagValue
+ */
+async function spaceCommand(ctx, positional, flags, flagValue) {
+  const { paths, sys } = ctx;
+  const [sub = "", first = "", second = "", third = ""] = positional;
+  // What checkDiskQuota runs in a unit of its own; not for people, so not in the help.
+  if (sub === "measure" && positional.length === 2) return measureDisk(ctx, first);
+  if (!Object.hasOwn(SPACE_COMMANDS, sub)) fail(`pemakaian: sudo shiplite space ${Object.keys(SPACE_COMMANDS).join(" | ")}`);
+  const { names, options, form } = SPACE_COMMANDS[/** @type {keyof typeof SPACE_COMMANDS} */ (sub)];
+  const usage = `pemakaian: sudo shiplite space ${sub}${form}`;
+  if (positional.length !== names + 1 || [...flags].some((flag) => !(/** @type {readonly string[]} */ (options).includes(flag)))) fail(usage);
+
+  switch (sub) {
+    case "list":
+      return spaceList(ctx);
+    case "sync":
+      return syncSpaceUnits(ctx);
+    case "add": {
+      const { id, name } = await createSpace(ctx, { name: first, limits: null });
+      audit(ctx, `space-create ${id} "${name}"`);
+      await trySyncSpaceUnits(ctx);
+      sys.log(`✓ Ruang "${name}" dibuat (id ${id}), tanpa batas RAM dan disk.`);
+      sys.log("Berikutnya:");
+      sys.log(`  sudo shiplite panel-user add <nama> member ${id}   anggota baru; panel mengenal ruang ini dalam satu menit`);
+      sys.log(`  sudo shiplite space limit ${id} --ram <MB> --disk <MB>   hanya jika ingin dibatasi`);
+      return;
+    }
+    case "rename": {
+      const before = findSpace(paths, first);
+      const { id, name } = await updateSpace(ctx, before.id, { name: second });
+      audit(ctx, `space-update ${id} "${name}"`);
+      sys.log(`✓ Ruang "${before.name}" sekarang bernama "${name}".`);
+      return;
+    }
+    case "limit":
+      return spaceLimit(ctx, first, { none: flags.has("--no-limit"), ram: flagValue("--ram"), disk: flagValue("--disk"), usage });
+    case "freeze":
+    case "unfreeze": {
+      const { id } = findSpace(paths, first);
+      checkSpaceWork(paths, sub, id);
+      return asJob(ctx, `space-${sub}`, null, { space: id }, id);
+    }
+    case "domain": {
+      if (first !== "allow" && first !== "disallow") throw new DeployError(usage);
+      const { id, name } = findSpace(paths, second);
+      await (first === "allow" ? allowDomain : disallowDomain)(ctx, third, id);
+      audit(ctx, `space-domain-${first} ${third} ${id}`);
+      sys.log(first === "allow" ? `✓ Ruang "${name}" dapat memakai ${third}.` : `✓ Izin ${third} untuk ruang "${name}" dicabut.`);
+      return;
+    }
+    case "move":
+      return spaceMove(ctx, first, second);
+    case "remove":
+      return spaceRemove(ctx, first, flags.has("--without-backup"));
+  }
+}
+
+/**
+ * What the panel does with a job, in this terminal.
+ * @param {CliContext} ctx
+ * @param {Parameters<typeof runHere>[1]["type"]} type
+ * @param {string | null} target
+ * @param {Record<string, unknown>} args
+ * @param {string} what for the journal
+ */
+const asJob = (ctx, type, target, args, what) =>
+  runHere(ctx, { type, target, actor: "terminal", args }, {
+    started: () => audit(ctx, `${type} ${what}`),
+    report: (line) => {
+      const cause = line.replace(/^\[job\] \S+ /, "");
+      ctx.sys.log(cause.replace(/^\S+ .*?: /, "")); // without the type of the job and what it is about
+      audit(ctx, cause);
+    },
+  });
+
+/** @param {CliContext} ctx */
+function spaceList(ctx) {
+  const { paths, sys } = ctx;
+  const spaces = readSpaces(paths);
+  /** @type {ReturnType<typeof readSpaceUsage>} */
+  let usage = [];
+  /** @type {string | null} */
+  let unknown = null;
+  try {
+    usage = readSpaceUsage(ctx);
+  } catch (error) {
+    if (!(error instanceof DeployError)) throw error;
+    unknown = error.message;
+  }
+  /** @param {number | null | undefined} used @param {number | undefined} limit */
+  const amount = (used, limit) => {
+    const text = used === null || used === undefined ? "-" : String(used);
+    if (limit !== undefined) return `${text} dari ${limit} MB`;
+    return text === "-" ? text : `${text} MB`;
+  };
+  printTable(ctx, [
+    ["RUANG", "ID", "STATUS", "RAM", "DISK", "APLIKASI"],
+    ...spaces.map(({ id, name, frozen, limits }) => {
+      const use = usage.find(({ space }) => space === id);
+      const apps = appsOf(paths, id).filter((app) => app !== PANEL_NAME);
+      return [name, id, frozen ? "dibekukan" : "aktif", amount(use?.memoryMb, limits?.memoryMb), amount(use?.diskMb, limits?.diskMb), apps.join(", ") || "-"];
+    }),
+  ]);
+  if (unknown !== null) sys.log(`! ${unknown}`);
+  const pending = usage.flatMap(({ pendingRestart }) => pendingRestart);
+  if (pending.length > 0) sys.log(`! Isolasi dan batas ruang baru berlaku setelah app ini dimulai ulang (sudo shiplite restart <nama>): ${pending.join(", ")}`);
+  for (const { problem } of appsWithoutSpace(paths)) sys.log(`! ${problem}`);
+}
+
+/**
+ * @param {CliContext} ctx
+ * @param {string} which
+ * @param {{ none: boolean, ram: string | null, disk: string | null, usage: string }} opts
+ */
+async function spaceLimit(ctx, which, { none, ram, disk, usage }) {
+  const given = ram !== null || disk !== null;
+  if (none === given) fail(usage);
+  const amount = (/** @type {string | null} */ text) => {
+    if (text === null || !/^\d{1,9}$/.test(text)) throw new DeployError(`${usage}\nKeduanya wajib, sebagai bilangan bulat dalam MB (1 GB = 1024).`);
+    return Number(text);
+  };
+  const limits = none ? null : { memoryMb: amount(ram), diskMb: amount(disk) };
+  const { id, name } = await updateSpace(ctx, findSpace(ctx.paths, which).id, { limits });
+  audit(ctx, `space-limits ${id}: ${limits === null ? "tanpa batas" : `RAM ${limits.memoryMb} MB, disk ${limits.diskMb} MB`}`);
+  try {
+    await syncSpaceUnits(ctx);
+  } catch (error) {
+    fail(`jatah ruang "${name}" tersimpan, tetapi belum terpasang: ${error instanceof Error ? error.message : String(error)}. Ulangi: sudo shiplite space sync`);
+  }
+  ctx.sys.log(limits === null ? `✓ Ruang "${name}" tidak dibatasi lagi.` : `✓ Ruang "${name}" memakai paling banyak ${limits.memoryMb} MB RAM dan ${limits.diskMb} MB disk.`);
+}
+
+/**
+ * @param {CliContext} ctx
+ * @param {string} app
+ * @param {string} which
+ */
+async function spaceMove(ctx, app, which) {
+  const { paths, sys } = ctx;
+  const appName = requireApp(ctx, app);
+  const { id, name } = findSpace(paths, which);
+  const plan = await planMove(ctx, appName, id);
+  if (!plan.diskOk) fail("jatah disk ruang tujuan tidak cukup untuk aplikasi ini");
+  sys.log(`Pindahkan app "${appName}" ke ruang "${name}".${plan.deployed ? " App dimulai ulang satu kali." : ""}`);
+  for (const note of plan.notes) sys.log(`  - ${note}`);
+  sys.log(`Ketik nama app (${appName}) untuk lanjut:`);
+  if ((await (ctx.ask ?? askLine)()).trim() !== appName) fail("dibatalkan; app tidak dipindahkan");
+  // moveApp writes the notes too, for the log of the job.
+  const told = { ...ctx, sys: { ...sys, log: (/** @type {string} */ line) => (plan.notes.includes(line) ? undefined : sys.log(line)) } };
+  const { from } = moveSource(paths, appName, id);
+  await asJob(told, "app-move", appName, { to: id }, `${appName}: ${from} → ${id}`);
+}
+
+/**
+ * @param {CliContext} ctx
+ * @param {string} which
+ * @param {boolean} withoutBackup
+ */
+async function spaceRemove(ctx, which, withoutBackup) {
+  const { paths, sys } = ctx;
+  const { id, name } = findSpace(paths, which);
+  checkSpaceWork(paths, "remove", id);
+  const apps = appsOf(paths, id);
+  const left = leftFolders(paths).filter(({ space }) => space === id).map((folder) => folder.name);
+  sys.log(`HAPUS ruang "${name}" (${id}). Tidak bisa dibatalkan.`);
+  sys.log(`Dihapus: ${apps.length === 0 ? "" : `app ${apps.join(", ")} beserta data, variabel, dan record DNS buatan Shiplite; `}${left.length === 0 ? "" : `sisa data app yang sudah dihapus: ${[...new Set(left)].join(", ")}; `}sambungan dan log pekerjaan ruang itu.`);
+  sys.log("Tidak dihapus: berkas cadangan di penyimpanan, repositori dan GitHub App di GitHub, record DNS yang tidak dibuat Shiplite, dan akun panel anggotanya.");
+  sys.log(
+    withoutBackup
+      ? "TANPA cadangan terakhir: data yang belum dicadangkan hilang."
+      : "Cadangan terakhir dibuat lebih dahulu. Jika gagal, tidak ada yang dihapus, tetapi ruang itu tetap dibekukan. Tanpa cadangan terakhir: --without-backup",
+  );
+  sys.log(`Ketik nama ruang (${name}) untuk konfirmasi:`);
+  const answer = (await (ctx.ask ?? askLine)()).normalize("NFC").trim();
+  if (answer !== name) fail("konfirmasi tidak cocok; tidak ada yang dihapus");
+  await asJob(ctx, "space-remove", null, { space: id, withoutBackup }, `${id}${withoutBackup ? ", tanpa cadangan terakhir" : ""}`);
+}
+
 // ---- DNS Cloudflare --------------------------------------------------------------------------
 
 /**
@@ -736,35 +1065,54 @@ async function dnsSetup(ctx, opts) {
   await saveDnsConfig(ctx, { apiToken, originIp: /** @type {string} */ (ip) });
   sys.log(`Config DNS disimpan (${paths.dnsConfig}). Belum ada record yang diubah.`);
   sys.log("Berikutnya:");
-  sys.log("  sudo shiplite dns-status   lihat kondisi DNS");
-  sys.log("  sudo shiplite dns-sync     terapkan DNS semua app (record A lama diambil alih)");
-  sys.log("  sudo shiplite dns-origin   khusus server pengganti: pindahkan trafik ke server ini");
+  const option = spaceOption(paths);
+  const whose = readSpaces(paths).length === 1 ? "semua app" : "semua app ruang ini";
+  sys.log(`  sudo shiplite dns-status${option}   lihat kondisi DNS`);
+  sys.log(`  sudo shiplite dns-sync${option}     terapkan DNS ${whose} (record A lama diambil alih)`);
+  sys.log(`  sudo shiplite dns-origin${option}   khusus server pengganti: pindahkan trafik ke server ini`);
 }
 
 /**
  * @param {CliContext} ctx
- * @param {string | undefined} name
+ * @param {string | undefined} name one app, in its own space
+ * @param {string | null} space whose apps, without a name; null = main
  * @returns {Promise<number>} kode keluar
  */
-async function dnsSync(ctx, name) {
-  if (readDnsConfig(ctx.paths) === null) fail("DNS otomatis belum diatur: sudo shiplite dns-setup");
-  const names = name === undefined ? listAppNames(ctx.paths) : [requireApp(ctx, name)];
+async function dnsSync(ctx, name, space) {
+  const own = name !== undefined && isRegistered(ctx.paths, name) ? inSpaceOf(ctx, requireAppIn(ctx, name, space)) : inSpace(ctx, space ?? MAIN_SPACE);
+  if (readDnsConfig(own.paths) === null) fail(`DNS otomatis belum diatur: ${setupHint(own.paths)}`);
+  const names = name === undefined ? appsHere(own.paths) : [requireApp(ctx, name)];
   if (name !== undefined && readActiveManifest(ctx.paths, name) === null) fail(`app "${name}" belum pernah di-deploy`);
-  return (await syncDns(ctx, names)) ? 0 : 1;
+  const lost = name === undefined ? appsWithoutSpace(ctx.paths) : [];
+  for (const { app, problem } of lost) ctx.sys.log(`✗ ${app}: ${problem}`);
+  return (await syncDns(own, names)) && lost.length === 0 ? 0 : 1;
+}
+
+/**
+ * backup-now without an app.
+ * @param {import("./backup.js").BackupContext} ctx
+ * @param {string} space
+ * @returns {Promise<number>}
+ */
+async function backupNow(ctx, space) {
+  const ok = await backupSpace(inSpace(ctx, space), { waitMs: 0 });
+  return reportWithoutSpace(ctx) && ok ? 0 : 1;
 }
 
 /**
  * @param {CliContext} ctx
  * @param {string | undefined} domain
  * @param {import("./dns-modes.js").DnsMode} mode
+ * @param {string | null} space only a domain this space may use; null = any, and it stays with the space it belongs to
  */
-async function dnsMode(ctx, domain, mode) {
+async function dnsMode(ctx, domain, mode, space) {
   if (domain === undefined) return fail(`pemakaian: sudo shiplite dns-${mode} <domain>`);
-  await setDnsMode(ctx, domain, mode);
+  if (space === null) await storeDnsMode(ctx, domain, mode);
+  else await setDnsMode(inSpace(ctx, space), domain, mode);
   if (mode === "manual") {
     ctx.sys.log(`✓ ${domain}: DNS manual. Arahkan sendiri ke IP server ini; record yang sudah ada di Cloudflare dibiarkan.`);
   } else {
-    ctx.sys.log(`✓ ${domain}: DNS otomatis (Cloudflare). Terapkan: sudo shiplite dns-sync`);
+    ctx.sys.log(`✓ ${domain}: DNS otomatis (Cloudflare). Terapkan: sudo shiplite dns-sync${spaceOption(inSpace(ctx, space ?? modeSpaces(ctx)(domain) ?? MAIN_SPACE).paths)}`);
   }
 }
 
@@ -800,7 +1148,7 @@ async function dnsOrigin(ctx, opts) {
   sys.log("Ketik PINDAH untuk lanjut:");
   if ((await (ctx.ask ?? askLine)()).trim() !== "PINDAH") fail("dibatalkan: origin tidak diubah");
   await moveOrigins(ctx, moves);
-  sys.log("Selesai. Cek: sudo shiplite dns-status");
+  sys.log(`Selesai. Cek: sudo shiplite dns-status${spaceOption(paths)}`);
 }
 
 // ---- Backup -------------------------------------------------------------------------------
@@ -843,7 +1191,7 @@ async function backupSetup(ctx, opts) {
     if (readSettings(paths.backupKept) !== null) {
       sys.log(
         "! Kunci enkripsi dari penyimpanan yang diputuskan masih tersimpan di server. Kunci di bawah ini kunci BARU: backup lama tetap " +
-          "hanya bisa dibuka dengan kunci privat lama. Untuk tetap memakai kunci lama, batalkan lalu jalankan: sudo shiplite backup-setup --keep-key",
+          "hanya bisa dibuka dengan kunci privat lama. Untuk tetap memakai kunci lama, batalkan lalu jalankan: sudo shiplite backup-setup --keep-key" + spaceOption(paths),
       );
     }
     sys.log(
@@ -864,7 +1212,7 @@ async function backupSetup(ctx, opts) {
 
   await writeStorage(ctx, storage, publicKey);
   sys.log(`✓ Config disimpan di ${paths.backupConfig} (hanya root).`);
-  sys.log("Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now");
+  sys.log(`Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now${spaceOption(paths)}`);
 }
 
 /** @param {CliContext} ctx */
@@ -949,16 +1297,20 @@ async function askLine() {
 export async function main(argv, ctx) {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith("-")));
-  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud"];
+  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud", "--space", "--ram", "--disk"];
   const positional = rest.filter((a, i) => !a.startsWith("-") && !valueFlags.includes(rest[i - 1] ?? ""));
   /** @param {string} flag */
   const flagValue = (flag) => (rest.includes(flag) ? (rest[rest.indexOf(flag) + 1] ?? null) : null);
   const name = positional[0];
   const opts = { paths: ctx.paths, sys: ctx.sys };
   try {
+    // What follows the app of `exec` belongs to its command.
+    const space = command === undefined || command === "exec" ? null : spaceFlag(ctx, command, rest);
+    /** With the connections of --space, or of main. */
+    const own = space === null ? ctx : inSpace(ctx, space);
     switch (command) {
       case "register":
-        await register(ctx, name, { rotateKey: flags.has("--rotate-key") });
+        await register(ctx, name, { rotateKey: flags.has("--rotate-key"), space });
         return 0;
       case "env":
         env(ctx, name, { keysOnly: flags.has("--keys") });
@@ -981,11 +1333,14 @@ export async function main(argv, ctx) {
         return result.status ?? 1;
       }
       case "exec": {
+        // Its command starts after the first word, so an option there would shift it.
+        if (rest[0]?.startsWith("-")) fail("tulis nama app lebih dahulu: sudo shiplite exec <nama> <perintah>");
         const appName = requireApp(ctx, name);
         const command = argv.slice(2);
         if (command.length === 0) fail("perintah wajib diisi, mis.: sudo shiplite exec <nama> node dist/cli/x.js");
         if (readActiveManifest(ctx.paths, appName) === null) fail(`app "${appName}" belum pernah di-deploy`);
         const result = runInApp(ctx.paths, appName, command, Boolean(process.stdin.isTTY), { stdio: "inherit" });
+        if (inFrozenSpace(ctx.paths, appName)) fail(STOPPED_BY_FREEZE);
         return result.status ?? 1;
       }
       case "env-set":
@@ -1025,7 +1380,7 @@ export async function main(argv, ctx) {
         await panelSetupCodeCommand(ctx);
         return 0;
       case "panel-user":
-        await panelUserCommand(ctx, name, positional[1]);
+        await panelUserCommand(ctx, positional);
         return 0;
       case "panel-ip": {
         if (name !== "on" && name !== "off") fail("pemakaian: sudo shiplite panel-ip on|off");
@@ -1045,7 +1400,7 @@ export async function main(argv, ctx) {
         await rollback({ ...opts, name: requireApp(ctx, name) });
         return 0;
       case "github-link":
-        await githubLink(ctx, name, positional[1]);
+        await githubLink(ctx, name, positional[1], space);
         return 0;
       case "remove":
         await remove(ctx, name, { purge: flags.has("--purge") });
@@ -1053,63 +1408,58 @@ export async function main(argv, ctx) {
       case "runtime":
         await runtime(ctx, positional, flagValue("--runtime"));
         return 0;
+      case "space":
+        await spaceCommand(ctx, positional, flags, flagValue);
+        return 0;
       case "dns-setup":
-        await dnsSetup(ctx, { ip: flagValue("--ip") });
+        await dnsSetup(own, { ip: flagValue("--ip") });
         return 0;
       case "dns-status":
-        for (const line of await dnsStatusLines(ctx)) ctx.sys.log(line);
+        for (const line of await dnsStatusLines(own)) ctx.sys.log(line);
         return 0;
       case "dns-sync":
-        return await dnsSync(ctx, name);
+        return await dnsSync(ctx, name, space);
       case "dns-origin":
-        await dnsOrigin(ctx, { force: flags.has("--force") });
+        await dnsOrigin(own, { force: flags.has("--force") });
         return 0;
       case "dns-manual":
-        await dnsMode(ctx, name, "manual");
+        await dnsMode(ctx, name, "manual", space);
         return 0;
       case "dns-auto":
-        await dnsMode(ctx, name, "auto");
+        await dnsMode(ctx, name, "auto", space);
         return 0;
       case "backup-setup":
-        await backupSetup(ctx, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key") });
+        await backupSetup(own, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key") });
         return 0;
       case "backup-now":
       case "backup-run": {
-        const skipped = () => {
-          if (command !== "backup-run" || readBackupConfig(ctx.paths) !== null) return false;
-          ctx.sys.log(`Backup belum diatur (${setupCommand(ctx.paths)}); dilewati.`);
-          return true;
-        };
-        if (skipped()) return 0;
-        const results = await runBackup(
-          { paths: ctx.paths, sys: ctx.sys, s3: ctx.s3, snapshot: ctx.snapshot },
-          {
-            app: name === undefined ? undefined : requireApp(ctx, name),
-            // Backup malam menunggu backup manual; backup manual langsung ditolak.
-            waitMs: command === "backup-run" ? 30 * 60_000 : 0,
-          },
-        ).catch((error) => {
-          // Penyimpanan bisa diputuskan selagi menunggu backup lain: bukan kegagalan.
-          if (skipped()) return null;
-          throw error;
-        });
-        if (results === null) return 0;
-        if (Object.keys(results).length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
-        return Object.values(results).every((r) => r.ok) ? 0 : 1;
+        const backupCtx = { paths: ctx.paths, sys: ctx.sys, s3: ctx.s3, snapshot: ctx.snapshot };
+        // Backup malam menunggu backup manual; backup manual langsung ditolak.
+        const waitMs = command === "backup-run" ? 30 * 60_000 : 0;
+        // By hand it is about one space, and missing storage is an error; at night about all, and it is not.
+        if (name === undefined && command === "backup-now") return await backupNow(backupCtx, space ?? MAIN_SPACE);
+        if (name === undefined && space === null) return (await backupAllSpaces(backupCtx, { waitMs })) ? 0 : 1;
+        const chosen = name === undefined ? inSpace(backupCtx, space ?? MAIN_SPACE) : inSpaceOf(backupCtx, requireAppIn(ctx, name, space));
+        if (command === "backup-run" && readBackupConfig(chosen.paths) === null) {
+          ctx.sys.log(`Backup belum diatur (${setupCommand(chosen.paths)}); dilewati.`);
+          return 0;
+        }
+        if (name === undefined) return (await backupSpace(chosen, { waitMs })) ? 0 : 1;
+        return (await runBackup(backupCtx, { app: name, waitMs }))[name]?.ok ? 0 : 1;
       }
       case "backup-status":
-        backupStatus(ctx);
+        backupStatus(own);
         return 0;
       case "backup-list": {
-        const appName = requireApp(ctx, name);
-        const backups = await listBackups(openStorage(ctx), appName);
+        const appName = requireAppIn(ctx, name, space);
+        const backups = await listBackups(openStorage(inSpaceOf(ctx, appName)), appName);
         if (backups.length === 0) ctx.sys.log(`Belum ada backup untuk ${appName}.`);
         for (const b of backups) ctx.sys.log(`${new Date(/** @type {number} */ (b.time)).toISOString()}  ${size(b.size).padStart(9)}  ${path.basename(b.key)}`);
         return 0;
       }
       case "backup-verify": {
-        const appName = requireApp(ctx, name);
-        const s3 = openStorage(ctx);
+        const appName = requireAppIn(ctx, name, space);
+        const s3 = openStorage(inSpaceOf(ctx, appName));
         const key = await readPrivateKey(ctx, flagValue("--key-file"));
         const result = await verifyBackup({ paths: ctx.paths, sys: ctx.sys, snapshot: ctx.snapshot }, s3, appName, positional[1] ?? "latest", key);
         ctx.sys.log(`${path.basename(result.key)}: dibuat ${result.manifest.createdAt}, versi ${result.manifest.release?.sha?.slice(0, 7) ?? "-"}`);
@@ -1123,8 +1473,8 @@ export async function main(argv, ctx) {
         return 0;
       }
       case "backup-restore": {
-        const appName = requireApp(ctx, name);
-        openStorage(ctx); // belum diatur = ditolak sebelum bertanya
+        const appName = requireAppIn(ctx, name, space);
+        openStorage(inSpaceOf(ctx, appName)); // belum diatur = ditolak sebelum bertanya
         const which = positional[1] ?? "latest";
         ctx.sys.log(
           `Data ${appName} akan diganti dengan backup "${which}"${flags.has("--with-env") ? " (termasuk .env)" : ""}. App dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.`,

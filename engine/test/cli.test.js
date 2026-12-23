@@ -1,14 +1,20 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { execArgs, logsArgs, main } from "../lib/cli.js";
+import { readBackupConfig } from "../lib/backup.js";
+import { execArgs, logsArgs, main, USAGE } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
+import { modeSpaces } from "../lib/dns-modes.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
+import { DeployError } from "../lib/errors.js";
+import { listJobs, readJob, startJob } from "../lib/jobs.js";
 import { readPanelState } from "../lib/panel.js";
-import { appPaths, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
+import { appPaths, isRegistered, listAppNames, movingFrom, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
 import { PHP_BUILDS } from "../lib/runtime-sources.js";
+import { allowedDomains, createSpace, readSpaces, sliceName, spaceOf, spacePaths } from "../lib/spaces.js";
 import { platformPaths } from "../lib/system.js";
 import {
   BINARY_FILES,
@@ -255,7 +261,8 @@ describe("perintah lain", () => {
 });
 
 describe("app exec", () => {
-  it("systemd-run sebagai user app, env dari shared/.env, folder release aktif; node → path absolut", () => {
+  it("systemd-run sebagai user app, env dari shared/.env, folder release aktif; node → path absolut", async () => {
+    await main(["register", "words"], ctx().context);
     assert.deepEqual(execArgs(env.paths, "words", ["node", "dist/cli/user-create.js", "--admin"], true), [
       "--quiet",
       "--wait",
@@ -263,6 +270,13 @@ describe("app exec", () => {
       "--pty",
       "--uid=app-words",
       "--gid=app-words",
+      "--slice=shiplite-main.slice",
+      "--property",
+      "ProtectProc=invisible",
+      "--property",
+      `TemporaryFileSystem=${env.paths.apps}:ro`,
+      "--property",
+      `BindPaths=${appPaths(env.paths, "words").dir}`,
       "--property",
       `EnvironmentFile=${appPaths(env.paths, "words").env}`,
       "--property",
@@ -1134,5 +1148,474 @@ describe("perintah pintu tunnel", () => {
     const help = await cli(["help"]);
     assert.match(help.logs.join("\n"), /panel-tunnel on\|off/);
     assert.match(help.logs.join("\n"), /panel-url \[--motd\]/);
+  });
+});
+
+describe("spaces in the terminal", () => {
+  let toko = "";
+  beforeEach(async () => {
+    toko = (await createSpace(ctx().context, { name: "Toko Budi", limits: null })).id;
+  });
+
+  /** systemd here knows every unit: enabled and active. @param {string} [answer] typed at every question */
+  function terminal(answer = "") {
+    const fake = fakeSystem({ runHook: (cmd, args) => (cmd === "systemctl" && args[0] === "is-enabled" ? { status: 0, stdout: "enabled\n", stderr: "" } : undefined) });
+    return { fake, context: { paths: env.paths, sys: fake.sys, ask: async () => answer } };
+  }
+  /** @param {string[]} argv @param {string} [answer] @param {object} [more] */
+  async function run(argv, answer, more = {}) {
+    const { fake, context } = terminal(answer);
+    const code = await main(argv, { ...context, ...more });
+    return { code, text: fake.logs.join("\n"), calls: fake.calls };
+  }
+  /** An app that runs. @param {string} name @param {number} port @param {string} [space] */
+  async function install(name, port, space) {
+    assert.equal((await run(["register", name, ...(space === undefined ? [] : ["--space", space])])).code, 0);
+    const archive = makeArchive(env.root, nodeManifest(name, { port, domains: [`${name}.example.com`] }), NODE_FILES);
+    await deploy({ paths: env.paths, sys: fakeSystem().sys, name, sha: "abcdef1", archive, stableMs: 0 });
+  }
+  const spaceNamed = (/** @type {string} */ name) => readSpaces(env.paths).find((space) => space.name === name);
+
+  it("list has the column RUANG only when there are several spaces", async () => {
+    await run(["register", "words"]);
+    await run(["register", "kedai", "--space", "toko budi"]);
+    installPanelBundle(env.paths);
+    await main(["panel-deploy", "--ip", "203.0.113.10"], { paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => "203.0.113.10" });
+    const { text } = await run(["list"]);
+    assert.match(text, /^APP\s+RUANG\s+TIPE/m);
+    assert.match(text, /^kedai\s+Toko Budi\s+-/m);
+    assert.match(text, /^words\s+Utama\s+-/m);
+    assert.match(text, /^panel\s+-\s+node/m);
+    const json = JSON.parse((await run(["list", "--json"])).text);
+    assert.deepEqual(json.map((/** @type {any} */ app) => app.space), [toko, null, "main"]);
+
+    fs.rmSync(env.paths.spaces);
+    fs.writeFileSync(appPaths(env.paths, "kedai").registration, "{}");
+    const single = await run(["list"]);
+    assert.doesNotMatch(single.text, /RUANG/);
+    assert.ok(!("space" in JSON.parse((await run(["list", "--json"])).text)[0]));
+  });
+
+  it("list still shows the apps when a space, or the list of spaces, cannot be read", async () => {
+    await run(["register", "words"]);
+    fs.writeFileSync(appPaths(env.paths, "words").registration, JSON.stringify({ space: "szzzzz" }));
+    assert.match((await run(["list"])).text, /^words\s+\?\s+-/m);
+    fs.writeFileSync(env.paths.spaces, "{");
+    const { code, text } = await run(["list"]);
+    assert.equal(code, 0);
+    assert.match(text, /^words /m);
+    assert.match(text, /^! daftar ruang rusak/m);
+  });
+
+  it("space add, rename, limit and list", async () => {
+    const added = await run(["space", "add", "Sari"]);
+    assert.equal(added.code, 0);
+    const sari = spaceNamed("Sari");
+    assert.equal(sari?.limits, null);
+    assert.match(added.text, new RegExp(`^✓ Ruang "Sari" dibuat \\(id ${sari?.id}\\), tanpa batas RAM dan disk\\.$`, "m"));
+    assert.ok(added.text.includes(`panel-user add <nama> member ${sari?.id}`));
+    assert.ok(added.calls.some((call) => call.startsWith("logger -t shiplite -- [cli] space-create")));
+    assert.ok(fs.existsSync(path.join(env.paths.systemdDir, sliceName(sari?.id ?? ""))));
+
+    assert.equal((await run(["space", "rename", "sari", "Warung Sari"])).code, 0);
+    assert.equal(spaceNamed("Warung Sari")?.id, sari?.id);
+
+    assert.equal((await run(["space", "limit", "Warung Sari", "--ram", "512", "--disk", "2048"])).code, 0);
+    assert.deepEqual(spaceNamed("Warung Sari")?.limits, { memoryMb: 512, diskMb: 2048 });
+    const slice = () => fs.readFileSync(path.join(env.paths.systemdDir, sliceName(sari?.id ?? "")), "utf8");
+    assert.match(slice(), /^MemoryMax=512M$/m);
+    assert.match((await run(["space", "list"])).text, /^Warung Sari\s+s\w{5}\s+aktif\s+- dari 512 MB\s+- dari 2048 MB\s+-$/m);
+
+    assert.equal((await run(["space", "limit", sari?.id ?? "", "--no-limit"])).code, 0);
+    assert.equal(spaceNamed("Warung Sari")?.limits, null);
+    assert.doesNotMatch(slice(), /MemoryMax/);
+  });
+
+  it("space list names the apps, frozen spaces, and apps without a space", async () => {
+    await install("kedai", 4301, toko);
+    await run(["register", "words"]);
+    assert.equal((await run(["space", "freeze", "Toko Budi"])).code, 0);
+    fs.writeFileSync(appPaths(env.paths, "words").registration, JSON.stringify({ space: "szzzzz" }));
+    const { code, text } = await run(["space", "list"]);
+    assert.equal(code, 0);
+    assert.match(text, /^RUANG\s+ID\s+STATUS\s+RAM\s+DISK\s+APLIKASI$/m);
+    assert.match(text, /^Utama\s+main\s+aktif\s+-\s+-\s+-$/m);
+    assert.match(text, new RegExp(`^Toko Budi\\s+${toko}\\s+dibekukan\\s.*\\skedai$`, "m"));
+    assert.match(text, /^! ruang app "words" tidak dapat ditentukan/m);
+
+    const { fake, context } = terminal();
+    const silent = { ...fake.sys, run: (/** @type {string} */ cmd, /** @type {string[]} */ args) => (args[0] === "show" ? { status: 1, stdout: "", stderr: "" } : fake.sys.run(cmd, args)) };
+    assert.equal(await main(["space", "list"], { ...context, sys: silent }), 0);
+    assert.match(fake.logs.join("\n"), new RegExp(`^Toko Budi\\s+${toko}\\s+dibekukan\\s+-\\s[^]*systemd tidak menjawab`, "m"));
+  });
+
+  it("refuses a quota that is not complete, and forms it does not know, without changing anything", async () => {
+    const before = fs.readFileSync(env.paths.spaces, "utf8");
+    for (const args of [
+      ["limit", "Toko Budi"],
+      ["limit", "Toko Budi", "--ram", "512"],
+      ["limit", "Toko Budi", "--disk", "2048"],
+      ["limit", "Toko Budi", "--ram", "512", "--disk", "2048", "--no-limit"],
+      ["limit", "Toko Budi", "--ram", "512M", "--disk", "2048"],
+      ["limit", "Toko Budi", "--ram", "1", "--disk", "2048"],
+      ["limit", "Tidak Ada", "--no-limit"],
+      ["add"],
+      ["add", "Toko", "Sari"],
+      ["add", "Toko Budi"],
+      ["rename", "Toko Budi"],
+      ["remove", "Toko Budi", "--purge"],
+      ["freeze", "main"],
+      ["hapus", "Toko Budi"],
+      ["measure"],
+      [],
+    ]) {
+      const { code, text } = await run(["space", ...args], "Toko Budi");
+      assert.equal(code, 1, args.join(" "));
+      assert.match(text, /✗ /, args.join(" "));
+    }
+    assert.equal(fs.readFileSync(env.paths.spaces, "utf8"), before);
+  });
+
+  it("freeze and unfreeze do what the jobs do", async () => {
+    await install("kedai", 4301, toko);
+    const frozen = await run(["space", "freeze", toko]);
+    assert.equal(frozen.code, 0, frozen.text);
+    assert.equal(spaceNamed("Toko Budi")?.frozen, true);
+    assert.match(frozen.text, /✓ kedai dihentikan/);
+    assert.ok(frozen.calls.some((call) => call.startsWith(`logger -t shiplite -- [cli] space-freeze ${toko}`)));
+    assert.equal((await run(["restart", "kedai"])).code, 1);
+    assert.equal((await run(["space", "unfreeze", "Toko Budi"])).code, 0);
+    assert.equal(spaceNamed("Toko Budi")?.frozen, false);
+  });
+
+  it("freezes beside a heavy job of the panel, but not beside other work on that space", async () => {
+    const { context } = terminal();
+    await startJob(context, { type: "backup-now", target: null, space: "main", actor: "budi" });
+    const { id: other } = await createSpace(context, { name: "Kafe", limits: null });
+    const elsewhere = await startJob(context, { type: "space-freeze", target: null, actor: "budi", args: { space: other } });
+    const work = await startJob(context, { type: "space-freeze", target: null, actor: "budi", args: { space: toko } });
+    const refused = await run(["space", "freeze", toko]);
+    assert.equal(refused.code, 1);
+    assert.match(refused.text, /Pekerjaan lain sedang berjalan: space-freeze Toko Budi/);
+    assert.equal(elsewhere.status, "running");
+    assert.equal(spaceNamed("Toko Budi")?.frozen, false);
+    fs.rmSync(path.join(env.paths.jobs, work.id), { recursive: true });
+    const { code, text } = await run(["space", "freeze", toko]);
+    assert.equal(code, 0, text);
+    assert.equal(spaceNamed("Toko Budi")?.frozen, true);
+  });
+
+  /**
+   * Run a command that has to wait for the lock of the app kedai, and do something meanwhile.
+   * @param {string[]} argv @param {string} answer
+   * @param {(context: ReturnType<typeof terminal>["context"]) => Promise<void>} meanwhile
+   */
+  async function during(argv, answer, meanwhile) {
+    const { fake, context } = terminal(answer);
+    const release = holdLock(appPaths(env.paths, "kedai").lock, "restart");
+    let waited = 0;
+    const sleep = async () => {
+      waited += 1;
+      if (waited > 1) return;
+      try {
+        await meanwhile(terminal().context);
+      } finally {
+        release();
+      }
+    };
+    const code = await main(argv, { ...context, sys: { ...fake.sys, sleep } });
+    assert.ok(waited > 0, "it had to wait");
+    return { code, text: fake.logs.join("\n") };
+  }
+  const command = (/** @type {string} */ target) => ({ type: /** @type {const} */ ("app-exec"), target, actor: "budi", args: { command: "node -v" } });
+
+  it("work on a space holds up only the jobs that a job of the panel would", async () => {
+    await install("kedai", 4301, toko);
+    await install("words", 4302);
+    const { id: other } = await createSpace(terminal().context, { name: "Kafe", limits: null });
+    for (const [argv, name] of /** @type {[string[], string][]} */ ([
+      [["space", "freeze", toko], "space-freeze"],
+      [["space", "unfreeze", toko], "space-unfreeze"],
+      [["space", "remove", toko, "--without-backup"], "space-remove"],
+    ])) {
+      const { code, text } = await during(argv, "Toko Budi", async (context) => {
+        const started = await startJob(context, command("words"));
+        assert.equal(started.status, "running", name);
+        await assert.rejects(startJob(context, command("kedai")), DeployError, name);
+        const again = startJob(context, { type: "space-freeze", target: null, actor: "budi", args: { space: toko } });
+        await assert.rejects(again, new RegExp(`Pekerjaan lain sedang berjalan: ${name} Toko Budi`));
+        const elsewhere = await startJob(context, { type: "space-freeze", target: null, actor: "budi", args: { space: other } });
+        assert.equal(elsewhere.status, "running", name);
+        fs.rmSync(path.join(env.paths.jobs, elsewhere.id), { recursive: true });
+        const mine = listJobs(context, [null]).find(({ type }) => type === name);
+        assert.deepEqual([mine?.type, mine?.target, mine?.status, mine?.actor], [name, "Toko Budi", "running", "terminal"]);
+        assert.ok(!listJobs(context, ["main"]).some(({ type }) => type === name));
+        // Long work has no unit, and still runs after the time a unit has to start.
+        const { sys } = fakeSystem({ activeState: () => "inactive" });
+        const later = { ...context, sys: { ...sys, now: () => new Date(Date.parse(mine?.startedAt ?? "") + 60 * 60_000) } };
+        assert.equal(listJobs(later, [null]).find(({ id }) => id === mine?.id)?.status, "running");
+        // The command ends, so that it is not in the way of the next round.
+        fs.rmSync(path.join(env.paths.jobs, started.id), { recursive: true });
+      });
+      assert.equal(code, 0, text);
+      assert.equal(listJobs(terminal().context, [null]).find(({ type }) => type === name)?.status, "ok");
+    }
+  });
+
+  it("a command of the same space is in the way of removing it, one of another space is not", async () => {
+    await install("kedai", 4301, toko);
+    await install("words", 4302);
+    const { context } = terminal();
+    await startJob(context, command("words"));
+    const started = await startJob(context, command("kedai"));
+    const remove = ["space", "remove", toko, "--without-backup"];
+    const { code, text } = await run(remove, "Toko Budi");
+    assert.equal(code, 1);
+    assert.match(text, /Pekerjaan lain sedang berjalan: app-exec kedai/);
+    assert.equal(spaceOf(env.paths, "kedai"), toko);
+    fs.rmSync(path.join(env.paths.jobs, started.id), { recursive: true });
+    assert.equal((await run(remove, "Toko Budi")).code, 0);
+  });
+
+  it("a cause is for the terminal and the journal, not for the log that managers read", async () => {
+    await install("kedai", 4301, toko);
+    const { fake, context } = terminal();
+    const answer = fake.sys.run;
+    const run = (/** @type {Parameters<typeof answer>} */ ...[cmd, args, opts]) =>
+      cmd === "systemctl" && args[0] === "disable" ? { status: 1, stdout: "", stderr: "SEBAB-RINCI" } : answer(cmd, args, opts);
+    assert.equal(await main(["space", "freeze", toko], { ...context, sys: { ...fake.sys, run } }), 1);
+    // The name of the job and the id of the space are for the journal only.
+    assert.match(fake.logs.join("\n"), /^kedai: systemctl disable .*[^]*SEBAB-RINCI/m);
+    assert.doesNotMatch(fake.logs.join("\n"), new RegExp(`space-freeze|${toko}`));
+    assert.ok(fake.calls.some((call) => call.startsWith(`logger -t shiplite -- [cli] space-freeze ${toko}: kedai:`) && call.includes("SEBAB-RINCI")), fake.calls.join("\n"));
+    const [job] = listJobs(context, [null]);
+    assert.equal(job?.status, "failed");
+    const { text } = readJob(context, job?.id ?? "");
+    assert.match(text, /kedai sudah berhenti, tetapi pembekuannya belum selesai/);
+    assert.doesNotMatch(text + job?.error, /SEBAB-RINCI/);
+  });
+
+  it("the log of the work is in the job list, and a terminal that was closed holds up nothing", async () => {
+    await install("kedai", 4301, toko);
+    assert.equal((await run(["space", "freeze", toko])).code, 0);
+    const { context } = terminal();
+    const [job] = listJobs(context, [null]);
+    const id = job?.id ?? "";
+    assert.match(readJob(context, id).text, /✓ kedai dihentikan/);
+
+    // As left by a process that was killed: first one that is gone, then its number in use by another process.
+    const file = path.join(env.paths.jobs, id, "job.json");
+    const record = { ...JSON.parse(fs.readFileSync(file, "utf8")), status: "running", finishedAt: null };
+    const gone = spawnSync("true").pid;
+    for (const owner of [{ pid: gone, start: 1 }, { pid: process.pid, start: 1 }]) {
+      fs.writeFileSync(file, JSON.stringify({ ...record, owner }));
+      assert.equal(listJobs(context, [null]).find((other) => other.id === id)?.status, "lost");
+      fs.writeFileSync(file, JSON.stringify({ ...record, owner }));
+      assert.equal((await run(["space", "freeze", toko])).code, 0);
+    }
+  });
+
+  it("space domain allow and disallow", async () => {
+    assert.equal((await run(["space", "domain", "allow", "Toko Budi", "blog.example.com"])).code, 0);
+    assert.deepEqual(allowedDomains(env.paths, toko), ["blog.example.com"]);
+    assert.equal((await run(["space", "domain", "disallow", toko, "blog.example.com"])).code, 0);
+    assert.deepEqual(allowedDomains(env.paths, toko), []);
+    for (const argv of [["allow", toko], ["izinkan", toko, "blog.example.com"], ["allow", toko, "https://blog.example.com"], ["allow", "Tidak Ada", "blog.example.com"]]) {
+      assert.equal((await run(["space", "domain", ...argv])).code, 1, argv.join(" "));
+    }
+  });
+
+  it("exec refuses an option before the name of the app", async () => {
+    await install("words", 4302);
+    for (const argv of [["--space", "words", "ls"], ["--space", "main", "words", "ls"], ["-x", "words", "ls"]]) {
+      const { code, text } = await run(["exec", ...argv]);
+      assert.equal(code, 1);
+      assert.match(text, /^✗ .*nama app.*lebih dahulu/m);
+    }
+  });
+
+  it("remove says what goes and what stays, and wants the name of the space", async () => {
+    await install("kedai", 4301, toko);
+    await install("words", 4302);
+    const refused = await run(["space", "remove", "Toko Budi"], toko);
+    assert.equal(refused.code, 1);
+    assert.match(refused.text, /HAPUS ruang "Toko Budi"/);
+    assert.match(refused.text, /kedai/);
+    assert.match(refused.text, /Tidak dihapus: .*penyimpanan/);
+    assert.match(refused.text, /konfirmasi tidak cocok; tidak ada yang dihapus/);
+    assert.deepEqual([spaceNamed("Toko Budi")?.frozen, isRegistered(env.paths, "kedai")], [false, true]);
+
+    // Its variables would be lost: there is no storage.
+    fs.writeFileSync(appPaths(env.paths, "kedai").env, "A=satu\n");
+    const kept = await run(["space", "remove", "Toko Budi"], "Toko Budi");
+    assert.equal(kept.code, 1);
+    assert.match(kept.text, /--without-backup/);
+    assert.equal(isRegistered(env.paths, "kedai"), true);
+
+    await startAndFinishJob();
+    const removed = await run(["space", "remove", "Toko Budi", "--without-backup"], "Toko Budi");
+    assert.equal(removed.code, 0, removed.text);
+    assert.equal(spaceNamed("Toko Budi"), undefined);
+    assert.deepEqual([fs.existsSync(appPaths(env.paths, "kedai").dir), isRegistered(env.paths, "words")], [false, true]);
+    const jobs = listJobs(terminal().context);
+    assert.ok(!jobs.some(({ id }) => id === "20261124100000-abcdef"), "the log of its commands may hold its data");
+    assert.deepEqual(jobs.map(({ type, space, status }) => [type, space, status]).sort(), [["space-remove", null, "failed"], ["space-remove", null, "ok"]]);
+  });
+
+  /** A job of the space, as the panel would leave it. */
+  async function startAndFinishJob() {
+    const id = "20261124100000-abcdef";
+    fs.mkdirSync(path.join(env.paths.jobs, id), { recursive: true });
+    const record = { id, type: "backup-now", target: null, space: toko, actor: "budi", startedAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z", status: "ok", error: null, args: {} };
+    fs.writeFileSync(path.join(env.paths.jobs, id, "job.json"), JSON.stringify(record));
+  }
+
+  it("move shows the consequences once, and wants the name of the app", async () => {
+    await install("kedai", 4301, toko);
+    const refused = await run(["space", "move", "kedai", "utama"], "ya");
+    assert.equal(refused.code, 1);
+    assert.match(refused.text, /dapat dilihat anggota ruang tujuan/);
+    assert.equal(spaceOf(env.paths, "kedai"), toko);
+    const moved = await run(["space", "move", "kedai", "utama"], "kedai");
+    assert.equal(moved.code, 0, moved.text);
+    assert.equal(spaceOf(env.paths, "kedai"), "main");
+    assert.equal(moved.text.split("dapat dilihat anggota ruang tujuan").length, 2);
+    assert.ok(moved.calls.some((call) => call.endsWith(`app-move kedai: ${toko} → main`)));
+    assert.equal((await run(["space", "move", "kedai", "main"], "kedai")).code, 1);
+
+    // Stopped after the owner was written: the same command finishes it, as `periksa` says.
+    const file = appPaths(env.paths, "kedai").registration;
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), moving_from: toko }));
+    assert.match((await run(["periksa"], "", { fetch: tunnelFetch(false), detectIp: async () => "203.0.113.10" })).text, /sudo shiplite space move kedai main/);
+    const finished = await run(["space", "move", "kedai", "main"], "kedai");
+    assert.equal(finished.code, 0, finished.text);
+    assert.ok(finished.calls.some((call) => call.endsWith(`app-move kedai: ${toko} → main`)));
+    assert.equal(movingFrom(env.paths, "kedai"), null);
+  });
+
+  it("--space: connections are stored for that space, by name or id", async () => {
+    const cloudflare = fakeCloudflare();
+    const dns = await run(["dns-setup", "--ip", "203.0.113.10", "--space", "Toko Budi"], "", { readSecret: async () => "token-toko", cloudflare: cloudflare.factory });
+    assert.equal(dns.code, 0, dns.text);
+    assert.equal(readDnsConfig(spacePaths(env.paths, toko))?.apiToken, "token-toko");
+    assert.equal(readDnsConfig(env.paths), null);
+    assert.ok(dns.text.includes(`dns-sync --space ${toko}`));
+    const status = await run(["dns-status", "--space", toko], "", { cloudflare: cloudflare.factory });
+    assert.equal(status.code, 0, status.text);
+    assert.equal((await run(["dns-status"], "", { cloudflare: cloudflare.factory })).code, 1, "main has none");
+
+    /** @type {Map<string, Buffer>} */
+    const objects = new Map();
+    const s3 = () => ({
+      putObject: async (/** @type {string} */ key, /** @type {Buffer} */ data) => void objects.set(key, data),
+      getObject: async (/** @type {string} */ key) => objects.get(key),
+      deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
+      listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, { length }]) => ({ key, size: length, lastModified: "" })),
+    });
+    const answers = ["https://s3.example.com", "example-backup", "AKIA0123456789ABCDEF", "SUDAH"];
+    const backup = await run(["backup-setup", "--space", toko], "", { s3, ask: async () => answers.shift() ?? "", readSecret: async () => "contohkuncirahasiauji" });
+    assert.equal(backup.code, 0, backup.text);
+    assert.equal(readBackupConfig(spacePaths(env.paths, toko))?.bucket, "example-backup");
+    assert.equal(readBackupConfig(env.paths), null);
+    assert.ok(backup.text.includes(`backup-now --space ${toko}`));
+    assert.match((await run(["backup-status", "--space", toko])).text, /example-backup/);
+    assert.match((await run(["backup-status"])).text, /Backup belum diatur/);
+    assert.equal((await run(["backup-now", "--space", toko], "", { s3 })).code, 0);
+    assert.equal((await run(["backup-now"], "", { s3 })).code, 1, "without --space it is about main");
+    assert.equal((await run(["backup-run", "--space", "main"], "", { s3 })).code, 0, "at night missing storage is no error");
+  });
+
+  it("--space: an app of another space is refused; without it an app is in its own space", async () => {
+    await install("kedai", 4301, toko);
+    await install("words", 4302);
+    for (const argv of [["register", "kedai", "--rotate-key"], ["dns-sync", "kedai"], ["backup-now", "kedai"], ["backup-list", "kedai"], ["backup-verify", "kedai"], ["backup-restore", "kedai"], ["github-link", "kedai", "contoh/kedai"]]) {
+      const { code, text } = await run([...argv, "--space", "main"], "kedai");
+      assert.equal(code, 1, argv.join(" "));
+      assert.match(text, /^✗ app "kedai" tidak berada di ruang "Utama"/m, argv.join(" "));
+    }
+    assert.equal((await run(["register", "kedai", "--rotate-key", "--space", toko])).code, 0);
+    assert.equal((await run(["register", "kedai", "--rotate-key"])).code, 0);
+  });
+
+  it("--space on dns-manual keeps to the domains of that space", async () => {
+    await install("words", 4302);
+    assert.equal((await run(["dns-manual", "words.example.com", "--space", toko])).code, 1);
+    assert.equal((await run(["dns-manual", "kedai.example.org", "--space", toko])).code, 0);
+    assert.equal(modeSpaces({ paths: env.paths })("kedai.example.org"), toko);
+    assert.ok((await run(["dns-auto", "kedai.example.org"])).text.includes(`dns-sync --space ${toko}`));
+  });
+
+  it("--space is never ignored", async () => {
+    await run(["register", "words"]);
+    for (const argv of [
+      ["register", "baru", "--space"],
+      ["register", "baru", "--space", "--rotate-key"],
+      ["register", "baru", "--space", "Tidak Ada"],
+      ["register", "baru", `--space=${toko}`],
+      ["register", "baru", "--space", toko, "--space", "main"],
+      ["env", "words", "--keys", "--space", toko],
+      ["remove", "words", "--space", toko],
+    ]) {
+      const { code, text } = await run(argv, "words");
+      assert.equal(code, 1, argv.join(" "));
+      assert.match(text, /^✗ .*(--space|ruang)/m, argv.join(" "));
+    }
+    assert.deepEqual(listAppNames(env.paths), ["words"]);
+  });
+
+  it("a name that is the id of another space is refused", async () => {
+    await run(["space", "add", toko]);
+    const { code, text } = await run(["register", "baru", "--space", toko]);
+    assert.equal(code, 1);
+    assert.match(text, /dua ruang/);
+    assert.equal((await run(["register", "baru", "--space", "Toko Budi"])).code, 0);
+  });
+
+  it("panel-user add with a role gives the panel the id of the space", async () => {
+    installPanelBundle(env.paths);
+    await main(["panel-deploy", "--ip", "203.0.113.10"], { paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => "203.0.113.10" });
+    /** @type {string[][]} */
+    const asked = [];
+    const panelCli = (/** @type {string[]} */ args) => {
+      asked.push(args);
+      return { status: 0, stdout: `${JSON.stringify({ code: "7KQM-2XPA", expiresAt: "x", username: "sari" })}\n`, stderr: "" };
+    };
+    assert.equal((await run(["panel-user", "add", "sari", "member", "Toko Budi"], "", { panelCli })).code, 0);
+    assert.equal((await run(["panel-user", "add", "sari", "manager"], "", { panelCli })).code, 0);
+    assert.deepEqual(asked, [["add", "sari", "member", toko], ["add", "sari", "manager"]]);
+    for (const more of [["member"], ["member", "Tidak Ada"], ["manager", toko], ["anggota", toko], ["member", toko, "lagi"]]) {
+      assert.equal((await run(["panel-user", "add", "sari", ...more], "", { panelCli })).code, 1, more.join(" "));
+    }
+    assert.equal((await run(["panel-user", "reset", "sari", "manager"], "", { panelCli })).code, 1);
+    assert.equal(asked.length, 2);
+  });
+
+  it("the help names every form, and not the internal one", () => {
+    for (const word of ["space list", "space add", "space rename", "space limit", "--no-limit", "space freeze", "space unfreeze", "space remove", "--without-backup", "space move", "space sync", "space domain allow | disallow", "--space <ruang>", "member <ruang>"]) {
+      assert.ok(USAGE.includes(word), word);
+    }
+    assert.doesNotMatch(USAGE, /measure/);
+  });
+});
+
+describe("the panel service", () => {
+  it("starts with a small young generation, also after an update of a panel from 0.5", async () => {
+    const flag = "--max-semi-space-size=1";
+    const service = () => {
+      const { dropInDir } = appPaths(env.paths, "panel");
+      return fs.readdirSync(dropInDir).map((file) => fs.readFileSync(path.join(dropInDir, file), "utf8")).join("\n");
+    };
+    installPanelBundle(env.paths);
+    const template = path.join(env.paths.panelBundle, "deploy.template.json");
+    const now = fs.readFileSync(template, "utf8");
+    const old = JSON.parse(now);
+    old.start = old.start.filter((/** @type {string} */ part) => part !== flag);
+    fs.writeFileSync(template, JSON.stringify(old));
+    const context = () => ({ paths: env.paths, sys: fakeSystem().sys, env: {}, detectIp: async () => "203.0.113.10" });
+    assert.equal(await main(["panel-deploy", "--ip", "203.0.113.10"], context()), 0);
+    assert.ok(!service().includes(flag));
+    fs.writeFileSync(template, now);
+    assert.equal(await main(["panel-deploy"], context()), 0);
+    assert.match(service(), new RegExp(`^ExecStart=.*/node .*${flag} .*dist/index\\.js$`, "m"));
   });
 });

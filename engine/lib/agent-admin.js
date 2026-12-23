@@ -1,12 +1,14 @@
 // @ts-check
 // Operasi agent yang hanya ada di socket admin (/run/shiplite/admin.sock, grup platform-admin: hanya panel). Modul ini
 // hanya dimuat dalam mode itu; pemeriksaan permintaan dan jawaban ada di agent.js. Kode 2FA diperiksa panel, bukan di sini.
+// Spaces: every operation has a scope in agent.js (OPERATION_SCOPES), checked before its handler. ctx.paths are those of the
+// space in ctx.space, so a handler reads connections only through ctx.
 //
 // Setiap operasi yang mengubah sesuatu dicatat ke journald dengan pelakunya. Private key SSH, token, Secret Access Key,
 // kunci berkas cadangan, kunci GitHub App, `code` dan `state` dari GitHub, dan nilai env tidak pernah masuk log atau
 // pesan error.
 import path from "node:path";
-import { AgentError, agentLog, changeEnv, checkPanelEnv, requireApp } from "./agent.js";
+import { AgentError, agentLog, appSummary, changeEnv, checkPanelEnv, enterScope, requireApp } from "./agent.js";
 import { checkManifest, deployHost, registerApp } from "./app-admin.js";
 import { BackupError, listBackups } from "./backup.js";
 import { backupHeader, backupOverview, disconnectStorage, openStorage, saveStorage, testStoredStorage } from "./backup-admin.js";
@@ -20,16 +22,21 @@ import { envValueProblem, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { DeployError, RuntimeError } from "./errors.js";
 import { disconnectGithub, finishGithub, githubStatus, listRepos, startGithub } from "./github-admin.js";
 import { inspectRepo, repoForNewApp, repoProgress, rotateRepoKey } from "./github-setup.js";
-import { listJobs, pruneJobs, readJob, startJob, stopJob, whileIdle } from "./jobs.js";
+import { isSpaceJob, jobScope, listJobs, pruneJobs, readJob, startJob, stopJob, whileIdle } from "./jobs.js";
 import { detectIp, PANEL_NAME } from "./panel.js";
-import { isRegistered } from "./registry.js";
+import { isRegistered, listAppNames } from "./registry.js";
 import { readCatalog } from "./runtime.js";
 import { latestNodeVersions, listRuntimes } from "./runtime-install.js";
 import { PHP_BUILDS } from "./runtime-sources.js";
+import { planMove } from "./space-admin.js";
+import { allowDomain, disallowDomain } from "./space-domains.js";
+import { oldestBackup, readSpaceUsage, serverTotals, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
+import { allowedDomains, appsOf, createSpace, MAIN_SPACE, ownerOf, PANEL_SPACE, readSpaces, setLimits, updateSpace } from "./spaces.js";
 import { S3Error } from "./s3.js";
 import { CommandError } from "./system.js";
 
 /** @typedef {import("./agent.js").AgentContext} AgentContext */
+/** @typedef {import("./agent.js").ScopedContext} ScopedContext */
 /** @typedef {Record<string, unknown>} Request */
 
 const MAX_ENV_NAMES = 200;
@@ -44,6 +51,16 @@ const APP_CHANGING_JOBS = new Set(["app-remove", "app-exec", "backup-restore", "
 const DNS_JOBS = ["dns-sync", "dns-origin", "app-remove"];
 /** @type {import("./jobs.js").JobType[]} */
 const STORAGE_JOBS = ["backup-now", "backup-verify", "backup-restore"];
+
+/** Running jobs of these types that use the connections of ctx.space; an app that moves uses those of both spaces, and freezing or removing a space all of its own. @param {ScopedContext} ctx @param {import("./jobs.js").JobType[]} types */
+const using = ({ space }, types) => (/** @type {import("./jobs.js").JobRecord} */ job) =>
+  (job.type === "app-move" && [job.args.from, job.args.to].includes(space)) ||
+  (isSpaceJob(job.type) && job.args.space === space) ||
+  types.includes(job.type) && (job.space === space || (job.space === PANEL_SPACE && space === MAIN_SPACE));
+
+/** Is this app name in use by another space (or by one that cannot be determined)? @param {ScopedContext} ctx @param {unknown} name */
+const isForeign = ({ paths, space }, name) =>
+  name === PANEL_NAME ? space !== MAIN_SPACE : typeof name === "string" && isRegistered(paths, name) && ownerOf(paths, name) !== space;
 
 /** @param {unknown} name */
 function refusePanel(name) {
@@ -111,6 +128,21 @@ function storedOriginIp(ctx) {
   }
 }
 
+/** The space of an operation with scope "app" or "space". @param {ScopedContext} ctx */
+function spaceName({ space }) {
+  if (space === null) throw new Error("operasi tanpa ruang");
+  return space;
+}
+
+/** @param {import("./spaces.js").SpaceLimits | null} limits */
+const limitText = (limits) => (limits === null ? "tanpa batas" : `RAM ${limits.memoryMb} MB, disk ${limits.diskMb} MB`);
+
+/** Test for items about one app: is it an app of ctx.space? @param {ScopedContext} ctx */
+function isOwn(ctx) {
+  const names = appsOf(ctx.paths, spaceName(ctx));
+  return (/** @type {{ app: string }} */ { app }) => names.includes(app);
+}
+
 /** @param {unknown} value @returns {Buffer | null} null = tidak dikirim */
 function fileKeyOf(value) {
   if (value === undefined || value === null) return null;
@@ -129,16 +161,17 @@ function textOf(req, field) {
   return value;
 }
 
-/** @type {Record<string, (ctx: AgentContext, req: Request, actor: string) => unknown>} */
+/** @type {Record<string, (ctx: ScopedContext, req: Request, actor: string) => unknown>} */
 const HANDLERS = {
   "app-register": async (ctx, req, actor) => {
     const name = textOf(req, "name");
     refusePanel(name);
+    if (isForeign(ctx, name)) throw new AgentError("Nama ini sudah dipakai di server");
     if (isRegistered(ctx.paths, name)) throw new AgentError(`aplikasi "${name}" sudah terdaftar`);
     const port = /** @type {number | undefined} */ (req.port ?? undefined); // diperiksa registerApp
     if (req.key !== undefined && typeof req.key !== "boolean") throw new AgentError("key harus true atau false");
     const { origin, audit } = await originOf(ctx, name, req.origin);
-    const key = await registerApp(ctx, name, { port, key: req.key, origin });
+    const key = await registerApp(ctx, name, { port, key: req.key, origin, space: spaceName(ctx) });
     agentLog(ctx, `app-register ${name}${audit}`, actor);
     return deployKey(ctx, key);
   },
@@ -150,12 +183,17 @@ const HANDLERS = {
     // App bound to a repository: the new key goes straight to its GitHub secrets, not through the panel.
     // Logged before it is sent: GitHub may hold the key even when the rotation fails afterwards.
     const sent = await rotateRepoKey(ctx, name, (repo) => agentLog(ctx, `app-rotate-key ${name}: mengirim kunci ke ${repoText(repo)}`, actor));
-    const key = sent ?? (await deployKey(ctx, await registerApp(ctx, name, { rotateKey: true })));
+    const key = sent ?? (await deployKey(ctx, await registerApp(ctx, name, { rotateKey: true, space: spaceName(ctx) })));
     agentLog(ctx, `app-rotate-key ${name}`, actor);
     return key;
   },
 
-  "manifest-check": (ctx, req) => checkManifest(ctx, req.manifest),
+  "manifest-check": (ctx, req) => {
+    const { name } = /** @type {{ name?: unknown }} */ (req.manifest ?? {});
+    // The check would suggest the port of that app.
+    if (isForeign(ctx, name)) return { problems: ["Nama ini sudah dipakai di server"], port: null, runtime: null };
+    return checkManifest(ctx, req.manifest);
+  },
 
   "env-set-many": async (ctx, req, actor) => {
     const name = requireApp(ctx, req.name);
@@ -174,7 +212,13 @@ const HANDLERS = {
 
   version: (ctx) => versionInfo(ctx),
 
-  "dns-status": async (ctx) => (readDnsConfig(ctx.paths) === null ? { configured: false } : { configured: true, ...(await dnsStatusView(ctx)) }),
+  "dns-status": async (ctx) => {
+    if (readDnsConfig(ctx.paths) === null) return { configured: false };
+    const own = isOwn(ctx);
+    const { zones, outside, manual, ...view } = await dnsStatusView(ctx);
+    const ownZones = zones.map((zone) => ({ ...zone, domains: zone.domains.filter(own) })).filter((zone) => zone.domains.length > 0);
+    return { configured: true, ...view, zones: ownZones, outside: outside.filter(own), manual: manual.filter(own) };
+  },
 
   "dns-setup": async (ctx, req, actor) => {
     const apiToken = textOf(req, "token").trim();
@@ -192,12 +236,12 @@ const HANDLERS = {
   "dns-test": (ctx) => testStoredToken(ctx),
 
   "dns-disconnect": async (ctx, _req, actor) => {
-    const affected = await whileIdle(ctx, DNS_JOBS, () => disconnectDns(ctx));
+    const affected = await whileIdle(ctx, using(ctx, DNS_JOBS), () => disconnectDns(ctx));
     agentLog(ctx, `dns-disconnect ${affected.join(", ")}`.trim(), actor);
     return { ok: true, affected };
   },
 
-  // Domain apa pun: modenya dipilih sebelum app-nya di-deploy.
+  // Modenya dipilih sebelum app-nya di-deploy, so any domain that is not related to one of another space (setDnsMode).
   "domain-mode": async (ctx, req, actor) => {
     const domain = textOf(req, "domain");
     const mode = /** @type {import("./dns-modes.js").DnsMode} */ (textOf(req, "mode")); // diperiksa setDnsMode
@@ -221,19 +265,27 @@ const HANDLERS = {
 
   "github-status": (ctx) => githubStatus(ctx),
 
-  "github-repos": (ctx) => listRepos(ctx),
+  "github-repos": async (ctx) => {
+    const own = isOwn(ctx);
+    return (await listRepos(ctx)).map((repo) => (repo.app === null || own({ app: repo.app }) ? repo : { ...repo, app: null }));
+  },
 
   "github-inspect": (ctx, req) => inspectRepo(ctx, req.repo),
 
   "github-runs": (ctx, req) => repoProgress(ctx, requireApp(ctx, req.name)),
 
   "github-disconnect": async (ctx, _req, actor) => {
-    const result = await disconnectGithub(ctx);
+    const result = await whileIdle(ctx, using(ctx, []), () => disconnectGithub(ctx));
     agentLog(ctx, "github-disconnect", actor);
     return result;
   },
 
-  "backup-status": (ctx) => backupOverview(ctx),
+  "backup-status": (ctx) => {
+    const overview = backupOverview(ctx);
+    if (!overview.configured) return overview;
+    const own = isOwn(ctx);
+    return { ...overview, apps: overview.apps.filter(({ name }) => own({ app: name })) };
+  },
 
   "backup-list": async (ctx, req) => {
     const name = requireApp(ctx, req.name);
@@ -259,7 +311,7 @@ const HANDLERS = {
   "backup-test": (ctx) => testStoredStorage(ctx),
 
   "backup-disconnect": async (ctx, _req, actor) => {
-    await whileIdle(ctx, STORAGE_JOBS, () => disconnectStorage(ctx));
+    await whileIdle(ctx, using(ctx, STORAGE_JOBS), () => disconnectStorage(ctx));
     agentLog(ctx, "backup-disconnect", actor);
     return { ok: true };
   },
@@ -281,12 +333,74 @@ const HANDLERS = {
     };
   },
 
+  // All a manager sees of other spaces. status: ActiveState in systemd, null = no service (a static site, or not deployed yet).
+  // The answer stays a list for the panel, so the totals of the server are in the entry of main.
+  "space-list": (ctx) =>
+    readSpaces(ctx.paths).map((space) => {
+      const names = listAppNames(ctx.paths).filter((name) => ownerOf(ctx.paths, name) === space.id);
+      return {
+        ...space,
+        ...(space.id === MAIN_SPACE ? serverTotals(ctx.paths) : {}),
+        allowedDomains: allowedDomains(ctx.paths, space.id),
+        lastBackup: oldestBackup(ctx.paths, space.id, names),
+        apps: names.map((name) => {
+          const { domains, unit, movePending } = appSummary(ctx, name);
+          return { name, status: unit?.active ?? null, domains, memory: unit?.memoryBytes ?? null, movePending };
+        }),
+      };
+    }),
+
+  "space-domain-allow": async (ctx, req, actor) => {
+    const domain = textOf(req, "domain");
+    const space = textOf(req, "space");
+    await allowDomain(ctx, domain, space);
+    agentLog(ctx, `space-domain-allow ${domain} ${space}`, actor);
+    return { domain, space };
+  },
+
+  "space-domain-disallow": async (ctx, req, actor) => {
+    const domain = textOf(req, "domain");
+    const space = textOf(req, "space");
+    await disallowDomain(ctx, domain, space);
+    agentLog(ctx, `space-domain-disallow ${domain} ${space}`, actor);
+    return { domain, space };
+  },
+
+  // Names and limits are checked in spaces.js.
+  "space-create": async (ctx, req, actor) => {
+    const limits = /** @type {import("./spaces.js").SpaceLimits | null} */ (req.limits ?? null);
+    const space = await createSpace(ctx, { name: textOf(req, "name"), limits });
+    agentLog(ctx, `space-create ${space.id} "${space.name}": ${limitText(space.limits)}`, actor);
+    await trySyncSpaceUnits(ctx);
+    return space;
+  },
+
+  "space-update": async (ctx, req, actor) => {
+    const space = await updateSpace(ctx, textOf(req, "space"), { name: textOf(req, "name") });
+    agentLog(ctx, `space-update ${space.id} "${space.name}"`, actor);
+    await trySyncSpaceUnits(ctx);
+    return space;
+  },
+
+  "space-limits": async (ctx, req, actor) => {
+    const spaces = await setLimits(ctx, req.limits);
+    agentLog(ctx, `space-limits ${spaces.map(({ id, limits }) => `${id}: ${limitText(limits)}`).join("; ")}`, actor);
+    await syncSpaceUnits(ctx);
+    return { ok: true };
+  },
+
+  "space-usage": (ctx) => readSpaceUsage(ctx, (id) => ctx.spaces.includes(null) || ctx.spaces.includes(id)),
+
+  // The move itself is the job app-move. The limits of both are in enterScope.
+  "space-move-plan": (ctx, req) => planMove(ctx, textOf(req, "name"), textOf(req, "to")),
+
   // Dicatat ke journald oleh startJob, termasuk isi perintah app-exec.
   "job-start": (ctx, req, actor) => {
     const type = /** @type {import("./jobs.js").JobType} */ (textOf(req, "type"));
-    if (APP_CHANGING_JOBS.has(type)) refusePanel(req.name);
     const target = /** @type {string | null} */ (req.name ?? null); // diperiksa startJob
-    return startJob(ctx, { type, target, actor, args: req.args, secret: fileKeyOf(req.fileKey) });
+    const { space } = enterScope(ctx, jobScope(type, target), target, /** @type {{ to?: unknown } | null | undefined} */ (req.args)?.to);
+    if (APP_CHANGING_JOBS.has(type)) refusePanel(target);
+    return startJob(ctx, { type, target, space, actor, args: req.args, secret: fileKeyOf(req.fileKey) });
   },
 
   "job-list": (ctx) => listJobs(ctx),
@@ -305,7 +419,7 @@ export const ADMIN_OPERATIONS = Object.keys(HANDLERS);
 /**
  * @param {string} op salah satu ADMIN_OPERATIONS
  * @param {Request} req
- * @param {AgentContext} ctx
+ * @param {ScopedContext} ctx
  * @param {string} actor sudah dibersihkan
  * @returns {Promise<any>}
  */

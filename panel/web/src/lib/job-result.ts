@@ -3,6 +3,7 @@ import { followed, jobTitle, sentence } from "../format";
 import type { ToastInput } from "../toast";
 import type { Status } from "../ui/controls";
 import { interrupted, restoreFailure, verifyFailure } from "./backup-outcome";
+import { moveRefusal } from "./move-words";
 
 // Hasil pekerjaan dalam kata-kata, untuk notifikasi, log, dan daftar. "gagal" hanya jika tidak ada yang berubah; selain itu disebut keadaan yang sebenarnya.
 // Engine hanya mengirim teks: tests/web/job-result.test.ts memastikan teks yang dikenali memang ditulis engine.
@@ -26,12 +27,18 @@ const NOTHING_CHANGED = [
   / tidak terpasang$/,
 ];
 
+/** The app is in its new space, but its restart or its domains did not get done. */
+const MOVED = "aplikasi sudah pindah, tetapi penyelesaiannya gagal";
+const FINISH_MOVE =
+  "Jika Selesaikan pemindahan ditampilkan di Pengaturan aplikasi, pilih tombol itu. Pengelola server juga dapat memilihnya di halaman ruang tujuan.";
+
 /** Akibat yang mungkin sudah terjadi pada pekerjaan yang berhenti di tengah. */
 const PARTLY: Record<string, string> = {
   "app-remove":
     "Penghapusan mungkin sudah berjalan sebagian, dan aplikasi mungkin sudah berhenti. Baca log sebelum mencoba lagi.",
   "github-setup":
     "Penyiapan aman diulang: secret dan pull request yang sudah ada tidak digandakan.",
+  "app-move": `Aplikasi mungkin sudah pindah. ${FINISH_MOVE}`,
   "dns-origin": "Sebagian domain mungkin sudah dipindahkan. Baca log sebelum mencoba lagi.",
 };
 
@@ -71,9 +78,18 @@ function restoreResult(error: string | null): Result {
   }
 }
 
+const STOPPED_BY_FREEZE = "dihentikan karena ruang dibekukan";
+/** Work on a space that was cut off: after the reason the engine says whether something was deleted. */
+const CUT_OFF =
+  /^(?:melewati batas waktu|(?:dihentikan sebelum selesai|pekerjaan terhenti tanpa hasil) \([^)]*\))\. (.+)$/s;
+const afterCutOff = (type: string, error: string | null): string | null =>
+  (type.startsWith("space-") && CUT_OFF.exec(error ?? "")?.[1]) || null;
+
 /** Hasil yang dikenali untuk satu jenis pekerjaan; null = pakai aturan umum. */
 function knownResult(type: string, target: string | null, error: string): Result | null {
   if (type === "app-exec") {
+    if (error === STOPPED_BY_FREEZE)
+      return { tone: "info", state: STOPPED_BY_FREEZE, description: NOT_UNDONE };
     if (/^kode keluar \d+$/.test(error))
       return { tone: "bad", state: `berakhir dengan ${error}`, description: NOT_UNDONE };
     if (error.startsWith("kehabisan memori"))
@@ -83,6 +99,10 @@ function knownResult(type: string, target: string | null, error: string): Result
         description: followed(error, NOT_UNDONE),
       };
   }
+  if (type === "app-move")
+    return error.startsWith(MOVED)
+      ? { tone: "warn", state: "sudah pindah, tetapi belum selesai", description: FINISH_MOVE }
+      : { tone: "bad", state: "gagal", description: moveRefusal(error) };
   if (type === "dns-sync" && error.startsWith("sebagian DNS tidak dapat diterapkan"))
     return {
       tone: "warn",
@@ -116,6 +136,8 @@ function knownResult(type: string, target: string | null, error: string): Result
 function failure({ type, target, status, error }: JobView): Result {
   if (type === "backup-verify") return verifyResult(error);
   if (type === "backup-restore") return restoreResult(status === "lost" ? null : error);
+  const told = afterCutOff(type, error);
+  if (told !== null) return { tone: "warn", state: "terhenti", description: sentence(told) };
   if (status === "lost" || error === null || interrupted(error)) {
     if (type === "app-exec" && error === "melewati batas waktu")
       return { tone: "bad", state: `dihentikan karena ${error}`, description: NOT_UNDONE };

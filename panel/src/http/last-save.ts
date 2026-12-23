@@ -66,6 +66,7 @@ export function createLastSave({ metrics, store, config, now }: PanelDeps) {
         target: null,
         ok: false,
         detail: REVERTED,
+        space: null,
       });
   }
 

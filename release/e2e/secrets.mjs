@@ -1,4 +1,4 @@
-// Pemeriksa rahasia untuk uji ujung ke ujung (release/e2e-apps.sh).
+// Pemeriksa rahasia untuk uji ujung ke ujung (release/e2e-apps.sh, e2e-github.sh, e2e-spaces.sh).
 //
 //   watch <hasil>                    catat argumen semua proses sampai SIGTERM (dijalankan sebagai root)
 //   scan <rahasia> <sejak> <hasil> <kerja>
@@ -29,8 +29,11 @@ const PLACES = [
   PANEL_DATA,
 ];
 const SKIP = new Set(["/var/lib/shiplite/src", "/var/log/journal"]);
-/** Rahasia 2FA memang disimpan di database panel (untuk memeriksa kode), tetapi tidak di tempat lain. */
-const ALLOWED = [{ name: "rahasia 2FA", under: PANEL_DATA }];
+/** Rahasia 2FA dan saluran notifikasi ruang memang disimpan di database panel, tetapi tidak di tempat lain. */
+const ALLOWED = [
+  { name: "rahasia 2FA", under: PANEL_DATA },
+  { name: "saluran ruang", under: PANEL_DATA },
+];
 
 const [command, ...args] = process.argv.slice(2);
 

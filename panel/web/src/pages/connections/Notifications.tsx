@@ -23,7 +23,7 @@ import { useLive } from "../app/use-live";
 import { RetryNotice } from "../Backups";
 import { ConnectionRow } from "./Row";
 
-type Channel = "discord" | "telegram";
+export type Channel = "discord" | "telegram";
 type Editing = Channel | "heartbeat";
 type Input = {
   key: NotificationKey;
@@ -95,7 +95,7 @@ const FORMS: Record<Editing, Form> = {
   },
 };
 
-const CHANNEL: Record<Channel, string> = { discord: "Discord", telegram: "Telegram" };
+export const CHANNEL: Record<Channel, string> = { discord: "Discord", telegram: "Telegram" };
 type Saved = {
   settings: Notifications;
   /** null = the delivery state could not be read; the settings can still be changed. */
@@ -115,7 +115,12 @@ const load = async (): Promise<Saved> => {
 };
 
 /** A channel is stored only after its test message was sent, so it has worked once even without a later test. */
-function channelWords(on: boolean, text: string, lastTest: LastTest, reason: string | null): Words {
+export function channelWords(
+  on: boolean,
+  text: string,
+  lastTest: LastTest,
+  reason: string | null,
+): Words {
   if (!on) return { status: "off", label: "Belum terhubung", text };
   if (lastTest === null) return { status: "ok", label: "Terhubung", text };
   const words = { text: `${text} ${testText(lastTest, reason)}` };
@@ -152,11 +157,14 @@ function heartbeatWords(on: boolean, heartbeat: AlertsInfo["heartbeat"] | null):
  */
 export function Channels({
   connections,
+  shared,
   onTested,
   onSaved,
   onSaving,
 }: {
   connections: Connections | null;
+  /** The spaces of a shared server have channels too, so these are called those of the server. */
+  shared: boolean;
   onTested: () => void;
   onSaved: () => void;
   onSaving?: (saving: boolean) => void;
@@ -241,16 +249,18 @@ export function Channels({
         </div>
       )}
       <Card
-        title="Saluran notifikasi"
-        text="Tujuan pengiriman peringatan dan ringkasan harian."
+        title={shared ? "Saluran server" : "Saluran notifikasi"}
+        text={
+          shared
+            ? "Tujuan peringatan tentang server dan ringkasan harian."
+            : "Tujuan pengiriman peringatan dan ringkasan harian."
+        }
         footer={
           <span>
             {discord === "on" || telegram === "on"
               ? "Nilai yang tersimpan tidak pernah ditampilkan lagi."
               : "Peringatan saat ini hanya tampil di panel. Hubungkan satu saluran agar Anda segera mengetahuinya."}
-            {alerts !== null &&
-              alerts.unsent > 0 &&
-              ` ${alerts.unsent} pesan menunggu dikirim ulang.`}
+            {(alerts?.unsent ?? 0) > 0 && ` ${alerts?.unsent} pesan menunggu dikirim ulang.`}
           </span>
         }
       >
@@ -342,13 +352,19 @@ export function Channels({
         </ul>
       </Card>
       {editing !== null && (
-        <ValuesDialog key={editing} what={editing} save={save} onClose={() => setEditing(null)} />
+        <ValuesDialog
+          key={editing}
+          what={editing}
+          test={testNotification}
+          save={save}
+          onClose={() => setEditing(null)}
+        />
       )}
     </>
   );
 }
 
-function TestButton({
+export function TestButton({
   channel,
   disabled,
   onTest,
@@ -374,7 +390,7 @@ function TestButton({
   );
 }
 
-const RemoveButton = ({
+export const RemoveButton = ({
   name,
   disabled,
   onClick,
@@ -395,7 +411,17 @@ const RemoveButton = ({
 );
 
 /** Discord and Telegram can be saved only after a test message with the same values was sent. */
-function ValuesDialog({ what, save, onClose }: { what: Editing; save: Save; onClose: () => void }) {
+export function ValuesDialog({
+  what,
+  test: sendWith,
+  save,
+  onClose,
+}: {
+  what: Editing;
+  test: (channel: Channel, values: NotificationValues) => Promise<unknown>;
+  save: Save;
+  onClose: () => void;
+}) {
   const { title, text, steps, inputs } = FORMS[what];
   const channel = what === "heartbeat" ? null : what;
   const [values, setValues] = useState<NotificationValues>({});
@@ -421,7 +447,7 @@ function ValuesDialog({ what, save, onClose }: { what: Editing; save: Save; onCl
     setFailure(null);
     setTest("sending");
     try {
-      await testNotification(channel, trimmed);
+      await sendWith(channel, trimmed);
       if (mine === turn.current) setTest("sent");
     } catch (error) {
       if (mine !== turn.current) return;

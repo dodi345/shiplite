@@ -35,6 +35,12 @@ describe("startProblem", () => {
     );
   });
 
+  it("a job of another space is not named, and there is no link to a list that does not show it", () => {
+    const problem = startProblem(refused("Server sedang mengerjakan hal lain; coba lagi nanti"));
+    expect(problem).toMatchObject({ unsure: false, jobs: false });
+    expect(problem?.message).toBe("Server sedang mengerjakan hal lain. Coba lagi nanti.");
+  });
+
   it("penolakan lain dibiarkan apa adanya", () => {
     expect(startProblem(new ApiError(403, "Kode 2FA salah."))).toBeNull();
     expect(startProblem(new ApiError(423, "Terkunci", true))).toBeNull();
@@ -43,7 +49,8 @@ describe("startProblem", () => {
 
   it("teks yang dikenali memang ditulis engine", () => {
     const source = readFileSync(new URL("../../../engine/lib/jobs.js", import.meta.url), "utf8");
-    expect(source).toContain("`Pekerjaan lain sedang berjalan: ${[running.type, running.target]");
+    expect(source).toMatch(/`Pekerjaan lain sedang berjalan: \$\{/);
+    expect(source).toContain('"Server sedang mengerjakan hal lain; coba lagi nanti"');
     expect(source).toContain('"pekerjaan lain sedang dinyalakan; coba lagi"');
   });
 });

@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, Navigate, useParams } from "react-router";
-import { type DeployKey, getApp } from "../api";
+import { Link, Navigate, useLocation, useParams } from "react-router";
+import { type DeployKey, getApp, isMissingApp } from "../api";
 import { isService } from "../format";
 import { IconExternal, IconRestart } from "../icons";
+import { findRunning } from "../lib/job-watch";
+import { moveNextSteps, readOutcome } from "../lib/move-words";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { useToast } from "../toast";
 import { Card, Crumb, Empty, LangMark, NavTabs, Notice, PageHead, Pill } from "../ui/controls";
 import { useJob } from "../ui/jobs";
+import { LinkHint } from "../ui/link-hint";
 import { siteUrl, useAppActions } from "./app/actions";
 import { CommandTab } from "./app/Command";
 import { DeploymentsTab } from "./app/Deployments";
@@ -15,6 +19,7 @@ import { LogsTab } from "./app/Logs";
 import { OverviewTab } from "./app/Overview";
 import { SettingsTab } from "./app/Settings";
 import { appStatus } from "./app/status";
+import { useAppSpace } from "./app/use-app-space";
 import { useLive } from "./app/use-live";
 
 const EVERY_MS = 15_000;
@@ -23,6 +28,10 @@ const SERVICE_ONLY = ["env", "logs", "command"];
 
 export function AppDetailPage() {
   const { name = "" } = useParams();
+  const { jobs } = useJob();
+  // During a move the app leaves this space before the process ends; its end decides where to go.
+  const moving = findRunning(jobs, "app-move", name) !== null;
+  useAppSpace(moving ? null : name);
   // Berganti aplikasi = halaman baru: tidak ada isian, kunci, atau hasil perintah yang terbawa.
   return <Detail key={name} name={name} />;
 }
@@ -39,7 +48,7 @@ function Detail({ name }: { name: string }) {
     EVERY_MS,
   );
   const { restart, rollback, busy } = useAppActions(reload);
-  const { running } = useJob();
+  const { jobs } = useJob();
   /** Kunci deployment baru, hanya di memori halaman ini; tetap ada saat berpindah tab. */
   const [newKey, setNewKey] = useState<DeployKey | null>(null);
   const toast = useToast();
@@ -63,8 +72,11 @@ function Detail({ name }: { name: string }) {
     });
   };
 
+  const { session, space } = useSession();
+  const frozen = space?.frozen === true;
+  const moved = readOutcome(useLocation().state);
   const crumb = <Crumb to="/" label="Aplikasi" current={name} />;
-  const missing = error !== null && /tidak terdaftar/.test(error);
+  const missing = error !== null && isMissingApp(error);
   if (missing || !app)
     return (
       <>
@@ -122,12 +134,12 @@ function Detail({ name }: { name: string }) {
   if (tab !== undefined && !tabs.some(([key]) => key === tab))
     return <Navigate to={base} replace />;
 
-  const beingRemoved = running?.type === "app-remove" && running.target === name;
+  const beingRemoved = findRunning(jobs, "app-remove", name) !== null;
   const { status, label } = beingRemoved
     ? { status: "warn" as const, label: "Sedang dihapus" }
-    : appStatus(full);
+    : appStatus(full, frozen);
   const site = siteUrl(app);
-  const locked = beingRemoved || busy.has(name);
+  const locked = beingRemoved || frozen || busy.has(name);
 
   return (
     <>
@@ -167,6 +179,32 @@ function Detail({ name }: { name: string }) {
             {error}
           </Notice>
         </div>
+      )}
+      {moved && space && (
+        <div className="app-stale">
+          <Notice
+            status="ok"
+            title={`Aplikasi sudah berada di ruang ${space.name}`}
+            action={
+              <div className="acts">
+                {moveNextSteps(moved, name).map(({ to, label }) => (
+                  <Link key={to} className="btn sm" to={to}>
+                    {label}
+                  </Link>
+                ))}
+              </div>
+            }
+          >
+            Ganti kunci deployment agar kunci lama tidak dapat dipakai.
+          </Notice>
+        </div>
+      )}
+      {moved?.unlinked && (
+        <Card title="Hubungkan lagi repositori GitHub" pad>
+          <LinkHint app={name}>
+            {`Hubungannya terlepas karena pemindahan. Hubungkan GitHub di ruang ini dan izinkan repositorinya, lalu ${session.role === "manager" ? "jalankan di server:" : "minta pengelola server menjalankan:"}`}
+          </LinkHint>
+        </Card>
       )}
       {tab === undefined && (
         <OverviewTab app={full} busy={locked} onRollback={() => rollback(app)} />

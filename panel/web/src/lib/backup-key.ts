@@ -177,3 +177,23 @@ export async function fileKeyFor(
     throw new Error("Berkas cadangan ini rusak atau bukan buatan Shiplite. Pilih cadangan lain.");
   }
 }
+
+/** Part of the public key in the name of the file, so that it can be told from other keys. */
+const NAME_PART = 12;
+
+/**
+ * Name of the file with the private key. `space` = name of the space on a shared server, where one person can hold the
+ * keys of several spaces; null = the server has one space.
+ */
+export function keyFileName(publicKey: string, date: string, space: string | null): string {
+  const start = publicKey.slice(PUBLIC_PREFIX.length, PUBLIC_PREFIX.length + NAME_PART);
+  const owner = (space ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const parts = ["kunci-privat-cadangan", owner.replace(/^-|-$/g, ""), start, date];
+  return `${parts.filter(Boolean).join("-")}.txt`;
+}
+
+/** How the storage of a space is set up without a browser; null = this user cannot, because it takes the terminal. */
+export const setupCommand = (role: "manager" | "member", space: string): string | null =>
+  role === "manager"
+    ? `sudo shiplite backup-setup${space === "main" ? "" : ` --space ${space}`}`
+    : null;

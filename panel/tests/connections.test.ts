@@ -404,7 +404,13 @@ describe("domain mode", () => {
       body: { domain: "toko.example.com", mode: "manual" },
     });
     expect(panel.state.calls).toEqual([
-      { op: "domain-mode", domain: "toko.example.com", mode: "manual", actor: "admin" },
+      {
+        op: "domain-mode",
+        domain: "toko.example.com",
+        mode: "manual",
+        spaces: ["main"],
+        actor: "admin",
+      },
     ]);
     expect(panel.audits()).toMatchObject([
       { action: "domain-mode", target: "toko.example.com", ok: true, detail: "manual" },
@@ -426,7 +432,7 @@ describe("domain mode", () => {
       body: answer,
     });
     expect(panel.state.calls).toEqual([
-      { op: "domain-check", domain: "toko.example.com", actor: "admin" },
+      { op: "domain-check", domain: "toko.example.com", spaces: ["main"], actor: "admin" },
     ]);
     expect((await panel.send("POST", "/api/domains/-x/check")).status).toBe(400);
     expect(panel.audits()).toEqual([]);

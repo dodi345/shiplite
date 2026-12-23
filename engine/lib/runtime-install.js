@@ -11,6 +11,7 @@ import { RuntimeError } from "./errors.js";
 import { appPaths, listAppNames, readManifestIn, readState } from "./registry.js";
 import { NODE_DIST, PHP_BUILDS, PYTHON_PPA, SYSTEM_PYTHON } from "./runtime-sources.js";
 import { checkSupported, readSetup, runtimeHome, runtimeLabel, runtimeOf, writeSetup } from "./runtime.js";
+import { inFrozenSpace, knownFrozen } from "./spaces.js";
 import { must } from "./system.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -389,9 +390,11 @@ export async function updateRuntime(ctx, spec) {
     const restarted = [];
     for (const name of apps) {
       try {
+        if (inFrozenSpace(paths, name)) continue; // it starts with this version once the space is unfrozen
         await restartUnlocked({ ...ctx, name });
         restarted.push(name);
       } catch (error) {
+        if (knownFrozen(paths, name)) continue; // stopped by the freeze, not by this version
         sys.log(`✗ ${name} dengan ${label}: ${errorText(error)}`);
         pointLink(paths, spec, from);
         for (const again of [...restarted, name]) {

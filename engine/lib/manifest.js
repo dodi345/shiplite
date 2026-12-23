@@ -6,6 +6,47 @@
 export const NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
 const LABEL = "(?!-)[a-z0-9-]{1,63}(?<!-)";
 export const DOMAIN_RE = new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)+[a-z]{2,63}$`);
+/**
+ * Names under which a registry or a service gives domains to everybody: nobody's own domain. An app that has one would
+ * keep everybody else on the server from the names below it. Only the common ones; for others the manager of the server
+ * can allow the domain below it (space-domains.js).
+ */
+const PUBLIC_SUFFIXES = new Set(
+  Object.entries({
+    id: "ac biz co desa go kop mil my net or ponpes sch web",
+    sg: "com edu gov net org per",
+    my: "com edu gov name net org",
+    uk: "ac co gov ltd me net org plc sch",
+    au: "asn com edu gov id net org",
+    nz: "ac co geek govt net org school",
+    in: "ac co firm gen gov ind net org",
+    jp: "ac co go ne or",
+    kr: "ac co go ne or",
+    th: "ac co go in or",
+    cn: "com edu gov net org",
+    hk: "com edu gov idv net org",
+    tw: "com edu gov idv net org",
+    vn: "com edu gov net org",
+    ph: "com edu gov net org",
+    br: "com edu gov net org",
+    za: "ac co gov net org web",
+    tr: "com edu gov net org web",
+    org: "duckdns eu",
+    io: "nip sslip",
+  }).flatMap(([top, names]) => names.split(" ").map((name) => `${name}.${top}`)),
+);
+
+/**
+ * Domains that cannot be the own domain of an app. Not part of parseManifest: a version that is active already must stay
+ * readable.
+ * @param {string[]} domains
+ * @returns {string[]} the reasons
+ */
+export const suffixProblems = (domains) =>
+  domains
+    .filter((domain) => !domain.includes(".") || PUBLIC_SUFFIXES.has(domain))
+    .map((domain) => `domain ${domain} tidak dapat dipakai, karena merupakan akhiran umum yang dipakai banyak pemilik domain; pakai nama lengkapnya, misalnya toko.${domain}`);
+
 /** Argumen perintah start: tanpa spasi, kutip, $, %, atau karakter shell. */
 const ARG_RE = /^[A-Za-z0-9._/:=@+,-]+$/;
 /** Path relatif di dalam release: tanpa / di depan dan tanpa segmen "..". */

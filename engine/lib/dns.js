@@ -11,10 +11,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
-import { readDnsModes } from "./dns-modes.js";
+import { spaceModes } from "./dns-modes.js";
 import { DeployError } from "./errors.js";
 import { DOMAIN_RE } from "./manifest.js";
-import { listAppNames, readActiveManifest } from "./registry.js";
+import { isRegistered, readActiveManifest } from "./registry.js";
+import { appsHere, connectionSpace, MAIN_SPACE, readSpaces, spaceOption } from "./spaces.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 /** @typedef {import("./system.js").System} System */
@@ -73,10 +74,10 @@ export function readDnsConfig(paths) {
   try {
     raw = JSON.parse(text);
   } catch {
-    throw new DeployError("config DNS rusak: bukan JSON (sudo shiplite dns-setup)");
+    throw new DeployError(`config DNS rusak: bukan JSON (sudo shiplite dns-setup${spaceOption(paths)})`);
   }
-  if (typeof raw?.apiToken !== "string" || raw.apiToken === "") throw new DeployError("config DNS rusak: token kosong (sudo shiplite dns-setup)");
-  if (typeof raw.originIp !== "string" || !isIpv4(raw.originIp)) throw new DeployError("config DNS rusak: IP origin tidak valid (sudo shiplite dns-setup)");
+  if (typeof raw?.apiToken !== "string" || raw.apiToken === "") throw new DeployError(`config DNS rusak: token kosong (sudo shiplite dns-setup${spaceOption(paths)})`);
+  if (typeof raw.originIp !== "string" || !isIpv4(raw.originIp)) throw new DeployError(`config DNS rusak: IP origin tidak valid (sudo shiplite dns-setup${spaceOption(paths)})`);
   return { apiToken: raw.apiToken, originIp: raw.originIp };
 }
 
@@ -116,17 +117,17 @@ export function findZone(zones, domain) {
 /**
  * Apa yang harus dilakukan pada record di nama domain app. Alasan bentrok tidak pernah memuat
  * isi record (bisa berupa IP, dan pesan ini masuk log deploy).
- * @param {{ app: string, zoneName: string, records: DnsRecord[], originIp: string }} input
+ * @param {{ app: string, zoneName: string, records: DnsRecord[], originIp: string, hidden?: (app: string) => boolean }} input
  *   records: semua record di nama domain (tipe apa pun); originIp: isi record origin, atau IP
- *   dari config kalau origin akan dibuat
+ *   dari config kalau origin akan dibuat; hidden: apps whose name the reader may not see (default none)
  * @returns {RecordDecision}
  */
-export function decideRecord({ app, zoneName, records, originIp }) {
+export function decideRecord({ app, zoneName, records, originIp, hidden = () => false }) {
   const address = records.filter((r) => ADDRESS_TYPES.has(r.type));
   if (address.length === 0) return { kind: "create" };
 
   const owner = address.map((r) => commentOwner(r.comment)).find((o) => o !== null && o !== app);
-  if (owner !== undefined && owner !== null) return { kind: "conflict", reason: `dipakai app "${owner}"` };
+  if (owner !== undefined && owner !== null) return { kind: "conflict", reason: hidden(owner) ? "dipakai app lain" : `dipakai app "${owner}"` };
 
   const own = address.find((r) => commentOwner(r.comment) === app);
   if (own !== undefined && address.length === 1) {
@@ -163,6 +164,19 @@ export function missingCertificates(paths, domains) {
 
 /** @typedef {{ paths: PlatformPaths, sys: System, cloudflare?: (apiToken: string) => CloudflareClient }} DnsContext */
 
+/**
+ * Which app names on records this space may not read. Two spaces can share a zone. An app of another space that is gone
+ * from this server looks like one of another server, so with several spaces only the own names are shown.
+ * @param {PlatformPaths} paths
+ */
+function hiddenApps(paths) {
+  const own = readSpaces(paths).length === 1 ? null : appsHere(paths);
+  return (/** @type {string} */ app) => own !== null && !own.includes(app);
+}
+
+/** dns-setup sets the token of main. @param {PlatformPaths} paths */
+export const setupHint = (paths) => (connectionSpace(paths) === MAIN_SPACE ? "sudo shiplite dns-setup" : "hubungkan Cloudflare untuk ruang ini di panel");
+
 /** Pesan untuk log deploy: alamat IPv4 apa pun disamarkan. */
 const scrub = (/** @type {string} */ text) => text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "<ip>");
 
@@ -194,9 +208,10 @@ export function classifyOrigin(records) {
  * @param {DnsConfig} config
  * @param {string[]} problems
  * @param {string[]} warnings
+ * @param {string} option for commands (spaceOption)
  * @returns {Promise<ZonePlan | null>} null = origin bentrok (sudah dicatat di problems)
  */
-async function inspectZone(cf, zone, config, problems, warnings) {
+async function inspectZone(cf, zone, config, problems, warnings, option) {
   if (zone.status !== "active") warnings.push(`zone ${zone.name} berstatus ${zone.status} (nameserver belum diganti?); record tetap dibuat`);
 
   /** @type {string | null} */
@@ -220,7 +235,7 @@ async function inspectZone(cf, zone, config, problems, warnings) {
   }
   if (origin.kind === "missing") return { zone, originIp: config.originIp, createOrigin: true };
   if (origin.record.content !== config.originIp) {
-    warnings.push(`${originName(zone.name)} mengarah ke server lain; deploy di sini tidak memindahkan trafik (sudo shiplite dns-origin untuk memindahkan)`);
+    warnings.push(`${originName(zone.name)} mengarah ke server lain; deploy di sini tidak memindahkan trafik (sudo shiplite dns-origin${option} untuk memindahkan)`);
   }
   return { zone, originIp: origin.record.content, createOrigin: false };
 }
@@ -236,14 +251,14 @@ async function inspectZone(cf, zone, config, problems, warnings) {
  */
 export async function ensureAppDns(ctx, name, allDomains) {
   const { paths, sys } = ctx;
-  const modes = readDnsModes(paths);
+  const modes = spaceModes(ctx);
   const manual = allDomains.filter((d) => modes[d] === "manual");
   const domains = allDomains.filter((d) => modes[d] !== "manual");
   if (manual.length > 0) sys.log(`[dns] DNS manual, dilewati: ${manual.join(", ")}`);
   if (manual.length > 0 && domains.length === 0) return true;
   const config = readDnsConfig(paths);
   if (config === null) {
-    sys.log("[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)");
+    sys.log(`[dns] DNS otomatis belum diatur (${setupHint(paths)})`);
     return false;
   }
   const cf = clientFor(ctx, config);
@@ -268,7 +283,7 @@ export async function ensureAppDns(ctx, name, allDomains) {
       if (zone === null) {
         problems.push(
           `${domain}: zone belum ada di akun Cloudflare (tambahkan domainnya di Cloudflare, lalu ganti nameserver di registrar; ` +
-            `kalau DNS-nya diatur sendiri: sudo shiplite dns-manual ${domain})`,
+            `kalau DNS-nya diatur sendiri: sudo shiplite dns-manual ${domain}${spaceOption(paths)})`,
         );
         continue;
       }
@@ -276,10 +291,16 @@ export async function ensureAppDns(ctx, name, allDomains) {
         problems.push(`${domain}: nama ini dipakai platform untuk IP server; pakai nama lain`);
         continue;
       }
-      if (!zonePlans.has(zone.id)) zonePlans.set(zone.id, await inspectZone(cf, zone, config, problems, warnings));
+      if (!zonePlans.has(zone.id)) zonePlans.set(zone.id, await inspectZone(cf, zone, config, problems, warnings, spaceOption(paths)));
       const zonePlan = zonePlans.get(zone.id);
       if (!zonePlan) continue;
-      const decision = decideRecord({ app: name, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp: zonePlan.originIp });
+      const decision = decideRecord({
+        app: name,
+        zoneName: zone.name,
+        records: await cf.listRecords(zone.id, { name: domain }),
+        originIp: zonePlan.originIp,
+        hidden: hiddenApps(paths),
+      });
       if (decision.kind === "conflict") problems.push(`${domain}: ${decision.reason}; hapus atau ubah dulu di Cloudflare`);
       else plans.push({ domain, zone, decision });
     }
@@ -328,15 +349,17 @@ export async function ensureAppDns(ctx, name, allDomains) {
  * trafik tidak boleh kehilangan record-nya. Record di nama domain manual tidak pernah dihapus, walau berpenanda app ini.
  * @param {DnsContext} ctx
  * @param {string} name
- * @param {string[]} keepDomains
+ * @param {string[] | null} wanted keepDomains; null = the app is being removed, so nothing can be run for it afterwards
  * Semua domain yang diketahui (keepDomains dan before) manual = tidak ada panggilan Cloudflare.
  * @param {string[]} [before] domain sebelum perubahan ini: yang otomatis dan sudah dilepas tetap dibersihkan walau
  *   semua yang tersisa manual
- * @returns {Promise<boolean>} false = belum diatur atau Cloudflare bermasalah
+ * @returns {Promise<boolean>} false = belum diatur atau Cloudflare bermasalah; for an app that is being removed also: a
+ *   record stays because the zone points to another server
  */
-export async function pruneAppDns(ctx, name, keepDomains, before = []) {
+export async function pruneAppDns(ctx, name, wanted, before = []) {
+  const keepDomains = wanted ?? [];
   const { paths, sys } = ctx;
-  const modes = readDnsModes(paths);
+  const modes = spaceModes(ctx);
   const known = [...keepDomains, ...before];
   if (known.length > 0 && known.every((d) => modes[d] === "manual")) return true;
   /** @param {string} message */
@@ -344,6 +367,10 @@ export async function pruneAppDns(ctx, name, keepDomains, before = []) {
     const dropped = before.filter((d) => modes[d] !== "manual" && !keepDomains.includes(d));
     // dns-sync tidak memanggil Cloudflare kalau semua domain yang tersisa manual (atau tidak ada).
     const byHand = dropped.length > 0 && keepDomains.every((d) => modes[d] === "manual");
+    if (wanted === null) {
+      sys.log(`[dns] ⚠ ${scrub(message)}. Record ${name} belum dihapus; hapus sendiri di Cloudflare: record dengan komentar "${appComment(name)}"`);
+      return false;
+    }
     const retry = byHand ? `hapus sendiri di Cloudflare: ${dropped.join(", ")}` : `ulangi dengan sudo shiplite dns-sync ${name}`;
     sys.log(`[dns] ⚠ ${scrub(message)}. Record lama ${name} belum dibersihkan; ${retry}`);
     return false;
@@ -359,6 +386,7 @@ export async function pruneAppDns(ctx, name, keepDomains, before = []) {
   }
   if (config === null) return false;
   const cf = clientFor(ctx, config);
+  let left = false;
   try {
     for (const zone of await cf.listZones()) {
       // Penanda baru dan lama (dua filter yang tidak bertumpuk). Filter comment Cloudflare tidak peka huruf
@@ -375,11 +403,12 @@ export async function pruneAppDns(ctx, name, keepDomains, before = []) {
           await cf.deleteRecord(zone.id, record.id);
           sys.log(`[dns] ${record.name}: dihapus (tidak dipakai ${name} lagi)`);
         } else {
+          left = true;
           sys.log(`[dns] ⚠ ${record.name} tidak dihapus: server ini bukan origin aktif zone ${zone.name}`);
         }
       }
     }
-    return true;
+    return wanted !== null || !left;
   } catch (error) {
     if (!(error instanceof CloudflareError)) throw error;
     return failed(error.message);
@@ -394,14 +423,16 @@ export async function pruneAppDns(ctx, name, keepDomains, before = []) {
  */
 function requireDns(ctx) {
   const config = readDnsConfig(ctx.paths);
-  if (config === null) throw new DeployError("DNS otomatis belum diatur: sudo shiplite dns-setup");
+  if (config === null) throw new DeployError(`DNS otomatis belum diatur: ${setupHint(ctx.paths)}`);
   return { config, cf: clientFor(ctx, config) };
 }
 
 /**
  * @typedef {{ zoneId: string, zone: string, recordId: string, from: string, to: string, apps: string[], manual: string[] }} OriginMove
- *   apps: app pemilik record di zone itu (ikut pindah bersama origin), tanpa menghitung domain manual
- *   manual: domain manual yang record lama buatan platform masih ke origin itu, jadi ikut pindah
+ *   apps: app pemilik record di zone itu (ikut pindah bersama origin), tanpa menghitung domain manual, and without apps
+ *   of another space on this server
+ *   manual: domain manual yang record lama buatan platform masih ke origin itu, jadi ikut pindah; also without those of
+ *   another space
  */
 
 /**
@@ -411,7 +442,10 @@ function requireDns(ctx) {
  */
 export async function planOriginMoves(ctx) {
   const { config, cf } = requireDns(ctx);
-  const modes = readDnsModes(ctx.paths);
+  const modes = spaceModes(ctx);
+  const own = appsHere(ctx.paths);
+  const isTheirs = (/** @type {string} */ app) => isRegistered(ctx.paths, app) && !own.includes(app);
+  const ownModes = spaceModes(ctx, { own: true });
   /** @type {OriginMove[]} */
   const moves = [];
   for (const zone of await cf.listZones()) {
@@ -421,8 +455,8 @@ export async function planOriginMoves(ctx) {
       /** @type {DnsRecord[]} */
       const owned = [];
       for (const prefix of APP_COMMENT_PREFIXES) owned.push(...(await cf.listRecords(zone.id, { commentPrefix: prefix })));
-      const apps = [...new Set(owned.filter((r) => modes[r.name] !== "manual").flatMap((r) => commentOwner(r.comment) ?? []))].sort();
-      const manual = owned.filter((r) => modes[r.name] === "manual" && r.type === "CNAME" && r.content === originName(zone.name)).map((r) => r.name);
+      const apps = [...new Set(owned.filter((r) => modes[r.name] !== "manual").flatMap((r) => commentOwner(r.comment) ?? []))].filter((app) => !isTheirs(app)).sort();
+      const manual = owned.filter((r) => ownModes[r.name] === "manual" && r.type === "CNAME" && r.content === originName(zone.name)).map((r) => r.name);
       moves.push({ zoneId: zone.id, zone: zone.name, recordId: origin.record.id, from: origin.record.content, to: config.originIp, apps, manual });
     }
   }
@@ -480,14 +514,15 @@ async function reachableZones(cf, optional) {
 
 /**
  * Kondisi DNS: origin per zone, status tiap domain app aktif, domain yang zone-nya di luar akun, dan domain manual
- * (tidak ditanyakan ke Cloudflare). Hanya membaca.
+ * (tidak ditanyakan ke Cloudflare). Hanya membaca. Only for the apps that use the connections in ctx.paths.
  * @param {DnsContext} ctx
  * @returns {Promise<DnsStatus>}
  */
 export async function dnsStatusView(ctx) {
   const { config, cf } = requireDns(ctx);
-  const modes = readDnsModes(ctx.paths);
-  const all = listAppNames(ctx.paths).flatMap((app) => (readActiveManifest(ctx.paths, app)?.domains ?? []).map((domain) => ({ domain, app })));
+  const modes = spaceModes(ctx);
+  const hidden = hiddenApps(ctx.paths);
+  const all = appsHere(ctx.paths).flatMap((app) => (readActiveManifest(ctx.paths, app)?.domains ?? []).map((domain) => ({ domain, app })));
   const manual = all.filter(({ domain }) => modes[domain] === "manual");
   const automatic = all.filter(({ domain }) => modes[domain] !== "manual");
   const reachable = await reachableZones(cf, manual.length > 0 && automatic.length === 0);
@@ -528,7 +563,7 @@ export async function dnsStatusView(ctx) {
     /** @type {DomainView[]} */
     const domains = [];
     for (const { app, domain } of items) {
-      const decision = decideRecord({ app, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp });
+      const decision = decideRecord({ app, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp, hidden });
       domains.push({ domain, app, state: decision.kind, reason: decision.kind === "conflict" ? decision.reason : null });
     }
     views.push({ name: zone.name, status: zone.status, ssl, origin, domains });
@@ -543,7 +578,7 @@ export async function dnsStatusView(ctx) {
  */
 export async function dnsStatusLines(ctx) {
   const { zones, outside, manual } = await dnsStatusView(ctx);
-  if (zones.length === 0 && outside.length === 0 && listAppNames(ctx.paths).every((app) => readActiveManifest(ctx.paths, app) === null)) {
+  if (zones.length === 0 && outside.length === 0 && appsHere(ctx.paths).every((app) => readActiveManifest(ctx.paths, app) === null)) {
     return ["Belum ada app yang di-deploy."];
   }
 

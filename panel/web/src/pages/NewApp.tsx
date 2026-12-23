@@ -5,6 +5,7 @@ import {
   type DeployKey,
   getApp,
   type Inspection,
+  isMissingApp,
   type RepoRef,
   registerApp,
   setDomainModes,
@@ -18,6 +19,7 @@ import { useToast } from "../toast";
 import { Card, Crumb, Empty, Notice, PageHead } from "../ui/controls";
 import { FormDialog } from "../ui/form-dialog";
 import { LinkHint } from "../ui/link-hint";
+import { useAppSpace } from "./app/use-app-space";
 import { useLive } from "./app/use-live";
 import { ConnectStep } from "./new-app/ConnectStep";
 import { DeployStep } from "./new-app/DeployStep";
@@ -31,6 +33,7 @@ import {
   recentFailure,
   resumeStep,
   type Step,
+  sameOwner,
   saveForm,
   saveStep,
   setBaseline,
@@ -90,6 +93,7 @@ const NOTHING = { form: null, dns: [], repo: null };
 export function NewAppPage() {
   const [params] = useSearchParams();
   const app = params.get("app");
+  useAppSpace(app);
   const step = stepOf(params.get("step"));
   const chosen = Number(params.get("repo"));
   const repoId = app === null && Number.isSafeInteger(chosen) && chosen > 0 ? chosen : null;
@@ -142,7 +146,6 @@ export function NewAppPage() {
     });
   };
   const showRegistered = ({ form, dns, repo }: Info) => {
-    saveForm(form, dns, repo);
     setMade({ form, dns, repo });
     // Tombol Kembali membuka informasi aplikasi yang sudah terdaftar, bukan formulir pendaftaran.
     navigate(setupPath(form.name, repo ? "check" : 1), { replace: true });
@@ -152,14 +155,18 @@ export function NewAppPage() {
   const register = async (info: NonNullable<typeof wanted>, code: string) => {
     const { form, dns, repo, framework } = info;
     // Disimpan sebelum dikirim: jika jawabannya hilang, aplikasinya mungkin sudah terdaftar dan isiannya diperlukan.
+    const mine = sameOwner();
     const undo = startDraft(form, dns, repo);
     setPending(true);
     try {
       const origin = { language: form.language, framework, ...(repo && { repo }) };
       const created = await registerApp({ name: form.name, port: form.port, dns, origin }, code);
       receiveKey(created);
-      if (alive.current)
-        showRegistered({ form: { ...form, port: created.port ?? form.port }, dns, repo });
+      const made = { ...form, port: created.port ?? form.port };
+      if (alive.current) {
+        mine(() => saveForm(made, dns, repo));
+        showRegistered({ form: made, dns, repo });
+      }
     } catch (error) {
       const lost = answerLost(error);
       const first = unanswered.current?.name === form.name ? unanswered.current : null;
@@ -168,7 +175,7 @@ export function NewAppPage() {
       // The registered one may be the first attempt: the reserved port comes from there, the inputs from the latest. Its
       // DNS modes are only certain if both attempts asked for the same.
       const known = first ? dnsAfterRetry(first.dns, dns) : dns;
-      if (first) saveForm(form, known, repo);
+      if (first) mine(() => saveForm(form, known, repo));
       unanswered.current = { name: form.name, dns: known };
       const exists = await getApp(form.name).then(
         () => true,
@@ -182,6 +189,7 @@ export function NewAppPage() {
       }
       if (!alive.current) return;
       if (!repo) setKeyLost(form.name);
+      mine(() => saveForm(form, known, repo));
       showRegistered({ form, dns: known, repo });
     } finally {
       if (alive.current) setPending(false);
@@ -521,7 +529,7 @@ function Registered({
   const formOf = (inspection: Inspection | null) =>
     inspection?.existing.deployJson ? formFrom(inspection) : form;
 
-  const missing = error !== null && /tidak (?:terdaftar|valid)/.test(error);
+  const missing = error !== null && (isMissingApp(error) || /tidak valid/.test(error));
   useEffect(() => {
     if (missing) endDraft(app, null);
   }, [missing, app]);
@@ -656,7 +664,7 @@ function Registered({
             code
             run={async ({ code, signal }) => {
               try {
-                await setDomainModes(unsaved.modes, code);
+                await setDomainModes(app, unsaved.modes, code);
               } catch (error) {
                 // Some may be stored and others not, so all of them are asked for again.
                 if (form !== null) keep({ form, dns: notStored(dns, unsaved.modes), repo: chosen });

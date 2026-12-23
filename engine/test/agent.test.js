@@ -1,5 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { handleRequest, OPERATIONS } from "../lib/agent.js";
@@ -50,6 +51,17 @@ async function call(request, options) {
   const response = await handleRequest(request, { paths: env.paths, sys: fake.sys, healthTimeoutMs: 5_000, stableMs: 0 });
   return { response, fake };
 }
+
+it("a request does not load the jobs: every one is a process of its own", () => {
+  const loaded = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { registerHooks } from "node:module";
+    registerHooks({ load: (url, context, next) => (console.log(url), next(url, context)) });
+    await import(${JSON.stringify(new URL("../lib/agent.js", import.meta.url).href)});
+  `], { encoding: "utf8" });
+  assert.equal(loaded.status, 0, loaded.stderr);
+  assert.match(loaded.stdout, /lib\/agent\.js/);
+  assert.doesNotMatch(loaded.stdout, /lib\/(jobs|space-admin|github-setup)\.js/);
+});
 
 describe("agent: permintaan yang ditolak", () => {
   it("operasi di luar daftar, bukan objek, atau app tidak terdaftar", async () => {

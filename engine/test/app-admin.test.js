@@ -1,6 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { checkManifest, deployHost, registerApp, removeApp, suggestPort } from "../lib/app-admin.js";
 import { main } from "../lib/cli.js";
@@ -291,9 +292,11 @@ describe("removeApp", () => {
     /** @type {boolean[][]} */
     const seen = [];
     const c = await purge((target) =>
-      seen.push([fs.existsSync(app.dir), fs.existsSync(env.paths.keysLock), fs.existsSync(`${target}/.deploy.lock`)]),
+      seen.push([fs.existsSync(app.dir), fs.existsSync(env.paths.keysLock), fs.existsSync(path.join(env.paths.apps, path.relative(env.paths.apps, target).split("/")[0] ?? "", ".deploy.lock"))]),
     );
-    assert.deepEqual(seen, [[false, false, true]]);
+    assert.ok(seen.length > 0);
+    // Its lock is there until the end: that is how `periksa` knows that somebody is deleting it.
+    for (const each of seen) assert.deepEqual(each, [false, false, true]);
     assert.deepEqual(fs.readdirSync(env.paths.apps), []);
     assert.ok(c.fake.calls.includes("userdel app-words"));
     assert.deepEqual(c.fake.logs.filter((l) => l.includes("dihapus")), ['App "words" dihapus.']);
@@ -302,7 +305,7 @@ describe("removeApp", () => {
   it("folder yang tidak dapat dihapus: hanya peringatan, app sudah tidak ada", async () => {
     let left = "";
     const c = await purge((target) => {
-      left = target;
+      left = path.join(env.paths.apps, path.relative(env.paths.apps, target).split("/")[0] ?? "");
       throw new Error("EBUSY uji");
     });
     assert.ok(fs.existsSync(left));

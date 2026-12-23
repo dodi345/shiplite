@@ -112,6 +112,10 @@ const JOB_TITLES: Record<string, string> = {
   "runtime-add": "Pasang runtime",
   "runtime-update": "Perbarui runtime",
   "runtime-remove": "Hapus runtime",
+  "app-move": "Pindahkan",
+  "space-freeze": "Bekukan ruang",
+  "space-unfreeze": "Cairkan ruang",
+  "space-remove": "Hapus ruang",
 };
 
 export function jobTitle({ type, target }: { type: string; target: string | null }): string {

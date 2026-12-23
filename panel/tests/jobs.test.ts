@@ -23,7 +23,14 @@ describe("perintah sekali jalan", () => {
       body: { job: execJob() },
     });
     expect(panel.state.calls).toEqual([
-      { op: "job-start", type: "app-exec", name: "tools", args: { command }, actor: "admin" },
+      {
+        op: "job-start",
+        type: "app-exec",
+        name: "tools",
+        args: { command },
+        spaces: ["main", "panel"],
+        actor: "admin",
+      },
     ]);
     expect(panel.audits()).toMatchObject([
       { action: "app-exec", target: "tools", ok: true, detail: command },
@@ -76,7 +83,9 @@ describe("log pekerjaan", () => {
     const panel = makePanel();
     panel.state.answers["job-get"] = chunk(jobView({ status: "ok" }));
     expect((await panel.send("GET", `/api/jobs/${ID}`)).body.text).toBe("isi-log");
-    expect(panel.state.calls).toEqual([{ op: "job-get", id: ID, offset: 0, actor: "admin" }]);
+    expect(panel.state.calls).toEqual([
+      { op: "job-get", id: ID, offset: 0, spaces: ["main", "panel"], actor: "admin" },
+    ]);
   });
 
   it("jawaban agent tanpa jenis pekerjaan ditolak, teksnya tidak diteruskan", async () => {
@@ -216,7 +225,9 @@ describe("log pekerjaan", () => {
       status: 200,
       body: { job: execJob() },
     });
-    expect(panel.state.calls).toEqual([{ op: "job-stop", id: ID, actor: "admin" }]);
+    expect(panel.state.calls).toEqual([
+      { op: "job-stop", id: ID, spaces: ["main", "panel"], actor: "admin" },
+    ]);
     expect(panel.audits()).toMatchObject([{ action: "job-stop", target: ID, ok: true }]);
   });
 });

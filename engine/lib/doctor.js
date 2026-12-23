@@ -6,12 +6,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { readBackupConfig, readBackupState, setupCommand } from "./backup.js";
+import { backupPlan, readBackupConfig, readBackupState, setupCommand } from "./backup.js";
 import { createCloudflare, detectPublicIp } from "./cloudflare.js";
-import { appDomains, readDnsModes } from "./dns-modes.js";
+import { appDomains, modeSpaces, readDnsModes, spaceModes } from "./dns-modes.js";
 import { readDnsConfig } from "./dns.js";
+import { DeployError } from "./errors.js";
 import { githubStatus } from "./github-admin.js";
+import { lockHolder } from "./lock.js";
 import { INSTALL, readPanelState } from "./panel.js";
+import { appPaths, listAppNames, movingFrom, servesFiles } from "./registry.js";
+import { unreadableApps } from "./space-domains.js";
+import { unfinishedWork } from "./space-freeze.js";
+import { appsHere, appsWithoutSpace, inFrozenSpace, inSpace, leftFolders, MAIN_SPACE, ownerOf, readSpaces, removingApps } from "./spaces.js";
 import { readTunnel, tunnelInstalled } from "./tunnel.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -269,6 +275,39 @@ function checkDisk({ sys }) {
     : { status: "fail", label: `Disk hampir penuh (sisa ${free}%)`, fix: "sudo du -xh / --max-depth=2 | sort -h | tail" };
 }
 
+/**
+ * The backups open an app's data in a mount namespace of their own. A container without the right to make one (an
+ * unprivileged LXC) cannot run any backup. @param {DoctorContext} ctx @returns {Check | Check[]}
+ */
+function checkIsolation({ sys }) {
+  if (process.getuid?.() !== 0) return [];
+  const result = sys.run("unshare", ["--mount", "--propagation=private", "--", "true"]);
+  if (result.status === 0) return { status: "ok", label: "Isolasi cadangan tersedia" };
+  return { status: "fail", label: "Cadangan tidak dapat berjalan: server ini tidak punya hak membuat mount namespace (mis. kontainer tanpa hak itu)", fix: "jalankan server di VM atau kontainer dengan hak CAP_SYS_ADMIN" };
+}
+
+/**
+ * App folders whose release rights are wrong, so another app could read a service's code or Caddy cannot read a static
+ * site. @param {DoctorContext} ctx @returns {Check[]}
+ */
+function checkAppFolders({ paths }) {
+  if (process.getuid?.() !== 0) return [];
+  /** @type {Check[]} */
+  const found = [];
+  for (const name of listAppNames(paths)) {
+    const app = appPaths(paths, name);
+    const stat = fs.statSync(app.releases, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    // Decided from the files, not the manifest: a live static site whose deploy.json cannot be read must not be
+    // reported as wrongly opened, so periksa does not recommend a sync that would close it to Caddy.
+    const want = servesFiles(app) ? 0o755 : 0o750;
+    if ((stat.mode & 0o777) !== want || stat.uid !== 0) {
+      found.push({ status: "warn", label: `Folder ${app.releases} salah izinnya, jadi isolasi app tidak lengkap`, fix: "sudo shiplite space sync" });
+    }
+  }
+  return found;
+}
+
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkMemory({ paths }) {
   const text = readOrNull(path.join(paths.root, "proc", "meminfo"));
@@ -310,9 +349,14 @@ function checkBackup({ paths, sys }) {
 
 /** Ada domain aktif, dan semuanya manual: token tidak dipakai. @param {PlatformPaths} paths */
 function allManual(paths) {
-  const modes = readDnsModes(paths);
-  const domains = appDomains(paths);
-  return domains.length > 0 && domains.every((d) => modes[d] === "manual");
+  try {
+    const modes = spaceModes({ paths });
+    const domains = appDomains(paths);
+    return domains.length > 0 && domains.every((d) => modes[d] === "manual");
+  } catch (error) {
+    if (error instanceof DeployError) return false; // a broken list of spaces or owners is reported by checkSpaces
+    throw error;
+  }
 }
 
 /** @param {DoctorContext} ctx @returns {Promise<Check[]>} */
@@ -320,6 +364,7 @@ async function checkDns(ctx) {
   /** @type {Check[]} */
   const broken = [];
   try {
+    readDnsModes(ctx.paths);
     if (allManual(ctx.paths)) return [{ status: "skip", label: "Token DNS tidak dipakai (semua domain manual)" }];
   } catch (error) {
     broken.push({ status: "fail", label: reason(error), fix: `sudo nano ${ctx.paths.dnsModes}` });
@@ -354,6 +399,110 @@ async function checkGithub(ctx) {
   if (state === "not-installed") return { status: "warn", label: `GitHub App ${app?.name} belum dipasang`, fix: `buka ${app?.url}/installations/new` };
   // Bukan masalah server: aplikasi yang ada tetap berjalan, dan deployment memakai secret-nya sendiri.
   return { status: "warn", label: `GitHub: ${problem}`, fix: "periksa di panel: Sambungan › GitHub" };
+}
+
+/**
+ * Problems with the list of spaces, apps whose space or domains are unknown, and one line for every other space that has a problem
+ * with its connections. The checks above are those of main. Nothing to report = no line.
+ * @param {DoctorContext} ctx
+ * @returns {Promise<Check[]>}
+ */
+async function checkSpaces(ctx) {
+  let spaces;
+  try {
+    spaces = readSpaces(ctx.paths);
+  } catch (error) {
+    return [{ status: "fail", label: reason(error), fix: `sudo nano ${ctx.paths.spaces}` }];
+  }
+  const lost = appsWithoutSpace(ctx.paths).map(({ app, problem }) => /** @type {Check} */ ({ status: "fail", label: `App ${app} tidak di-backup dan tidak bisa di-deploy: ${problem}` }));
+  if (spaces.length > 1) {
+    for (const app of unreadableApps(ctx.paths)) {
+      lost.push({ status: "fail", label: `App ${app}: deploy.json yang aktif tidak dapat dibaca, jadi ruang lain tidak dapat memakai domain baru`, fix: `deploy ulang ${app}; jika domainnya ditolak, izinkan domainnya untuk ruang app itu lebih dahulu` });
+    }
+  }
+  // With one space too: a space that was removed leaves the file, and no DNS mode can be stored while it is broken.
+  try {
+    modeSpaces(ctx);
+  } catch (error) {
+    lost.push({ status: "fail", label: reason(error), fix: `sudo nano ${ctx.paths.dnsModeSpaces}` });
+  }
+  lost.push(...halfway(ctx.paths, spaces));
+  const others = await Promise.all(spaces.filter(({ id }) => id !== MAIN_SPACE).map((space) => checkSpace(inSpace(ctx, space.id), space.name)));
+  return [...lost, ...others.flat()];
+}
+
+/**
+ * Freezing, removing and moving that stopped halfway, and data that nobody can be asked about. A frozen space is normal, and so are its stopped services.
+ * @param {PlatformPaths} paths
+ * @param {import("./spaces.js").Space[]} spaces
+ * @returns {Check[]}
+ */
+function halfway(paths, spaces) {
+  /** @type {Check[]} */
+  const found = [];
+  for (const { id, name } of spaces) {
+    try {
+      const work = unfinishedWork(paths, id);
+      if (work === "remove") found.push({ status: "warn", label: `Penghapusan ruang "${name}" belum selesai`, fix: `hapus ruang itu sekali lagi di panel, atau: sudo shiplite space remove ${id}` });
+      if (work === "freeze") found.push({ status: "warn", label: `Pembekuan atau pencairan ruang "${name}" belum selesai`, fix: `bekukan atau cairkan ruang itu sekali lagi di panel, atau: sudo shiplite space freeze ${id} (atau unfreeze)` });
+    } catch (error) {
+      found.push({ status: "fail", label: `Ruang "${name}": ${reason(error)}` });
+    }
+  }
+  for (const app of listAppNames(paths)) {
+    if (movingFrom(paths, app) === null) continue;
+    const owner = ownerOf(paths, app) ?? "<ruang>";
+    const again = `jalankan pemindahan itu sekali lagi: sudo shiplite space move ${app} ${owner}`;
+    // A move into a frozen space is refused, and so is a deployment there.
+    const fix = inFrozenSpace(paths, app) ? `cairkan ruangnya (sudo shiplite space unfreeze ${owner}), lalu ${again}` : `deploy ulang aplikasinya, atau ${again}`;
+    found.push({ status: "warn", label: `App ${app}: pemindahan ke ruang lain belum selesai, jadi mungkin masih berjalan dengan jatah ruang yang lama`, fix });
+  }
+  for (const { name, space, aside, entry } of leftFolders(paths)) {
+    const folder = path.join(paths.apps, entry);
+    if (!aside) {
+      if (space !== null) continue; // data that was kept on purpose
+      const { state } = appPaths(paths, name);
+      found.push({
+        status: "warn",
+        label: `Folder app "${name}" yang tidak terdaftar: ruang pemiliknya tidak dapat ditentukan, jadi tidak ada ruang yang dapat dihapus`,
+        fix: `perbaiki isi "space" di ${state} (id ruang: sudo shiplite space list), atau periksa isinya, lalu hapus foldernya jika tidak diperlukan: sudo rm -r ${folder}`,
+      });
+      continue;
+    }
+    if (space !== null) {
+      // Being deleted now, or as soon as the removal of its space, which is reported above, goes on.
+      if (lockHolder(path.join(folder, path.basename(appPaths(paths, name).lock))) !== null || removingApps(paths, space) !== null) continue;
+      found.push({ status: "warn", label: `Data app "${name}" yang sudah dihapus belum terhapus seluruhnya`, fix: `hapus sisanya: sudo rm -r ${folder}` });
+      continue;
+    }
+    found.push({ status: "warn", label: `Sisa data app "${name}" yang sudah dihapus: ruang pemiliknya tidak diketahui, jadi Shiplite tidak menghapusnya`, fix: `periksa isinya, lalu hapus sendiri jika tidak diperlukan: sudo rm -r ${folder}` });
+  }
+  return found;
+}
+
+/** @param {DoctorContext} ctx with the connections of that space @param {string} name @returns {Promise<Check[]>} */
+async function checkSpace(ctx, name) {
+  const unused = () => readBackupConfig(ctx.paths) === null && !fs.existsSync(ctx.paths.backupConfig) && !appsHere(ctx.paths).some((app) => backupPlan(ctx.paths, app, { includeEnv: true }) !== null);
+  /** @type {[string, () => Check | Check[] | Promise<Check | Check[]>][]} */
+  const checks = [
+    ["Backup", () => (unused() ? [] : checkBackup(ctx))],
+    // Only the token: the modes are one file for the server, checked with main.
+    ["Token DNS", async () => (await checkDns(ctx)).slice(-1)],
+    ["GitHub", () => checkGithub(ctx)],
+  ];
+  const found = await Promise.all(
+    checks.map(async ([label, check]) => {
+      try {
+        return await check();
+      } catch (error) {
+        return /** @type {Check} */ ({ status: "warn", label: `${label} tidak bisa dicek (${reason(error)})` });
+      }
+    }),
+  );
+  const problems = found.flat().filter(({ status }) => status === "warn" || status === "fail");
+  if (problems.length === 0) return [];
+  const status = problems.some((check) => check.status === "fail") ? "fail" : "warn";
+  return [{ status, label: `Ruang "${name}": ${problems.map((check) => check.label).join("; ")}`, fix: "periksa sambungan ruang itu di panel" }];
 }
 
 /**
@@ -447,11 +596,14 @@ export async function runNamedChecks(ctx) {
     await run("IP publik", () => checkPublicIp(ctx, state));
   }
   await run("Disk", () => checkDisk(ctx));
+  await run("Isolasi cadangan", () => checkIsolation(ctx));
+  await run("Folder app", () => checkAppFolders(ctx));
   await run("RAM", () => checkMemory(ctx));
   await run("Jam server", () => checkClock(ctx));
   await run("Backup", () => checkBackup(ctx));
   await run("Token DNS", () => checkDns(ctx));
   await run("GitHub", () => checkGithub(ctx));
+  await run("Ruang", () => checkSpaces(ctx));
   await run("Versi", () => checkVersion(ctx));
   return checks;
 }

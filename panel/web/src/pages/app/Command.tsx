@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ApiError, type AppDetail, getJobs, type JobView, runCommand } from "../../api";
 import { ago, dateTime, durationBetween } from "../../format";
 import { ActionProblem } from "../../lib/action-problem";
+import { findRunning } from "../../lib/job-watch";
 import { Card, Empty, Field, Notice, Spinner } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
 import { JobLog, JobPill } from "../../ui/job-log";
@@ -21,7 +22,7 @@ const MAX_LENGTH = 2_000;
 export function CommandTab({ app }: { app: AppDetail }) {
   const { name } = app;
   const { unlocked, ask } = useUnlock(name);
-  const { begin, running } = useJob();
+  const { begin, jobs: runningJobs } = useJob();
   const [command, setCommand] = useState("");
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<{ unsure: boolean; text: ReactNode } | null>(null);
@@ -40,7 +41,7 @@ export function CommandTab({ app }: { app: AppDetail }) {
   );
 
   /** Perintah aplikasi ini yang sedang berjalan, juga yang dimulai dari tab lain atau yang jawabannya hilang. */
-  const here = running?.type === "app-exec" && running.target === name ? running : null;
+  const here = findRunning(runningJobs, "app-exec", name);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sekali untuk tiap perintah yang ditemukan
   useEffect(() => {
     if (here) reload();

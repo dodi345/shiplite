@@ -1,13 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import {
-  checkManifest,
-  errorText,
-  getDns,
-  getDoors,
-  getRuntimes,
-  type Inspection,
-} from "../../api";
+import { checkManifest, errorText, getDns, getRuntimes, type Inspection } from "../../api";
 import { langLabel } from "../../format";
 import { autoOption, type DomainDns } from "../../lib/dns-words";
 import { memoryWarning, placeWarnings } from "../../lib/inspection";
@@ -34,6 +27,7 @@ import { useJob } from "../../ui/jobs";
 import type { Language } from "../../ui/logos";
 import { useLive } from "../app/use-live";
 import { useOnReturn } from "../app/use-return";
+import { useServerAddress } from "../domains/use-server-address";
 import {
   AdvancedSettings,
   type Inputs,
@@ -137,22 +131,21 @@ export function InfoStep({
   const alive = useRef(false);
 
   const { data: overview } = useOverview();
-  const { running } = useJob();
+  const { jobs } = useJob();
   const { data: runtimes, reload: reloadRuntimes } = useLive(getRuntimes, null);
   const { data: dns, error: dnsError, reload: reloadDns } = useLive(getDns, null);
-  const { data: doors } = useLive(getDoors, null);
+  const ip = useServerAddress(dns, dnsError);
   const site = cleanDomain(domain);
   const domains = locked && found ? domainsOf(found) : site === "" ? [] : [site];
   const modes = domains.map((domain) => {
     const option = dns === null && dnsError === null ? null : autoOption(domain, dns);
     return { domain, option, mode: chosenMode(domain, picked, initialDns, option) };
   });
-  const ip = (dns?.configured ? dns.originIp : null) ?? doors?.ip ?? null;
   // Back from the Cloudflare page in another tab: ask again.
   const autoOff = modes.some(({ option }) => option?.state === "off");
   useOnReturn(autoOff, reloadDns);
   // Pekerjaan yang selesai, dari halaman mana pun, dapat mengubah runtime yang terpasang.
-  const job = running?.id ?? null;
+  const job = jobs.map(({ id }) => id).join();
   const before = useRef(job);
   useEffect(() => {
     if (before.current === job) return;
@@ -221,7 +214,7 @@ export function InfoStep({
   const memoryNote = memoryWarning(
     { name: name.trim(), memory: inputs.memory.trim() },
     apps,
-    overview?.server.memory.totalBytes ?? 0,
+    overview?.server?.memory.totalBytes ?? 0,
   );
 
   const existing = others.find((app) => app.name === name.trim());
@@ -413,6 +406,7 @@ export function InfoStep({
               setAbsent(null);
               reloadRuntimes();
             }}
+            onLook={reloadRuntimes}
           />
         )}
 

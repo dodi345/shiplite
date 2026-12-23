@@ -124,6 +124,8 @@ beforeEach(() => {
   logs = [];
 });
 
+const allAlerts = () => store.listVisibleAlerts({ spaces: ["main"], manager: true }, {});
+
 function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
   const agent: Agent = {
     async call<T>(): Promise<T> {
@@ -344,7 +346,7 @@ describe("monitor: peringatan app", () => {
     expect(sent).toEqual([
       expect.stringContaining("🟠 words berhenti mendadak dan dimulai ulang oleh systemd"),
     ]);
-    expect(store.listRecentAlerts(10)[0]).toMatchObject({ key: "crash:words", kind: "event" });
+    expect(allAlerts()[0]).toMatchObject({ key: "crash:words", kind: "event" });
   });
 
   it("deploy gagal / rollback (lastDeploy): pertama kali hanya jadi patokan", async () => {
@@ -912,7 +914,7 @@ describe("monitor: alamat tunnel panel", () => {
       await minutes(monitor, 1);
     }
     expect(sent).toEqual([firstText(A)]);
-    expect(store.listRecentAlerts(10)).toEqual([]);
+    expect(allAlerts()).toEqual([]);
   });
 
   it("dua kali gagal → satu alert dengan jam kegagalan pertama; hidup lagi → satu pesan pulih berisi alamat", async () => {

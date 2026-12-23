@@ -28,6 +28,23 @@ export function onSessionEnded(handler: ((message: string) => void) | null): voi
   sessionEnded = handler;
 }
 
+let space: string | null = null;
+/** The space named in every request of this tab; null = none is chosen. */
+export function requestSpace(id: string | null): void {
+  space = id;
+}
+
+let spaceLost: (() => void) | null = null;
+/** Called when the server no longer knows the named space for this user: removed, or no longer a member. */
+export function onSpaceLost(handler: (() => void) | null): void {
+  spaceLost = handler;
+}
+/** Same text as NO_SPACE of the server (src/http/context.ts). */
+const NO_SPACE = "Ruang tidak ditemukan.";
+/** An app that does not exist, or is of a space the user is not in: the server tells no difference. */
+export const isMissingApp = (message: string): boolean =>
+  /tidak terdaftar|^Aplikasi tidak ditemukan/.test(message);
+
 export async function api<T>(
   method: string,
   path: string,
@@ -38,7 +55,10 @@ export async function api<T>(
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? {} : { "content-type": "application/json" },
+      headers: {
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(space === null ? {} : { "x-space": space }),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
       signal,
@@ -51,6 +71,7 @@ export async function api<T>(
   const message =
     typeof data?.error === "string" ? data.error : `Panel tidak menjawab (kode ${res.status}).`;
   if (res.status === 401 && path !== "/api/login") sessionEnded?.(message);
+  if (res.status === 404 && message === NO_SPACE) spaceLost?.();
   const dropped = typeof data?.error !== "string";
   throw new ApiError(res.status, message, data?.locked === true, dropped);
 }
@@ -82,6 +103,8 @@ export type AppType = "node" | "python" | "php" | "binary" | "static";
 export type RepoRef = { id: number; fullName: string };
 export type AppInfo = {
   name: string;
+  /** Its owner; "panel" for the panel itself. */
+  space?: string | null;
   type: AppType | null;
   /** null = not known (yet). Absent in older engines, like the next two. */
   language?: Language | null;
@@ -100,6 +123,8 @@ export type AppInfo = {
   previous: ReleaseRef | null;
   /** Deployment atau rollback terakhir, termasuk yang gagal. */
   lastDeploy?: Deployment | null;
+  /** A move into its space was interrupted; absent in older engines. */
+  movePending?: boolean;
   unit: UnitInfo | null;
   healthCheck: { status: number; ms: number } | null;
   /** Hanya di overview: pecahan menit sehat 24 jam terakhir (null = belum ada data). */
@@ -148,7 +173,8 @@ export type Alert = {
   resolvedAt: string | null;
 };
 export type Overview = {
-  server: ServerStats;
+  /** null for members: the state of the server is for managers. */
+  server: ServerStats | null;
   /** Pemakaian CPU menit terakhir (0..1), dari monitor. */
   cpu: number | null;
   apps: AppInfo[];
@@ -175,7 +201,8 @@ export type AlertsInfo = {
   recent: Alert[];
   telegram: "off" | "no-chat" | "on";
   discord: "off" | "on";
-  unsent: number;
+  /** null = not told: a member of the main space while it uses the channels of the server. */
+  unsent: number | null;
   heartbeat: { configured: boolean; okAt: string | null; error: string | null };
   lastTickAt: string | null;
 };
@@ -192,10 +219,16 @@ export type AuditEntry = {
   ok: boolean;
   detail: string | null;
 };
+export type SpaceName = { id: string; name: string; frozen: boolean };
 export type Session = {
   username: string;
   cfEmail: string | null;
   entry: "ip" | "domain" | "tunnel" | "local";
+  role: "manager" | "member";
+  /** The spaces of this user, the main space first. */
+  spaces: SpaceName[];
+  /** The server has more than one space. */
+  shared: boolean;
   doorWarning: string | null;
   notice: string | null;
 };
@@ -324,7 +357,11 @@ export type JobType =
   | "backup-restore"
   | "runtime-add"
   | "runtime-update"
-  | "runtime-remove";
+  | "runtime-remove"
+  | "app-move"
+  | "space-freeze"
+  | "space-unfreeze"
+  | "space-remove";
 export type JobView = {
   id: string;
   type: JobType;
@@ -468,10 +505,12 @@ export type DnsZone = {
   }[];
 };
 export type DnsStatus =
-  | { configured: false }
+  | { configured: false; serverIp?: string | null }
   | {
       configured: true;
       originIp: string;
+      /** Address of this server for a record made by hand; null = unknown. */
+      serverIp?: string | null;
       zones: DnsZone[];
       /** Domain yang zonanya tidak ada di akun Cloudflare ini. */
       outside: { domain: string; app: string }[];
@@ -502,15 +541,17 @@ export type OriginPlan = {
   missingCertificates: string[];
 };
 
-export const getDoors = () => get<DoorsView>("/api/doors");
 export const getDns = () => get<DnsStatus>("/api/dns");
 export const setupDns = (body: { token: string; originIp: string | null; code: string }) =>
   post<{ zones: { name: string; status: string }[]; originIp: string }>("/api/dns/setup", body);
 export const setDomainMode = ({ domain, mode }: DomainDns, code: string) =>
   put<DomainDns>(`/api/domains/${q(domain)}/mode`, { mode, code });
-/** The same for all domains of one app, with one code. */
-export const setDomainModes = (modes: DomainDns[], code: string) =>
-  put<{ ok: true }>("/api/domains/modes", { modes, code });
+/**
+ * The same for all domains of one app, with one code. Before its first deployment only the name of the app tells the server
+ * whose domains they are.
+ */
+export const setDomainModes = (app: string, modes: DomainDns[], code: string) =>
+  put<{ ok: true }>("/api/domains/modes", { app, modes, code });
 export const checkDomain = (domain: string) => post<DomainCheck>(`/api/domains/${q(domain)}/check`);
 /** Tanpa `app` = semua aplikasi. */
 export const syncDns = (app?: string) => post<JobStarted>("/api/dns/sync", { app });
@@ -609,6 +650,134 @@ export const changeRuntime = (
 export const getChecks = () => get<Check[]>("/api/checks");
 export const getVersion = () => get<VersionInfo>("/api/version");
 
+// ---- Spaces ---------------------------------------------------------------------------------
+
+export type SpaceLimits = { memoryMb: number; diskMb: number };
+/** What the apps of the active space use. */
+export type SpaceUsage = {
+  space: string;
+  memoryMb: number | null;
+  /** CPU time since its apps were started. */
+  cpuUsec: number | null;
+  /** Measured from time to time, last at `diskAt`. */
+  diskMb: number | null;
+  diskAt: string | null;
+  /** null = no quota. */
+  limits: SpaceLimits | null;
+  /** Apps outside the limits of the space until they are restarted. */
+  pendingRestart: string[];
+};
+
+/** For managers only. */
+export const getDoors = () => get<DoorsView>("/api/doors");
+
+export const getUsage = () => get<SpaceUsage>("/api/usage");
+
+// For managers only.
+
+export type SpaceMember = { id: number; username: string; role: Session["role"] };
+/** All a manager learns about an app of a space they are not in. */
+export type SpaceApp = {
+  name: string;
+  /** State of its service in systemd; null = a site, or not deployed yet. */
+  status: string | null;
+  domains: string[];
+  /** Bytes. */
+  memory: number | null;
+  /** A move into this space was interrupted. */
+  movePending: boolean;
+};
+export type SpaceView = SpaceName & {
+  createdAt: string | null;
+  limits: SpaceLimits | null;
+  apps: SpaceApp[];
+  members: SpaceMember[];
+  /** null = could not be measured. */
+  usage: SpaceUsage | null;
+  /** May be used although they are related to a domain of another space. */
+  allowedDomains: string[];
+  /** The oldest of the latest backups of its apps; null = there is an app without one, or no app. */
+  lastBackup: string | null;
+};
+export type ServerTotals = SpaceLimits & {
+  /** RAM of the system itself, so not for apps. */
+  reservedMemoryMb: number;
+};
+export type SpaceList = {
+  spaces: SpaceView[];
+  /** Accounts that see nothing until they are added to a space. */
+  withoutSpace: SpaceMember[];
+  /** null = the figures of the server cannot be read. */
+  server: ServerTotals | null;
+  /** An even split for one space more than now. */
+  suggested: SpaceLimits | null;
+};
+/** An existing account has access at once (`user`); a new one gets a code. */
+export type AddedMember = { user: SpaceMember | null; setup: SetupCode | null };
+
+const spacePath = (id: string, rest = "") => `/api/spaces/${q(id)}${rest}`;
+export const getSpaces = () => get<SpaceList>("/api/spaces");
+/**
+ * With one 2FA code: the space, its first member, and the quota of existing spaces (`limitsOf`). `limitsProblem` = the
+ * space was made, but those quotas were refused.
+ */
+export const createSpace = (body: {
+  name: string;
+  /** Not sent = no limit. */
+  limits?: SpaceLimits;
+  limitsOf?: Record<string, SpaceLimits | null>;
+  member: string;
+  code: string;
+}) =>
+  post<{ id: string; name: string; limitsProblem: string | null; member: AddedMember }>(
+    "/api/spaces",
+    body,
+  );
+export const renameSpace = (id: string, name: string, code: string) =>
+  api<SpaceName>("PATCH", spacePath(id), { name, code });
+export const saveSpaceLimits = (limits: Record<string, SpaceLimits | null>, code: string) =>
+  put<{ ok: true }>("/api/spaces/limits", { limits, code });
+/** `role` is of the account, for every space. */
+export const addSpaceMember = (
+  id: string,
+  body: { username: string; role?: SpaceMember["role"]; code: string },
+) => post<AddedMember>(spacePath(id, "/members"), body);
+export const saveRole = (user: number, role: SpaceMember["role"], code: string) =>
+  put<{ ok: true }>(`/api/users/${user}/role`, { role, code });
+/** `freeze` = the last member leaves: the space is frozen with the same code. */
+export const removeSpaceMember = (
+  id: string,
+  user: number,
+  body: { freeze: boolean; code: string },
+) => del<{ ok: true; job: JobView | null }>(spacePath(id, `/members/${user}`), body);
+export const allowSpaceDomain = (id: string, domain: string, code: string) =>
+  post<{ domain: string }>(spacePath(id, "/domains"), { domain, code });
+export const disallowSpaceDomain = (id: string, domain: string, code: string) =>
+  del<{ ok: true }>(spacePath(id, `/domains/${q(domain)}`), { code });
+export const changeSpace = (id: string, action: "freeze" | "unfreeze", code: string) =>
+  post<JobStarted>(spacePath(id, `/${action}`), { code });
+/** `confirm` = the name of the space as typed. */
+export const removeSpace = (
+  id: string,
+  body: { confirm: string; withoutBackup: boolean; code: string },
+) => post<JobStarted>(spacePath(id, "/remove"), body);
+/** What a move will change, as planMove in engine/lib/space-admin.js tells it. */
+export type MovePlan = {
+  repo: "kept" | "unlinked" | "none";
+  domains: { domain: string; mode: "kept" | "manual" }[];
+  /** kept-at-old: the copies made so far stay in the storage of the space it leaves. */
+  backups: "kept-at-old" | "none";
+  /** false = the move is refused. */
+  diskOk: boolean;
+  deployed: boolean;
+  notes: string[];
+};
+/** `to` = the present space of the app: is there an interrupted move to finish? Refused if there is none. */
+export const getMovePlan = (name: string, to: string) =>
+  get<MovePlan>(`/api/apps/${name}/move-plan?to=${q(to)}`);
+export const moveApp = (name: string, to: string, code: string) =>
+  post<JobStarted>(`/api/apps/${name}/move`, { to, code });
+
 // ---- Pengaturan -----------------------------------------------------------------------------
 
 export type PanelUser = { id: number; username: string; createdAt: string };
@@ -651,3 +820,22 @@ export const testNotification = (channel: "telegram" | "discord", values: Notifi
 /** Panel memulai ulang dirinya setelah menjawab; lanjutkan dengan waitForPanel(startedAt). */
 export const saveNotifications = (values: NotificationValues, code: string) =>
   put<{ startedAt: string }>("/api/notifications", { values, code });
+
+/** Channels of the active space itself. */
+export type SpaceNotifications = {
+  telegram: "off" | "no-chat" | "on";
+  discord: "off" | "on";
+  /** Only the last digits. */
+  chatId: string | null;
+  /** The main space without channels of its own uses those of the server. */
+  usesServer: boolean;
+};
+export const getSpaceNotifications = () => get<SpaceNotifications>("/api/notifications/space");
+/** Works at once; the panel does not restart. */
+export const saveSpaceNotifications = (values: NotificationValues, code: string) =>
+  put<SpaceNotifications>("/api/notifications/space", { values, code });
+/** Without `values` the saved ones are tested. */
+export const testSpaceNotification = (
+  channel: "telegram" | "discord",
+  values?: NotificationValues,
+) => post<{ ok: true }>("/api/notifications/space/test", { channel, values });

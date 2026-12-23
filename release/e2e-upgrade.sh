@@ -2,18 +2,24 @@
 # Uji ujung ke ujung: perbarui server yang memakai rilis terbitan sebelumnya ke paket ini. Dipakai job upgrade-test di
 # .github/workflows/ci.yml, di runner yang belum pernah dipasangi Shiplite.
 #
-#   bash release/e2e-upgrade.sh <old version, e.g. v0.4.0-rc.1> <the new shiplite.tar.gz>
+#   bash release/e2e-upgrade.sh <old version, e.g. v0.5.0-rc.3> <the new shiplite.tar.gz> <minio>
 #
-#   1  install the old release from GitHub, create a panel account, deploy one app
-#   2  update the engine only: the app and the old panel are not touched, and the old panel works with the new engine
-#   3  update as usual: new panel, app not restarted, session still valid; then connect GitHub (the fake one in
-#      e2e/github.mjs) and connect a new app to a repository
-#   4  go back to the old release with the steps in engine/README.md section 8: no app is restarted; login, restart and
-#      deploy work in the old release, and the stored GitHub connection is not touched
-#   5  update once more: the GitHub connection and the app's repository are still there and work
+#   1  install the old release from GitHub with two panel accounts, GitHub connected (the fake one in e2e/github.mjs), a
+#      manual domain, a Node app from SSH, one from a repository, a PHP app and a static site, and storage for backups
+#   2  update the engine only: apps and the old panel are not touched, and the old panel works with the new engine
+#   3  update as usual: new panel, apps not restarted, sessions still valid, every account manages the server, connections
+#      kept; the code of an app is closed to other apps, and `periksa` and `space sync` notice and repair an open folder;
+#      a restart moves an app into the slice of the main space and into its isolation
+#   4  go back to the old release with one space, with the steps in engine/README.md section 8: no app is restarted;
+#      login, restart and deploy work in the old release, also the first deploy of a static site that 0.6 registered
+#   5  update again, make a second space with an app, freeze it, delete the account of its member and go back once more:
+#      the main space works, the frozen app stays down
+#   6  update once more: the app still belongs to the frozen space, and runs again after unfreezing it
 #
-# The old version must be 0.4 or newer. Installs Shiplite: never run it on a real server. Needs sudo, curl, jq, ssh,
-# node 24 and the internet.
+# After every update and every way back all apps and the site answer, and a nightly backup works.
+#
+# The old version must be 0.5. Installs Shiplite: never run it on a real server. Needs sudo, curl, jq, ssh, node 24 and
+# the internet.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,18 +29,35 @@ E2E_NAME="e2e pembaruan"
 # shellcheck source=release/e2e-github-lib.sh
 . "$HERE/e2e-github-lib.sh"
 
-OLD_VERSION="${1:?isi versi lama, mis. v0.4.0-rc.1}"
+OLD_VERSION="${1:?isi versi lama, mis. v0.5.0-rc.3}"
 PACKAGE="${2:?isi path paket baru}"
+MINIO="${3:?isi path program minio}"
 APP="hello"
-APP_SHA="4444444"
-NEW_APP="hello-baru"   # didaftarkan lewat panel versi baru, sebelum kembali ke rilis lama
+REPO_APP="hello-github" # connected to a repository
+SPACE_APP="kedai"       # in the second space
 ADMIN_USER="pemilik-ci"
+SECOND_USER="rekan-ci"
+MEMBER="citra"          # of the second space
+PHP_APP="notes-php"
+SITE="site"             # static, served by Caddy
+NEW_SITE="new-site"     # registered in 0.6, deployed for the first time after going back
+SITES=("$SITE")         # static and deployed
+APPS=("$APP" "$REPO_APP" "$PHP_APP") # of the main space, with a process
+CONNECTIONS=(github.json dns-modes.json backup.json)
+CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
+declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903) APP_PID=() APP_RELEASE=()
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
 CURL_MAX_TIME=60
 GITHUB="$WORK/github"
 
-trap 'stop_github; e2e_cleanup' EXIT
+upgrade_cleanup() {
+  stop_github
+  sudo bash "$HERE/e2e-s3.sh" stop || true
+  sudo rm -f -- "$CADDY_OPTIONS"
+  e2e_cleanup
+}
+trap upgrade_cleanup EXIT
 
 # Dipanggil fail, yang menyamarkan rahasia uji di keluarannya.
 diagnose() {
@@ -58,13 +81,34 @@ deploy_app() {
   out="$(ssh -i "$WORK/kunci" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
     -o UserKnownHostsFile="$WORK/known_hosts" deploy@127.0.0.1 "deploy $1 contoh/$APP" < "$WORK/$APP.tgz" 2>&1)" \
     || fail "deploy $APP lewat SSH gagal: $out"
-  remember_app
-  if [[ "$app_release" != *"-$1" ]]; then fail "$APP menjawab release \"$app_release\" setelah deploy, seharusnya …-$1"; fi
+  remember "$APP" "$1"
 }
 
-remember_app() {
-  app_pid="$(main_pid "app@$APP")"
-  app_release="$(curl -fsS --max-time 5 http://127.0.0.1:4900/health | jq -r '.release // empty')" || fail "$APP tidak menjawab /health"
+# Deploy an app that has no key of its own on this machine. Arguments: app, sha.
+deploy_here() {
+  local dir="$WORK/$1"
+  mkdir -p "$dir"
+  cp "$HERE/fixtures/hello/server.js" "$dir/"
+  manifest "$1" > "$dir/deploy.json"
+  tar --owner=0 --group=0 -czf "$WORK/$1.tgz" -C "$dir" deploy.json server.js
+  # shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
+  sudo shiplite-deploy "$1" "$2" < "$WORK/$1.tgz"
+  remember "$1" "$2"
+}
+
+manifest() {
+  jq --arg name "$1" --argjson port "${PORT[$1]}" '.name = $name | .port = $port | .domains = ["\($name).example.test"]' "$HERE/fixtures/hello/deploy.json"
+}
+
+release_of() {
+  curl -fsS --max-time 5 "http://127.0.0.1:${PORT[$1]}/health" | jq -r '.release // empty' || fail "$1 tidak menjawab /health"
+}
+
+# Arguments: app, sha that must be active.
+remember() {
+  APP_PID[$1]="$(main_pid "app@$1")"
+  APP_RELEASE[$1]="$(release_of "$1")"
+  if [[ "${APP_RELEASE[$1]}" != *"-$2" ]]; then fail "$1 menjawab release \"${APP_RELEASE[$1]}\" setelah deploy, seharusnya …-$2"; fi
 }
 
 # Panel dari paket baru: di grup platform-admin, dan rute yang hanya ada di admin.sock menjawab. Argumen: tahap.
@@ -72,7 +116,7 @@ new_panel_works() {
   wait_panel_ok /api/health || fail "panel tidak menjawab setelah $1"
   if ! in_admin_group; then fail "proses panel baru tidak punya grup platform-admin"; fi
   if [[ "$(sudo stat -c '%U:%G %a' /run/shiplite/admin.sock)" != "root:platform-admin 660" ]]; then fail "pemilik atau mode admin.sock salah"; fi
-  for path in session overview "apps/$APP" version checks dns runtimes jobs backup; do expect 200 GET "/api/$path"; done
+  for path in session overview "apps/$APP" version checks dns runtimes jobs backup spaces usage; do expect 200 GET "/api/$path"; done
   expect 200 GET "/api/version"
   if [[ "$(jq -r .version "$BODY")" != "$new_version" ]]; then fail "/api/version bukan $new_version"; fi
 }
@@ -83,17 +127,118 @@ in_admin_group() {
   [[ "$groups" == *" $(getent group platform-admin | cut -d: -f3) "* ]]
 }
 
-# Aplikasi biasa tidak boleh dimulai ulang oleh pembaruan. Argumen: tahap.
-app_untouched() {
-  local pid release
-  pid="$(main_pid "app@$APP")"
-  if [[ "$pid" != "$app_pid" ]]; then fail "$APP dimulai ulang oleh $1 (pid $app_pid → $pid)"; fi
-  release="$(curl -fsS --max-time 5 http://127.0.0.1:4900/health | jq -r '.release // empty')" || fail "$APP tidak menjawab /health setelah $1"
-  if [[ "$release" != "$app_release" ]]; then fail "$APP menjawab release \"$release\" setelah $1, sebelumnya \"$app_release\""; fi
+# Aplikasi biasa tidak boleh dimulai ulang oleh pembaruan, dan semuanya tetap menjawab. Argumen: tahap.
+untouched() {
+  local app stage="$1"
+  for app in "${APPS[@]}"; do
+    equals "proses $app setelah $stage" "$(main_pid "app@$app")" "${APP_PID[$app]}"
+    equals "release $app setelah $stage" "$(release_of "$app")" "${APP_RELEASE[$app]}"
+  done
+  site_answers "$stage"
 }
 
-connection_hash() {
-  sudo sha256sum /etc/shiplite/github.json | cut -d' ' -f1
+# Caddy reads the files of a static site itself.
+site_answers() {
+  local page site
+  for site in "${SITES[@]}"; do
+    page="$(curl -fsS --max-time 10 --cacert /usr/local/share/ci-s3-ca.crt --resolve "$site.example.test:443:127.0.0.1" "https://$site.example.test/")" \
+      || fail "$site tidak menjawab setelah $1"
+    if [[ "$page" != *"static site"* ]]; then fail "$site menjawab halaman lain setelah $1"; fi
+  done
+}
+
+# Deploy one of the apps in e2e/upgrade-apps. Arguments: app, its folder there, sha.
+deploy_folder() {
+  local dir="$WORK/$1"
+  cp -R "$HERE/e2e/upgrade-apps/$2" "$dir"
+  jq --arg name "$1" '.name = $name | .domains = ["\($name).example.test"]' "$HERE/e2e/upgrade-apps/$2/deploy.json" > "$dir/deploy.json"
+  tar --owner=0 --group=0 -czf "$WORK/$1.tgz" -C "$dir" deploy.json public
+  # shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
+  sudo shiplite-deploy "$1" "$3" < "$WORK/$1.tgz"
+}
+
+# Since 0.6 only an app itself may read its code, and it has no systemd of its own. Caddy has to read a static site.
+folders_closed() {
+  local app health
+  for app in "${APPS[@]}" "${SITES[@]}"; do
+    equals "systemd milik app-$app setelah $1" "$(systemctl show -p LoadState --value "user@$(id -u "app-$app")")" "masked"
+  done
+  for app in "${APPS[@]}"; do equals "folder release $app setelah $1" "$(release_folder "$app")" "root:app-$app 750"; done
+  for app in "${SITES[@]}"; do equals "folder release $app setelah $1" "$(release_folder "$app")" "root:app-$app 755"; done
+  health="$(sudo shiplite periksa || true)"
+  if [[ "$health" != *"✓ Isolasi cadangan tersedia"* ]]; then fail "shiplite periksa tidak menyatakan isolasi cadangan tersedia setelah $1: $health"; fi
+  if [[ "$health" == *"salah izinnya"* ]]; then fail "shiplite periksa menyebut folder yang salah izinnya setelah $1: $health"; fi
+}
+
+release_folder() {
+  sudo stat -c '%U:%G %a' "/srv/apps/$1/releases"
+}
+
+# The nightly backup, as its timer starts it. Argument: stage.
+nightly_backup() {
+  sudo systemctl start shiplite-backup.service || fail "backup malam setelah $1 gagal: $(sudo journalctl -u shiplite-backup --no-pager -n 20)"
+  expect 200 GET /api/backup
+  equals "backup malam setelah $1" "$(body '"\(.lastRun.ok) \([.apps[] | select(.name == "notes-php") | .last.ok] | first)"')" "true true"
+}
+
+connections() {
+  local file
+  for file in "${CONNECTIONS[@]}"; do sudo sha256sum "/etc/shiplite/$file" | cut -d' ' -f1; done | paste -sd' '
+}
+
+# The entries of /srv/apps that the service of an app sees, and how many processes of other users.
+seen_by() {
+  local pid
+  pid="$(main_pid "app@$1")"
+  sudo nsenter -t "$pid" -m setpriv --reuid="app-$1" --regid="app-$1" --clear-groups sh -c '
+    n=0
+    for p in /proc/[0-9]*; do if [ "$(stat -c %u "$p" 2> /dev/null)" != "$(id -u)" ]; then n=$((n + 1)); fi; done
+    echo "$(ls /srv/apps | paste -sd,) $n"'
+}
+
+unit_state() {
+  systemctl show -p ActiveState -p UnitFileState --value "app@$1" | paste -sd,
+}
+
+slice_of() {
+  systemctl show -p Slice --value "app@$1"
+}
+
+# The steps of engine/README.md section 8, except those for other spaces.
+go_back() {
+  local jobs version health unit
+  for ((i = 0; i < 60; i++)); do
+    if [[ -z "$(systemctl list-units --no-legend 'shiplite-job-*')" ]]; then break; fi
+    sleep 1
+  done
+  jobs="$(systemctl list-units --no-legend 'shiplite-job-*')"
+  if [[ -n "$jobs" ]]; then fail "masih ada pekerjaan berjalan: $jobs"; fi
+  curl -fsSL "https://github.com/dodi345/shiplite/releases/download/$OLD_VERSION/shiplite-install.sh" \
+    | sudo bash -s -- --version "$OLD_VERSION" install
+  if [[ "v$(sudo cat /usr/local/lib/shiplite/VERSION)" != "$OLD_VERSION" ]]; then fail "versi yang terpasang bukan $OLD_VERSION"; fi
+  sudo bash -c 'chmod 755 /srv/apps/*/releases'
+  version="$(sudo shiplite version)"
+  if [[ "$version" != "Shiplite ${OLD_VERSION#v} "* ]]; then fail "shiplite version menjawab \"$version\", seharusnya ${OLD_VERSION#v}"; fi
+  # Kode keluar 1 wajar di sini (sertifikat uji, cadangan belum diatur); yang diperiksa layanannya.
+  health="$(sudo shiplite periksa || true)"
+  printf '%s\n' "$health"
+  for unit in caddy shiplite-agent.socket app@panel; do
+    if [[ "$health" != *"✓ Layanan $unit aktif"* ]]; then fail "shiplite periksa tidak menyatakan $unit aktif di $OLD_VERSION"; fi
+  done
+  equals "sambungan setelah kembali ke $OLD_VERSION" "$(connections)" "$connection"
+  wait_panel_ok /api/health || fail "panel $OLD_VERSION tidak menjawab"
+}
+
+# The old release does its daily work. Argument: sha to deploy.
+old_release_works() {
+  login "$ADMIN_USER" "$password"
+  for path in overview "apps/$APP" "apps/$REPO_APP" "apps/$APP/env" "apps/$APP/logs" doors jobs; do expect 200 GET "/api/$path"; done
+  equals "pekerjaan di $OLD_VERSION" "$(jobs_seen)" "app-exec github-setup"
+  expect_post 200 "/api/apps/$APP/restart" '{}'
+  if [[ "$(main_pid "app@$APP")" == "${APP_PID[$APP]}" ]]; then fail "$APP tidak dimulai ulang dari panel $OLD_VERSION"; fi
+  deploy_app "$1"
+  untouched "deploy di $OLD_VERSION"
+  nightly_backup "kembali ke $OLD_VERSION"
 }
 
 # Kinds of job in the panel's list, without repeats.
@@ -113,7 +258,10 @@ github_works() {
 # --------------------------------------------------------------------------------------------------------------
 step "1. Server dengan Shiplite $OLD_VERSION"
 
-sudo bash "$HERE/shiplite-install.sh" --version "$OLD_VERSION" install --runtime node:24
+sudo bash "$HERE/shiplite-install.sh" --version "$OLD_VERSION" install --runtime node:24,php:8.6
+# Before the first app: otherwise Caddy asks a real certificate authority for *.example.test.
+echo local_certs | sudo tee "$CADDY_OPTIONS" > /dev/null
+sudo systemctl reload caddy
 # Tanpa tunnel dan dengan sertifikat lokal: pintu panel diuji e2e-panel.sh. Keluarannya memuat kode penyiapan.
 # shellcheck disable=SC2024 # berkas milik user ini, sengaja ditulis tanpa sudo
 sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 > "$WORK/panel-deploy.txt" 2>&1 \
@@ -123,17 +271,61 @@ if [[ "v$(sudo cat /usr/local/lib/shiplite/VERSION)" != "$OLD_VERSION" ]]; then 
 wait_panel_ok /api/health || fail "panel $OLD_VERSION tidak menjawab di http://localhost:4600"
 setup="$(sudo shiplite panel-setup-code | setup_code)"
 if [[ -z "$setup" ]]; then fail "shiplite panel-setup-code tidak mencetak kode"; fi
-password="$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+password="$(random_hex 12)"
 create_account "$setup" "$ADMIN_USER" "$password"
 
 # Keluaran register memuat private key deploy; tidak dicetak.
 (umask 077 && sudo shiplite register "$APP" | sed -n '/BEGIN [A-Z ]*PRIVATE KEY/,/END [A-Z ]*PRIVATE KEY/p' > "$WORK/kunci")
 if [[ ! -s "$WORK/kunci" ]]; then fail "register $APP tidak mencetak private key"; fi
 tar --owner=0 --group=0 -czf "$WORK/$APP.tgz" -C "$HERE/fixtures/hello" deploy.json server.js
-deploy_app "$APP_SHA"
+deploy_app 4444444
+
+for app in "$PHP_APP" "$SITE"; do
+  sudo shiplite register "$app" > /dev/null
+done
+deploy_folder "$PHP_APP" php 1212121
+deploy_folder "$SITE" static 1212121
+remember "$PHP_APP" 1212121
+sudo bash "$HERE/e2e-s3.sh" start "$MINIO" "$WORK/s3.env"
+site_answers "dipasang"
+keys="$(node "$HERE/e2e/backup-key.mjs" new)"
+# shellcheck source=/dev/null
+storage="$(. "$WORK/s3.env"; E2E_S3_SECRET="$S3_SECRET_KEY" jq -nc --arg e "$S3_ENDPOINT" --arg b "$S3_BUCKET" --arg r "$S3_REGION" \
+  --arg a "$S3_ACCESS_KEY" --arg p "$(jq -r .publicKey <<< "$keys")" \
+  '{publicKey: $p, storage: {endpoint: $e, bucket: $b, region: $r, accessKeyId: $a, secretAccessKey: env.E2E_S3_SECRET}}')"
+add_secret "kunci S3" "$(jq -r .storage.secretAccessKey <<< "$storage")"
+expect_with_code 200 PUT /api/backup/storage "$storage"
+nightly_backup "dipasang"
+
+start_github
+connect_github
+repo="$(github repo <<< "{\"name\":\"$REPO_APP\",\"folder\":\"$HERE/e2e/repos/express\"}" | jq -r .id)"
+github install <<< "{\"repos\":[\"$REPO_APP\"]}" > /dev/null
+github_works "dihubungkan"
+sudo shiplite dns-manual "$REPO_APP.example.test"
+expect_with_code 200 POST /api/apps "$(jq -nc --arg name "$REPO_APP" --argjson port "${PORT[$REPO_APP]}" '{name: $name, port: $port, key: false}')"
+expect_with_code 200 POST "/api/apps/$REPO_APP/github" "$(manifest "$REPO_APP" | jq -c --argjson repo "$repo" '{repo: $repo, manifest: .}')"
+job_ends "$REPO_APP: github-setup" ok
+expect 200 GET "/api/apps/$REPO_APP/github"
+pull="$(body .pull.url)"
+equals "alamat pull request" "$pull" "https://github.com/contoh/$REPO_APP/pull/1"
+collect_secrets
+deploy_here "$REPO_APP" 7777777
+# One command from the panel, so that every later release also finds the record and log of a finished job.
+expect_with_code 200 POST /api/unlock "{\"app\":\"$APP\"}"
+expect 200 POST "/api/apps/$APP/exec" '{"command":"node --version"}'
+job_ends "perintah $APP" ok
+connection="$(connections)"
+
+# The second account, with cookies and 2FA of its own.
+owner=("$JAR" "$SECRET" "$LAST_STEP")
+JAR="$WORK/cookies-rekan.txt"
+second_password="$(random_hex 12)"
+create_account "$(sudo shiplite panel-user add "$SECOND_USER" | setup_code)" "$SECOND_USER" "$second_password"
+JAR="${owner[0]}" SECRET="${owner[1]}" LAST_STEP="${owner[2]}"
 panel_pid="$(main_pid app@panel)"
 expect 200 GET "/api/apps/$APP"
-ok "$APP jalan (pid $app_pid), panel lama masuk dengan 2FA"
+ok "$APP dan $REPO_APP jalan; dua akun, GitHub, dan satu domain manual tersimpan"
 
 # --------------------------------------------------------------------------------------------------------------
 step "2. Engine baru, panel lama"
@@ -142,10 +334,13 @@ step "2. Engine baru, panel lama"
 sudo SP_PANEL_JSON=/nonexistent bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_version="$(sudo cat /usr/local/lib/shiplite/VERSION)"
 if [[ "$new_version" != "$(cat "$HERE/../VERSION")" ]]; then fail "engine yang terpasang $new_version, bukan versi paket ini"; fi
-app_untouched "pembaruan engine"
+untouched "pembaruan engine"
+folders_closed "pembaruan engine"
 if [[ "$(main_pid app@panel)" != "$panel_pid" ]]; then fail "panel lama dimulai ulang padahal langkah panel dilewati"; fi
-for path in session overview "apps/$APP" "apps/$APP/env" "apps/$APP/logs" doors version checks runtimes jobs backup; do expect 200 GET "/api/$path"; done
-ok "$APP dan panel lama tidak dimulai ulang; panel lama tetap bekerja dengan engine baru"
+for path in session overview "apps/$APP" "apps/$APP/env" "apps/$APP/logs" doors version checks runtimes jobs backup dns; do expect 200 GET "/api/$path"; done
+github_works "engine diperbarui"
+nightly_backup "pembaruan engine"
+ok "aplikasi dan panel lama tidak dimulai ulang; panel lama tetap bekerja dengan engine baru"
 
 # --------------------------------------------------------------------------------------------------------------
 step "3. Pembaruan biasa"
@@ -153,9 +348,36 @@ step "3. Pembaruan biasa"
 sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 # Sesi dari panel lama masih berlaku.
 new_panel_works "pembaruan"
-app_untouched "pembaruan"
+untouched "pembaruan"
+folders_closed "pembaruan"
 if [[ "$(main_pid app@panel)" == "$panel_pid" ]]; then fail "panel tidak dipasang ulang oleh pembaruan"; fi
-ok "$APP tidak dimulai ulang, sesi lama berlaku, dan panel baru menjangkau admin.sock"
+equals "sambungan setelah pembaruan" "$(connections)" "$connection"
+github_works "pembaruan"
+expect 200 GET /api/session
+equals "akun pertama" "$(body '"\(.role) \(.shared) \(.spaces | map(.id) | join(","))"')" "manager false main"
+expect 200 GET /api/spaces
+equals "peran semua akun" "$(body '.spaces[] | "\(.id): " + (.members | map("\(.username)=\(.role)") | sort | join(" "))')" "main: $ADMIN_USER=manager $SECOND_USER=manager"
+JAR="$WORK/cookies-rekan.txt"
+expect 200 GET /api/session
+equals "akun kedua" "$(body '"\(.role) \(.spaces | map(.id) | join(","))"')" "manager main"
+JAR="${owner[0]}"
+nightly_backup "pembaruan"
+ok "aplikasi tidak dimulai ulang, sesi lama berlaku, sambungan tetap, dan kedua akun mengelola server"
+
+# A folder that was opened and a user manager that was allowed again are noticed and repaired, without a restart.
+sudo chmod 755 "/srv/apps/$APP/releases"
+sudo chmod 750 "/srv/apps/$SITE/releases"
+sudo systemctl unmask "user@$(id -u "app-$APP")"
+health="$(sudo shiplite periksa || true)"
+for app in "$APP" "$SITE"; do
+  if [[ "$health" != *"Folder /srv/apps/$app/releases salah izinnya"* ]]; then fail "shiplite periksa tidak menyebut folder $app yang salah izinnya: $health"; fi
+done
+sudo shiplite space sync
+folders_closed "space sync"
+untouched "space sync"
+sudo shiplite register "$NEW_SITE" > /dev/null
+equals "folder release $NEW_SITE sebelum deploy pertama" "$(release_folder "$NEW_SITE")" "root:app-$NEW_SITE 750"
+ok "shiplite periksa dan space sync menemukan dan memperbaiki folder yang salah izinnya"
 
 # The new main configuration of Caddy is installed and loaded, not only copied.
 sudo cmp /etc/caddy/Caddyfile "$HERE/../engine/caddy/Caddyfile" || fail "Caddyfile di server bukan Caddyfile versi ini"
@@ -163,85 +385,98 @@ sudo cmp /etc/caddy/Caddyfile "$HERE/../engine/caddy/Caddyfile" || fail "Caddyfi
 callback_while_panel_is_down "$(sudo jq -r .ip /etc/shiplite/panel.json)"
 ok "Caddyfile baru aktif: alamat kembali dari GitHub dicatat tanpa code dan state"
 
-start_github
-connect_github
-REPO="$(github repo <<< "{\"name\":\"$NEW_APP\",\"folder\":\"$HERE/e2e/repos/express\"}" | jq -r .id)"
-github install <<< "{\"repos\":[\"$NEW_APP\"]}" > /dev/null
-github_works "pembaruan"
-ok "GitHub terhubung"
+# A running app stays where it was until it is started again.
+if [[ "$(cat "/proc/${APP_PID[$APP]}/cgroup")" == *shiplite.slice* ]]; then fail "$APP sudah di dalam slice tanpa dimulai ulang"; fi
+expect 200 GET /api/usage
+equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$APP $REPO_APP $PHP_APP"
+before="$(seen_by "$APP")"
+if [[ "$before" != *"$REPO_APP"* || "$before" == *" 0" ]]; then fail "sebelum dimulai ulang $APP seharusnya masih melihat yang lain, bukan \"$before\""; fi
+expect 200 POST "/api/apps/$APP/restart" '{}'
+APP_PID[$APP]="$(main_pid "app@$APP")"
+equals "slice $APP" "$(cut -d: -f3 "/proc/${APP_PID[$APP]}/cgroup")" "/shiplite.slice/shiplite-main.slice/app@$APP.service"
+equals "yang dilihat $APP" "$(seen_by "$APP")" "$APP 0"
+expect 200 GET /api/usage
+equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$REPO_APP $PHP_APP"
+expect 200 POST "/api/apps/$PHP_APP/restart" '{}'
+APP_PID[$PHP_APP]="$(main_pid "app@$PHP_APP")"
+equals "yang dilihat $PHP_APP" "$(seen_by "$PHP_APP")" "$PHP_APP 0"
+untouched "dimulai ulang"
+nightly_backup "dimulai ulang"
+ok "setelah dimulai ulang, $APP dan $PHP_APP tidak melihat aplikasi lain; $APP berjalan di slice ruang utama"
 
 # --------------------------------------------------------------------------------------------------------------
-step "4. Kembali ke $OLD_VERSION"
+step "4. Kembali ke $OLD_VERSION dengan satu ruang"
 
-# Aplikasi yang baru didaftarkan dan di-deploy di versi ini harus tetap berjalan di rilis lama.
-expect_with_code 200 POST /api/apps "$(jq -nc --arg name "$NEW_APP" '{name: $name, port: 4901, key: false}')"
-mkdir "$WORK/baru"
-cp "$HERE/fixtures/hello/server.js" "$WORK/baru/"
-jq --arg name "$NEW_APP" '.name = $name | .port = 4901 | .domains = ["\($name).example.test"]' \
-  "$HERE/fixtures/hello/deploy.json" > "$WORK/baru/deploy.json"
-expect_with_code 200 POST "/api/apps/$NEW_APP/github" "$(jq -c --argjson repo "$REPO" '{repo: $repo, manifest: .}' "$WORK/baru/deploy.json")"
-job_ends "$NEW_APP: github-setup" ok
-expect 200 GET "/api/apps/$NEW_APP/github"
-pull="$(body .pull.url)"
-equals "alamat pull request" "$pull" "https://github.com/contoh/$NEW_APP/pull/1"
-collect_secrets
-tar --owner=0 --group=0 -czf "$WORK/baru.tgz" -C "$WORK/baru" deploy.json server.js
-# shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
-sudo shiplite-deploy "$NEW_APP" 7777777 < "$WORK/baru.tgz"
-new_app_pid="$(main_pid "app@$NEW_APP")"
-
-# One command from the panel, so that the old release also finds the record and log of a finished job.
-next_totp
-expect_post 200 /api/unlock "$(E2E_TOTP="$TOTP" jq -nc --arg app "$APP" '{app: $app, code: env.E2E_TOTP}')"
-expect_post 200 "/api/apps/$APP/exec" '{"command":"node --version"}'
-for ((i = 0; i < 60; i++)); do
-  if [[ -z "$(systemctl list-units --no-legend 'shiplite-job-*')" ]]; then break; fi
-  sleep 1
-done
-
-# Mulai di sini persis langkah di engine/README.md bagian 8.
-jobs="$(systemctl list-units --no-legend 'shiplite-job-*')"
-if [[ -n "$jobs" ]]; then fail "masih ada pekerjaan berjalan: $jobs"; fi
-connection="$(connection_hash)"
-curl -fsSL "https://github.com/dodi345/shiplite/releases/download/$OLD_VERSION/shiplite-install.sh" \
-  | sudo bash -s -- --version "$OLD_VERSION" install
-
-if [[ "v$(sudo cat /usr/local/lib/shiplite/VERSION)" != "$OLD_VERSION" ]]; then fail "versi yang terpasang bukan $OLD_VERSION"; fi
-version="$(sudo shiplite version)"
-if [[ "$version" != "Shiplite ${OLD_VERSION#v} "* ]]; then fail "shiplite version menjawab \"$version\", seharusnya ${OLD_VERSION#v}"; fi
-# Kode keluar 1 wajar di sini (sertifikat uji, cadangan belum diatur); yang diperiksa layanannya.
-health="$(sudo shiplite periksa || true)"
-printf '%s\n' "$health"
-for unit in caddy shiplite-agent.socket app@panel; do
-  if [[ "$health" != *"✓ Layanan $unit aktif"* ]]; then fail "shiplite periksa tidak menyatakan $unit aktif di $OLD_VERSION"; fi
-done
-app_untouched "kembali ke $OLD_VERSION"
-if [[ "$(main_pid "app@$NEW_APP")" != "$new_app_pid" ]]; then fail "$NEW_APP dimulai ulang oleh kembali ke $OLD_VERSION"; fi
-curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:4901/health || fail "$NEW_APP tidak menjawab /health di $OLD_VERSION"
-equals "github.json setelah kembali ke $OLD_VERSION" "$(connection_hash)" "$connection"
-wait_panel_ok /api/health || fail "panel $OLD_VERSION tidak menjawab"
-login "$ADMIN_USER" "$password"
-for path in overview "apps/$APP" "apps/$NEW_APP" "apps/$APP/env" "apps/$APP/logs" doors jobs; do expect 200 GET "/api/$path"; done
-equals "pekerjaan di $OLD_VERSION" "$(jobs_seen)" "app-exec github-setup"
-expect_post 200 "/api/apps/$APP/restart" '{}'
-if [[ "$(main_pid "app@$APP")" == "$app_pid" ]]; then fail "$APP tidak dimulai ulang dari panel $OLD_VERSION"; fi
-deploy_app 5555555
-ok "$APP tidak dimulai ulang oleh pemasangan; login, mulai ulang, dan deploy bekerja di $OLD_VERSION"
+go_back
+untouched "kembali ke $OLD_VERSION"
+old_release_works 5555555
+deploy_folder "$NEW_SITE" static 1313131
+SITES+=("$NEW_SITE")
+site_answers "deploy pertama di $OLD_VERSION"
+github_works "kembali ke $OLD_VERSION"
+ok "aplikasi tidak dimulai ulang oleh pemasangan; login, mulai ulang, deploy, dan GitHub bekerja di $OLD_VERSION"
 
 # --------------------------------------------------------------------------------------------------------------
-step "5. Perbarui sekali lagi"
+step "5. Perbarui lagi, buat ruang kedua, lalu kembali ke $OLD_VERSION dengan ruang itu dibekukan"
 
 sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_panel_works "pembaruan kedua"
-app_untouched "pembaruan kedua"
+untouched "pembaruan kedua"
+folders_closed "pembaruan kedua"
+equals "sambungan setelah pembaruan kedua" "$(connections)" "$connection"
 if [[ "$(sudo stat -c '%U:%G %a' /var/lib/shiplite/jobs)" != "root:root 700" ]]; then fail "folder pekerjaan tidak dibuat lagi"; fi
 if [[ "$(systemctl is-enabled shiplite-admin.socket)" != "enabled" ]]; then fail "shiplite-admin.socket tidak diaktifkan lagi"; fi
 login "$ADMIN_USER" "$password"
-deploy_app 6666666
-equals "github.json setelah pembaruan kedua" "$(connection_hash)" "$connection"
-github_works "pembaruan kedua"
-expect 200 GET "/api/apps/$NEW_APP/github"
-equals "pull request setelah pembaruan kedua" "$(body .pull.url)" "$pull"
-ok "login dan deploy bekerja; GitHub dan repositori $NEW_APP masih terhubung"
+expect_with_code 200 POST /api/spaces "{\"name\":\"Dapur Citra\",\"member\":\"$MEMBER\"}"
+space="$(body .id)"
+setup="$(body .member.setup.code)"
+owner=("$JAR" "$SECRET" "$LAST_STEP")
+JAR="$WORK/cookies-citra.txt"
+create_account "$setup" "$MEMBER" "$(random_hex 12)"
+expect_with_code 200 POST /api/apps "$(jq -nc --arg name "$SPACE_APP" --argjson port "${PORT[$SPACE_APP]}" '{name: $name, port: $port, key: false}')"
+deploy_here "$SPACE_APP" 8888888
+equals "slice $SPACE_APP" "$(slice_of "$SPACE_APP")" "shiplite-$space.slice"
+JAR="${owner[0]}" SECRET="${owner[1]}" LAST_STEP="${owner[2]}"
+
+# Steps 2 and 3 of engine/README.md section 8: freeze the space, then delete the account of its member, because the old
+# release gives every account all power. A last member first has to leave the space, on its page.
+sudo shiplite space freeze "Dapur Citra"
+expect 200 GET /api/users
+member_id="$(body ".[] | select(.username == \"$MEMBER\") | .id")"
+expect_with_code 200 DELETE "/api/spaces/$space/members/$member_id" '{}'
+expect_with_code 200 DELETE "/api/users/$member_id" '{}'
+equals "$SPACE_APP dibekukan" "$(unit_state "$SPACE_APP")" "inactive,disabled"
+frozen_state="$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")"
+go_back
+untouched "kembali ke $OLD_VERSION"
+old_release_works 6666666
+expect 200 GET /api/users
+equals "akun di $OLD_VERSION" "$(body 'map(.username) | sort | join(" ")')" "$ADMIN_USER $SECOND_USER"
+equals "$SPACE_APP di $OLD_VERSION" "$(unit_state "$SPACE_APP")" "inactive,disabled"
+equals "berkas ruang di $OLD_VERSION" "$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")" "$frozen_state"
+ok "ruang utama bekerja di $OLD_VERSION; $SPACE_APP tetap berhenti dan akun anggotanya tidak ada"
+
+# --------------------------------------------------------------------------------------------------------------
+step "6. Perbarui sekali lagi"
+
+sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
+new_panel_works "pembaruan ketiga"
+untouched "pembaruan ketiga"
+folders_closed "pembaruan ketiga"
+login "$ADMIN_USER" "$password"
+deploy_app 9999999
+equals "sambungan setelah pembaruan ketiga" "$(connections)" "$connection"
+github_works "pembaruan ketiga"
+nightly_backup "pembaruan ketiga"
+expect 200 GET "/api/apps/$REPO_APP/github"
+equals "pull request setelah pembaruan ketiga" "$(body .pull.url)" "$pull"
+expect 200 GET /api/spaces
+equals "ruang kedua" "$(body ".spaces[] | select(.id == \"$space\") | \"\(.frozen) \(.apps | map(.name) | join(\",\"))\"")" "true $SPACE_APP"
+expect 404 GET "/api/apps/$SPACE_APP"
+expect_with_code 200 POST "/api/spaces/$space/unfreeze" '{}'
+job_ends "pencairan ruang" ok
+equals "release $SPACE_APP setelah dicairkan" "$(release_of "$SPACE_APP")" "${APP_RELEASE[$SPACE_APP]}"
+equals "slice $SPACE_APP" "$(slice_of "$SPACE_APP") $(unit_state "$SPACE_APP")" "shiplite-$space.slice active,enabled"
+ok "sambungan, repositori, dan ruang kedua masih ada; $SPACE_APP berjalan lagi setelah dicairkan"
 
 printf '\n✓ e2e pembaruan lolos\n'

@@ -3,10 +3,26 @@ import { z } from "zod";
 
 // Klien agent Shiplite: satu baris JSON lewat socket Unix, satu baris JSON jawaban.
 
-export class AgentError extends Error {}
+export class AgentError extends Error {
+  constructor(
+    message: string,
+    /** "not-found" = the agent answers the same for what does not exist and for what is outside `spaces`. */
+    readonly code: string | null = null,
+  ) {
+    super(message);
+  }
+}
+
+/** The spaces a request may touch, or "*" for matters of the server; with "*" the agent opens no app. */
+export type RequestSpaces = string[] | "*";
 
 /** Satu operasi agent (daftarnya di engine/lib/agent.js) dengan argumennya; agent yang memeriksa isinya. */
-export type AgentRequest = { op: string; actor?: string; [arg: string]: unknown };
+export type AgentRequest = {
+  op: string;
+  actor?: string;
+  spaces?: RequestSpaces;
+  [arg: string]: unknown;
+};
 export type Agent = { call<T = unknown>(request: AgentRequest): Promise<T> };
 
 /** Batas tunggu 300 detik: restart dan perubahan env boleh menunggu kunci app, lalu health check. */
@@ -34,9 +50,16 @@ export function createAgent(socketPath: string, timeoutMs = 300_000): Agent {
               ok: boolean;
               data?: T;
               error?: string;
+              code?: string;
             };
             if (response.ok) done(null, response.data as T);
-            else done(new AgentError(response.error ?? "agent menolak permintaan"));
+            else
+              done(
+                new AgentError(
+                  response.error ?? "agent menolak permintaan",
+                  typeof response.code === "string" ? response.code : null,
+                ),
+              );
           } catch {
             done(new AgentError("jawaban agent tidak dapat dibaca"));
           }
@@ -62,6 +85,8 @@ export type AppType = z.infer<typeof appTypeSchema>;
 
 export const agentAppSchema = z.looseObject({
   name: z.string(),
+  /** null = the engine cannot tell. Not sent by engines before 0.6. */
+  space: z.string().nullish(),
   // Tipe dari versi platform yang lebih baru = null (app tetap tampil,
   // tidak dipantau), supaya satu app tidak membuat seluruh daftar gagal dibaca.
   type: appTypeSchema.nullable().catch(null),
@@ -76,6 +101,8 @@ export const agentAppSchema = z.looseObject({
     .extend({ result: z.enum(["ok", "failed", "rollback"]), error: z.string().optional() })
     .nullable()
     .optional(),
+  /** A move into its space was interrupted. Not sent by engines before 0.6. */
+  movePending: z.boolean().default(false),
   /** Status backup off-site; null = backup belum diatur di server. */
   backup: z
     .object({
@@ -105,6 +132,18 @@ export type AgentApp = z.infer<typeof agentAppSchema>;
 export const isServiceType = (type: AgentApp["type"]) =>
   type === "node" || type === "python" || type === "php" || type === "binary";
 export const agentAppListSchema = z.array(agentAppSchema);
+
+/** What the panel needs of `list` to know who owns what; everything else in it is passed on as it is. */
+export const listedAppsSchema = z.array(
+  z.looseObject({
+    name: z.string(),
+    /** null = cannot be determined. */
+    space: z.string().nullish(),
+    domains: z.array(z.string()).optional(),
+    /** null = not deployed yet. */
+    current: releaseSchema.nullish(),
+  }),
+);
 
 /** Jawaban operasi `panel-doors` (engine). */
 export const panelDoorsSchema = z.object({
@@ -220,3 +259,76 @@ export const domainCheckSchema = z.object({
   expected: z.string().nullable(),
   certificate: z.enum(["ok", "waiting"]),
 });
+
+// ---- Spaces ---------------------------------------------------------------------------------
+// Columns that are not named here are dropped, so nothing else of another space can reach a manager's browser.
+
+const spaceLimitsSchema = z.object({ memoryMb: z.number(), diskMb: z.number() });
+export type SpaceLimits = z.infer<typeof spaceLimitsSchema>;
+
+const spaceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  createdAt: z.string().nullable().default(null),
+  frozen: z.boolean().default(false),
+  limits: spaceLimitsSchema.nullable().default(null),
+});
+
+const serverTotalsSchema = z.object({
+  memoryMb: z.number(),
+  diskMb: z.number(),
+  /** RAM of the system, Caddy and the panel: not for apps. */
+  reservedMemoryMb: z.number(),
+});
+
+/** Answer of `space-list`: all a manager may know about the apps of a space they are not in. */
+export const spaceListSchema = z.array(
+  spaceSchema.extend({
+    /** Only with the main space: what the server has, and a quota per space for one space more than now. null = unknown. */
+    server: serverTotalsSchema.nullish(),
+    suggested: spaceLimitsSchema.nullish(),
+    /** Domains this space may use although they are related to one of another space. */
+    allowedDomains: z.array(z.string()).default([]),
+    /** The oldest of the latest backups of its apps; null = an app has none, or there is no app. */
+    lastBackup: z.string().nullable().default(null),
+    apps: z
+      .array(
+        z.object({
+          name: z.string(),
+          status: z.string().nullable().default(null),
+          domains: z.array(z.string()).default([]),
+          memory: z.number().nullable().default(null),
+          movePending: z.boolean().default(false),
+        }),
+      )
+      .default([]),
+  }),
+);
+export type SpaceView = z.infer<typeof spaceListSchema>[number];
+
+/** Answer of `space-create` and `space-update`. */
+export const savedSpaceSchema = spaceSchema;
+
+/** Answer of `space-move-plan`: what a move will change. `notes` says the same in words, and more. */
+export const movePlanSchema = z.object({
+  repo: z.enum(["kept", "unlinked", "none"]),
+  domains: z.array(z.object({ domain: z.string(), mode: z.enum(["kept", "manual"]) })),
+  backups: z.enum(["kept-at-old", "none"]),
+  /** false = the move will be refused. */
+  diskOk: z.boolean(),
+  deployed: z.boolean(),
+  notes: z.array(z.string()),
+});
+
+/** Answer of `space-usage`. */
+export const spaceUsageSchema = z.array(
+  z.object({
+    space: z.string(),
+    memoryMb: z.number().nullable().default(null),
+    cpuUsec: z.number().nullable().default(null),
+    diskMb: z.number().nullable().default(null),
+    diskAt: z.string().nullable().default(null),
+    limits: spaceLimitsSchema.nullable().default(null),
+    pendingRestart: z.array(z.string()).default([]),
+  }),
+);

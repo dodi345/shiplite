@@ -9,8 +9,10 @@ import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
 import { formatChecks, runChecks, runNamedChecks, versionInfo } from "../lib/doctor.js";
+import { deploy } from "../lib/deploy.js";
+import { appPaths, createAppAccount } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, installCloudflared, TUNNEL_HOST, tunnelFetch } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, installCloudflared, makeArchive, NODE_FILES, nodeManifest, TUNNEL_HOST, tunnelFetch } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
 let env;
@@ -573,6 +575,34 @@ describe("runNamedChecks dan versionInfo", () => {
       ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Backup", "Token DNS", "GitHub", "Versi"],
     );
     assert.equal(named.filter((n) => n.name === "Layanan").length, 4);
+  });
+
+  it("release folders: a live static site with an unreadable deploy.json is right at 0755; wrong rights are named", async (t) => {
+    healthyFiles();
+    const site = { name: "situs", type: "static", domains: ["situs.example.com"], package: ["index.html"], root: "." };
+    for (const [manifest, files] of /** @type {[Record<string, unknown>, Record<string, string>][]} */ ([[site, { "index.html": "x" }], [nodeManifest("layanan"), NODE_FILES]])) {
+      const name = String(manifest.name);
+      createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, name);
+      await deploy({ paths: env.paths, sys: fakeSystem().sys, name, sha: "a".repeat(40), archive: makeArchive(env.root, manifest, files), healthTimeoutMs: 5_000, stableMs: 0 });
+    }
+    const [situs, layanan] = [appPaths(env.paths, "situs"), appPaths(env.paths, "layanan")];
+    fs.writeFileSync(path.join(situs.current, "deploy.json"), "{rusak");
+    // The check runs only as root and wants root as the owner; the test's folders belong to the user who runs it.
+    const realStat = fs.statSync;
+    t.mock.method(/** @type {any} */ (process), "getuid", () => 0);
+    t.mock.method(fs, "statSync", (/** @type {string} */ file, /** @type {any} */ options) => {
+      const stat = realStat(file, options);
+      if (stat !== undefined && (file === situs.releases || file === layanan.releases)) stat.uid = 0;
+      return stat;
+    });
+    const folders = async () => (await runNamedChecks(context())).filter((n) => n.name === "Folder app").map((n) => n.check.label);
+
+    assert.deepEqual(await folders(), []);
+    fs.chmodSync(layanan.releases, 0o755);
+    fs.chmodSync(situs.releases, 0o750);
+    const wrong = await folders();
+    assert.equal(wrong.length, 2);
+    for (const app of [situs, layanan]) assert.ok(wrong.some((label) => label.includes(app.releases)), app.releases);
   });
 
   it("panel.json rusak → cek bernama Panel", async () => {

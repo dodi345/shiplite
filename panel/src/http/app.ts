@@ -15,9 +15,9 @@ import {
   isValidDomain,
   normalizeTeamDomain,
 } from "../doors.js";
-import { certProblem } from "../monitor/messages.js";
+import { certProblem, memberText } from "../monitor/messages.js";
 import type { Alert } from "../monitor/store.js";
-import { TRUSTED_DEVICE_DAYS } from "../store.js";
+import { OWNER, TRUSTED_DEVICE_DAYS } from "../store.js";
 import { type AppSummary, mountApps, withHealth } from "./apps.js";
 import { mountConnections } from "./connections.js";
 import {
@@ -26,16 +26,21 @@ import {
   BAD_USERNAME,
   createTools,
   type Env,
+  isNotFound,
+  NO_APP,
   type PanelContext,
   type PanelDeps,
   REFUSED,
+  Refused,
   SESSION_COOKIE,
 } from "./context.js";
 import { createTickets, mountGithub } from "./github.js";
 import { mountInfra } from "./infra.js";
 import { mountJobs } from "./jobs.js";
 import { createUserDelay, createWindowLimiter, limiterKey } from "./limits.js";
-import { mountSettings } from "./settings.js";
+import { initScopes, route, unscopedRoutes } from "./scopes.js";
+import { activeChannels, mountSettings, usesServer } from "./settings.js";
+import { mountSpaces } from "./spaces.js";
 import { serveStatic } from "./static.js";
 
 /** Cookie perangkat tepercaya: browser yang pernah berhasil login tidak ikut kena jeda per username bersama. */
@@ -144,6 +149,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   const userDelay = createUserDelay({ now: deps.now });
   const tools = createTools(deps);
   const { audit, agentCall } = tools;
+  initScopes(app, tools);
   const githubTickets = createTickets(deps.now);
   let lastDoors: string | null = null;
   let lastDoorsValue: Doors | null = null;
@@ -232,7 +238,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   });
 
   // Health check platform (dari 127.0.0.1): tanpa login.
-  app.get("/api/health", (c) => c.json({ ok: true }));
+  route(app, "public", "GET", "/api/health", (c) => c.json({ ok: true }));
 
   // Lapis 1: gerbang pintu. Domain wajib token Access (kalau Access dipasang); IP dan tunnel wajib pintunya
   // terbuka dan tidak dicek Access. Lokal (terowongan SSH) selalu diterima, supaya jalan darurat tidak perlu
@@ -299,12 +305,16 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   /** Kode yang valid dan masih berlaku; `first` hanya selama belum ada admin. */
   const usableSetupCode = (input: string) => {
     const found = deps.store.findSetupCode(input);
-    return found && (found.purpose !== "first" || deps.store.countUsers() === 0) ? found : null;
+    if (!found) return null;
+    if (found.purpose === "first") return deps.store.countUsers() === 0 ? found : null;
+    return found.purpose === "add" && deps.store.grantOf(found.id) === null ? null : found;
   };
 
-  app.get("/api/setup/status", (c) => c.json({ firstAdmin: deps.store.countUsers() === 0 }));
+  route(app, "public", "GET", "/api/setup/status", (c) =>
+    c.json({ firstAdmin: deps.store.countUsers() === 0 }),
+  );
 
-  app.post("/api/setup/check", async (c) => {
+  route(app, "public", "POST", "/api/setup/check", async (c) => {
     const ip = limiterKey(c.get("ip"));
     // Baca body dulu: dari cek `blocked` sampai `fail` tidak boleh ada await, kalau tidak
     // request bersamaan lolos semua sebelum kegagalan pertama tercatat.
@@ -329,7 +339,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     });
   });
 
-  app.post("/api/setup/finish", async (c) => {
+  route(app, "public", "POST", "/api/setup/finish", async (c) => {
     const ip = limiterKey(c.get("ip"));
     // Baca body dulu: dari cek `blocked` sampai `fail` tidak boleh ada await, kalau tidak
     // request bersamaan lolos semua sebelum kegagalan pertama tercatat.
@@ -361,13 +371,18 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     // sama tidak bisa sama-sama membuat admin.
     const done = inTransaction(deps.store.db, () => {
       if (!usableSetupCode(body.code)) return null;
-      deps.store.upsertUser(username, passwordHash, secret);
+      // A reset never makes an account: this one may have been removed while the password was hashed.
+      if (found.purpose === "reset" && !deps.store.findUser(username)) return null;
+      // Role and space are the ones stored with the code. A reset changes neither.
+      const grant = { first: OWNER, add: deps.store.grantOf(found.id), reset: null }[found.purpose];
+      deps.store.upsertUser(username, passwordHash, secret, grant);
       const user = deps.store.findUser(username);
       if (!user || !deps.store.consumeTotpStep(user.id, step)) throw new Error("setup gagal");
       if (found.purpose === "first") deps.store.deleteSetupCodes("first");
       else deps.store.deleteSetupCode(found.id);
       return {
         userId: user.id,
+        joined: found.purpose === "add" ? grant : null,
         session: deps.store.createSession(user.id, deps.config.sessionHours),
       };
     });
@@ -378,11 +393,16 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     setSessionCookie(c, done.session.token);
     trustDevice(c, done.userId, null);
     audit(c, "setup", username, true, found.purpose, username);
+    if (done.joined !== null) {
+      const { role, space } = done.joined;
+      const text = memberText(username, role === "manager", deps.store.spaceName(space), null);
+      deps.alerts.tell?.([space], text);
+    }
     return c.json({ username, cfEmail: c.get("cfEmail") });
   });
 
   // Lapis 2: login panel (password + 2FA).
-  app.post("/api/login", async (c) => {
+  route(app, "public", "POST", "/api/login", async (c) => {
     const ip = limiterKey(c.get("ip"));
     const parsed = loginSchema.safeParse(await c.req.json().catch(() => null));
     // Dari cek limiter sampai kegagalan tercatat tidak boleh ada await: kegagalan dicatat di depan (sebelum
@@ -432,7 +452,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return c.json({ username: user.username, cfEmail: c.get("cfEmail") });
   });
 
-  app.post("/api/logout", async (c) => {
+  route(app, "public", "POST", "/api/logout", async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
     const session = token ? deps.store.findSession(token) : null;
     if (token) {
@@ -453,22 +473,35 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     c.set("username", user.username);
     c.set("user", user);
     c.set("sessionToken", token);
+    c.set("role", user.role);
+    c.set("spaces", deps.store.membershipsOf(user.id));
     return next();
   });
 
-  app.get("/api/session", (c) =>
-    c.json({
+  route(app, "self", "GET", "/api/session", (c) => {
+    const own = c.get("spaces");
+    const spaces = deps.store.listSpaces();
+    const manager = c.get("role") === "manager";
+    return c.json({
       username: c.get("username"),
       cfEmail: c.get("cfEmail"),
       entry: c.get("entry"),
-      doorWarning: doorWarning(c.get("doors")),
+      role: c.get("role"),
+      spaces: spaces.filter(({ id }) => own.includes(id)),
+      /** More than one space exists; which ones the user is not in is not told. */
+      shared: spaces.length > 1,
+      // The doors are a matter of the managers.
+      doorWarning: manager ? doorWarning(c.get("doors")) : null,
       // Kanal mana pun yang aktif sudah menerima alamat baru.
       notice:
-        c.get("doors").tunnel && deps.alerts.telegram !== "on" && deps.alerts.discord !== "on"
+        manager &&
+        c.get("doors").tunnel &&
+        deps.alerts.telegram !== "on" &&
+        deps.alerts.discord !== "on"
           ? TELEGRAM_NOTICE
           : null,
-    }),
-  );
+    });
+  });
 
   const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
   const alertJson = (alert: Alert) => ({
@@ -477,15 +510,20 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     resolvedAt: iso(alert.resolvedAt),
   });
 
-  app.get("/api/overview", async (c) => {
-    const apps = await agentCall<AppSummary[]>(c, { op: "list" });
+  const openAlerts = (c: PanelContext) =>
+    deps.metrics.listVisibleAlerts(tools.alertView(c), { open: true }).map(alertJson);
+
+  route(app, "space", "GET", "/api/overview", async (c) => {
+    const apps = (await tools.readApps(c)) as unknown as AppSummary[];
     const now = deps.now();
+    const manager = tools.isManager(c);
     const withUptime = await Promise.all(
       apps.map(async (a) => {
-        const last = deps.metrics.lastAppSamples(a.name, 1)[0];
+        const since = deps.store.ownedSince(a.name);
+        const last = deps.metrics.lastAppSamples(a.name, 1).find(({ ts }) => ts >= since);
         return {
           ...(await withHealth(deps, a)),
-          uptime24h: deps.metrics.uptime(a.name, now - DAY),
+          uptime24h: deps.metrics.uptime(a.name, Math.max(now - DAY, since)),
           // Hasil cek monitor terakhir (situs statis tidak punya health check langsung).
           lastCheck: last
             ? { up: last.up, status: last.status, ms: last.ms, at: iso(last.ts) }
@@ -493,11 +531,13 @@ export function createApp(deps: PanelDeps): Hono<Env> {
         };
       }),
     );
+    const certs = deps.metrics.listCerts().filter(({ domain }) => tools.seesDomain(c, domain));
     return c.json({
-      server: deps.readStats(),
-      cpu: deps.metrics.lastServerSamples(1)[0]?.cpu ?? null,
+      /** The state of the server is for managers; null = not told. */
+      server: manager ? deps.readStats() : null,
+      cpu: manager ? (deps.metrics.lastServerSamples(1)[0]?.cpu ?? null) : null,
       apps: withUptime,
-      certs: deps.metrics.listCerts().map((cert) => ({
+      certs: certs.map((cert) => ({
         domain: cert.domain,
         validTo: iso(cert.validTo),
         daysLeft: cert.validTo === null ? null : Math.floor((cert.validTo - now) / DAY),
@@ -505,7 +545,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
         error: cert.error === null ? null : certProblem(cert.error),
         checkedAt: iso(cert.checkedAt),
       })),
-      openAlerts: deps.metrics.listOpenAlerts().map(alertJson),
+      openAlerts: openAlerts(c),
     });
   });
 
@@ -517,43 +557,53 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return { range: key, step, from: Math.floor((to - span) / step) * step, to };
   };
 
-  app.get("/api/metrics/server", (c) => {
+  route(app, "manager", "GET", "/api/metrics/server", (c) => {
     const range = rangeOf(c);
     if (!range) return c.json({ error: "Rentang harus 1h, 24h, atau 7d." }, 400);
     return c.json({ ...range, points: deps.metrics.serverSeries(range.from, range.step) });
   });
 
-  app.get("/api/metrics/apps/:name", (c) => {
+  route(app, "app", "GET", "/api/metrics/apps/:name", (c) => {
     const name = appNameOf(c.req.param("name"));
     const range = rangeOf(c);
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     if (!range) return c.json({ error: "Rentang harus 1h, 24h, atau 7d." }, 400);
+    const from = Math.max(range.from, deps.store.ownedSince(name));
     return c.json({
       ...range,
-      points: deps.metrics.appSeries(name, range.from, range.step),
-      uptime: deps.metrics.uptime(name, range.from),
+      points: deps.metrics.appSeries(name, from, range.step),
+      uptime: deps.metrics.uptime(name, from),
     });
   });
 
-  app.get("/api/alerts", (c) => {
+  route(app, "space", "GET", "/api/alerts", (c) => {
     const now = deps.now();
     const okAt = deps.metrics.getValue("heartbeat-ok-at");
+    const manager = tools.isManager(c);
+    const space = c.get("space");
+    const { telegram, discord } = activeChannels(deps, space);
     return c.json({
-      open: deps.metrics.listOpenAlerts().map(alertJson),
-      recent: deps.metrics.listRecentAlerts(100).map(alertJson),
-      telegram: deps.alerts.telegram,
-      discord: deps.alerts.discord,
-      unsent: deps.metrics.countUnsent(now),
-      heartbeat: {
-        configured: deps.alerts.heartbeat,
-        okAt: okAt ? iso(Number(okAt)) : null,
-        error: deps.metrics.getValue("heartbeat-error") || null,
-      },
+      open: openAlerts(c),
+      recent: deps.metrics.listVisibleAlerts(tools.alertView(c), { limit: 100 }).map(alertJson),
+      telegram,
+      discord,
+      // null: a member of main while it uses the server's channels. What waits there is not only of main.
+      unsent:
+        !manager && usesServer(deps, space)
+          ? null
+          : deps.metrics.countUnsent(now, manager ? [space, null] : [space]),
+      heartbeat: manager
+        ? {
+            configured: deps.alerts.heartbeat,
+            okAt: okAt ? iso(Number(okAt)) : null,
+            error: deps.metrics.getValue("heartbeat-error") || null,
+          }
+        : { configured: false, okAt: null, error: null },
       lastTickAt: iso(deps.alerts.lastTickAt()),
     });
   });
 
-  app.post("/api/alerts/test", async (c) => {
+  route(app, "manager", "POST", "/api/alerts/test", async (c) => {
     const parsed = testSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "Saluran harus telegram atau discord." }, 400);
     const channel = parsed.data.channel;
@@ -561,13 +611,15 @@ export function createApp(deps: PanelDeps): Hono<Env> {
       return c.json({ error: "Telegram belum diatur." }, 400);
     if (channel === "discord" && deps.alerts.discord !== "on")
       return c.json({ error: "Discord belum diatur." }, 400);
+    const tooMany = tools.refuseChannelTest(c, null);
+    if (tooMany) return tooMany;
     try {
       await deps.alerts.sendTest(c.get("username"), channel);
       audit(c, `${channel}-test`, null, true);
-      tools.connectionTests.record(channel, true);
+      tools.connectionTests.record(c, channel, true);
       return c.json({ ok: true });
     } catch (error) {
-      tools.connectionTests.record(channel, false);
+      tools.connectionTests.record(c, channel, false);
       const message = error instanceof Error ? error.message : "gagal";
       audit(c, `${channel}-test`, null, false, message);
       return c.json({ error: message }, REFUSED);
@@ -576,13 +628,14 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   mountApps(app, deps, tools);
   mountJobs(app, deps, tools);
-  mountInfra(app, tools);
+  mountInfra(app, deps, tools);
   mountSettings(app, deps, tools);
   mountGithub(app, deps, tools, githubTickets);
   mountConnections(app, deps, tools);
+  mountSpaces(app, deps, tools, githubTickets);
 
   // Pintu masuk panel. Perubahan dikerjakan agent (engine); panel hanya meminta.
-  app.get("/api/doors", async (c) => {
+  route(app, "manager", "GET", "/api/doors", async (c) => {
     const view = panelDoorsSchema.safeParse(await agentCall(c, { op: "panel-doors" }));
     if (!view.success) throw new AgentError("jawaban agent tidak dapat dibaca");
     const tunnel = view.data.tunnel ? await deps.tunnel.read() : { host: null, ready: false };
@@ -628,7 +681,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return c.json({ ok: true });
   };
 
-  app.post("/api/doors/domain", async (c) => {
+  route(app, "manager", "POST", "/api/doors/domain", async (c) => {
     const parsed = doorDomainSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "Domain tidak valid." }, 400);
     const { domain, confirmSsh } = parsed.data;
@@ -652,7 +705,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return doorAction(c, "pintu-domain", domain, null, { op: "panel-domain", domain }, { domain });
   });
 
-  app.post("/api/doors/access", async (c) => {
+  route(app, "manager", "POST", "/api/doors/access", async (c) => {
     if (c.get("entry") !== "domain")
       return c.json({ error: "Aktifkan Access saat membuka panel melalui domainnya." }, 409);
     const parsed = doorAccessSchema.safeParse(await c.req.json().catch(() => null));
@@ -687,7 +740,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     );
   });
 
-  app.delete("/api/doors/access", (c) =>
+  route(app, "manager", "DELETE", "/api/doors/access", (c) =>
     doorAction(
       c,
       "pintu-access",
@@ -698,7 +751,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     ),
   );
 
-  app.post("/api/doors/ip", async (c) => {
+  route(app, "manager", "POST", "/api/doors/ip", async (c) => {
     const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "Nilai open harus true atau false." }, 400);
     const { open } = parsed.data;
@@ -730,7 +783,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     );
   });
 
-  app.post("/api/doors/tunnel", async (c) => {
+  route(app, "manager", "POST", "/api/doors/tunnel", async (c) => {
     const parsed = doorOpenSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "Nilai open harus true atau false." }, 400);
     const { open } = parsed.data;
@@ -760,7 +813,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     );
   });
 
-  app.get("/api/doors/check", async (c) => {
+  route(app, "manager", "GET", "/api/doors/check", async (c) => {
     const domain = c.req.query("domain") ?? "";
     if (!isValidDomain(domain)) return c.json({ error: "Domain tidak valid." }, 400);
     const addresses = await deps.resolve4(domain).catch(() => [] as string[]);
@@ -768,10 +821,17 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     return c.json({ addresses, pointsHere: ip !== null && addresses.includes(ip) });
   });
 
-  app.get("/api/audit", (c) =>
-    c.json(deps.store.listAudit(Number(c.req.query("limit") ?? 200) || 200)),
+  route(app, "space", "GET", "/api/audit", (c) =>
+    c.json(
+      deps.store.listAudit(Number(c.req.query("limit") ?? 200) || 200, {
+        space: c.get("space"),
+        server: tools.isManager(c),
+      }),
+    ),
   );
 
+  const unscoped = unscopedRoutes(app);
+  if (unscoped.length > 0) throw new Error(`routes without a scope: ${unscoped.join(", ")}`);
   app.all("/api/*", (c) => c.json({ error: "Tidak ditemukan." }, 404));
 
   // SPA (sudah lewat gerbang pintu; data tetap butuh login).
@@ -781,6 +841,9 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   });
 
   app.onError((error, c) => {
+    if (error instanceof Refused) return c.json({ error: error.message }, error.status);
+    // Never the agent's own text: the answer must be the same whatever it is that was not found.
+    if (isNotFound(error)) return c.json({ error: NO_APP }, 404);
     if (error instanceof AgentError) return c.json({ error: error.message }, REFUSED);
     log(`error: ${error instanceof Error ? error.message : String(error)}`);
     return c.json({ error: "Terjadi kesalahan pada server." }, 500);

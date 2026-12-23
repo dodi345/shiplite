@@ -13,7 +13,70 @@ import { must } from "./system.js";
 /** Lingkungan proses anak: milik root tidak ikut, karena user app bisa membaca /proc/<pid>/environ. */
 export const CHILD_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" };
 const TIMEOUT_MS = 10 * 60_000;
-const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
+
+/**
+ * What a program with the rights of an app may see: the machine as in app@.service and appCommandArgs (lib/workers.js),
+ * less what a helper has no use for, plus `work`, one folder for its result. An app can put a symlink anywhere in its data, and it can look through
+ * /proc/<pid>/root of every process of its own user, so a helper that sees more than the app shows the app more.
+ * @typedef {{ dir: string, work?: string }} AppView dir: AppPaths.dir
+ */
+
+const ENGINE = path.dirname(import.meta.dirname);
+
+/**
+ * Makes that view in a mount namespace of its own (unshare), as root, and only then becomes the user of the app: until
+ * then the app cannot open anything of this process in /proc. Not systemd-run: this takes less time per call, needs no
+ * bus, and stays in the unit of the caller, with its limits.
+ *   $1 uid  $2 gid  $3 folder of the app  $4 work folder or ""  $5 folder of the engine  $6 folder of node
+ *   then the program and its arguments
+ *
+ * The program gets a new root with only what it needs. Covering the folders of the server (/srv/apps, /run/dbus) would not
+ * be enough: a process of the app can keep /proc/<pid>/root open, and when the program ends the kernel takes the mounts
+ * away one by one, so that what was covered can be seen again. Here nothing is below them but empty folders.
+ *
+ * Any step that fails ends it (set -e) before the program starts, and "ready" on descriptor 3 is the only proof that it
+ * did start.
+ */
+const VIEW_SCRIPT = `set -eu
+uid=$1 gid=$2 app=$3 work=$4 engine=$5 node=$6
+shift 6
+mask=$(umask)
+umask 022
+# /sys only serves as the place to make it: every server has it, and nothing below comes from there.
+new=/sys
+mount -t tmpfs -o mode=0755,nosuid,size=1m tmpfs $new
+mkdir -p "$new/usr" "$new/etc" "$new/dev" "$new/proc" "$new/old" "$new$app" "$new$work" "$new$engine" "$new$node"
+bind() { mount --no-canonicalize --rbind "$1" "$new$1"; }
+bind /usr
+bind /etc
+for dir in /bin /sbin /lib /lib32 /lib64; do
+  if [ -L "$dir" ]; then ln -s "$(readlink "$dir")" "$new$dir"; elif [ -d "$dir" ]; then mkdir "$new$dir"; bind "$dir"; fi
+done
+for dir in "$engine" "$node"; do
+  case $dir/ in /usr/*) ;; *) bind "$dir" ;; esac
+done
+bind "$app"
+if [ -n "$work" ]; then bind "$work"; fi
+for device in null random urandom; do
+  : > "$new/dev/$device"
+  bind "/dev/$device"
+done
+mount -t proc -o nosuid,nodev,noexec,hidepid=invisible proc $new/proc
+cd $new
+pivot_root . old
+cd /
+umount -l /old
+rmdir /old
+# Name the source ("tmpfs", the fs from pivot_root): with a device given, mount never merges options from /etc/fstab,
+# which on a real VM names the root by LABEL=/UUID= and would be looked up and fail. Every other mount here already
+# gives its source, so none reads fstab.
+mount -o remount,ro,nosuid tmpfs /
+umask "$mask"
+echo ready >&3
+exec 3>&-
+exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- "$@"
+`;
+export const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
 
 /** @param {string} file @returns {fs.Stats | undefined} undefined = tidak ada */
 const lstat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -28,14 +91,41 @@ function remove(file) {
   fs.rmSync(file, { recursive: true, force: true });
 }
 
+/**
+ * How many folders below `base` lead to the first symlink above `rel` that points out of `base`; 0 = every folder above
+ * `rel` is either a real folder or a symlink that stays inside `base`. A symlink that stays inside is backed up as in 0.5
+ * (the view is what keeps other apps out); one that leaves is refused, only so the message is clear. Run as the app's
+ * user inside its view, where `base` and everything under it are the app's own.
+ * @param {string} base @param {string} rel
+ */
+function linkAbove(base, rel) {
+  const above = rel.split("/").slice(0, -1);
+  for (let depth = 1; depth <= above.length; depth += 1) {
+    const here = path.join(base, ...above.slice(0, depth));
+    const stat = lstat(here);
+    if (stat === undefined) break; // nothing is below it to read, so nothing of another app can be either
+    if (!stat.isSymbolicLink()) continue;
+    let real;
+    try {
+      real = fs.realpathSync(here);
+    } catch {
+      return depth; // broken or looping: it reaches nothing, and may not stay inside
+    }
+    if (real !== base && !real.startsWith(base + path.sep)) return depth;
+  }
+  return 0;
+}
+
 /** @typedef {{ dest: string, ours: boolean, moved: [string, string][] }} Touched */
 
 export const operations = {
   /**
-   * @param {{ file: string }} args
-   * @returns {{ kind: "file" | "folder" | "symlink" | "other" | null, sqlite: boolean }} kind null = tidak ada
+   * @param {{ file: string, base?: string }} args base: a folder above the file; a symlink between the two is reported
+   * @returns {{ kind: "file" | "folder" | "symlink" | "other" | null, sqlite: boolean, linkAbove?: number }} kind null = tidak ada
    */
-  inspect({ file }) {
+  inspect({ file, base }) {
+    const depth = base === undefined ? 0 : linkAbove(base, path.relative(base, file));
+    if (depth > 0) return { kind: null, sqlite: false, linkAbove: depth };
     const stat = lstat(file);
     if (stat === undefined) return { kind: null, sqlite: false };
     if (stat.isDirectory()) return { kind: "folder", sqlite: false };
@@ -85,6 +175,11 @@ export const operations = {
     return null;
   },
 
+  /** @param {{ base: string, rels: string[] }} args @returns {number[]} linkAbove of each path */
+  linksAbove({ base, rels }) {
+    return rels.map((rel) => linkAbove(base, rel));
+  },
+
   /** @param {{ dir: string }} args */
   mkdir({ dir }) {
     fs.mkdirSync(dir, { recursive: true });
@@ -131,11 +226,11 @@ export function appIds(sys, user) {
 }
 
 /**
- * Pelaksana dengan hak user app.
+ * Pelaksana dengan hak user app, and as root also with the view of the app (AppView).
  * @param {import("./system.js").System} sys
- * @param {string} user
+ * @param {AppView & { user: string }} app AppPaths, with `work` when the program needs a file there
  */
-export function asAppUser(sys, user) {
+export function asAppUser(sys, { user, dir, work = "" }) {
   const ids = appIds(sys, user);
   return {
     ids,
@@ -144,18 +239,26 @@ export function asAppUser(sys, user) {
      * @param {string} cmd
      * @param {string[]} args
      * @param {{ stdin?: number, stdout?: number }} [io]
+     * @throws {Error} the view of the app could not be made; nothing was run then
      */
     run(cmd, args, io = {}) {
-      const result = spawnSync(cmd, args, {
-        ...ids,
+      const [file, argv] =
+        ids === null
+          ? [cmd, args]
+          : ["unshare", ["--mount", "--propagation=private", "--", "/bin/sh", "-c", VIEW_SCRIPT, "sh", String(ids.uid), String(ids.gid), dir, work, ENGINE, path.dirname(process.execPath), cmd, ...args]];
+      const result = spawnSync(file, argv, {
         cwd: "/",
         env: CHILD_ENV,
         encoding: "utf8",
         timeout: TIMEOUT_MS,
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024,
-        stdio: [io.stdin ?? "ignore", io.stdout ?? "pipe", "pipe"],
+        stdio: [io.stdin ?? "ignore", io.stdout ?? "pipe", "pipe", ...(ids === null ? [] : [/** @type {const} */ ("pipe")])],
       });
+      if (ids !== null && result.output?.[3] !== "ready\n") {
+        const why = (result.stderr || result.error?.message || `kode ${result.status}`).trim().slice(-300);
+        throw new Error(`berkas aplikasi tidak dibuka, karena prosesnya tidak dapat dipisahkan dari aplikasi lain: ${why}`);
+      }
       return { status: result.status, stdout: result.stdout ?? "", stderr: (result.stderr || result.error?.message || "").trim() };
     },
     /**

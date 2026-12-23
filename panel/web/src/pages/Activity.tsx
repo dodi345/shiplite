@@ -3,6 +3,7 @@ import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { type Alert, type AlertsInfo, type AuditEntry, api, getJobs, type JobView } from "../api";
 import { ago, dateTime, durationBetween, jobTitle } from "../format";
 import { auditTitle, searchAudit } from "../lib/audit-words";
+import { useSession } from "../session";
 import {
   Card,
   Empty,
@@ -28,12 +29,14 @@ const TABS: [string, string][] = [
 
 export function ActivityPage() {
   const { tab } = useParams();
+  const { space } = useSession();
   if (tab !== undefined && !TABS.some(([to]) => to === `/activity/${tab}`))
     return <Navigate to="/activity" replace />;
   return (
     <>
       <PageHead title="Aktivitas" />
-      <NavTabs label="Bagian aktivitas" tabs={TABS} />
+      {/* Without a space there are only the jobs of the server. */}
+      {space !== null && <NavTabs label="Bagian aktivitas" tabs={TABS} />}
       {tab === undefined && <Alerts />}
       {tab === "jobs" && <Jobs />}
       {tab === "history" && <History />}
@@ -54,6 +57,7 @@ const LEVEL_STATUS: Record<Alert["level"], Status> = {
 
 function Alerts() {
   const { data, error, reload } = useLive(getAlerts, 30_000);
+  const { role } = useSession().session;
   const stale = error !== null && (
     <div className="tab-notice">
       <RetryNotice title="Peringatan tidak dapat dimuat" reason={error} onRetry={reload} />
@@ -73,7 +77,7 @@ function Alerts() {
         title="Perlu perhatian"
         text={
           data.lastTickAt
-            ? `Server dan aplikasi diperiksa setiap menit. Terakhir ${ago(data.lastTickAt)}.`
+            ? `${role === "manager" ? "Server dan aplikasi" : "Aplikasi"} diperiksa setiap menit. Terakhir ${ago(data.lastTickAt)}.`
             : "Pemeriksaan pertama berjalan beberapa detik setelah panel menyala."
         }
         footer={
@@ -82,7 +86,7 @@ function Alerts() {
               {channels
                 ? `Peringatan turut dikirim ke ${channels}.`
                 : "Peringatan hanya tampil di panel ini."}
-              {data.unsent > 0 && ` ${data.unsent} pesan menunggu dikirim ulang.`}
+              {(data.unsent ?? 0) > 0 && ` ${data.unsent} pesan menunggu dikirim ulang.`}
             </span>
             <Link className="btn sm" to="/connections/notifications">
               Atur notifikasi
@@ -92,7 +96,9 @@ function Alerts() {
       >
         {data.open.length === 0 ? (
           <Empty title="Tidak ada peringatan aktif">
-            Jika sebuah aplikasi, sertifikat, atau server bermasalah, penjelasannya tampil di sini.
+            {role === "manager"
+              ? "Jika sebuah aplikasi, sertifikat, atau server bermasalah, penjelasannya tampil di sini."
+              : "Jika sebuah aplikasi atau sertifikat bermasalah, penjelasannya tampil di sini."}
           </Empty>
         ) : (
           <ul className="list">
@@ -139,12 +145,11 @@ function AlertRow({ alert }: { alert: Alert }) {
 // ---- Proses ---------------------------------------------------------------------------------
 
 function Jobs() {
-  const { running } = useJob();
+  const { jobs } = useJob();
   // Selang yang berganti langsung memuat ulang: proses yang baru mulai atau berakhir segera tampil.
-  const { data, error, reload } = useLive(getJobs, running ? 3_000 : 15_000);
+  const { data, error, reload } = useLive(getJobs, jobs.length > 0 ? 3_000 : 15_000);
   const [search] = useSearchParams();
   const wanted = search.get("job");
-  const runningId = running?.id;
 
   const stale = error !== null && (
     <div className="tab-notice">
@@ -155,7 +160,7 @@ function Jobs() {
 
   // Tanpa alamat sendiri, yang dibuka adalah yang sedang berjalan, atau yang terakhir.
   const open = wanted ?? (data.find(({ status }) => status === "running") ?? data[0])?.id ?? null;
-  const missing = wanted !== null && !data.some(({ id }) => id === wanted) && wanted !== runningId;
+  const missing = wanted !== null && ![...data, ...jobs].some(({ id }) => id === wanted);
   return (
     <>
       {stale}

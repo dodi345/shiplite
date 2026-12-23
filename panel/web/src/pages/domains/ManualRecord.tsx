@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { DomainCheck } from "../../api";
 import { sentence } from "../../format";
 import { certificateWords, checkWords, recordName } from "../../lib/dns-words";
+import { useSession } from "../../session";
 import { Notice, Pill, Spinner } from "../../ui/controls";
 import { CopyButton } from "../../ui/copy";
 import type { useDomainCheck } from "./use-domain-check";
@@ -17,6 +18,7 @@ function DnsRecord({
   ip: string | null;
 }) {
   const name = recordName(domain, zone);
+  const { role } = useSession().session;
   return (
     <>
       <h3>Catatan DNS di penyedia domain Anda</h3>
@@ -56,7 +58,12 @@ function DnsRecord({
           isinya <code>@</code>.
         </p>
       )}
-      {ip === null && (
+      {ip === null && role === "member" && (
+        <p className="dim sm-t">
+          Alamat server ini belum diketahui. Minta alamat IPv4-nya kepada pengelola server.
+        </p>
+      )}
+      {ip === null && role === "manager" && (
         <p className="dim sm-t">
           Alamat server ini belum diketahui. Lihat alamat IPv4-nya di halaman penyedia server Anda,
           atau simpan lewat terminal:{" "}

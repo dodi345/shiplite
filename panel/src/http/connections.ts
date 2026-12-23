@@ -7,6 +7,7 @@ import {
   githubDisconnectSchema,
   githubStatusSchema,
 } from "../agent.js";
+import { MAIN_SPACE } from "../store.js";
 import {
   codeOf,
   type PanelApp,
@@ -16,17 +17,18 @@ import {
   readBody,
   type Tools,
 } from "./context.js";
-import { createWindowLimiter } from "./limits.js";
+import { createTestLimiter, TOO_MANY_TESTS } from "./limits.js";
+import { route } from "./scopes.js";
+import { activeChannels, usesServer } from "./settings.js";
 
 // Sambungan page: state of every outside account, connection test, disconnect and first steps. Credentials exist only in
 // the engine. Notification channels are tested and saved through their own routes (settings.ts, app.ts); here only their
 // state.
 
-const TEST_LIMIT = 10;
-const TEST_WINDOW_MS = 60_000;
 const NO_KIND = "Jenis sambungan tidak dikenal.";
 
-const configuredSchema = z.object({ configured: z.boolean() });
+/** The part of `dns-status` and `backup-status` that is read here. */
+export const configuredSchema = z.object({ configured: z.boolean() });
 
 /** Connections that can be tested and disconnected here. */
 const DISCONNECT = {
@@ -57,17 +59,15 @@ const stepsChangeSchema = stepsSchema
 type State = "none" | "not-installed" | "no-chat" | "ok" | "broken";
 
 export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): void {
-  const { act, agentCall, refuseCode, connections, connectionTests } = tools;
-  const limiter = createWindowLimiter({
-    limit: TEST_LIMIT,
-    windowMs: TEST_WINDOW_MS,
-    now: deps.now,
-  });
+  const { act, agentCall, refuseCode, connections, connectionTests, ownChannelTests } = tools;
+  const limiter = createTestLimiter(deps.now);
 
-  const readSteps = (): z.infer<typeof stepsSchema> => {
+  const readSteps = (c: PanelContext): z.infer<typeof stepsSchema> => {
     // A newer version may have stored steps this one does not know: after a rollback that must not break the page.
     try {
-      return stepsSchema.parse(JSON.parse(deps.metrics.getValue(STEPS_KEY) ?? ""));
+      return stepsSchema.parse(
+        JSON.parse(deps.metrics.getValue(tools.spaceKey(c, STEPS_KEY)) ?? ""),
+      );
     } catch {
       return { closed: false, skipped: [] };
     }
@@ -82,7 +82,7 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
     return { state: answer.configured ? ("ok" as const) : ("none" as const), problem: null };
   };
 
-  app.get("/api/connections", async (c) => {
+  route(app, "space", "GET", "/api/connections", async (c) => {
     const answers = await Promise.allSettled([
       githubStatus(c),
       configured(c, "dns-status"),
@@ -99,13 +99,18 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
       answer.status === "fulfilled"
         ? answer.value
         : { state: "broken" as const, problem: (answer.reason as AgentError).message };
-    const row = <T extends { state: State; problem: string | null }>(name: string, value: T) => ({
-      ...value,
-      lastTest: value.state === "none" ? null : connectionTests.read(name),
-    });
+    const row = <T extends { state: State; problem: string | null }>(
+      name: string,
+      value: T,
+      tests = connectionTests,
+    ) => ({ ...value, lastTest: value.state === "none" ? null : tests.read(c, name) });
 
     const [github, dns, backup] = answers;
-    const { telegram, discord, heartbeat } = deps.alerts;
+    // Healthchecks.io and Access are of the server.
+    const server = c.get("space") === MAIN_SPACE && tools.isManager(c);
+    const { telegram, discord } = activeChannels(deps, c.get("space"));
+    const channelTests = usesServer(deps, c.get("space")) ? connectionTests : ownChannelTests;
+    const heartbeat = server && deps.alerts.heartbeat;
     const heartbeatError = deps.metrics.getValue("heartbeat-error") || null;
     const simple = (state: State, problem: string | null = null) => ({ state, problem });
     return c.json({
@@ -115,26 +120,27 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
       telegram: row(
         "telegram",
         simple(telegram === "on" ? "ok" : telegram === "off" ? "none" : "no-chat"),
+        channelTests,
       ),
-      discord: row("discord", simple(discord === "on" ? "ok" : "none")),
+      discord: row("discord", simple(discord === "on" ? "ok" : "none"), channelTests),
       healthchecks: row(
         "healthchecks",
         !heartbeat
           ? simple("none")
           : simple(heartbeatError === null ? "ok" : "broken", heartbeatError),
       ),
-      access: row("access", simple(c.get("doors").access === null ? "none" : "ok")),
-      steps: readSteps(),
+      access: row("access", simple(server && c.get("doors").access !== null ? "ok" : "none")),
+      steps: readSteps(c),
     });
   });
 
   // Only how the first steps are shown: no 2FA code and no audit record.
-  app.put("/api/connections/steps", async (c) => {
+  route(app, "space", "PUT", "/api/connections/steps", async (c) => {
     const parsed = stepsChangeSchema.safeParse(await readBody(c));
     if (!parsed.success) return c.json({ error: "Isi langkah awal tidak valid." }, 400);
-    const { closed, skipped } = { ...readSteps(), ...parsed.data };
+    const { closed, skipped } = { ...readSteps(c), ...parsed.data };
     const next = { closed, skipped: STEPS.filter((step) => skipped.includes(step)) };
-    deps.metrics.setValue(STEPS_KEY, JSON.stringify(next));
+    deps.metrics.setValue(tools.spaceKey(c, STEPS_KEY), JSON.stringify(next));
     return c.json(next);
   });
 
@@ -151,13 +157,12 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
     return { ok: false, problem: problem ?? reason };
   };
 
-  app.post("/api/connections/:kind/test", async (c) => {
-    const kind = kindOf(c.req.param("kind"));
+  route(app, "space", "POST", "/api/connections/:kind/test", async (c) => {
+    const kind = kindOf(c.req.param("kind") ?? "");
     if (kind === null) return c.json({ error: NO_KIND }, 404);
     // No `await` between the check and the count; every test counts, successful or not.
     const key = String(c.get("user").id);
-    if (limiter.blocked(key))
-      return c.json({ error: "Terlalu banyak tes koneksi. Coba lagi dalam satu menit." }, 429);
+    if (limiter.blocked(key)) return c.json({ error: TOO_MANY_TESTS }, 429);
     limiter.fail(key);
     const result =
       kind === "github"
@@ -166,12 +171,12 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
             connectionTestSchema,
             await agentCall(c, { op: kind === "cloudflare" ? "dns-test" : "backup-test" }),
           );
-    return c.json({ ...result, at: connectionTests.record(kind, result.ok) });
+    return c.json({ ...result, at: connectionTests.record(c, kind, result.ok) });
   });
 
-  app.delete("/api/connections/:kind", async (c) => {
+  route(app, "space", "DELETE", "/api/connections/:kind", async (c) => {
     const body = await readBody(c);
-    const kind = kindOf(c.req.param("kind"));
+    const kind = kindOf(c.req.param("kind") ?? "");
     if (kind === null) return c.json({ error: NO_KIND }, 404);
     const { op, schema, detail } = DISCONNECT[kind];
     const denied = refuseCode(c, op, null, codeOf(body));
@@ -179,7 +184,7 @@ export function mountConnections(app: PanelApp, deps: PanelDeps, tools: Tools): 
     const answer = await act(c, { action: op, target: null, detail }, { op }).finally(
       connections.drop,
     );
-    connectionTests.clear(kind);
+    connectionTests.clear(c, kind);
     return c.json(parseAnswer<object>(schema, answer));
   });
 }

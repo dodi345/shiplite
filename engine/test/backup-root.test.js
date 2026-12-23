@@ -1,8 +1,9 @@
 // @ts-check
 // Bagian cadangan yang hanya bisa dibuktikan dengan root sungguhan dan user kedua: hak user app, balapan symlink, pemilik
-// berkas. Membuat user sistem, jadi hanya jalan di container sekali pakai:
+// berkas. Membuat user sistem, jadi hanya jalan di container sekali pakai
+// (--privileged: the helpers get a mount namespace of their own, see lib/app-files.js)
 //
-//   docker run --rm --network none -e SHIPLITE_ROOT_TEST=1 -v "$PWD/engine:/engine:ro" \
+//   docker run --rm --privileged --network none -e SHIPLITE_ROOT_TEST=1 -v "$PWD/engine:/engine:ro" \
 //     -v "$PWD/panel/deploy.template.json:/panel/deploy.template.json:ro" -v "<node 24>:/opt/node:ro" \
 //     ubuntu:24.04 /opt/node/bin/node --test /engine/test/backup-root.test.js
 import assert from "node:assert/strict";
@@ -11,7 +12,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { asAppUser, CHILD_ENV } from "../lib/app-files.js";
 import { restoreAndStart } from "../lib/backup-admin.js";
 import { objectKey, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
 import { decryptFile, encryptFile, generateBackupKeys } from "../lib/backup-crypto.js";
@@ -135,6 +137,28 @@ async function swapping(file, to, fn) {
 }
 
 describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false : "butuh container (lihat kepala berkas)" }, () => {
+  /** @type {string | null} */
+  let savedFstab = null;
+  before(() => {
+    // A real VM names its mounts by LABEL=/UUID= and has /usr and /srv/apps on their own. A mount in the view script that
+    // leaves out its source would read this and fail here, as it would on a server. Containers have an empty fstab, so
+    // without this the CI container would not catch it.
+    savedFstab = fs.existsSync("/etc/fstab") ? fs.readFileSync("/etc/fstab", "utf8") : null;
+    fs.writeFileSync(
+      "/etc/fstab",
+      [
+        "LABEL=cloudimg-rootfs / ext4 discard,commit=30,errors=remount-ro 0 1",
+        "UUID=8f3a1b2c-0000-4444-8888-aaaabbbbcccc /usr ext4 defaults 0 2",
+        "LABEL=apps /srv/apps ext4 defaults,nosuid 0 2",
+        "UUID=2222-3333 /boot/efi vfat umask=0077 0 1",
+        "",
+      ].join("\n"),
+    );
+  });
+  after(() => {
+    if (savedFstab === null) fs.rmSync("/etc/fstab", { force: true });
+    else fs.writeFileSync("/etc/fstab", savedFstab);
+  });
   beforeEach(() => {
     root = fs.mkdtempSync("/srv/uji-");
     fs.chmodSync(root, 0o755);
@@ -425,5 +449,170 @@ describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false 
       ok(`rm -rf ${paths.backupTmp}`);
     }
     assert.deepEqual(fs.readdirSync(etc), []);
+  });
+
+  /** Another app on the server, with code that everybody on the host may read. */
+  function neighbour() {
+    createAppAccount({ paths, sys: context().sys }, "korban");
+    ok(`mkdir -p ${paths.apps}/korban/current && echo KODE-KORBAN > ${paths.apps}/korban/current/server.js && mkdir -p /run/dbus /run/user && touch /run/dbus/system_bus_socket`);
+  }
+
+  it("a folder above a declared path is swapped for a symlink to the other apps: their files are never in the backup", async () => {
+    neighbour();
+    const target = app(["data/sub/korban", "data/sub/korban/app.db"]);
+    ok(`mkdir -p ${target.shared}/data/sub/korban/current && echo sendiri > ${target.shared}/data/sub/korban/current/server.js`, "app-words");
+    const live = new DatabaseSync(path.join(target.shared, "data", "sub", "korban", "app.db"));
+    live.exec("CREATE TABLE kata (teks TEXT)");
+    live.close();
+    const other = new DatabaseSync(path.join(paths.apps, "korban", "app.db"));
+    other.exec("CREATE TABLE kata (teks TEXT); INSERT INTO kata VALUES ('KODE-KORBAN')");
+    other.close();
+    ok(`chown app-words:app-words ${target.shared}/data/sub/korban/app.db && chmod 644 ${paths.apps}/korban/app.db`);
+    /** @type {Record<string, number>} */
+    const outcomes = {};
+    await swapping(path.join(target.shared, "data", "sub"), paths.apps, async () => {
+      for (let i = 0; i < 60; i += 1) {
+        const made = await backup();
+        const outcome = made.ok ? "made" : (made.error ?? "").includes("adalah symlink") ? "refused by the check" : "failed later";
+        outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+        if (!made.ok) continue;
+        const dir = await lastArchive();
+        assert.equal(sh(`grep -rl KODE-KORBAN ${dir}`).out, "", `round ${i}`);
+        fs.rmSync(dir, { recursive: true });
+      }
+    });
+    console.log(`# swapped above a declared path ${JSON.stringify(outcomes)}`);
+  });
+
+  /**
+   * While fn runs, a process of the app looks at the machine through /proc/<pid>/root of every other process.
+   * @param {() => Promise<void>} fn
+   * @returns {Promise<Set<string>>} what it saw: apps, open doors, processes of others
+   */
+  async function spying(fn) {
+    const script = `const fs = require("fs"); const [apps] = process.argv.slice(1); const seen = new Set();
+      const list = (dir) => { try { return fs.readdirSync(dir); } catch { return null; } };
+      process.on("SIGTERM", () => { fs.writeSync(1, JSON.stringify([...seen])); process.exit(0); });
+      fs.writeSync(1, "x");
+      const look = () => {
+        for (const pid of list("/proc") ?? []) {
+          if (!/^[0-9]+$/.test(pid) || pid === String(process.pid)) continue;
+          for (const door of ["root", "cwd"]) {
+            const at = "/proc/" + pid + "/" + door;
+            const found = list(at + apps);
+            if (found === null) continue;
+            seen.add("apps: " + found.sort().join(" "));
+            for (const dir of ["/run/dbus", "/run/user"]) if (list(at + dir) !== null) seen.add("open: " + dir);
+            if (fs.existsSync(at + "/proc/1")) seen.add("open: processes of others");
+            const extra = (list(at + "/dev") ?? []).filter((name) => !["null", "random", "urandom"].includes(name));
+            if (extra.length > 0) seen.add("open: devices");
+          }
+        }
+        setImmediate(look);
+      };
+      look();`;
+    const child = spawn("setpriv", ["--reuid", "app-words", "--regid", "app-words", "--clear-groups", process.execPath, "-e", script, paths.apps], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (data) => void (out += data));
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    try {
+      await fn();
+    } finally {
+      child.kill("SIGTERM");
+      await new Promise((resolve) => child.once("close", resolve));
+    }
+    return new Set(JSON.parse(out.slice(1)));
+  }
+
+  it("/proc/<pid>/root of a helper shows the app nothing but its own view: backup, verify, restore", async () => {
+    neighbour();
+    const target = app(["data/app.db", "data/files", "a"]);
+    ok(`mkdir ${target.shared}/data/files && echo x > ${target.shared}/data/files/isi && echo x > ${target.shared}/a/isi`, "app-words");
+    const live = new DatabaseSync(path.join(target.shared, "data", "app.db"));
+    live.exec("CREATE TABLE kata (teks TEXT)");
+    live.close();
+    ok(`chown app-words:app-words ${target.shared}/data/app.db`);
+    const seen = await spying(async () => {
+      for (let i = 0; i < 8; i += 1) {
+        assert.equal((await backup()).error, null);
+        assert.deepEqual((await verifyBackup(context(), context().s3(), "words", "latest", keys.privateKey)).problems, []);
+        await restore();
+        ok(`rm -rf ${target.shared}/*.sebelum-restore-* ${target.shared}/data/*.sebelum-restore-*`);
+      }
+    });
+    assert.deepEqual([...seen], ["apps: words"]);
+  });
+
+  it("/proc/<pid>/root of a helper, kept open until after its end, shows nothing more: no folder of the server is under its mounts", async () => {
+    neighbour();
+    const target = app(["data/isi"]);
+    // The kernel takes the mounts of a view away when its last process ends; who holds a folder of it sees what was below.
+    const script = `const fs = require("fs"); const [apps] = process.argv.slice(1); const kept = [];
+      const list = (dir) => { try { return fs.readdirSync(dir); } catch { return null; } };
+      const words = (pid) => { try { return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\\0"); } catch { return []; } };
+      fs.writeSync(1, "x");
+      let pid;
+      while ((pid = (list("/proc") ?? []).find((p) => /^[0-9]+$/.test(p) && words(p)[0] === "sleep")) === undefined);
+      for (const dir of ["", "/..", ...(list("/proc/" + pid + "/root") ?? []).map((name) => "/" + name), apps, apps + "/..", apps + "/words", apps + "/words/.."])
+        for (const door of ["root", "cwd"]) try { kept.push([door + dir, fs.openSync("/proc/" + pid + "/" + door + dir, fs.constants.O_DIRECTORY)]); } catch {}
+      while (fs.existsSync("/proc/" + pid));
+      setTimeout(() => {
+        const seen = {};
+        for (const [name, fd] of kept) for (const up of ["", "/..", "/../..", "/../../..", "/../../../.."]) {
+          const at = "/proc/self/fd/" + fd + up;
+          for (const dir of [apps, "/var", "/root", "/run/dbus", "/run/user", "/home"]) if ((list(at + dir) ?? []).some((entry) => entry !== "words")) seen[name + up + " " + dir] = list(at + dir);
+        }
+        const files = [];
+        const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) if (files.length > 9) return; else if (e.isDirectory()) walk(dir + "/" + e.name); else if (!e.isSymbolicLink()) files.push(e.name); };
+        walk("/proc/self/fd/" + kept.find(([name]) => name === "root")[1]);
+        fs.writeSync(1, JSON.stringify({ kept: kept.length, seen, files: files.sort() }));
+      }, 200);`;
+    const child = spawn("setpriv", ["--reuid", "app-words", "--regid", "app-words", "--clear-groups", process.execPath, "-e", script, paths.apps], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (data) => void (out += data));
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    const ended = new Promise((resolve) => child.once("close", resolve));
+    assert.equal(asAppUser(realSystem(), target).run("sleep", ["2"]).status, 0);
+    await ended;
+    const { kept, seen, files } = JSON.parse(out.slice(1));
+    assert.ok(kept >= 2, `${kept} folders were held`);
+    assert.deepEqual(seen, {});
+    assert.deepEqual(files, ["null", "random", "urandom"], "empty files where the devices were, and nothing else below the mounts");
+  });
+
+  it("a backup runs on a server whose fstab names the root by label and puts /usr and /srv/apps on their own partition", async () => {
+    // /etc/fstab here is the VM-like one from `before`. A view-script mount that omitted its source would read it and fail.
+    assert.match(fs.readFileSync("/etc/fstab", "utf8"), /LABEL=cloudimg-rootfs \/ /);
+    const target = app(["data/isi"]);
+    ok(`echo x > ${target.shared}/data/isi`, "app-words");
+    assert.equal((await backup()).error, null);
+    assert.deepEqual((await verifyBackup(context(), context().s3(), "words", "latest", keys.privateKey)).problems, []);
+    await restore();
+  });
+
+  it("when the view cannot be made, the backup and the restore fail with a clear reason and touch nothing", async () => {
+    const target = app(["data/isi"]);
+    ok(`echo lama > ${target.shared}/data/isi`, "app-words");
+    assert.equal((await backup()).error, null);
+    ok(`echo baru > ${target.shared}/data/isi`, "app-words");
+    const before = listing(target.shared);
+    // As in a container that may not mount: root, but without the right to it.
+    const refused = path.join(root, "tidak-boleh");
+    fs.mkdirSync(refused);
+    fs.writeFileSync(path.join(refused, "unshare"), "#!/bin/sh\nexec setpriv --bounding-set=-sys_admin --inh-caps=-sys_admin -- /usr/bin/unshare \"$@\"\n", { mode: 0o755 });
+    const { PATH } = CHILD_ENV;
+    CHILD_ENV.PATH = `${refused}:${PATH}`;
+    try {
+      const kept = new Map(objects);
+      const made = await backup();
+      objects = kept;
+      assert.equal(made.ok, false);
+      assert.match(made.error ?? "", /tidak dapat dipisahkan dari aplikasi lain/);
+      await assert.rejects(restore(), /tidak dapat dipisahkan dari aplikasi lain/);
+    } finally {
+      CHILD_ENV.PATH = PATH;
+    }
+    assert.equal(listing(target.shared), before);
+    assert.equal(ok(`cat ${target.shared}/data/isi; find ${target.shared} -name '*.sebelum-restore-*'`), "baru\n");
   });
 });

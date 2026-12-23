@@ -202,6 +202,7 @@ describe("starting the connection", () => {
         op: "github-start",
         owner: null,
         returnUrl: `${origin}/github/callback`,
+        spaces: ["main"],
         actor: "admin",
       });
     }
@@ -288,7 +289,12 @@ describe("return from GitHub", () => {
       status: 200,
       body: STATUS,
     });
-    expect(panel.state.calls.at(-1)).toEqual({ op: "github-finish", ...finish, actor: "admin" });
+    expect(panel.state.calls.at(-1)).toEqual({
+      op: "github-finish",
+      ...finish,
+      spaces: ["main"],
+      actor: "admin",
+    });
     expect(panel.audits("github-finish")[0]).toMatchObject({ ok: true });
   });
 
@@ -417,9 +423,9 @@ describe("repositories", () => {
   };
 
   it.each([
-    ["/api/github", { op: "github-status" }, STATUS],
-    ["/api/github/repos", { op: "github-repos" }, [LISTED]],
-    ["/api/github/repos/42", { op: "github-inspect", repo: 42 }, INSPECTION],
+    ["/api/github", { op: "github-status", spaces: ["main"] }, STATUS],
+    ["/api/github/repos", { op: "github-repos", spaces: ["main"] }, [LISTED]],
+    ["/api/github/repos/42", { op: "github-inspect", repo: 42, spaces: ["main"] }, INSPECTION],
   ])("GET %s", async (path, request, answer) => {
     const panel = githubPanel();
     panel.state.answers[request.op] = answer;
@@ -431,7 +437,7 @@ describe("repositories", () => {
 
   describe("progress of the setup", () => {
     const PATH = "/api/apps/toko/github";
-    const RUNS = { op: "github-runs", name: "toko", actor: "admin" };
+    const RUNS = { op: "github-runs", name: "toko", spaces: ["main", "panel"], actor: "admin" };
     const LIMITED = "batas permintaan ke GitHub tercapai; coba lagi dalam 30 menit";
 
     it("is answered with the time of this server, to measure the wait after the merge", async () => {
@@ -600,6 +606,7 @@ describe("repositories", () => {
         type: "github-setup",
         name: "toko",
         args: { repo: 42, manifest },
+        spaces: ["main", "panel"],
         actor: "admin",
       },
     ]);
@@ -628,7 +635,15 @@ describe("repositories", () => {
     const body = { name: "toko", port: 4500, key: false, origin, code };
     expect(await panel.send("POST", "/api/apps", body)).toEqual({ status: 200, body: answer });
     expect(panel.state.calls).toEqual([
-      { op: "app-register", name: "toko", port: 4500, key: false, origin, actor: "admin" },
+      {
+        op: "app-register",
+        name: "toko",
+        port: 4500,
+        key: false,
+        origin,
+        spaces: ["main"],
+        actor: "admin",
+      },
     ]);
     expect(panel.store.isUnlocked(panel.token, "toko")).toBe(true);
   });

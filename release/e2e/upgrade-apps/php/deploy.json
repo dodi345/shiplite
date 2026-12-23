@@ -1,0 +1,12 @@
+{
+  "name": "notes-php",
+  "type": "php",
+  "php": "8.6",
+  "root": "public",
+  "port": 4903,
+  "domains": ["notes-php.example.test"],
+  "package": ["public"],
+  "health": "/health",
+  "shared": ["data"],
+  "backup": ["data/visits.txt"]
+}

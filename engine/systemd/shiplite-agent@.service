@@ -1,6 +1,7 @@
 # Shiplite: satu permintaan agent (lib/agent.js). Operasi terbatas: list, status, logs,
 # restart, rollback, env-keys, env-set, env-unset, panel-doors, panel-domain, panel-access,
 # panel-ip, panel-tunnel. Setiap perubahan dicatat ke journald.
+# The instance name is "<nr>-<pid>-<uid>" of the caller. The agent finds the calling app and its space from the uid.
 [Unit]
 Description=Shiplite agent (satu permintaan)
 
@@ -11,6 +12,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 SyslogIdentifier=shiplite-agent
+Environment=SHIPLITE_PEER=%i
 User=root
 # Restart/rollback menunggu health check sampai 60 detik; env-set dengan restart yang gagal
 # me-restart dua kali (nilai baru, lalu nilai lama dikembalikan), jadi batasnya 5 menit.

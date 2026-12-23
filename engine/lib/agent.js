@@ -7,14 +7,20 @@
 //       OPERATIONS + ADMIN_OPERATIONS (lib/agent-admin.js, dimuat hanya di mode ini).
 //
 // Tidak ada operasi yang mengembalikan NILAI env (hanya nama variabel).
+//
+// Spaces (lib/spaces.js): the panel names the spaces of its user in every request (`spaces`), or "*" for work on the
+// server itself, which opens no app. On agent.sock the space is that of the calling app, whatever the request says. Both
+// are checked here, in enterScope, before an operation starts; what is outside gets the answer of what does not exist.
 import fs from "node:fs";
 import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, withAppLock } from "./deploy.js";
 import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
+import { NotFoundError } from "./errors.js";
 import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState } from "./registry.js";
+import { appPaths, hasAgentAccess, isRegistered, listAppNames, movingFrom, readActiveManifest, readAppOrigin, readState, registeredAt } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
+import { inSpace, isEmptying, knownFrozen, MAIN_SPACE, moveSource, ownerOf, PANEL_SPACE, readSpaces, requireActive, requireSpace, spaceOf } from "./spaces.js";
 import { CommandError } from "./system.js";
 import { workerUnit } from "./workers.js";
 
@@ -24,6 +30,74 @@ import { workerUnit } from "./workers.js";
 export const OPERATIONS = ["list", "status", "logs", "restart", "rollback", "env-keys", "env-set", "env-unset", "panel-doors", "panel-domain", "panel-access", "panel-ip", "panel-tunnel"];
 /** Operasi yang mengubah sesuatu: selalu dicatat ke journald. */
 const MUTATING = new Set(["restart", "rollback", "env-set", "env-unset", "panel-domain", "panel-access", "panel-ip", "panel-tunnel"]);
+
+/** @typedef {"app" | "space" | "server" | "move" | "any"} Scope */
+/**
+ * What each operation on either socket needs; an operation that is not here is refused.
+ *   app     req.name must be in one of the caller's spaces; the handler gets the paths of that space
+ *   space   exactly one space; the handler gets its paths
+ *   server  "*"
+ *   move    req.name goes from its space to req.to: both in the caller's spaces, or "*" while the space it leaves is
+ *           frozen; the handler gets no connections
+ *   any     no check up front: the handler leaves out what is not in ctx.spaces (job-start: scope of the job type)
+ * @type {Readonly<Record<string, Scope>>}
+ */
+export const OPERATION_SCOPES = {
+  list: "any",
+  status: "app",
+  logs: "app",
+  restart: "app",
+  rollback: "app",
+  "env-keys": "app",
+  "env-set": "app",
+  "env-unset": "app",
+  "env-set-many": "app",
+  "panel-doors": "server",
+  "panel-domain": "server",
+  "panel-access": "server",
+  "panel-ip": "server",
+  "panel-tunnel": "server",
+  "app-register": "space",
+  "app-rotate-key": "app",
+  "manifest-check": "space",
+  checks: "server",
+  version: "server",
+  "dns-status": "space",
+  "dns-setup": "space",
+  "dns-origin-plan": "space",
+  "dns-test": "space",
+  "dns-disconnect": "space",
+  "domain-mode": "space",
+  "domain-check": "space",
+  "github-start": "space",
+  "github-finish": "space",
+  "github-status": "space",
+  "github-repos": "space",
+  "github-inspect": "space",
+  "github-runs": "app",
+  "github-disconnect": "space",
+  "backup-status": "space",
+  "backup-list": "app",
+  "backup-header": "app",
+  "backup-setup": "space",
+  "backup-test": "space",
+  "backup-disconnect": "space",
+  "runtime-list": "server",
+  "space-list": "server",
+  "space-domain-allow": "server",
+  "space-domain-disallow": "server",
+  "space-create": "server",
+  "space-update": "server",
+  "space-limits": "server",
+  "space-usage": "any",
+  "space-move-plan": "move",
+  "job-start": "any",
+  "job-list": "any",
+  "job-get": "any",
+  "job-stop": "any",
+};
+const NOT_FOUND = { ok: false, code: "not-found", error: "aplikasi tidak ditemukan" };
+
 const ACTOR_RE = /^[A-Za-z0-9 ._@+-]{1,80}$/;
 const MAX_LOG_LINES = 1000;
 const MAX_AUDIT_LENGTH = 4000;
@@ -37,6 +111,8 @@ export class AgentError extends Error {}
  * @property {PlatformPaths} paths
  * @property {System} sys
  * @property {boolean} [admin] permintaan datang lewat socket admin (`shiplite-agent --admin`)
+ * @property {string} [peer] agent.sock: instance name of the unit, which ends in the uid of the caller; not given = a unit
+ *   from before 0.6
  * @property {number} [healthTimeoutMs]
  * @property {number} [stableMs]
  * @property {typeof fetch} [fetch] (diganti di test, seperti yang di bawah)
@@ -47,6 +123,14 @@ export class AgentError extends Error {}
  * @property {import("./dns-modes.js").CheckContext["networkInterfaces"]} [networkInterfaces]
  * @property {import("./dns-admin.js").CaddyTls} [caddyTls]
  */
+/**
+ * What one request may reach.
+ * @typedef {object} Reach
+ * @property {(string | null)[]} spaces null = the server itself
+ * @property {string | null} space the space that ctx.paths belongs to; null = the server
+ * @property {boolean} legacy a request of 0.5, on a server with only the main space: answered as 0.5 did
+ */
+/** @typedef {AgentContext & Reach} ScopedContext */
 /** @typedef {{ ok: boolean, skipped?: true, reverted?: boolean, error?: string }} EnvRestart skipped: belum pernah di-deploy */
 
 /**
@@ -143,12 +227,15 @@ function backupSummary(ctx, name) {
  * @param {AgentContext} ctx
  * @param {string} name
  */
-function appSummary(ctx, name) {
+export function appSummary(ctx, name) {
+  const space = ownerOf(ctx.paths, name);
   const app = appPaths(ctx.paths, name);
   const manifest = readActiveManifest(ctx.paths, name);
   const state = readState(app, name);
   return {
     name,
+    /** null = cannot be determined, so the app opens for nobody. */
+    space,
     type: manifest?.type ?? null,
     runtime: manifest === null ? null : runtimeOf(manifest),
     ...readAppOrigin(ctx.paths, name),
@@ -161,7 +248,9 @@ function appSummary(ctx, name) {
     previous: state.previous,
     // Hasil deploy/rollback terakhir (termasuk yang gagal): panel memakainya untuk peringatan.
     lastDeploy: state.history.at(-1) ?? null,
-    backup: backupSummary(ctx, name),
+    /** A move into this space was not finished. Not from where: its members need not know that space. */
+    movePending: movingFrom(ctx.paths, name) !== null,
+    backup: space === null ? null : backupSummary(inSpace(ctx, space), name),
     unit: isService(manifest) ? unitProperties(ctx.sys, app.unit) : null,
   };
 }
@@ -171,8 +260,110 @@ function appSummary(ctx, name) {
  * @param {unknown} name
  */
 export function requireApp(ctx, name) {
-  if (typeof name !== "string" || !isRegistered(ctx.paths, name)) throw new AgentError("app tidak terdaftar");
+  if (typeof name !== "string" || !isRegistered(ctx.paths, name)) throw new NotFoundError("app tidak terdaftar");
   return name;
+}
+
+/**
+ * The space of the app that called on agent.sock.
+ * @param {AgentContext} ctx
+ * @param {string} peer "<nr>-<pid>-<uid>"; newer systemd puts the socket cookie before the pid
+ */
+function callerSpace({ paths, sys }, peer) {
+  const uid = /^\d+-(?:\d+-)?\d+-(\d+)$/.exec(peer)?.[1];
+  const [user = "", , id] = uid === undefined ? [] : sys.run("getent", ["passwd", uid]).stdout.trim().split(":");
+  const app = id === uid ? /^app-(.+)$/.exec(user)?.[1] : undefined;
+  if (app === undefined || !isRegistered(paths, app)) throw new AgentError("pemanggil socket ini tidak dikenal");
+  const space = spaceOf(paths, app);
+  // An app that moved lost its access, but its old process can still open the socket.
+  if (space !== PANEL_SPACE && readSpaces(paths).length > 1 && hasAgentAccess(sys, user) !== true) throw new AgentError("pemanggil socket ini tidak dikenal");
+  return space;
+}
+
+/**
+ * The spaces a request may reach. Without any it is from 0.5 (or from an app, which need not know about spaces), and
+ * accepted only while there is one space.
+ * @param {AgentContext} ctx
+ * @param {unknown} asked `spaces` in the request
+ * @returns {Reach}
+ */
+function reachOf(ctx, asked) {
+  const single = () => readSpaces(ctx.paths).length === 1;
+  let spaces = asked;
+  if (ctx.admin !== true) {
+    const caller = ctx.peer === undefined ? null : callerSpace(ctx, ctx.peer);
+    // The panel's user is trusted with the names of spaces on both sockets.
+    if (caller !== PANEL_SPACE) spaces = caller === null || single() ? undefined : [caller];
+  }
+  if (spaces === undefined) {
+    if (!single()) throw new AgentError("permintaan harus menyebut ruangnya");
+    return { spaces: [MAIN_SPACE, PANEL_SPACE, null], space: null, legacy: true };
+  }
+  if (spaces === "*") return { spaces: [null], space: null, legacy: false };
+  if (!Array.isArray(spaces) || !spaces.every((id) => typeof id === "string")) throw new AgentError('spaces harus berupa daftar ruang atau "*"');
+  readSpaces(ctx.paths); // a broken list is reported as such, not as an app that does not exist
+  return { spaces, space: null, legacy: false };
+}
+
+/**
+ * An app whose space cannot be determined is answered like one that does not exist; the journal has the reason.
+ * @template T
+ * @param {ScopedContext} ctx
+ * @param {() => T} read
+ * @returns {T}
+ */
+function knownSpace(ctx, read) {
+  try {
+    return read();
+  } catch (error) {
+    if (ctx.legacy || !(error instanceof DeployError)) throw error;
+    agentLog(ctx, `error: ${error.message}`);
+    throw new NotFoundError(error.message);
+  }
+}
+
+/**
+ * The one place where a request is allowed into a space. The context it returns has the paths of that space.
+ * @param {ScopedContext} ctx
+ * @param {Scope} scope
+ * @param {unknown} name the app, for scopes "app" and "move"
+ * @param {unknown} [to] the space the app goes to, for scope "move"
+ * @returns {ScopedContext}
+ * @throws {NotFoundError} an app that does not exist, or is outside the spaces of the caller
+ */
+export function enterScope(ctx, scope, name, to) {
+  switch (scope) {
+    case "any":
+      return ctx;
+    case "server":
+      if (!ctx.spaces.includes(null)) throw new AgentError("operasi ini hanya untuk pengelola server");
+      return ctx;
+    case "space": {
+      const [space = null, ...others] = ctx.legacy ? [MAIN_SPACE] : ctx.spaces;
+      if (space === null || others.length > 0) throw new AgentError("operasi ini memerlukan tepat satu ruang");
+      requireSpace(ctx.paths, space);
+      return { ...inSpace(ctx, space), space };
+    }
+    case "app": {
+      const app = requireApp(ctx, name);
+      const space = knownSpace(ctx, () => spaceOf(ctx.paths, app));
+      if (!ctx.spaces.includes(space)) throw new NotFoundError("app tidak terdaftar");
+      return { ...inSpace(ctx, space), space };
+    }
+    case "move": {
+      const app = requireApp(ctx, name);
+      if (typeof to !== "string" || to === "") throw new AgentError("to wajib diisi");
+      const { from } = knownSpace(ctx, () => moveSource(ctx.paths, app, to));
+      const manager = ctx.spaces.includes(null);
+      if (app === PANEL_NAME && (manager || ctx.spaces.includes(from))) throw new AgentError(`aplikasi "${PANEL_NAME}" diurus oleh Shiplite dan tidak dapat dipindahkan`);
+      if (ctx.spaces.includes(from) && ctx.spaces.includes(to)) return ctx;
+      if (!manager) throw new NotFoundError("app tidak terdaftar");
+      if (!isEmptying(ctx.paths, from)) throw new AgentError("aplikasi ini hanya dapat dipindahkan oleh anggota kedua ruang, karena ruang asalnya tidak dibekukan");
+      return ctx;
+    }
+    default:
+      throw new Error(`lingkup operasi tidak dikenal: ${scope}`);
+  }
 }
 
 /**
@@ -246,6 +437,9 @@ export function changeEnv(ctx, info, change) {
  * @returns {Promise<EnvRestart | null>}
  */
 async function changeEnvUnlocked(ctx, { op, name, keys, actor, restart }, change) {
+  if (restart) requireActive(ctx.paths, spaceOf(ctx.paths, name));
+  // Loaded only then: every request is a process of its own, and jobs.js brings much along.
+  if (knownFrozen(ctx.paths, name)) (await import("./jobs.js")).requireNotRemoving(ctx, name);
   const file = appPaths(ctx.paths, name).env;
   const before = readText(file);
   const after = change(before);
@@ -288,11 +482,13 @@ async function panelAction(action) {
 }
 
 /**
- * Jalankan satu permintaan. Mengembalikan { ok: true, data } atau { ok: false, error }.
+ * Jalankan satu permintaan. Mengembalikan { ok: true, data } atau { ok: false, error }; code "not-found": nothing by that
+ * name in the caller's spaces.
  * @param {unknown} request
  * @param {AgentContext} ctx
  */
 export async function handleRequest(request, ctx) {
+  let legacy = false;
   /** @type {typeof import("./agent-admin.js") | null} */
   let admin = null;
   try {
@@ -301,14 +497,21 @@ export async function handleRequest(request, ctx) {
     const op = req.op;
     if (ctx.admin === true) admin = await import("./agent-admin.js");
     const actor = typeof req.actor === "string" && ACTOR_RE.test(req.actor) ? req.actor : "tanpa-nama";
-    if (typeof op === "string" && admin?.ADMIN_OPERATIONS.includes(op)) return { ok: true, data: await admin.runAdmin(op, req, ctx, actor) };
-    if (typeof op !== "string" || !OPERATIONS.includes(op)) throw new AgentError("operasi tidak dikenal");
+    const isAdmin = typeof op === "string" && admin?.ADMIN_OPERATIONS.includes(op);
+    if (typeof op !== "string" || !(isAdmin || OPERATIONS.includes(op))) throw new AgentError("operasi tidak dikenal");
+    const scope = OPERATION_SCOPES[op];
+    if (scope === undefined) throw new Error(`operasi ${op} tanpa lingkup`);
+    const reach = reachOf(ctx, req.spaces);
+    legacy = reach.legacy;
+    const scoped = enterScope({ ...ctx, ...reach }, scope, req.name, req.to);
+    if (admin && isAdmin) return { ok: true, data: await admin.runAdmin(op, req, scoped, actor) };
     // Monitor panel memanggil `list` tiap menit, jadi tidak perlu timer sendiri untuk membuang log lama.
     if (op === "list") admin?.pruneQuietly(ctx);
-    const data = await dispatch(op, req, ctx, actor);
+    const data = await dispatch(op, req, scoped, actor);
     if (MUTATING.has(op)) agentLog(ctx, auditText(op, req), actor);
     return { ok: true, data };
   } catch (error) {
+    if (error instanceof NotFoundError && !legacy) return NOT_FOUND;
     const text = error instanceof Error ? error.message : String(error);
     const message = admin === null ? text : admin.maskSecrets(text, request);
     const expected = error instanceof AgentError || error instanceof DeployError || error instanceof RangeError || admin?.isExpected(error);
@@ -321,14 +524,17 @@ export async function handleRequest(request, ctx) {
 /**
  * @param {string} op
  * @param {Record<string, unknown>} req
- * @param {AgentContext} ctx
+ * @param {ScopedContext} ctx
  * @param {string} actor
  */
 async function dispatch(op, req, ctx, actor) {
   const { paths, sys } = ctx;
   switch (op) {
     case "list":
-      return listAppNames(paths).map((name) => appSummary(ctx, name));
+      // The server sees every app, also one whose space cannot be determined.
+      return listAppNames(paths)
+        .filter((name) => ctx.spaces.includes(null) || ctx.spaces.includes(ownerOf(paths, name)))
+        .map((name) => appSummary(ctx, name));
 
     case "status": {
       const name = requireApp(ctx, req.name);
@@ -346,7 +552,11 @@ async function dispatch(op, req, ctx, actor) {
         unit = workerUnit(name, worker.name);
       }
       const lines = typeof req.lines === "number" && Number.isInteger(req.lines) ? Math.min(Math.max(req.lines, 1), MAX_LOG_LINES) : 200;
-      const result = sys.run("journalctl", ["-u", unit, "-n", String(lines), "--no-pager", "-o", "json"]);
+      // The journal keeps the lines of an earlier app of this name, which may have been another space's.
+      const registered = registeredAt(paths, name);
+      if (Number.isNaN(registered) && ctx.space !== MAIN_SPACE && ctx.space !== PANEL_SPACE) return [];
+      const since = Number.isNaN(registered) ? [] : [`--since=@${(registered / 1000).toFixed(3)}`];
+      const result = sys.run("journalctl", ["-u", unit, "-n", String(lines), "--no-pager", "-o", "json", ...since]);
       return result.stdout
         .split("\n")
         .filter(Boolean)

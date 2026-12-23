@@ -1,9 +1,9 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
 # uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
-# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Tiga uji lain di runner bersih: seluruh umur
-# aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), hubungkan GitHub dengan GitHub tiruan dan tujuh proyek
-# contoh (github-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Empat uji lain di runner bersih: seluruh umur
+# aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), satu server untuk tiga orang (spaces-test), hubungkan
+# GitHub dengan GitHub tiruan dan tujuh proyek contoh (github-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
 # Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
@@ -51,11 +51,12 @@ jobs:
       - name: Test engine sebagai root (di container, tidak boleh ada yang dilewati)
         env:
           # Jumlah test di *-root.test.js saat ini; naikkan kalau menambah test.
-          ROOT_TESTS_MIN: "22"
+          ROOT_TESTS_MIN: "27"
         run: |
           node_home="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
           rc=0
-          docker run --rm --network none -e SHIPLITE_ROOT_TEST=1 -v "$PWD/engine:/engine:ro" \
+          # --privileged: the helpers of a backup build a mount namespace of their own.
+          docker run --rm --privileged --network none -e SHIPLITE_ROOT_TEST=1 -v "$PWD/engine:/engine:ro" \
             -v "$PWD/panel/deploy.template.json:/panel/deploy.template.json:ro" -v "$node_home:/opt/node:ro" \
             ubuntu:24.04 /opt/node/bin/node --test --test-reporter=tap '/engine/test/*-root.test.js' \
             | tee "$RUNNER_TEMP/engine-root.tap" || rc=$?
@@ -422,13 +423,11 @@ jobs:
           sudo cat /etc/caddy/sites/_panel.caddy || true
           sudo tail -n 100 /var/log/shiplite/setup.log || true
 
-  apps-test:
-    name: Uji aplikasi lewat panel (daftar, deploy, variabel, perintah, cadangan, hapus)
-    needs: [engine, panel]
+  minio:
+    name: MinIO for apps-test, spaces-test and upgrade-test
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
-      PACKAGE: release-out/shiplite.tar.gz
       # MinIO tidak lagi menerbitkan program jadi, jadi dibangun dari sumber rilis RELEASE.2025-10-15T17-29-55Z. Go
       # mencocokkan semua modul dengan sum.golang.org; checksum modul MinIO sendiri dipin di sini. Hanya untuk CI.
       MINIO_VERSION: v0.0.0-20251015172955-9e49d5e7a648
@@ -436,15 +435,10 @@ jobs:
       GO_VERSION: 1.24.8
       # sha256 program hasil build itu. Kosongkan saat ganti versi: langkah "Periksa program MinIO" mencetak nilainya.
       MINIO_BINARY_SHA256: "2e2ab03d0ee801ed37af5439f8039eaeceae25c14b5b37fd52ebd6f7cc7ed2ab"
+    outputs:
+      key: ${{ steps.minio.outputs.cache-primary-key }}
+      sha256: ${{ steps.check.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: panel/package-lock.json
-
       - name: Ambil MinIO dari cache
         id: minio
         uses: actions/cache/restore@v6
@@ -471,6 +465,7 @@ jobs:
           (cd "$HOME/minio-ci" && sha256sum minio > minio.sha256)
 
       - name: Periksa program MinIO
+        id: check
         run: |
           cd "$HOME/minio-ci"
           sha256sum -c minio.sha256
@@ -481,6 +476,7 @@ jobs:
             echo "::error::sha256 program MinIO $actual, seharusnya $MINIO_BINARY_SHA256"
             exit 1
           fi
+          echo "sha256=$actual" >> "$GITHUB_OUTPUT"
 
       # Disimpan sebelum uji, jadi uji yang gagal tidak memaksa build ulang, dan uji tidak bisa mengubah isi cache.
       - name: Simpan MinIO ke cache
@@ -489,6 +485,32 @@ jobs:
         with:
           path: ~/minio-ci
           key: ${{ steps.minio.outputs.cache-primary-key }}
+
+  apps-test:
+    name: Uji aplikasi lewat panel (daftar, deploy, variabel, perintah, cadangan, hapus)
+    needs: [engine, panel, minio]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Ambil MinIO dari cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/minio-ci
+          key: ${{ needs.minio.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Periksa program MinIO
+        run: echo "${{ needs.minio.outputs.sha256 }}  $HOME/minio-ci/minio" | sha256sum -c
 
       - name: Bangun dan periksa paket rilis
         run: |
@@ -521,6 +543,68 @@ jobs:
         run: |
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u ci-s3 -u caddy -u ssh --no-pager -n 60 || true
+
+  spaces-test:
+    name: Three people on one server (spaces, quotas, moving, freezing)
+    needs: [engine, panel, minio]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Get MinIO from the cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/minio-ci
+          key: ${{ needs.minio.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Check MinIO
+        run: echo "${{ needs.minio.outputs.sha256 }}  $HOME/minio-ci/minio" | sha256sum -c
+
+      - name: Build and check the release package
+        run: |
+          bash release/build.sh
+          bash release/check-package.sh "$PACKAGE"
+
+      - name: Prepare the runner like a new server
+        run: |
+          # Same as apps-test.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          sudo ssh-keygen -A
+          sudo systemctl start ssh
+
+      - name: Install Shiplite and the panel
+        run: |
+          sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
+            | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
+
+      - name: Start three S3 servers (MinIO)
+        run: |
+          mkdir "$RUNNER_TEMP/s3"
+          port=9000
+          for person in andi budi citra; do
+            sudo bash release/e2e-s3.sh start "$HOME/minio-ci/minio" "$RUNNER_TEMP/s3/$person.env" "$person" "$port"
+            port=$((port + 1))
+          done
+
+      - name: End-to-end test of spaces
+        run: S3_ENVS="$RUNNER_TEMP/s3" bash release/e2e-spaces.sh
+
+      - name: Diagnosis of the installation
+        if: failure()
+        run: |
+          sudo tail -n 60 /var/log/shiplite/setup.log || true
+          sudo journalctl -u 'ci-s3-*' -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
 
   github-test:
     name: Connect GitHub (fake GitHub, seven starter projects, no Cloudflare)
@@ -575,13 +659,13 @@ jobs:
 
   upgrade-test:
     name: Uji pembaruan dari ${{ matrix.from }}
-    needs: [engine, panel]
+    needs: [engine, panel, minio]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       matrix:
         # Rilis terbitan terakhir sebelum VERSION ini; ganti setiap ada rilis baru.
-        from: [v0.4.0-rc.1]
+        from: [v0.5.0-rc.3]
     steps:
       - uses: actions/checkout@v7
 
@@ -590,6 +674,16 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: panel/package-lock.json
+
+      - name: Ambil MinIO dari cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/minio-ci
+          key: ${{ needs.minio.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Periksa program MinIO
+        run: echo "${{ needs.minio.outputs.sha256 }}  $HOME/minio-ci/minio" | sha256sum -c
 
       - name: Bangun paket rilis
         run: bash release/build.sh
@@ -601,4 +695,4 @@ jobs:
           sudo systemctl start ssh
 
       - name: Pasang ${{ matrix.from }}, perbarui ke paket ini, kembali, lalu perbarui lagi
-        run: bash release/e2e-upgrade.sh "${{ matrix.from }}" release-out/shiplite.tar.gz
+        run: bash release/e2e-upgrade.sh "${{ matrix.from }}" release-out/shiplite.tar.gz "$HOME/minio-ci/minio"

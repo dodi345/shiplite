@@ -1,0 +1,953 @@
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentRequest } from "../src/agent.js";
+import { createMonitor, type MonitorDeps } from "../src/monitor/monitor.js";
+import {
+  type AlertKey,
+  AUDIENCE,
+  createMonitorStore,
+  type MonitorStore,
+} from "../src/monitor/store.js";
+import { type Channel, type ChannelSettings, createChannelsFor } from "../src/notify.js";
+import { createMonitorAgent } from "../src/space-sync.js";
+import { openStore, type Store } from "../src/store.js";
+
+// Where alerts go on a server with several spaces: monitor, panel database and channels together, with a fake agent and
+// fake Telegram and Discord servers.
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+/** 17:00 in Jakarta, outside the hour of the daily summary. */
+const START = Date.UTC(2026, 11, 23, 10, 0, 0);
+const TOKO = "s1toko";
+const BLOG = "s2blog";
+const ORIGIN = "https://panel.example.com";
+const token = (digit: string) => `12345${digit}:${"x".repeat(35)}`;
+const telegram = (digit: string): ChannelSettings => ({
+  telegram: { token: token(digit), chatId: digit },
+  discordWebhookUrl: null,
+});
+const webhook = (name: string) => `https://discord.com/api/webhooks/1/${name}`;
+
+type App = Record<string, unknown> & { name: string; space: string | null; domains: string[] };
+type Usage = {
+  space: string;
+  memoryMb: number | null;
+  diskMb: number | null;
+  limits: { memoryMb: number; diskMb: number } | null;
+};
+
+let now: number;
+let store: Store;
+let metrics: MonitorStore;
+let apps: App[];
+let spaces: { id: string; name: string; frozen?: boolean }[];
+let usage: Usage[] | Error;
+/** Ports that do not answer. */
+let down: Set<number>;
+/** Domains without a certificate. */
+let badCerts: Set<string>;
+/** Everything the fake Telegram and Discord got: [chat ID or webhook name, first line]. */
+let sent: [string, string][];
+/** The complete texts. */
+let texts: string[];
+/** Chats whose requests fail or never end. */
+let broken: Set<string>;
+let hanging: Set<string>;
+let host: string | null;
+let logs: string[];
+let calls: AgentRequest[];
+let stats: { disk: { totalBytes: number; availableBytes: number } };
+
+const release = { release: "r1", sha: "abcdef1234", at: "2026-12-23T00:00:00.000Z" };
+const app = (name: string, space: string | null, port: number, extra = {}): App => ({
+  name,
+  space,
+  type: "node",
+  domains: [`${name}.example.com`],
+  port,
+  health: "/",
+  current: release,
+  previous: null,
+  lastDeploy: { ...release, result: "ok" },
+  unit: { active: "active", sub: "running", restarts: 0, memoryBytes: 1 },
+  ...extra,
+});
+
+/** Telegram and Discord; the first line of each message is recorded under its chat or webhook. */
+const fetchFn = (async (url: string, init: RequestInit) => {
+  const body = JSON.parse(String(init.body)) as {
+    chat_id?: string;
+    text?: string;
+    content?: string;
+  };
+  const to = body.chat_id ?? (url.split("/").at(-1) as string);
+  if (hanging.has(to)) return new Promise(() => {});
+  if (broken.has(to))
+    return Response.json({ ok: false, description: "Unauthorized" }, { status: 401 });
+  const text = body.text ?? body.content ?? "";
+  texts.push(text);
+  sent.push([to, text.split("\n")[0] as string]);
+  return Response.json({ ok: true });
+}) as unknown as typeof fetch;
+
+const sentTo = (to: string) => sent.filter(([who]) => who === to).map(([, text]) => text);
+
+beforeEach(() => {
+  now = START;
+  store = openStore(":memory:", () => new Date(now));
+  metrics = createMonitorStore(store.db, store.everShared);
+  spaces = [
+    { id: "main", name: "Utama" },
+    { id: TOKO, name: "Toko Budi" },
+    { id: BLOG, name: "Blog Siti" },
+  ];
+  apps = [
+    app("panel", "panel", 4600),
+    app("portal", "main", 4301),
+    app("kedai", TOKO, 4302),
+    app("warta", BLOG, 4303),
+  ];
+  usage = [];
+  down = new Set();
+  badCerts = new Set();
+  sent = [];
+  texts = [];
+  broken = new Set();
+  hanging = new Set();
+  host = null;
+  logs = [];
+  calls = [];
+  stats = { disk: { totalBytes: 100, availableBytes: 60 } };
+});
+
+const serverChannels = (): Channel[] => {
+  const channelsFor = createChannelsFor([], () => telegram("9"), fetchFn);
+  return channelsFor(TOKO);
+};
+
+function makeMonitor(overrides: Partial<MonitorDeps> = {}, channels = serverChannels()) {
+  const agent = {
+    async call<T>(request: AgentRequest): Promise<T> {
+      calls.push(request);
+      if (request.op === "space-list")
+        return spaces.map((space) => ({ frozen: false, ...space, apps: [] })) as T;
+      if (request.op === "space-usage") {
+        if (usage instanceof Error) throw usage;
+        return structuredClone(usage) as T;
+      }
+      return structuredClone(apps) as T;
+    },
+  };
+  if (spaces.length > 1) store.syncSpaces(spaces.map((space) => ({ frozen: false, ...space })));
+  return createMonitor({
+    store: metrics,
+    agent: createMonitorAgent(agent, store),
+    readStats: () => ({
+      hostname: "vm",
+      cpus: 1,
+      load: [0, 0, 0],
+      uptimeSeconds: 1,
+      memory: { totalBytes: 1000, availableBytes: 500 },
+      swap: { totalBytes: 0, freeBytes: 0 },
+      disk: stats.disk,
+      updatesPending: 0,
+      rebootRequired: false,
+    }),
+    readCpu: () => null,
+    checkHealth: async (port) => ({ status: down.has(port) ? 0 : 200, ms: 1 }),
+    probeSite: async () => ({ status: 200, ms: 1 }),
+    checkCert: async (domain) =>
+      badCerts.has(domain)
+        ? { validTo: null, issuer: null, error: "ECONNREFUSED" }
+        : { validTo: now + 60 * DAY, issuer: "Uji", error: null },
+    channels,
+    spaces: {
+      everShared: store.everShared,
+      listSpaces: store.listSpaces,
+      channelsFor: createChannelsFor(channels, store.channelsOf, fetchFn),
+    },
+    heartbeat: null,
+    now: () => now,
+    panelUrl: () => ORIGIN,
+    tunnel: async () => (host === null ? null : { host, ready: true }),
+    timeZone: "Asia/Jakarta",
+    summaryTime: "08:00",
+    log: (message) => logs.push(message),
+    ...overrides,
+  });
+}
+
+async function minutes(monitor: ReturnType<typeof createMonitor>, count: number) {
+  for (let i = 0; i < count; i += 1) {
+    await monitor.tick();
+    now += MINUTE;
+  }
+}
+
+const openKeys = () =>
+  metrics
+    .listOpenAlerts()
+    .map(({ key, space }) => [key, space])
+    .sort();
+
+describe("audience", () => {
+  it("table: every alert kind has one; a new kind without one fails to compile", () => {
+    // Checked by `npm run typecheck`: without the error this line would fail there.
+    // @ts-expect-error a kind that is not in AUDIENCE
+    const unknown: AlertKey = "baru:kedai";
+    expect(unknown).toBeDefined();
+    expect(AUDIENCE).toEqual({
+      app: "space",
+      crash: "space",
+      deploy: "space",
+      backup: "space",
+      cert: "space",
+      runtime: "space",
+      "quota-ram": "both",
+      "quota-disk": "both",
+      ram: "manager",
+      disk: "manager",
+      agent: "manager",
+      tunnel: "manager",
+    });
+  });
+
+  it("an app alert goes only to its space; a server alert only to the server's channels", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, { telegram: null, discordWebhookUrl: webhook("blog") });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    down = new Set([4302]);
+    badCerts.add("warta.example.com");
+    apps[3] = app("warta", BLOG, 4303, {
+      lastDeploy: { ...release, at: "2026-12-23T10:00:30.000Z", result: "failed", error: "npm ci" },
+      domains: ["warta.example.com", "baru.example.com"],
+      backup: {
+        enabled: true,
+        lastAt: "2026-12-23T00:00:00.000Z",
+        ok: false,
+        bytes: null,
+        error: "ditolak",
+        lastSuccessAt: null,
+      },
+    });
+    badCerts.add("baru.example.com");
+    stats.disk.availableBytes = 10;
+    await minutes(monitor, 3);
+    expect(sentTo("1")).toEqual(["🔴 kedai tidak sehat"]);
+    expect(sentTo("blog").sort()).toEqual([
+      "🔴 Cadangan warta gagal",
+      "🔴 Deployment warta gagal (abcdef1)",
+      "🔴 Sertifikat baru.example.com bermasalah",
+    ]);
+    expect(sentTo("9")).toEqual(["🟠 Disk hampir penuh"]);
+    expect(openKeys()).toEqual([
+      ["app:kedai", TOKO],
+      ["backup:warta", BLOG],
+      ["cert:baru.example.com", BLOG],
+      ["disk", null],
+    ]);
+
+    down.clear();
+    await minutes(monitor, 1);
+    expect(sentTo("1").at(-1)).toMatch(/^✅ Pulih: kedai tidak sehat/);
+    expect(sentTo("9")).toHaveLength(1);
+  });
+
+  it("main uses the server's channels until it has its own; the panel app is of the server", async () => {
+    down = new Set([4301, 4600]);
+    await minutes(makeMonitor(), 3);
+    expect(sentTo("9").sort()).toEqual(["🔴 panel tidak sehat", "🔴 portal tidak sehat"]);
+    expect(openKeys()).toEqual([
+      ["app:panel", "panel"],
+      ["app:portal", "main"],
+    ]);
+    store.saveChannels("main", telegram("5"));
+    down.clear();
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("5")).toEqual([expect.stringMatching(/^✅ Pulih: portal/)]);
+    expect(sentTo("9").slice(2)).toEqual([expect.stringMatching(/^✅ Pulih: panel/)]);
+  });
+
+  it("a space without channels: the alert is still visible in the panel and nothing is sent elsewhere", async () => {
+    down = new Set([4302]);
+    // A token without a chat ID does not send either.
+    store.saveChannels(TOKO, {
+      telegram: { token: token("1"), chatId: null },
+      discordWebhookUrl: null,
+    });
+    await minutes(makeMonitor(), 4);
+    expect(openKeys()).toEqual([["app:kedai", TOKO]]);
+    expect(sent).toEqual([]);
+    expect(metrics.countUnsent(now)).toBe(0);
+  });
+
+  it("an app whose space the engine cannot tell: no alert for anyone, and its charts stay", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    down = new Set([4302]);
+    apps[2] = app("kedai", null, 4302);
+    await minutes(monitor, 4);
+    expect(openKeys()).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(metrics.lastAppSamples("kedai", 9)).toHaveLength(1);
+    expect(logs).toEqual(["[monitor] ruang aplikasi kedai tidak diketahui"]);
+  });
+
+  it("neither for an app without a space on a shared server, nor for a domain that two spaces claim", async () => {
+    for (const space of [TOKO, BLOG]) store.saveChannels(space, telegram("1"));
+    apps = [
+      { ...app("kedai", TOKO, 4302), space: undefined } as unknown as App,
+      app("warta", BLOG, 4303, { domains: ["sama.example.com"] }),
+      app("toko", TOKO, 4304, { domains: ["sama.example.com"] }),
+    ];
+    down = new Set([4302]);
+    badCerts.add("sama.example.com").add("kedai.example.com");
+    await minutes(makeMonitor(), 4);
+    expect(openKeys()).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("messages that wait for one channel do not hold back the address for another", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    broken.add("9");
+    stats.disk.availableBytes = 10;
+    host = "a.trycloudflare.com";
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("1")).toEqual(["🔗 Alamat panel: https://a.trycloudflare.com"]);
+    broken = new Set(["1"]);
+    down = new Set([4302]);
+    host = "b.trycloudflare.com";
+    await minutes(makeMonitor(), 3);
+    broken.clear();
+    metrics.enqueue("telegram", "antre", now, TOKO);
+    for (let i = 0; i < 5; i += 1) metrics.enqueue("telegram", `antre ${i}`, now, TOKO);
+    await minutes(makeMonitor(), 1);
+    // More waits than one round sends: the address comes after it.
+    expect(sentTo("1").at(-1)).toBe("antre 2");
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("1").at(-1)).toBe("🔗 Alamat panel berganti: https://b.trycloudflare.com");
+  });
+
+  it("a new panel address reaches every space once, also when two of them share a chat", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, telegram("1"));
+    host = "a.trycloudflare.com";
+    await minutes(makeMonitor(), 2);
+    await minutes(makeMonitor(), 1);
+    const first = "🔗 Alamat panel: https://a.trycloudflare.com";
+    expect([sentTo("9"), sentTo("1")]).toEqual([[first], [first]]);
+    host = "b.trycloudflare.com";
+    await minutes(makeMonitor(), 2);
+    const changed = "🔗 Alamat panel berganti: https://b.trycloudflare.com";
+    expect([sentTo("9"), sentTo("1")]).toEqual([
+      [first, changed],
+      [first, changed],
+    ]);
+  });
+
+  it("the tunnel being down is told to the managers only", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    host = "a.trycloudflare.com";
+    let ready = true;
+    const monitor = makeMonitor({ tunnel: async () => ({ host, ready }) });
+    await minutes(monitor, 1);
+    ready = false;
+    await minutes(monitor, 3);
+    ready = true;
+    await minutes(monitor, 2);
+    expect(sentTo("9")).toHaveLength(3);
+    expect(sentTo("1")).toEqual(["🔗 Alamat panel: https://a.trycloudflare.com"]);
+  });
+});
+
+describe("quota", () => {
+  const LIMITS = { memoryMb: 500, diskMb: 1000 };
+  const use = (
+    memoryMb: number | null,
+    diskMb: number | null,
+    limits: Usage["limits"] = LIMITS,
+  ) => {
+    usage = [
+      { space: "main", memoryMb: 9999, diskMb: 9999, limits: null },
+      { space: TOKO, memoryMb, diskMb, limits },
+    ];
+  };
+
+  it("from 90%: the space and the manager; closes below 85%", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    const monitor = makeMonitor();
+    use(449, 899);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    use(450, 950);
+    await minutes(monitor, 2);
+    const title = (what: string) => `🟠 Jatah ${what} ruang Toko Budi hampir habis`;
+    for (const chat of ["1", "9"]) expect(sentTo(chat)).toEqual([title("RAM"), title("disk")]);
+    expect(texts[0]).toContain("Terpakai 450 MB dari jatah 500 MB (90%)");
+    // Each to a page they can open.
+    expect(texts.filter((text) => text.includes(`${ORIGIN}/usage`))).toHaveLength(2);
+    expect(texts.filter((text) => text.includes(`${ORIGIN}/spaces/${TOKO}`))).toHaveLength(2);
+    use(425, 850);
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(4);
+    use(424, 849);
+    await minutes(monitor, 1);
+    for (const chat of ["1", "9"]) expect(sentTo(chat)).toHaveLength(4);
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("a space that uses the same chat as the managers gets one message, not two", async () => {
+    store.saveChannels(TOKO, telegram("9"));
+    use(490, 1);
+    await minutes(makeMonitor(), 2);
+    expect(sentTo("9")).toEqual(["🟠 Jatah RAM ruang Toko Budi hampir habis"]);
+  });
+
+  it("main on the server's channels gets one message, not two", async () => {
+    usage = [{ space: "main", memoryMb: 499, diskMb: 1, limits: LIMITS }];
+    await minutes(makeMonitor(), 2);
+    expect(sentTo("9")).toEqual(["🟠 Jatah RAM ruang Utama hampir habis"]);
+  });
+
+  it("disk not measured yet changes nothing; without a limit or the space the alert closes silently", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    const monitor = makeMonitor();
+    use(null, 990);
+    await minutes(monitor, 1);
+    use(null, null);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([["quota-disk:s1toko", TOKO]]);
+    use(null, 990, null);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    use(490, 990);
+    await minutes(monitor, 1);
+    expect(openKeys()).toHaveLength(2);
+    usage = [];
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1").some((text) => text.startsWith("✅"))).toBe(false);
+  });
+
+  it("an engine without the operation: the rest goes on, and it is logged once", async () => {
+    usage = new Error("operasi tidak dikenal");
+    store.saveChannels(TOKO, telegram("1"));
+    down = new Set([4302]);
+    await minutes(makeMonitor(), 4);
+    expect(sentTo("1")).toEqual(["🔴 kedai tidak sehat"]);
+    expect(logs.filter((line) => line.includes("operasi tidak dikenal"))).toHaveLength(1);
+  });
+});
+
+describe("one failing channel", () => {
+  it("one space's broken bot token does not delay the others, and the token is not logged", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, telegram("2"));
+    broken.add("1");
+    down = new Set([4301, 4302, 4303]);
+    await minutes(makeMonitor(), 3);
+    expect(sentTo("2")).toEqual(["🔴 warta tidak sehat"]);
+    expect(sentTo("9")).toEqual(["🔴 portal tidak sehat"]);
+    expect(metrics.countUnsent(now)).toBe(1);
+    expect(metrics.countUnsent(now, [BLOG, null])).toBe(0);
+    expect(logs.join("\n")).toContain(TOKO);
+    expect(logs.join("\n")).not.toContain(token("1"));
+  });
+
+  // Each in turn, so that the order in which channels are served does not matter.
+  it.each(["1", "2", "9"])(
+    "chat %s does not answer: only its own messages wait",
+    async (silent) => {
+      store.saveChannels(TOKO, telegram("1"));
+      store.saveChannels(BLOG, telegram("2"));
+      hanging.add(silent);
+      down = new Set([4302, 4303, 4301]);
+      const monitor = makeMonitor();
+      await minutes(monitor, 2);
+      void monitor.tick();
+      const others = ["1", "2", "9"].filter((chat) => chat !== silent);
+      await expect.poll(() => others.map((chat) => sentTo(chat).length)).toEqual([1, 1]);
+    },
+  );
+});
+
+describe("an app or domain changes hands", () => {
+  beforeEach(() => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, telegram("2"));
+  });
+
+  it("removed and registered again by another space: empty charts, no open alerts, no message; a fresh alert if it persists", async () => {
+    const monitor = makeMonitor();
+    down = new Set([4302]);
+    badCerts.add("kedai.example.com");
+    apps[2] = app("kedai", TOKO, 4302, {
+      backup: {
+        enabled: true,
+        lastAt: "2026-12-23T00:00:00.000Z",
+        ok: false,
+        bytes: null,
+        error: "rahasia toko",
+        lastSuccessAt: null,
+      },
+    });
+    await minutes(monitor, 3);
+    expect(openKeys().map(([key]) => key)).toEqual([
+      "app:kedai",
+      "backup:kedai",
+      "cert:kedai.example.com",
+    ]);
+    expect(sentTo("1")).toHaveLength(3);
+
+    // Between two rounds, so the monitor never saw it missing.
+    apps[2] = app("kedai", BLOG, 4302);
+    await minutes(monitor, 1);
+    expect(metrics.lastAppSamples("kedai", 9)).toHaveLength(1);
+    // The certificate is looked at again at once, not after 12 hours.
+    expect(openKeys()).toEqual([["cert:kedai.example.com", BLOG]]);
+    await minutes(monitor, 2);
+    expect(openKeys()).toEqual([
+      ["app:kedai", BLOG],
+      ["cert:kedai.example.com", BLOG],
+    ]);
+    expect(sentTo("1")).toHaveLength(3);
+    expect(sentTo("2").sort()).toEqual([
+      "🔴 Sertifikat kedai.example.com bermasalah",
+      "🔴 kedai tidak sehat",
+    ]);
+    expect(texts.filter((text) => text.includes("rahasia toko"))).toHaveLength(1);
+  });
+
+  it("a deployment that failed before the move is not told to the new owner; a later one is", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const failed = (minute: number, error: string) => ({
+      lastDeploy: { ...release, at: `2026-12-23T10:0${minute}:00.000Z`, result: "failed", error },
+    });
+    // Failed and moved between two rounds.
+    apps[2] = app("kedai", BLOG, 4302, failed(1, "rahasia toko"));
+    await minutes(monitor, 2);
+    expect(sent).toEqual([]);
+    apps[2] = app("kedai", BLOG, 4302, failed(5, "npm ci"));
+    await minutes(monitor, 1);
+    expect(sentTo("2")).toEqual([expect.stringMatching(/^🔴 Deployment kedai gagal/)]);
+    expect(texts.join()).not.toContain("rahasia toko");
+  });
+
+  it("when the owners cannot be followed, nothing about apps is done in that round; the rest goes on", async () => {
+    const heartbeat = vi.fn(async () => {});
+    const monitor = makeMonitor({ heartbeat });
+    vi.spyOn(metrics, "syncSampledApps").mockImplementation(() => {
+      throw new Error("database terkunci");
+    });
+    usage = [{ space: TOKO, memoryMb: 495, diskMb: 1, limits: { memoryMb: 500, diskMb: 1000 } }];
+    badCerts.add("kedai.example.com");
+    stats.disk.availableBytes = 10;
+    await minutes(monitor, 1);
+    expect(metrics.lastAppSamples("kedai", 9)).toEqual([]);
+    expect(openKeys()).toEqual([["disk", null]]);
+    expect(sentTo("9")).toEqual(["🟠 Disk hampir penuh"]);
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+    vi.mocked(metrics.syncSampledApps).mockRestore();
+    await minutes(monitor, 1);
+    expect(openKeys()).toContainEqual(["cert:kedai.example.com", TOKO]);
+  });
+
+  it("the daily summary waits for a round with owners", async () => {
+    now = Date.UTC(2026, 11, 23, 1, 0, 0);
+    const monitor = makeMonitor();
+    vi.spyOn(metrics, "syncSampledApps").mockImplementationOnce(() => {
+      throw new Error("database terkunci");
+    });
+    await minutes(monitor, 1);
+    expect(texts).toEqual([]);
+    await minutes(monitor, 1);
+    expect(texts).toEqual([expect.stringContaining("kedai 100%")]);
+  });
+
+  it("a domain whose owner was unknown when certificates were checked is checked as soon as it is known", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    now += 12 * 60 * MINUTE;
+    apps[2] = app("kedai", null, 4302);
+    badCerts.add("kedai.example.com");
+    await minutes(monitor, 1);
+    expect(sent).toEqual([]);
+    apps[2] = app("kedai", TOKO, 4302);
+    await minutes(monitor, 1);
+    expect(sentTo("1")).toEqual(["🔴 Sertifikat kedai.example.com bermasalah"]);
+  });
+
+  it("an app that disappears: its alerts close without a message and its charts are removed", async () => {
+    const monitor = makeMonitor();
+    down = new Set([4302]);
+    badCerts.add("kedai.example.com");
+    await minutes(monitor, 3);
+    apps.splice(2, 1);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1")).toHaveLength(2);
+    expect(metrics.lastAppSamples("kedai", 9)).toEqual([]);
+    expect(metrics.lastAppSamples("portal", 9)).toHaveLength(4);
+  });
+
+  it("samples from before the panel kept owners: they stay with one space, not on a shared server", async () => {
+    const sample = (name: string) => ({
+      ts: now - 5 * MINUTE,
+      app: name,
+      up: true,
+      status: 200,
+      ms: 1,
+      active: null,
+      memory: null,
+      restarts: null,
+    });
+    metrics.insertAppSamples([sample("kedai")]);
+    await minutes(makeMonitor(), 1);
+    expect(metrics.lastAppSamples("kedai", 9)).toHaveLength(1);
+
+    store = openStore(":memory:", () => new Date(now));
+    metrics = createMonitorStore(store.db, store.everShared);
+    metrics.insertAppSamples([sample("portal")]);
+    spaces = [{ id: "main", name: "Utama" }];
+    apps = [app("portal", "main", 4301)];
+    await minutes(makeMonitor(), 1);
+    expect(metrics.lastAppSamples("portal", 9)).toHaveLength(2);
+  });
+
+  it("a domain that moves between two apps of one space keeps its open alert", async () => {
+    apps.push(app("toko", TOKO, 4304, { domains: [] }));
+    badCerts.add("kedai.example.com");
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const [before] = metrics.listOpenAlerts();
+    apps[2] = app("kedai", TOKO, 4302, { domains: [] });
+    apps[4] = app("toko", TOKO, 4304, { domains: ["kedai.example.com"] });
+    await minutes(monitor, 1);
+    expect(metrics.listOpenAlerts()).toEqual([before]);
+    expect(metrics.listVisibleAlerts({ spaces: [TOKO], manager: false }, { open: true })).toEqual([
+      before,
+    ]);
+    expect(sentTo("1")).toHaveLength(1);
+  });
+});
+
+describe("frozen space", () => {
+  const freeze = (frozen: boolean) => {
+    spaces[1] = { id: TOKO, name: "Toko Budi", frozen };
+    store.syncSpaces(spaces.map((space) => ({ frozen: false, ...space })));
+  };
+  const backup = {
+    enabled: true,
+    lastAt: "2026-12-23T00:00:00.000Z",
+    ok: false,
+    bytes: null,
+    error: "ditolak",
+    lastSuccessAt: null,
+  };
+  const kedai = (extra = {}, restarts = 0) =>
+    app("kedai", TOKO, 4302, {
+      unit: { active: "active", sub: "running", restarts, memoryBytes: 1 },
+      ...extra,
+    });
+  beforeEach(() => {
+    store.saveChannels(TOKO, telegram("1"));
+  });
+
+  it("open alerts close silently, no new ones open; the server's go on", async () => {
+    const monitor = makeMonitor();
+    down = new Set([4302, 4303]);
+    badCerts.add("kedai.example.com");
+    apps[2] = kedai({ backup });
+    usage = [{ space: TOKO, memoryMb: 495, diskMb: 990, limits: { memoryMb: 500, diskMb: 1000 } }];
+    await minutes(monitor, 3);
+    expect(openKeys().filter(([, space]) => space === TOKO)).toHaveLength(5);
+    const before = sent.length;
+
+    freeze(true);
+    const failed = { ...release, at: "2026-12-23T11:00:00.000Z", result: "failed", error: "x" };
+    apps[2] = kedai({ backup, lastDeploy: failed }, 4);
+    // Also when the question about use fails.
+    usage = new Error("sibuk");
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([["app:warta", BLOG]]);
+    usage = [{ space: TOKO, memoryMb: 495, diskMb: 990, limits: { memoryMb: 500, diskMb: 1000 } }];
+    stats.disk.availableBytes = 10;
+    now += 12 * 60 * MINUTE;
+    await minutes(monitor, 5);
+    expect(openKeys()).toEqual([
+      ["app:warta", BLOG],
+      ["disk", null],
+    ]);
+    expect(sent.slice(before)).toEqual([["9", "🟠 Disk hampir penuh"]]);
+
+    // The failed deployment from before is old news; what is still wrong is told again.
+    freeze(false);
+    down = new Set();
+    usage = [];
+    await minutes(monitor, 2);
+    expect(sentTo("1").slice(-2).sort()).toEqual([
+      "🔴 Cadangan kedai gagal",
+      "🔴 Sertifikat kedai.example.com bermasalah",
+    ]);
+    expect(texts.join()).not.toContain("Deployment kedai");
+  });
+
+  it("after it: apps that are starting give no alarm, one that stays down does after three minutes", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    down = new Set([4302]);
+    // Stopped before the panel knew of the freeze, which is short.
+    await minutes(monitor, 2);
+    freeze(true);
+    await minutes(monitor, 1);
+    freeze(false);
+    usage = [{ space: TOKO, memoryMb: 495, diskMb: 1, limits: { memoryMb: 500, diskMb: 1000 } }];
+    apps[2] = kedai({}, 1);
+    await minutes(monitor, 1);
+    apps[2] = kedai({}, 2);
+    await minutes(monitor, 1);
+    expect(sent).toEqual([]);
+    await minutes(monitor, 1);
+    expect(sentTo("1").sort()).toEqual([
+      "🔴 kedai tidak sehat",
+      "🟠 Jatah RAM ruang Toko Budi hampir habis",
+    ]);
+    apps[2] = kedai({}, 3);
+    await minutes(monitor, 1);
+    expect(sentTo("1")).toContainEqual(expect.stringMatching(/^🟠 kedai berhenti mendadak/));
+  });
+
+  it("a bad certificate from before a short freeze is looked at again right after it", async () => {
+    const monitor = makeMonitor();
+    badCerts.add("kedai.example.com");
+    await minutes(monitor, 1);
+    freeze(true);
+    await minutes(monitor, 2);
+    expect(openKeys()).toEqual([]);
+    freeze(false);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([["cert:kedai.example.com", TOKO]]);
+  });
+
+  it("the daily summary for managers names its apps as frozen", async () => {
+    freeze(true);
+    now = Date.UTC(2026, 11, 23, 1, 0, 0);
+    await minutes(makeMonitor(), 1);
+    const summary = texts.find((text) => text.startsWith("📋"));
+    expect(summary).toContain("kedai dibekukan");
+    expect(summary).toContain("warta 100%");
+  });
+});
+
+describe("own channels of main", () => {
+  it("messages that wait for them go to the server's channels when the last one is removed", async () => {
+    store.saveChannels("main", { ...telegram("5"), discordWebhookUrl: webhook("utama") });
+    broken.add("5").add("utama");
+    down = new Set([4301]);
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    expect(metrics.countUnsent(now, ["main"])).toBe(2);
+    store.saveChannels("main", telegram("5"));
+    await minutes(monitor, 1);
+    expect(sentTo("9")).toEqual([]);
+    store.saveChannels("main", { telegram: null, discordWebhookUrl: null });
+    await minutes(monitor, 1);
+    expect(sentTo("9")).toEqual(["🔴 portal tidak sehat"]);
+    expect(metrics.countUnsent(now, ["main"])).toBe(0);
+  });
+});
+
+describe("daily summary", () => {
+  it("one, to the server's channels, with only names and status of the apps of other spaces", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    badCerts.add("kedai.example.com");
+    const failed = {
+      enabled: true,
+      lastAt: "2026-12-23T00:00:00.000Z",
+      ok: false,
+      bytes: null,
+      error: "ditolak",
+      lastSuccessAt: null,
+    };
+    apps[2] = app("kedai", TOKO, 4302, { backup: failed });
+    usage = [{ space: TOKO, memoryMb: 495, diskMb: 1, limits: { memoryMb: 500, diskMb: 1000 } }];
+    now = Date.UTC(2026, 11, 23, 1, 0, 0);
+    await minutes(makeMonitor(), 2);
+    const summaries = texts.filter((text) => text.startsWith("📋"));
+    expect(summaries).toHaveLength(1);
+    expect(sentTo("9")).toContainEqual(expect.stringMatching(/^📋/));
+    expect(summaries[0]).toContain("kedai 100%");
+    expect(summaries[0]).toContain("Jatah RAM ruang Toko Budi hampir habis");
+    for (const detail of ["kedai.example.com", "Cadangan", "Sertifikat bermasalah"])
+      expect(summaries[0]).not.toContain(detail);
+    expect(summaries[0]).toContain("Sertifikat terdekat: panel.example.com");
+  });
+});
+
+describe("notices from the panel", () => {
+  it("go to the channels of the named spaces only, each chat once", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, telegram("2"));
+    const monitor = makeMonitor();
+    monitor.tell([TOKO, "main"], "budi diatur ulang");
+    await minutes(monitor, 1);
+    expect(sent).toEqual([
+      ["9", "budi diatur ulang"],
+      ["1", "budi diatur ulang"],
+    ]);
+  });
+
+  it("a runtime update tells every space whose apps are restarted, with only its own app names", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    const monitor = makeMonitor();
+    monitor.runtimeUpdate(
+      "node 24",
+      new Map([
+        [TOKO, ["kedai"]],
+        [BLOG, ["warta", "majalah"]],
+        ["main", []],
+      ]),
+    );
+    await minutes(monitor, 1);
+    expect(sent).toEqual([["1", "🔵 Pembaruan runtime node 24 dimulai"]]);
+    expect(texts[0]).toContain("kedai");
+    expect(texts[0]).not.toMatch(/warta|majalah/);
+    // Without channels it is still in the panel, for that space only.
+    const seen = (space: string) =>
+      metrics
+        .listVisibleAlerts({ spaces: [space], manager: true }, { limit: 9 })
+        .map(({ detail }) => detail);
+    expect(seen(BLOG)).toEqual([expect.stringContaining("warta, majalah")]);
+    expect(seen("main")).toEqual([]);
+  });
+
+  it("the test message names the space", async () => {
+    const monitor = makeMonitor();
+    const channels = createChannelsFor([], () => telegram("1"), fetchFn)(TOKO);
+    await monitor.sendTest("budi", "telegram", channels, "Toko Budi");
+    expect(texts[0]).toContain("Peringatan ruang Toko Budi akan dikirim ke Telegram ini");
+  });
+});
+
+describe("one space, as in 0.5", () => {
+  beforeEach(() => {
+    spaces = [{ id: "main", name: "Utama" }];
+    apps = [app("panel", "panel", 4600), app("portal", "main", 4301)];
+  });
+
+  it("same messages, also when an app is removed; no question about usage and no notices", async () => {
+    const monitor = makeMonitor();
+    down = new Set([4301]);
+    await minutes(monitor, 3);
+    monitor.tell(["main"], "tidak dikirim");
+    monitor.runtimeUpdate("node 24", new Map([["main", ["portal"]]]));
+    apps.pop();
+    await minutes(monitor, 1);
+    expect(sentTo("9")).toEqual([
+      "🔴 portal tidak sehat",
+      expect.stringMatching(/^✅ Pulih: portal tidak sehat/),
+    ]);
+    expect(calls.some(({ op }) => op === "space-usage")).toBe(false);
+    const rows = store.db.prepare("SELECT DISTINCT space FROM outbox").all();
+    expect(rows).toEqual([{ space: null }]);
+  });
+
+  it("a certificate alert of the panel's domain from 0.5 becomes one of the server; one about the backup of a removed app closes", async () => {
+    metrics.openAlert("cert:panel.example.com", "critical", "lama", null, now, "main");
+    metrics.openAlert("backup:hilang", "critical", "lama", null, now, "main");
+    badCerts.add("panel.example.com");
+    await minutes(makeMonitor(), 1);
+    expect(openKeys()).toEqual([["cert:panel.example.com", "panel"]]);
+    expect(sent).toEqual([]);
+  });
+
+  it("an engine that does not name spaces yet: everything is of main", async () => {
+    apps = [{ ...app("portal", "main", 4301), space: undefined } as unknown as App];
+    down = new Set([4301]);
+    await minutes(makeMonitor(), 3);
+    expect(openKeys()).toEqual([["app:portal", "main"]]);
+  });
+});
+
+describe("database of panel 0.5", () => {
+  const old = () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, kind TEXT NOT NULL,
+        level TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, opened_at INTEGER NOT NULL, resolved_at INTEGER);
+      CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL DEFAULT 'telegram',
+        created_at INTEGER NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent_at INTEGER,
+        last_error TEXT);
+    `);
+    // The statements of panel 0.5, as they were.
+    const insert = () => {
+      for (const key of ["app:portal", "app:panel", "cert:a.example.com", "disk"])
+        db.prepare(
+          "INSERT INTO alerts (key, kind, level, title, detail, opened_at) VALUES (?, 'state', ?, ?, ?, ?)",
+        ).run(key, "warning", key, null, START);
+      db.prepare("INSERT INTO outbox (channel, created_at, text) VALUES (?, ?, ?)").run(
+        "telegram",
+        START,
+        "lama",
+      );
+    };
+    return { db, insert };
+  };
+
+  it("its alerts become those of main, its messages those of the server; 0.5 can still write", () => {
+    const { db, insert } = old();
+    insert();
+    const migrated = createMonitorStore(db);
+    const spaceOf = (key: string) => migrated.findOpenAlert(key)?.space;
+    expect(["app:portal", "app:panel", "cert:a.example.com", "disk"].map(spaceOf)).toEqual([
+      "main",
+      "panel",
+      "main",
+      null,
+    ]);
+    expect(migrated.pendingMessages("telegram", START, 9)).toHaveLength(1);
+    db.exec("DELETE FROM alerts");
+    expect(insert).not.toThrow();
+  });
+
+  it("alerts written by 0.5 on a server that was shared are given to nobody", () => {
+    const { db, insert } = old();
+    createMonitorStore(db);
+    insert();
+    const migrated = createMonitorStore(db, () => true);
+    expect(migrated.listOpenAlerts().map(({ space }) => space)).toEqual([null, null, null, null]);
+    const seen = migrated.listVisibleAlerts({ spaces: ["main"], manager: true }, { open: true });
+    expect(seen.map(({ key }) => key)).toEqual(["disk"]);
+  });
+});
+
+describe("alerts in the panel", () => {
+  it("only those of the space, and for managers those of the server and all quotas; fast among 26,000 of others", () => {
+    const at = START;
+    const add = (key: string, space: string | null) => {
+      metrics.recordEvent(key, "warning", key, null, at, space);
+    };
+    add("crash:kedai", TOKO);
+    add("app:panel", "panel");
+    add("disk", null);
+    add("quota-ram:s1toko", TOKO);
+    store.db.exec("BEGIN");
+    for (let i = 0; i < 26_000; i += 1) add("crash:warta", BLOG);
+    store.db.exec("COMMIT");
+    const keys = (spaceIds: string[], manager: boolean) =>
+      metrics
+        .listVisibleAlerts({ spaces: spaceIds, manager }, { limit: 100 })
+        .map(({ key }) => key)
+        .sort();
+    const started = performance.now();
+    expect(keys([TOKO], false)).toEqual(["crash:kedai", "quota-ram:s1toko"]);
+    expect(keys(["main"], true)).toEqual(["app:panel", "disk", "quota-ram:s1toko"]);
+    expect(keys(["main"], false)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(keys([BLOG], false)).toHaveLength(100);
+  });
+});

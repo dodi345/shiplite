@@ -10,8 +10,9 @@ import { createApp } from "./http/app.js";
 import { webRootIfBuilt } from "./http/static.js";
 import { createMonitor } from "./monitor/monitor.js";
 import { createMonitorStore } from "./monitor/store.js";
-import { allowSlowConnect, createChannels, createHeartbeat } from "./notify.js";
+import { allowSlowConnect, createChannels, createChannelsFor, createHeartbeat } from "./notify.js";
 import { checkCert, checkHealth, probeSite, readCpuTimes } from "./probe.js";
+import { createMonitorAgent } from "./space-sync.js";
 import { openStore } from "./store.js";
 import { readServerStats } from "./system.js";
 import { createTunnelReader } from "./tunnel.js";
@@ -47,7 +48,7 @@ const accessVerifier = (access: Access): AccessVerifier => {
 };
 
 const store = openStore(config.databasePath);
-const metrics = createMonitorStore(store.db);
+const metrics = createMonitorStore(store.db, store.everShared);
 const agent = createAgent(config.agentSocket);
 const telegram = config.telegram;
 const channels = createChannels(config);
@@ -55,13 +56,18 @@ const channels = createChannels(config);
 const monitor = createMonitor({
   store: metrics,
   // Monitor hanya membaca daftar app: agent yang macet harus cepat ketahuan, tidak menunggu 300 detik.
-  agent: createAgent(config.agentSocket, 120_000),
+  agent: createMonitorAgent(createAgent(config.agentSocket, 120_000), store),
   readStats: readServerStats,
   readCpu: readCpuTimes,
   checkHealth: (port, path) => checkHealth(port, path),
   probeSite: (domain, path) => probeSite(domain, path),
   checkCert: (domain) => checkCert(domain),
   channels,
+  spaces: {
+    everShared: store.everShared,
+    listSpaces: store.listSpaces,
+    channelsFor: createChannelsFor(channels, store.channelsOf),
+  },
   heartbeat: config.heartbeatUrl ? createHeartbeat(config.heartbeatUrl) : null,
   now: () => Date.now(),
   panelUrl: () => panelUrl(readDoors(), tunnel.cached()),
@@ -86,8 +92,10 @@ const app = createApp({
     telegram: telegram === null ? "off" : telegram.chatId === null ? "no-chat" : "on",
     discord: config.discordWebhookUrl === null ? "off" : "on",
     heartbeat: config.heartbeatUrl !== null,
-    sendTest: (username, channel, unsaved) =>
-      monitor.sendTest(username, channel, unsaved && createChannels(unsaved)),
+    sendTest: (username, channel, unsaved, space) =>
+      monitor.sendTest(username, channel, unsaved && createChannels(unsaved), space),
+    tell: monitor.tell,
+    runtimeUpdate: monitor.runtimeUpdate,
     lastTickAt: () => monitor.lastTickAt(),
   },
   startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),

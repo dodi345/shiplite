@@ -15,6 +15,7 @@ import { checkRepo, GithubError, githubUrl, isId, oneLine, unknownAnswer } from 
 import { listRepos, withRepoToken } from "./github-admin.js";
 import { addAppKey, dropAppKey, generateAppKey, hostKeyValue, keepOnlyAppKey, KeyReplacedError, withKeysLock } from "./keys.js";
 import { appsByRepo, readAppOrigin, readSetupRecord, registeredAt, writeAppOrigin, writeSetupRecord } from "./registry.js";
+import { inSpaceOf } from "./spaces.js";
 import { readCatalog } from "./runtime.js";
 import { sealSecret } from "./sealed-box.js";
 
@@ -257,10 +258,10 @@ async function deploySecrets(client, repo) {
   return { own, shared: SECRETS.filter((name) => names.includes(name)) };
 }
 
-/** @param {SetupContext} ctx @param {string} app @param {Repo} repo */
-function saveBinding(ctx, app, { id, fullName }) {
+/** @param {SetupContext} ctx @param {string} app @param {Repo} repo @param {{ terminal?: boolean }} [opts] of checkRepoFree */
+function saveBinding(ctx, app, { id, fullName }, opts) {
   return withKeysLock(ctx, () => {
-    checkRepoFree(ctx.paths, app, { id, fullName });
+    checkRepoFree(ctx.paths, app, { id, fullName }, opts);
     writeAppOrigin(ctx.paths, app, { repo: { id, fullName } });
   });
 }
@@ -336,13 +337,13 @@ export function repoForNewApp(ctx, app, repoId) {
  * @returns {Promise<{ repo: AppRepo, previous: AppRepo | null }>} previous: the binding this one replaced
  */
 export async function linkRepo(ctx, app, fullName) {
-  const chosen = (await listRepos(ctx)).find((repo) => repo.fullName.toLowerCase() === fullName.toLowerCase());
+  const chosen = (await listRepos(inSpaceOf(ctx, app))).find((repo) => repo.fullName.toLowerCase() === fullName.toLowerCase());
   if (chosen === undefined) throw new DeployError(`repositori ${JSON.stringify(fullName.slice(0, 200))} tidak ada, atau belum diizinkan untuk GitHub App`);
   return withAppLock(ctx, app, "github", APP_LOCK_WAIT_MS, () =>
-    withRepoToken(ctx, chosen.id, SETUP, async (client) => {
+    withRepoToken(inSpaceOf(ctx, app), chosen.id, SETUP, async (client) => {
       const repo = await openRepo(client, chosen.id);
       const { repo: bound } = readAppOrigin(ctx.paths, app);
-      await saveBinding(ctx, app, repo);
+      await saveBinding(ctx, app, repo, { terminal: true });
       writeSetupRecord(ctx.paths, app, { ...readSetupRecord(ctx.paths, app, repo.id), mayReplace: true });
       return { repo: { id: repo.id, fullName: repo.fullName }, previous: bound?.id === repo.id ? null : bound };
     }),
@@ -442,7 +443,7 @@ export async function rotateRepoKey(ctx, app, sending) {
       const { repo: bound } = readAppOrigin(ctx.paths, app);
       if (bound === null) throw new DeployError(`aplikasi "${app}" tidak lagi terhubung dengan repositori; coba lagi`);
       const address = await serverAddress(ctx);
-      await withRepoToken(ctx, bound.id, WRITE_SECRETS, async (client) => {
+      await withRepoToken(inSpaceOf(ctx, app), bound.id, WRITE_SECRETS, async (client) => {
         const repo = await openRepo(client, bound.id);
         const present = await deploySecrets(client, repo);
         checkSecretsOurs(ctx, app, repo, present);
@@ -466,7 +467,7 @@ export async function rotateRepoKey(ctx, app, sending) {
 
 /**
  * Delete the DEPLOY_* secrets from the repository of an app that was just removed.
- * @param {SetupContext} ctx
+ * @param {SetupContext} ctx with the connections of the space the app was in: that cannot be looked up any more
  * @param {AppRepo} bound
  * @param {string[]} stored names of the secrets Shiplite stored there; the others are the owner's
  * @param {(repo: AppRepo, names: string[]) => void} [deleting] called before the first one is deleted, for the journal
@@ -752,9 +753,10 @@ function explainRetry(error) {
  * @param {string} app
  * @param {{ repo: number, manifest: unknown }} args
  */
-export async function setupRepo({ ctx, opened }, app, args) {
-  const { log } = ctx.sys;
-  await withAppLock(ctx, app, "github", APP_LOCK_WAIT_MS, async () => {
+export async function setupRepo({ ctx: outer, opened }, app, args) {
+  const { log } = outer.sys;
+  await withAppLock(outer, app, "github", APP_LOCK_WAIT_MS, async () => {
+    const ctx = inSpaceOf(outer, app);
     const manifest = checkedManifest(ctx, app, args.manifest);
     const address = await serverAddress(ctx);
     try {
@@ -856,7 +858,7 @@ async function latestRun(client, repo, since, mergeSha) {
 export async function repoProgress(ctx, app) {
   const { repo: bound } = readAppOrigin(ctx.paths, app);
   if (bound === null) return { pull: null, run: null };
-  return withRepoToken(ctx, bound.id, READ_PROGRESS, async (client) => {
+  return withRepoToken(inSpaceOf(ctx, app), bound.id, READ_PROGRESS, async (client) => {
     const repo = await readRepo(client, bound.id);
     const [newest] = await listPulls(client, repo, { state: "all", per_page: "10" });
     // The pull request opens after the secrets are stored, so one that ended before that is from an earlier setup or

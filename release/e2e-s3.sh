@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 # Penyimpanan S3 sungguhan untuk uji cadangan di CI: MinIO di loopback, dengan HTTPS dari CA lokal Caddy (alamat
-# penyimpanan di Shiplite wajib https://). Dipakai job apps-test di .github/workflows/ci.yml, sesudah Shiplite terpasang.
+# penyimpanan di Shiplite wajib https://). Dipakai job apps-test dan spaces-test di .github/workflows/ci.yml, sesudah
+# Shiplite terpasang.
 #
 #   sudo bash release/e2e-s3.sh start <program minio> <berkas env>   nyalakan, buat bucket, tulis alamat dan kuncinya
+#   sudo bash release/e2e-s3.sh start <program minio> <berkas env> <nama> <port>
+#                                                                    one more, with its own server, bucket and key, for
+#                                                                    one space; <port> on 127.0.0.1 must be free
 #   sudo bash release/e2e-s3.sh stop                                 cabut semuanya, termasuk pengaturan cadangan uji
 #
 # CA itu hanya dipercaya unit yang menghubungi penyimpanan (agent admin, pekerjaan, cadangan malam), lewat drop-in
 # systemd; server pengguna tidak memilikinya. Jangan dijalankan di server sungguhan.
 set -euo pipefail
 
-HOST="s3.example.test"
 PORT=9443
-BUCKET="uji-cadangan"
 REGION="ci-uji-1" # bukan "auto": MinIO menolak tanda tangan dengan region lain, jadi region ikut teruji
-DIR="/var/lib/ci-s3"
-SITE="/etc/caddy/sites/_ci-s3.caddy"
-UNIT="/etc/systemd/system/ci-s3.service"
-ACCESS_LOG="/var/log/caddy/ci-s3.log"
 CA_SOURCE="/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
 CA="/usr/local/share/ci-s3-ca.crt"
 DROP_INS=(shiplite-admin@.service shiplite-job-.service shiplite-backup.service)
@@ -26,8 +24,21 @@ die() {
   exit 1
 }
 
+# Everything of one storage server. Argument: its name; empty = the only one.
+name_storage() {
+  local suffix="${1:+-$1}"
+  SERVICE="ci-s3$suffix"
+  HOST="s3$suffix.example.test"
+  BUCKET="uji-cadangan$suffix"
+  DIR="/var/lib/$SERVICE"
+  SITE="/etc/caddy/sites/_$SERVICE.caddy"
+  UNIT="/etc/systemd/system/$SERVICE.service"
+  ACCESS_LOG="/var/log/caddy/$SERVICE.log"
+}
+
 start() {
-  local program="$1" env_file="$2" access secret unit i code=""
+  local program="$1" env_file="$2" backend="${4:-9000}" access secret unit i code=""
+  name_storage "${3:-}"
   if [[ ! -x "$program" ]]; then die "program tidak bisa dijalankan: $program"; fi
   if [[ -e /etc/shiplite/backup.json ]]; then die "cadangan sudah diatur di server ini"; fi
   access="CI$(head -c 9 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -47,7 +58,7 @@ Description=Penyimpanan S3 uji (MinIO)
 [Service]
 Environment=HOME=$DIR
 EnvironmentFile=$DIR/env
-ExecStart=$DIR/minio server --address 127.0.0.1:9000 $DIR/data
+ExecStart=$DIR/minio server --address 127.0.0.1:$backend $DIR/data
 UNIT
 
   if ! grep -qF " $HOST" /etc/hosts; then printf '127.0.0.1 %s\n' "$HOST" >> /etc/hosts; fi
@@ -60,7 +71,7 @@ https://$HOST:$PORT {
 		output file $ACCESS_LOG
 		format json
 	}
-	reverse_proxy 127.0.0.1:9000
+	reverse_proxy 127.0.0.1:$backend
 }
 SITE
   chmod 644 "$SITE"
@@ -69,7 +80,7 @@ SITE
     printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=%s\n' "$CA" > "/etc/systemd/system/$unit.d/ci-s3.conf"
   done
   systemctl daemon-reload
-  systemctl start ci-s3
+  systemctl start "$SERVICE"
   systemctl reload caddy
 
   for ((i = 0; i < 60; i++)); do
@@ -82,7 +93,7 @@ SITE
     sleep 1
   done
   if [[ "$code" != "403" ]]; then
-    journalctl -u ci-s3 --no-pager -n 30 >&2 || true
+    journalctl -u "$SERVICE" --no-pager -n 30 >&2 || true
     die "https://$HOST:$PORT menjawab \"$code\" tanpa tanda tangan, seharusnya 403"
   fi
 
@@ -105,26 +116,33 @@ SITE
 }
 
 stop() {
-  local unit
-  systemctl stop ci-s3 2> /dev/null || true
-  rm -f -- "$SITE" "$UNIT" "$CA" /etc/shiplite/backup.json
+  local unit file
+  for file in /etc/systemd/system/ci-s3*.service; do
+    if [[ ! -e "$file" ]]; then continue; fi
+    unit="$(basename "$file" .service)"
+    unit="${unit#ci-s3}"
+    name_storage "${unit#-}"
+    systemctl stop "$SERVICE" 2> /dev/null || true
+    rm -f -- "$SITE" "$UNIT"
+    rm -rf -- "$DIR"
+    # Dikosongkan, bukan dihapus: Caddy tetap memegang berkas ini, jadi `start` berikutnya akan menulis ke berkas terhapus.
+    if [[ -e "$ACCESS_LOG" ]]; then truncate -s 0 "$ACCESS_LOG"; fi
+  done
+  rm -f -- "$CA" /etc/shiplite/backup.json
   for unit in "${DROP_INS[@]}"; do
     rm -f -- "/etc/systemd/system/$unit.d/ci-s3.conf"
     rmdir --ignore-fail-on-non-empty "/etc/systemd/system/$unit.d"
   done
-  rm -rf -- "$DIR"
   systemctl daemon-reload
   systemctl reload caddy
-  # Dikosongkan, bukan dihapus: Caddy tetap memegang berkas ini, jadi `start` berikutnya akan menulis ke berkas terhapus.
-  if [[ -e "$ACCESS_LOG" ]]; then truncate -s 0 "$ACCESS_LOG"; fi
   printf '✓ penyimpanan S3 uji dicabut\n'
 }
 
 if [[ "$EUID" -ne 0 ]]; then die "jalankan sebagai root"; fi
 case "${1:-}" in
   start)
-    if [[ $# -ne 3 ]]; then die "pemakaian: start <program minio> <berkas env>"; fi
-    start "$2" "$3" ;;
+    if [[ $# -ne 3 && $# -ne 5 ]]; then die "pemakaian: start <program minio> <berkas env> [<nama> <port>]"; fi
+    start "${@:2}" ;;
   stop) stop ;;
-  *) die "pemakaian: start <program minio> <berkas env> | stop" ;;
+  *) die "pemakaian: start <program minio> <berkas env> [<nama> <port>] | stop" ;;
 esac

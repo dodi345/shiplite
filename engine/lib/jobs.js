@@ -1,6 +1,10 @@
 // @ts-check
 // Pekerjaan panjang dari panel: catatan dan log di /var/lib/shiplite/jobs/<id>/, dikerjakan bin/shiplite-job di unit
-// systemd sementara, supaya tidak ikut mati bersama panel atau agent. Satu pekerjaan pada satu waktu.
+// systemd sementara, supaya tidak ikut mati bersama panel atau agent. One heavy job at a time for the whole server;
+// commands of apps run beside it, one per space (clashes). With one space nothing runs beside a job, as in 0.5.
+//
+// Every job belongs to a space, or to the server (null). The runner is another process, so the space is in the record;
+// it works with the connections of that space. Who may see a job: ctx.spaces.
 //
 //   job.json   catatan + argumen; ditulis atomik. Satu-satunya sumber status: keluaran perintah hanya masuk log.
 //   log.<n>    potongan log 512 KiB; hanya dua terakhir yang disimpan
@@ -17,25 +21,30 @@ import { openStorage, restoreAndStart } from "./backup-admin.js";
 import { checkFileKey } from "./backup-crypto.js";
 import { originMoveLines, readDnsConfig } from "./dns.js";
 import { moveOrigins, originPlan, syncDns } from "./dns-admin.js";
-import { DeployError } from "./errors.js";
+import { DeployError, NotFoundError } from "./errors.js";
 import { API_ENV } from "./github.js";
 import { removeRepoSecrets, setupRepo } from "./github-setup.js";
-import { withLock } from "./lock.js";
+import { stillRuns, thisProcess, withLock } from "./lock.js";
 import { isService } from "./manifest.js";
 import { PANEL_NAME } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readSetupRecord } from "./registry.js";
+import { appPaths, isRegistered, readActiveManifest, readAppOrigin, readSetupRecord } from "./registry.js";
 import { parseRuntime, runtimeLabel } from "./runtime.js";
 import { addRuntime, removeRuntime, updateRuntime } from "./runtime-install.js";
+import { checkRoute, moveApp } from "./space-admin.js";
+import { checkSpaceWork, cutOff, freezeSpace, removeSpace, unfreezeSpace } from "./space-freeze.js";
+import { measureIfFull, megabytes } from "./space-units.js";
+import { appsOf, inSpace, knownFrozen, MAIN_SPACE, PANEL_SPACE, readSpaces, requireActive, requireSpace, sliceOf, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
 import { realStream } from "./system.js";
 import { appRunArgs, installedWorkers, workerUnit } from "./workers.js";
 
-/** @typedef {"app-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"} JobType */
-/** @typedef {{ id: string, type: JobType, target: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView */
-/** @typedef {JobView & { args: any }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan */
+/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"} JobType */
+/** @typedef {{ id: string, type: JobType, target: string | null, space: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView space: null = a job of the server */
+/** @typedef {JobView & { args: any, owner?: ReturnType<typeof thisProcess> }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan; owner: the terminal that does the work itself (runHere), no unit */
 /**
  * @typedef {import("./runtime-install.js").RuntimeContext & import("./backup.js").BackupContext & {
  *   stream?: import("./system.js").Stream,
- * }} JobContext
+ *   spaces?: readonly (string | null)[],
+ * }} JobContext spaces: whose jobs the caller may see (null = the server's); not given = all
  */
 
 export const JOB_ID_RE = /^\d{14}-[0-9a-f]{6}$/;
@@ -137,6 +146,18 @@ function backupArgs(args, app, more = {}) {
   return result;
 }
 
+/**
+ * from: for the runner, and for visibleTo. manager: allowed only because the space it leaves is frozen.
+ * @param {unknown} args
+ * @param {string} app
+ * @param {JobContext} ctx
+ */
+function moveArgs(args, app, ctx) {
+  const { to } = fields(args, { to: "string" });
+  const { from } = checkRoute(ctx.paths, app, to);
+  return { to, from, manager: ctx.spaces !== undefined && ![from, to].every((id) => ctx.spaces?.includes(id)) };
+}
+
 /** @param {unknown} args @returns {import("./runtime.js").RuntimeSpec} */
 function runtimeArgs(args) {
   const { lang, version } = fields(args, { lang: "string", version: "version" });
@@ -150,6 +171,7 @@ function runtimeArgs(args) {
  * @property {import("./system.js").System} sys yang asli: keluarannya tidak masuk log pekerjaan
  * @property {JobRecord} job
  * @property {string} app target sebagai nama app ("" kalau tidak ada)
+ * @property {string} space the job's space; ctx has its connections ("" for a job of the server)
  * @property {{ fileKey: Buffer }} secret hanya untuk jenis dengan `secret`
  * @property {(data: Buffer) => void} write tulis ke log apa adanya
  */
@@ -157,29 +179,80 @@ function runtimeArgs(args) {
 /**
  * @typedef {object} JobKind
  * @property {"required" | "optional" | null} app target berupa nama app
+ * @property {boolean} [server] acts on the server, not on one space
+ * @property {boolean} [move] takes the app from one space to another, so its record is in neither (visibleTo)
+ * @property {boolean} [changesSpace] acts on the whole space args.space; no command of that space may run beside it
+ * @property {boolean} [changesApp] a command of the same app must not run beside it
+ * @property {boolean} [changesRuntime] no command at all may run beside it
  * @property {boolean} [noPanel] app panel ditolak
  * @property {boolean} [secret] butuh kunci berkas cadangan
  * @property {number} limitSec batas waktu unit pelaksana
  * @property {boolean} [github] talks to GitHub: its unit gets this process's SHIPLITE_GITHUB_API, when root has set it
- * @property {(args: unknown, app: string) => any} args periksa dan rapikan argumen
+ * @property {(args: unknown, app: string, ctx: JobContext) => any} args periksa dan rapikan argumen
  * @property {(ctx: JobContext, app: string) => unknown} [ready] syarat app; diperiksa saat dimulai dan sebelum dikerjakan
- * @property {(args: any) => string} [label] target yang ditampilkan untuk pekerjaan tanpa app
+ * @property {(args: any, ctx: JobContext) => string} [label] target yang ditampilkan untuk pekerjaan tanpa app
  * @property {(work: Work) => Promise<"stopped" | void>} run melempar = gagal
  */
 
-/** @type {Pick<JobKind, "app" | "limitSec" | "args" | "label">} */
-const runtimeJob = { app: null, limitSec: 1800, args: runtimeArgs, label: runtimeLabel };
+/** @type {Pick<JobKind, "app" | "server" | "limitSec" | "args" | "label">} */
+const runtimeJob = { app: null, server: true, limitSec: 1800, args: runtimeArgs, label: runtimeLabel };
+
+/**
+ * Every manager reads its log: no output of commands, and causes go to the journal.
+ * @param {import("./space-freeze.js").SpaceWork} what
+ * @param {typeof freezeSpace} work
+ * @returns {JobKind}
+ */
+const spaceJob = (what, work) => ({
+  app: null,
+  server: true,
+  changesSpace: true,
+  // A last backup of every app, and DNS and GitHub for each.
+  limitSec: what === "remove" ? 10_800 : 1800,
+  github: what === "remove",
+  args: (args, _app, ctx) => {
+    const { space, withoutBackup } = fields(args, { space: "string", withoutBackup: "flag" });
+    checkSpaceWork(ctx.paths, what, space);
+    return { space, withoutBackup };
+  },
+  label: ({ space }, { paths }) => readSpaces(paths).find(({ id }) => id === space)?.name ?? space,
+  run: ({ ctx, sys, job }) => {
+    const { space, withoutBackup } = job.args;
+    return work({ ...ctx, sys: { ...ctx.sys, run: sys.run } }, space, {
+      withoutBackup,
+      report: (cause) => sys.log(`[job] ${job.id} ${job.type} ${space}: ${cause}`),
+      audit: (repo, names) => auditRepo(sys, job, repo, `menghapus secret ${names.join(", ")} di `),
+      forgetJobs: (id) => forgetJobs(ctx, id),
+    });
+  },
+});
 
 /** @type {Record<JobType, JobKind>} */
 const KINDS = {
   "app-remove": {
     app: "required",
     noPanel: true,
+    changesApp: true,
     limitSec: 1800,
     github: true,
     args: (args) => fields(args, { purge: "boolean", removeSecrets: "flag" }),
     run: runRemove,
   },
+  "app-move": {
+    app: "required",
+    noPanel: true,
+    move: true,
+    changesApp: true,
+    limitSec: 1800,
+    github: true,
+    args: moveArgs,
+    // People of both spaces read the log: no output of commands, and an unexpected cause goes to the journal.
+    run: ({ ctx, sys, app, job }) =>
+      moveApp({ ...ctx, sys: { ...ctx.sys, run: sys.run } }, app, job.args.to, { ...job.args, report: (cause) => sys.log(`[job] ${job.id} ${job.type} ${app}: ${cause}`) }),
+  },
+  "space-freeze": spaceJob("freeze", freezeSpace),
+  "space-unfreeze": spaceJob("unfreeze", unfreezeSpace),
+  "space-remove": spaceJob("remove", removeSpace),
   "github-setup": {
     app: "required",
     noPanel: true,
@@ -201,7 +274,10 @@ const KINDS = {
       splitCommand(command);
       return { command };
     },
-    ready: commandManifest,
+    ready: (ctx, name) => {
+      requireActive(ctx.paths, spaceOf(ctx.paths, name));
+      commandManifest(ctx, name);
+    },
     run: runCommand,
   },
   "dns-sync": {
@@ -209,9 +285,9 @@ const KINDS = {
     limitSec: 1800,
     args: (args) => fields(args, {}),
     ready: deployedManifest,
-    run: async ({ ctx, app }) => {
+    run: async ({ ctx, app, space }) => {
       if (readDnsConfig(ctx.paths) === null) throw new DeployError("DNS otomatis belum diatur");
-      if (!(await syncDns(ctx, app === "" ? listAppNames(ctx.paths) : [app]))) throw new DeployError("sebagian DNS tidak dapat diterapkan; lihat log");
+      if (!(await syncDns(ctx, app === "" ? appsOf(ctx.paths, space) : [app]))) throw new DeployError("sebagian DNS tidak dapat diterapkan; lihat log");
     },
   },
   "dns-origin": {
@@ -242,9 +318,11 @@ const KINDS = {
   "backup-restore": {
     app: "required",
     noPanel: true,
+    changesApp: true,
     secret: true,
     // Dihentikan di tengah berarti data setengah pulih, jadi batasnya jauh lebih longgar.
     limitSec: 7200,
+    ready: (ctx, name) => requireActive(ctx.paths, spaceOf(ctx.paths, name)),
     args: (args, app) => backupArgs(args, app, { withEnv: "boolean" }),
     run: async ({ ctx, app, job, secret }) => {
       await restoreAndStart(ctx, app, job.args.key, secret, { withEnv: job.args.withEnv });
@@ -261,6 +339,7 @@ const KINDS = {
   },
   "runtime-update": {
     ...runtimeJob,
+    changesRuntime: true,
     run: async ({ ctx, job }) => {
       const { from, to, restarted } = await updateRuntime(ctx, job.args);
       if (from === to) ctx.sys.log(`✓ ${runtimeLabel(job.args)} sudah versi terbaru yang tersedia (${to})`);
@@ -269,6 +348,7 @@ const KINDS = {
   },
   "runtime-remove": {
     ...runtimeJob,
+    changesRuntime: true,
     run: async ({ ctx, job }) => {
       removeRuntime(ctx, job.args);
       ctx.sys.log(`✓ ${runtimeLabel(job.args)} dihapus`);
@@ -334,9 +414,6 @@ async function runVerify({ ctx, app, job, secret }) {
   ctx.sys.log("✓ Cadangan dapat dibuka dan isinya utuh.");
 }
 
-/** "300M" → 300, "1.5G" → 1536 (bentuknya sudah diperiksa parseManifest). @param {string} memory */
-const megabytes = (memory) => Math.round(Number.parseFloat(memory) * (memory.endsWith("G") ? 1024 : 1));
-
 /**
  * Perintah sekali jalan sebagai user app, di unit sendiri supaya bisa dihentikan tanpa membunuh pelaksananya.
  * @param {Work} work
@@ -344,6 +421,7 @@ const megabytes = (memory) => Math.round(Number.parseFloat(memory) * (memory.end
 async function runCommand({ ctx, sys, app, job, write }) {
   const { paths } = ctx;
   const manifest = commandManifest(ctx, app);
+  const space = spaceOf(paths, app);
   const { current } = appPaths(paths, app);
   const [program = "", ...rest] = splitCommand(job.args.command);
   // systemd-run mencari path relatif dari foldernya sendiri, bukan dari folder kerja unit.
@@ -354,15 +432,23 @@ async function runCommand({ ctx, sys, app, job, write }) {
     exec: true,
     unit,
     memory: manifest.memory,
+    slice: sliceOf(paths, app),
     timeoutSec: EXEC_LIMIT_SEC,
   });
   const stopRequested = () => fs.existsSync(stopFile(ctx, job.id));
+  // Freezing stops the slice this runs in. A command that starts just after that is stopped here.
+  const frozen = () => knownFrozen(paths, app);
   if (stopRequested()) return "stopped";
-  // Sisa perintah yang gagal setelah pelaksananya sendiri mati; tidak ada perintah lain yang sedang berjalan.
-  sys.run("systemctl", ["reset-failed", execUnit("*")]);
+  // Units of failed commands whose runner died. Not those of running jobs: a command of another space may have failed
+  // just now, and its runner still has to ask why.
+  const ended = jobIds(ctx).filter((id) => {
+    const record = readRecord(ctx, id);
+    return record?.type === "app-exec" && record.status !== "running";
+  });
+  if (ended.length > 0) sys.run("systemctl", ["reset-failed", ...ended.map(execUnit)]);
   // Penanda bisa ditulis sesaat sebelum unitnya ada; systemctl stop dari stopJob saat itu tidak menemukan apa pun.
   const watch = setInterval(() => {
-    if (stopRequested()) sys.run("systemctl", ["stop", "--no-block", unit]);
+    if (stopRequested() || frozen()) sys.run("systemctl", ["stop", "--no-block", unit]);
   }, 1000);
   let code;
   try {
@@ -378,10 +464,19 @@ async function runCommand({ ctx, sys, app, job, write }) {
     sys.run("systemctl", ["stop", unit]);
     sys.run("systemctl", ["reset-failed", unit]);
   }
+  measureIfFull({ paths, sys }, space);
   if (stopRequested()) return "stopped";
+  // Also with code 0: that is what a command that ends by SIGTERM gives.
+  if (frozen()) throw new DeployError(STOPPED_BY_FREEZE);
   if (code === 0) return;
   if (cause === "timeout") throw new DeployError(TIMED_OUT);
-  if (cause === "oom-kill") throw new DeployError(`kehabisan memori (batas ${megabytes(manifest.memory)} MB)`);
+  if (cause === "oom-kill") {
+    // systemd does not say which of the two limits it was.
+    const own = megabytes(manifest.memory);
+    const quota = readSpaces(paths).find(({ id }) => id === space)?.limits?.memoryMb;
+    if (quota === undefined) throw new DeployError(`kehabisan memori (batas ${own} MB)`);
+    throw new DeployError(`kehabisan memori: batas perintah ini ${own} MB, atau jatah RAM ruang sebesar ${quota} MB habis dipakai bersama aplikasi lain di ruang ini`);
+  }
   throw new DeployError(`kode keluar ${code}`);
 }
 
@@ -403,6 +498,49 @@ function checkApp(ctx, kind, target) {
   }
   kind.ready?.(ctx, target);
   return target;
+}
+
+/**
+ * What a job of this type needs to be allowed: the space of its app, both spaces of a move, exactly one space, or the
+ * server.
+ * @param {JobType} type
+ * @param {unknown} target
+ * @returns {"app" | "move" | "space" | "server"}
+ */
+export function jobScope(type, target) {
+  const kind = kindOf(type);
+  if (kind.server) return "server";
+  if (kind.move) return "move";
+  return kind.app === "required" || (kind.app === "optional" && (target ?? null) !== null) ? "app" : "space";
+}
+
+/** Freezing, unfreezing or removing the space args.space? @param {JobType} type */
+export const isSpaceJob = (type) => Object.hasOwn(KINDS, type) && KINDS[type].changesSpace === true;
+
+/** @param {unknown} type */
+function kindOf(type) {
+  if (typeof type !== "string" || !Object.hasOwn(KINDS, type)) throw new DeployError("jenis pekerjaan tidak dikenal");
+  return KINDS[/** @type {JobType} */ (type)];
+}
+
+/**
+ * The space a job works in; null = the server, or a move.
+ * @param {JobContext} ctx
+ * @param {JobKind} kind
+ * @param {string} app "" = no app
+ * @param {string | null} [wanted] the space it was asked for; the app must still be in it
+ */
+function workSpace(ctx, kind, app, wanted) {
+  if (kind.server || kind.move) return null;
+  if (app === "") {
+    const space = wanted === undefined ? MAIN_SPACE : wanted;
+    requireSpace(ctx.paths, String(space)); // null here = a broken record, not main
+    return space;
+  }
+  const space = spaceOf(ctx.paths, app);
+  // Removed, and the name registered by another space since.
+  if (wanted !== undefined && wanted !== space) throw new DeployError(`app "${app}" belum terdaftar`);
+  return space;
 }
 
 // ---- Catatan ------------------------------------------------------------------------------
@@ -438,12 +576,19 @@ function readRecord(ctx, id) {
     return null;
   }
   const valid = raw?.id === id && typeof raw.type === "string" && typeof raw.startedAt === "string" && STATUSES.includes(raw.status);
-  return valid ? raw : null;
+  return valid ? { ...raw, space: recordSpace(raw) } : null;
+}
+
+/** Records written by 0.5 have no space. @param {any} raw @returns {string | null} */
+function recordSpace({ type, target, space }) {
+  if (space !== undefined) return space;
+  if (Object.hasOwn(KINDS, type) && KINDS[/** @type {JobType} */ (type)].server) return null;
+  return target === PANEL_NAME ? PANEL_SPACE : MAIN_SPACE;
 }
 
 /** @param {JobRecord} record @returns {JobView} */
-function viewOf({ id, type, target, actor, startedAt, finishedAt, status, error }) {
-  return { id, type, target, actor, startedAt, finishedAt, status, error };
+function viewOf({ id, type, target, space, actor, startedAt, finishedAt, status, error }) {
+  return { id, type, target, space, actor, startedAt, finishedAt, status, error };
 }
 
 /**
@@ -455,10 +600,14 @@ function viewOf({ id, type, target, actor, startedAt, finishedAt, status, error 
 function loadJob(ctx, id) {
   const record = readRecord(ctx, id);
   if (record?.status !== "running") return record;
-  const age = ctx.sys.now().getTime() - Date.parse(record.startedAt);
-  if (age >= 0 && age <= START_GRACE_MS) return record;
-  const state = ctx.sys.run("systemctl", ["is-active", jobUnit(id)]).stdout.trim();
-  if (!GONE.has(state)) return record;
+  if (record.owner !== undefined) {
+    if (stillRuns(record.owner)) return record;
+  } else {
+    const age = ctx.sys.now().getTime() - Date.parse(record.startedAt);
+    if (age >= 0 && age <= START_GRACE_MS) return record;
+    const state = ctx.sys.run("systemctl", ["is-active", jobUnit(id)]).stdout.trim();
+    if (!GONE.has(state)) return record;
+  }
   // Bisa saja selesai di antara dua pemeriksaan tadi: hasil yang sudah ditulis pelaksana tidak boleh ditimpa.
   const latest = readRecord(ctx, id);
   if (latest?.status !== "running") return latest;
@@ -467,7 +616,7 @@ function loadJob(ctx, id) {
     ...latest,
     status: "lost",
     finishedAt: ctx.sys.now().toISOString(),
-    error: "pekerjaan terhenti tanpa hasil (server mati atau prosesnya dihentikan)",
+    error: `pekerjaan terhenti tanpa hasil (server mati atau prosesnya dihentikan)${cutOffHint(ctx, latest)}`,
   };
   // Gagal disimpan (disk penuh): tetap dilaporkan lost, dan dicoba lagi pada pembacaan berikutnya.
   attempt(() => writeRecord(ctx, lost));
@@ -480,8 +629,33 @@ function loadJob(ctx, id) {
 /** @param {JobContext} ctx @param {unknown} id @returns {JobRecord} */
 function requireJob(ctx, id) {
   const record = typeof id === "string" && JOB_ID_RE.test(id) ? loadJob(ctx, id) : null;
-  if (record === null) throw new DeployError("pekerjaan tidak ditemukan");
+  if (record === null || !visibleTo(ctx)(record)) throw new NotFoundError("pekerjaan tidak ditemukan");
   return record;
+}
+
+/**
+ * Which jobs the caller may see. With one space there is nobody to hide a job from, as in 0.5. A move is for who is in
+ * both spaces, and for the server.
+ * @param {JobContext} ctx
+ * @param {JobContext["spaces"]} [spaces]
+ * @returns {(job: JobRecord) => boolean}
+ */
+function visibleTo(ctx, spaces = ctx.spaces) {
+  if (spaces === undefined) return () => true;
+  if (readSpaces(ctx.paths).length === 1 && spaces.some((id) => [null, MAIN_SPACE, PANEL_SPACE].includes(id))) {
+    // Except the names of the apps of a space that was removed.
+    return ({ type }) => spaces.includes(null) || !(isSpaceJob(type) || type === "app-move");
+  }
+  return ({ type, space, args }) => spaces.includes(space) || (type === "app-move" && spaces.includes(args.from) && spaces.includes(args.to));
+}
+
+/**
+ * Delete the records and logs of the jobs of a space that is being removed: the log of a command may hold its data.
+ * @param {JobContext} ctx
+ * @param {string} space
+ */
+function forgetJobs(ctx, space) {
+  for (const id of jobIds(ctx)) if (readRecord(ctx, id)?.space === space) fs.rmSync(jobDir(ctx, id), { recursive: true, force: true });
 }
 
 /** Terbaru dulu. @param {JobContext} ctx */
@@ -495,27 +669,37 @@ function jobIds(ctx) {
 }
 
 /**
- * Semua pekerjaan yang tercatat, terbaru dulu.
+ * Recorded jobs the caller may see, newest first.
  * @param {JobContext} ctx
+ * @param {JobContext["spaces"]} [spaces]
  * @returns {JobView[]}
  */
-export function listJobs(ctx) {
+export const listJobs = (ctx, spaces = ctx.spaces) => allJobs(ctx).filter(visibleTo(ctx, spaces)).map(viewOf);
+
+/** Semua pekerjaan yang tercatat, terbaru dulu. @param {JobContext} ctx @returns {JobRecord[]} */
+function allJobs(ctx) {
   return jobIds(ctx)
     .map((id) => loadJob(ctx, id))
     .filter((record) => record !== null)
-    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
-    .map(viewOf);
+    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
 }
 
 /**
- * Simpan 50 pekerjaan terakhir dan buang log perintah app yang selesai lebih dari 24 jam lalu.
+ * Keep the last 50 jobs of every space and of the server (with one space: 50 in all, as in 0.5), and delete the logs of
+ * commands that ended more than 24 hours ago.
  * @param {JobContext} ctx
  */
 export function pruneJobs(ctx) {
   const now = ctx.sys.now().getTime();
-  jobIds(ctx).forEach((id, index) => {
+  const single = readSpaces(ctx.paths).length === 1;
+  /** Newer jobs by space; undefined = unreadable records. @type {Map<string | null | undefined, number>} */
+  const newer = new Map();
+  jobIds(ctx).forEach((id) => {
     try {
       const record = loadJob(ctx, id);
+      const group = single ? null : record?.space;
+      const index = newer.get(group) ?? 0;
+      newer.set(group, index + 1);
       if (record?.status === "running") return;
       if (index >= KEEP_JOBS) fs.rmSync(jobDir(ctx, id), { recursive: true, force: true });
       else if (record?.type === "app-exec" && now - Date.parse(record.finishedAt ?? record.startedAt) > EXEC_LOG_MS) {
@@ -665,21 +849,60 @@ function writeSecret(ctx, id, secret) {
 }
 
 /**
- * Jalankan fn selama tidak ada pekerjaan yang berjalan; pekerjaan baru menunggu sampai fn selesai.
+ * Whether these two jobs must not run at the same time, on a server with several spaces. Heavy jobs run one at a time,
+ * because of the memory of a small server. A command runs beside them, except beside a change to the same app or to a
+ * runtime, another command of its space, or work on its whole space. Freezing waits for nothing but other work on the
+ * same space and a move out of or into it: it stops the commands and deployments of the space itself, and removing
+ * another space can take hours. What both change, the list of spaces and the slices, has its own lock (withSpacesLock).
+ * @param {Pick<JobRecord, "type" | "target" | "space" | "args">} a
+ * @param {Pick<JobRecord, "type" | "target" | "space" | "args">} b
+ */
+function clashes(a, b) {
+  const freeze = [a, b].find(({ type }) => type === "space-freeze");
+  if (freeze !== undefined) {
+    const { type, args } = freeze === a ? b : a;
+    return isSpaceJob(type) ? args.space === freeze.args.space : type === "app-move" && [args.from, args.to].includes(freeze.args.space);
+  }
+  const [command, other] = a.type === "app-exec" ? [a, b] : [b, a];
+  if (command.type !== "app-exec") return true;
+  if (other.type === "app-exec") return other.space === command.space;
+  if (isSpaceJob(other.type)) return other.args.space === command.space;
+  const { changesApp = false, changesRuntime = false } = KINDS[other.type] ?? {};
+  return changesRuntime || (changesApp && other.target === command.target);
+}
+
+/**
+ * Refuse to change what the last backup of an app has, while its space is being removed. The caller holds the lock of the
+ * app or writes at once: freezing, the first step of a removal, waits for that lock, so an earlier change is in the backup.
+ * @param {JobContext} ctx
+ * @param {string} app
+ * @throws {DeployError}
+ */
+export function requireNotRemoving(ctx, app) {
+  if (!knownFrozen(ctx.paths, app)) return;
+  const space = spaceOf(ctx.paths, app);
+  if (!allJobs(ctx).some(({ type, status, args }) => type === "space-remove" && status === "running" && args.space === space)) return;
+  throw new DeployError("ruang aplikasi ini sedang dihapus, jadi variabelnya tidak dapat diubah");
+}
+
+/**
+ * Jalankan fn selama tidak ada pekerjaan yang menghalangi; pekerjaan baru menunggu sampai fn selesai.
  * @template T
  * @param {JobContext} ctx
- * @param {JobType[] | null} types hanya jenis ini yang menghalangi; null = semua
+ * @param {(job: JobRecord) => boolean} blocks whether this running job is in the way
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
- * @throws {DeployError} ada pekerjaan yang berjalan
+ * @throws {DeployError} ada pekerjaan yang menghalangi; named only when the caller may see it
  */
-export async function whileIdle(ctx, types, fn) {
+export async function whileIdle(ctx, blocks, fn) {
   const { paths, sys } = ctx;
   fs.mkdirSync(paths.jobs, { recursive: true, mode: 0o700 });
   const busy = () => "pekerjaan lain sedang dinyalakan; coba lagi";
   return withLock(path.join(paths.jobs, ".lock"), "job", { sys, waitMs: 30_000, busy }, async () => {
-    const running = listJobs(ctx).find((job) => job.status === "running" && (types === null || types.includes(job.type)));
-    if (running) throw new DeployError(`Pekerjaan lain sedang berjalan: ${[running.type, running.target].filter(Boolean).join(" ")}`);
+    const running = allJobs(ctx).filter((job) => job.status === "running" && blocks(job));
+    const seen = running.find(visibleTo(ctx));
+    if (seen) throw new DeployError(`Pekerjaan lain sedang berjalan: ${[seen.type, seen.target].filter(Boolean).join(" ")}`);
+    if (running.length > 0) throw new DeployError("Server sedang mengerjakan hal lain; coba lagi nanti");
     return fn();
   });
 }
@@ -687,32 +910,103 @@ export async function whileIdle(ctx, types, fn) {
 /**
  * Periksa, catat, lalu nyalakan satu pekerjaan. Tidak menunggu pekerjaannya selesai.
  * @param {JobContext} ctx
- * @param {{ type: JobType, target: string | null, actor: string, args?: unknown, secret?: Buffer | null }} request
+ * @param {{ type: JobType, target: string | null, space?: string | null, actor: string, args?: unknown, secret?: Buffer | null }} request
  *   secret: kunci berkas cadangan (32 byte), hanya untuk backup-verify dan backup-restore
+ *   space: the space it was allowed for; not given = that of the app, or main for a job without an app
  * @returns {Promise<JobView>} status "failed" kalau unitnya tidak bisa dinyalakan
  * @throws {DeployError} permintaan ditolak; tidak ada yang ditulis
  */
-export async function startJob(ctx, request) {
+export function startJob(ctx, request) {
+  return accept(ctx, request, (record) => launch(ctx, record, request.secret ?? null));
+}
+
+/**
+ * Do the work of a job in this process, for the terminal. Others see it as a job, so it holds up only what a job would;
+ * when this process dies, it is `lost`.
+ * @param {JobContext} ctx sys.log writes to the terminal, and what every manager may read also to the log of the job
+ * @param {{ type: "space-freeze" | "space-unfreeze" | "space-remove" | "app-move", target: string | null, actor: string, args: unknown }} request
+ * @param {{ started: () => void, report: (cause: string) => void }} hooks report: causes that are not in the log of the job
+ * @throws {DeployError} refused, or failed
+ */
+export async function runHere(ctx, request, { started, report }) {
+  const record = await accept(ctx, request, (job) => {
+    const own = { ...job, owner: thisProcess() };
+    createRecord(ctx, own);
+    return own;
+  });
+  const log = openLog(jobDir(ctx, record.id));
+  /** @param {"ok" | "failed"} status @param {string | null} error */
+  const finish = (status, error) =>
+    // Not written (disk full): it is lost as soon as this process has ended.
+    attempt(() => writeRecord(ctx, { ...record, status, error: error?.slice(0, MAX_ERROR) ?? null, finishedAt: ctx.sys.now().toISOString() }));
+  const tell = (/** @type {string} */ line) => {
+    ctx.sys.log(line);
+    log.line(line);
+  };
+  try {
+    started();
+    await KINDS[request.type].run({
+      ctx: { ...ctx, sys: { ...ctx.sys, log: tell } },
+      sys: { ...ctx.sys, log: report },
+      job: record,
+      app: request.target ?? "",
+      space: "",
+      secret: { fileKey: Buffer.alloc(0) },
+      write: log.write,
+    });
+  } catch (error) {
+    log.line(`✗ ${messageOf(error)}`);
+    finish("failed", messageOf(error));
+    throw error;
+  }
+  finish("ok", null);
+}
+
+/**
+ * Check a request, and record its job while nothing that is in the way runs. For the panel (startJob) and the terminal
+ * (runHere) alike: a step that a job takes on request belongs here, not in launch.
+ * @template T
+ * @param {JobContext} ctx
+ * @param {Parameters<typeof startJob>[1]} request
+ * @param {(record: JobRecord) => T} begin writes the record; holds jobs/.lock, so it does not do the work
+ * @returns {Promise<T>}
+ * @throws {DeployError}
+ */
+async function accept(ctx, request, begin) {
   const { sys } = ctx;
   const { type, actor, secret = null } = request;
-  if (!Object.hasOwn(KINDS, type)) throw new DeployError("jenis pekerjaan tidak dikenal");
-  const kind = KINDS[type];
+  const kind = kindOf(type);
   if (typeof actor !== "string" || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]{1,80}$/u.test(actor)) throw new DeployError("nama pelaku tidak valid");
   const app = checkApp(ctx, kind, request.target);
-  const args = kind.args(request.args, app);
+  const space = workSpace(ctx, kind, app, request.space);
+  const args = kind.args(request.args, app, ctx);
   if (kind.secret) checkFileKey(secret);
   else if (secret !== null) throw new DeployError("pekerjaan ini tidak menerima rahasia");
-  const target = app === "" ? (kind.label?.(args) ?? null) : app;
+  const target = app === "" ? (kind.label?.(args, ctx) ?? null) : app;
+
+  const single = readSpaces(ctx.paths).length === 1; // then one job at a time, as in 0.5
 
   try {
-    return await whileIdle(ctx, null, async () => {
+    return await whileIdle(ctx, (job) => single || clashes(job, { type, target, space, args }), async () => {
       const startedAt = sys.now().toISOString();
       const id = `${startedAt.replace(/\D/g, "").slice(0, 14)}-${crypto.randomBytes(3).toString("hex")}`;
-      return launch(ctx, { id, type, target, actor, startedAt, finishedAt: null, status: "running", error: null, args }, secret);
+      return begin({ id, type, target, space, actor, startedAt, finishedAt: null, status: "running", error: null, args });
     });
   } catch (error) {
     if (error instanceof DeployError) throw error;
     throw new DeployError(`pekerjaan tidak dapat dicatat: ${messageOf(error)}`); // mis. disk penuh
+  }
+}
+
+/** @param {JobContext} ctx @param {JobRecord} record */
+function createRecord(ctx, record) {
+  const dir = jobDir(ctx, record.id);
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+    writeRecord(ctx, record);
+  } catch (error) {
+    attempt(() => fs.rmSync(dir, { recursive: true, force: true }));
+    throw error;
   }
 }
 
@@ -726,17 +1020,13 @@ export async function startJob(ctx, request) {
 function launch(ctx, record, secret) {
   const { paths, sys } = ctx;
   const { id, type, target, actor, args } = record;
-  try {
-    fs.mkdirSync(jobDir(ctx, id), { mode: 0o700 });
-    writeRecord(ctx, record);
-  } catch (error) {
-    attempt(() => fs.rmSync(jobDir(ctx, id), { recursive: true, force: true }));
-    throw error;
-  }
+  createRecord(ctx, record);
   // JSON: baris baru di dalam perintah tidak boleh menjadi baris journald sendiri.
   let detail = "";
   if (type === "app-exec") detail = `: ${JSON.stringify(args.command)}`;
   if (type === "github-setup") detail = `: repositori ${args.repo}`; // its name follows once GitHub has given it (auditRepo)
+  if (isSpaceJob(type)) detail = `: ${args.space}${args.withoutBackup ? ", tanpa cadangan terakhir" : ""}`;
+  if (type === "app-move") detail = `: ${args.from} → ${args.to}`;
   sys.log(`[job] ${id} ${[type, target].filter(Boolean).join(" ")} oleh ${actor}${detail}`);
   try {
     if (secret !== null) writeSecret(ctx, id, secret);
@@ -783,9 +1073,14 @@ export function stopJob(ctx, id) {
 
 // ---- Pelaksana ----------------------------------------------------------------------------
 
-/** Perintah yang hanya bertanya: jawabannya ("active", "998", "v24.11.1") tidak berarti apa-apa di log. */
+/**
+ * Commands that only ask: their answer ("active", "998", "v24.11.1") means nothing in the log. nice: disk measurement.
+ * caddy validate: its answer is about the sites of all apps; the error says what this log may have (validateCaddy).
+ */
 const isQuery = (/** @type {string} */ cmd, /** @type {string[]} */ [first = ""]) =>
   cmd === "id" ||
+  cmd === "nice" ||
+  (cmd === "caddy" && first === "validate") ||
   (cmd === "systemctl" && ["is-active", "show"].includes(first)) ||
   first === "--version" ||
   (cmd.endsWith("/php") && first === "-r");
@@ -817,6 +1112,20 @@ function stoppedAppHint(ctx, { type, target }) {
   const units = [appPaths(ctx.paths, target).unit, ...installedWorkers(ctx.paths, target).map((worker) => workerUnit(target, worker))];
   if (units.every((unit) => ctx.sys.run("systemctl", ["is-active", unit]).stdout.trim() === "active")) return "";
   return `; aplikasi atau worker-nya mungkin berhenti, nyalakan lagi dengan sudo shiplite restart ${target} atau tombol Mulai ulang`;
+}
+
+/**
+ * For work on a space that was cut off: whether something was deleted, and what to do.
+ * @param {JobContext} ctx
+ * @param {JobRecord} record
+ */
+function cutOffHint(ctx, { type, args }) {
+  if (!isSpaceJob(type)) return "";
+  try {
+    return `. ${cutOff(ctx.paths, /** @type {any} */ (type.replace("space-", "")), args.space)}`;
+  } catch {
+    return ""; // the list of spaces cannot be read; that must not hide the end of the job
+  }
 }
 
 /** Satu putaran event loop. */
@@ -855,7 +1164,7 @@ export async function runJob(ctx, id) {
     if (failure !== null) log.line(`✗ ${failure}`);
     const elapsed = ctx.sys.now().getTime() - Date.parse(record.startedAt);
     const reason = elapsed >= kind.limitSec * 1000 - LIMIT_TOLERANCE_MS ? TIMED_OUT : TERMINATED;
-    attempt(() => finish("failed", `${reason}${stoppedAppHint(ctx, record)}`));
+    attempt(() => finish("failed", `${reason}${stoppedAppHint(ctx, record)}${cutOffHint(ctx, record)}`));
     attempt(cleanUp);
     if (record.type === "app-exec") attempt(() => ctx.sys.run("systemctl", ["stop", "--no-block", execUnit(id)]));
     process.exit(1);
@@ -886,7 +1195,9 @@ export async function runJob(ctx, id) {
       ctx.sys.log(`[job] pekerjaan lama tidak dapat dibersihkan: ${messageOf(error)}`);
     }
     const app = checkApp(ctx, kind, kind.app === null ? null : record.target);
-    const result = await kind.run({ ctx: jobCtx, sys: ctx.sys, job: record, app, secret, write: log.write });
+    const space = workSpace(ctx, kind, app, record.space);
+    const workCtx = space === null ? jobCtx : { ...inSpace(jobCtx, space), space };
+    const result = await kind.run({ ctx: workCtx, sys: ctx.sys, job: record, app, space: space ?? "", secret, write: log.write });
     return finish(result ?? "ok", null);
   } catch (error) {
     failure = messageOf(error);

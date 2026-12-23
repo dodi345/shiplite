@@ -246,12 +246,25 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Batang pemakaian. SVG, bukan lebar lewat atribut style. */
-export function Meter({ value, max, label }: { value: number; max: number; label: string }) {
+/** Batang pemakaian. SVG, bukan lebar lewat atribut style. `status` colours it only for warn and bad. */
+export function Meter({
+  value,
+  max,
+  label,
+  status = "ok",
+  tone,
+}: {
+  value: number;
+  max: number;
+  label: string;
+  status?: Status;
+  /** Colour of what is measured. A warning keeps its own colour. */
+  tone?: "cpu" | "ram" | "disk";
+}) {
   const fraction = max > 0 ? Math.min(Math.max(value / max, 0), 1) : 0;
   return (
     <svg
-      className="meter"
+      className={`meter ${status}${tone && status === "ok" ? ` data-${tone}` : ""}`}
       role="img"
       aria-label={`${label}: ${Math.round(fraction * 100)}%`}
       preserveAspectRatio="none"

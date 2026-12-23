@@ -6,6 +6,7 @@ import {
   codeOf,
   domainDns,
   domainDnsList,
+  NO_APP,
   type PanelApp,
   type PanelContext,
   type PanelDeps,
@@ -15,6 +16,7 @@ import {
   reservedNameProblem,
   type Tools,
 } from "./context.js";
+import { route } from "./scopes.js";
 
 // Aplikasi: daftar, kunci deployment, hapus, variabel lingkungan, perintah, log, mulai ulang, dan rollback.
 
@@ -54,7 +56,7 @@ const registerSchema = z.object({
     .optional(),
 });
 /** Kunci deployment dan isian secret-nya. Aplikasi yang terikat ke repositori dijawab tanpa privateKey. */
-const deployKeySchema = z.object({
+export const deployKeySchema = z.object({
   name: z.string(),
   privateKey: z.string().optional(),
   hostKey: z.string().nullish(),
@@ -117,10 +119,12 @@ export const withHealth = async <T extends AppSummary>(deps: PanelDeps, app: T) 
 export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
   const { audit, agentCall, act, refuseCode, refuseLocked, editableApp, startJob } = tools;
 
-  app.post("/api/unlock", async (c) => {
+  route(app, "app", "POST", "/api/unlock", async (c) => {
     const body = await readBody(c);
     const { name, refused } = editableApp(c, (body as { app?: unknown } | null)?.app);
     if (refused) return refused;
+    // The app is in the body, so the scope could not check it.
+    if (!(await tools.reachApp(c, name))) return c.json({ error: NO_APP }, 404);
     const denied = refuseCode(c, "unlock", name, codeOf(body));
     if (denied) return denied;
     const until = deps.store.unlock(c.get("sessionToken"), name);
@@ -128,7 +132,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json({ until });
   });
 
-  app.post("/api/manifest/check", async (c) => {
+  route(app, "space", "POST", "/api/manifest/check", async (c) => {
     // Diteruskan mentah (tanpa zod), supaya kunci yang aneh dilaporkan pemeriksa manifest dan tidak hilang di sini.
     const manifest = ((await readBody(c)) as { manifest?: unknown } | null)?.manifest;
     if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest))
@@ -136,7 +140,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json(await agentCall(c, { op: "manifest-check", manifest }));
   });
 
-  app.post("/api/apps", async (c) => {
+  route(app, "space", "POST", "/api/apps", async (c) => {
     const body = await readBody(c);
     const { name, refused } = editableApp(c, (body as { name?: unknown } | null)?.name);
     if (refused) return refused;
@@ -150,9 +154,12 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
           : "Keterangan asal aplikasi tidak valid.";
       return c.json({ error }, 400);
     }
+    const { key, origin, dns } = parsed.data;
+    const domains = dns?.map(({ domain }) => domain) ?? [];
+    const foreign = tools.refuseForeignDomains(c, domains);
+    if (foreign) return foreign;
     const denied = refuseCode(c, "app-register", name, codeOf(body));
     if (denied) return denied;
-    const { key, origin, dns } = parsed.data;
     const port = parsed.data.port ?? undefined;
     // Before registering: if this fails, no app and no key exist yet. A mode left without an app changes nothing.
     if (dns) await tools.setDomainModes(c, dns);
@@ -167,12 +174,13 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
         ...(origin === undefined ? {} : { origin }),
       },
     );
+    deps.store.claimApp(name, c.get("space"), domains);
     deps.store.unlock(c.get("sessionToken"), name);
     const { privateKey, ...registered } = parseAnswer(deployKeySchema, answer);
     return c.json(key === false ? registered : { ...registered, privateKey });
   });
 
-  app.post("/api/apps/:name/key", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/key", async (c) => {
     const { name, refused } = editableApp(c, c.req.param("name"));
     if (refused) return refused;
     const denied = refuseCode(c, "app-rotate-key", name, codeOf(await readBody(c)));
@@ -182,7 +190,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json(parseAnswer(deployKeySchema, answer));
   });
 
-  app.post("/api/apps/:name/remove", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/remove", async (c) => {
     const { name, refused } = editableApp(c, c.req.param("name"));
     if (refused) return refused;
     const body = await readBody(c);
@@ -202,13 +210,13 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json({ job });
   });
 
-  app.get("/api/apps/:name", async (c) => {
+  route(app, "app", "GET", "/api/apps/:name", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     return c.json(await withHealth(deps, await agentCall<AppSummary>(c, { op: "status", name })));
   });
 
-  app.get("/api/apps/:name/logs", async (c) => {
+  route(app, "app", "GET", "/api/apps/:name/logs", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     const worker = c.req.query("worker") || undefined;
@@ -221,7 +229,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     );
   });
 
-  app.get("/api/apps/:name/env", async (c) => {
+  route(app, "app", "GET", "/api/apps/:name/env", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     return c.json(await agentCall(c, { op: "env-keys", name }));
@@ -247,7 +255,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json({ restart });
   };
 
-  app.put("/api/apps/:name/env", async (c) => {
+  route(app, "app", "PUT", "/api/apps/:name/env", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     if (name === "panel") return c.json({ error: PANEL_ENV }, 400);
@@ -260,18 +268,18 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return changeEnv(c, "env-set", name, Object.keys(values), { op: "env-set-many", name, values });
   });
 
-  app.delete("/api/apps/:name/env/:key", async (c) => {
+  route(app, "app", "DELETE", "/api/apps/:name/env/:key", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     if (name === "panel") return c.json({ error: PANEL_ENV }, 400);
     const locked = refuseLocked(c, name);
     if (locked) return locked;
-    const key = c.req.param("key");
+    const key = c.req.param("key") ?? "";
     if (!ENV_KEY_RE.test(key)) return c.json({ error: "Nama variabel tidak valid." }, 400);
     return changeEnv(c, "env-unset", name, [key], { op: "env-unset", name, key, restart: true });
   });
 
-  app.post("/api/apps/:name/exec", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/exec", async (c) => {
     const { name, refused } = editableApp(c, c.req.param("name"));
     if (refused) return refused;
     const parsed = commandSchema.safeParse(await readBody(c));
@@ -282,11 +290,11 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     const { command } = parsed.data;
     const args = { command };
     const job = await startJob(c, { detail: command }, { type: "app-exec", name, args });
-    deps.store.rememberExecJob(c.get("sessionToken"), job.id);
+    deps.store.rememberExecJob(c.get("sessionToken"), job.id, c.get("appSpace"));
     return c.json({ job });
   });
 
-  app.post("/api/apps/:name/restart", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/restart", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     const entry = { action: "restart", target: name, mayStopPanel: name === "panel" };
@@ -294,7 +302,7 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json({ ok: true });
   });
 
-  app.post("/api/apps/:name/rollback", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/rollback", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     const parsed = confirmSchema.safeParse(await readBody(c));

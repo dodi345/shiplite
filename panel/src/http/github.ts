@@ -20,6 +20,7 @@ import {
   type Tools,
 } from "./context.js";
 import { createWindowLimiter } from "./limits.js";
+import { route } from "./scopes.js";
 
 // GitHub connection. The browser posts the manifest to GitHub through a form page served here, and GitHub returns it to
 // /github/callback?code=…&state=…. That request carries no session cookie (SameSite=Strict), so the SPA there sends code
@@ -81,7 +82,14 @@ const EXPIRED_PAGE = htmlPage(
 <p><a href="/connections/github">Kembali ke Sambungan</a></p>`,
 );
 
-type Ticket = { session: string; expiresAt: number; action: string; manifest: string };
+type Ticket = {
+  session: string;
+  /** null = not known, so the page is refused. */
+  space: string | null;
+  expiresAt: number;
+  action: string;
+  manifest: string;
+};
 
 /** Tickets for the form page. Only in memory, as they hold the real `state`: after a restart the user starts again. */
 export function createTickets(now: () => number) {
@@ -94,11 +102,11 @@ export function createTickets(now: () => number) {
 
   return {
     /** One ticket per session: the older one holds a `state` that the engine no longer accepts. */
-    create(session: string, action: string, manifest: string): string {
+    create(session: string, action: string, manifest: string, space: string | null = null): string {
       discard(expired);
       drop(session);
       const id = randomBytes(32).toString("base64url");
-      tickets.set(id, { session, expiresAt: now() + TICKET_MS, action, manifest });
+      tickets.set(id, { session, space, expiresAt: now() + TICKET_MS, action, manifest });
       return id;
     },
     /** The ticket of this session, usable once. Another session does not use it up. */
@@ -111,6 +119,8 @@ export function createTickets(now: () => number) {
     },
     /** The session ended. */
     drop,
+    /** Someone left this space; the others simply start again. */
+    dropSpace: (space: string) => discard((ticket) => ticket.space === space),
     size: () => tickets.size,
   };
 }
@@ -130,7 +140,7 @@ export function mountGithub(
     now: deps.now,
   });
 
-  app.post("/api/github/start", async (c) => {
+  route(app, "space", "POST", "/api/github/start", async (c) => {
     const body = await readBody(c);
     const parsed = startSchema.safeParse(body);
     if (!parsed.success)
@@ -144,10 +154,10 @@ export function mountGithub(
     const answer = await act(c, entry, { op: "github-start", owner, returnUrl });
     const { action, manifest, state } = parseAnswer(githubStartSchema, answer);
     const session = c.get("sessionToken");
-    store.rememberGithubState(session, state);
+    store.rememberGithubState(session, state, c.get("space"));
     const form = new URL(action);
     form.searchParams.set("state", state);
-    const ticket = tickets.create(session, form.href, JSON.stringify(manifest));
+    const ticket = tickets.create(session, form.href, JSON.stringify(manifest), c.get("space"));
     return c.json({ page: `/github/start/${ticket}` });
   });
 
@@ -156,7 +166,10 @@ export function mountGithub(
     c.header("Cache-Control", "no-store");
     const session = getCookie(c, SESSION_COOKIE) ?? "";
     const ticket = tickets.take(c.req.param("ticket"), session);
-    if (ticket === null || store.findSession(session) === null) return c.html(EXPIRED_PAGE, 410);
+    const user = store.findSession(session);
+    const own = user === null ? [] : store.membershipsOf(user.userId);
+    if (ticket === null || ticket.space === null || !own.includes(ticket.space))
+      return c.html(EXPIRED_PAGE, 410);
     c.set("csp", FORM_CSP);
     // With "no-referrer" the browser sends Origin: null to GitHub. All that is sent here is the address of the panel,
     // which is in the manifest too.
@@ -164,12 +177,14 @@ export function mountGithub(
     return c.html(formPage(ticket.action, ticket.manifest));
   });
 
-  app.post("/api/github/finish", async (c) => {
+  route(app, "self", "POST", "/api/github/finish", async (c) => {
     const parsed = finishSchema.safeParse(await readBody(c));
     if (!parsed.success) return c.json({ error: "Jawaban dari GitHub tidak lengkap." }, 400);
     const { code, state } = parsed.data;
     // Removed before the agent is called: two requests at the same time cannot use the same `state`.
-    if (!store.takeGithubState(c.get("sessionToken"), state)) {
+    // The space is the one it was started in, whatever space the browser shows now.
+    const space = store.takeGithubState(c.get("sessionToken"), state);
+    if (space === null || !store.membershipsOf(c.get("user").id).includes(space)) {
       // Only refusals are limited: a valid `state` is always accepted.
       const key = String(c.get("user").id);
       if (refusals.blocked(key))
@@ -180,24 +195,31 @@ export function mountGithub(
       audit(c, "github-finish", null, false, error);
       return c.json({ error }, 403);
     }
+    c.set("space", space);
+    c.set("auditSpace", space);
     const entry = { action: "github-finish", target: null };
-    const finish = act(c, entry, { op: "github-finish", code, state });
+    const finish = act(c, entry, { op: "github-finish", code, state }, [space]);
     const answer = await finish.finally(connections.drop);
     // The result of the old connection test does not apply to the new App.
-    tools.connectionTests.clear("github");
+    tools.connectionTests.clear(c, "github");
     return c.json(parseAnswer(githubStatusSchema, answer));
   });
 
-  app.get("/api/github", async (c) =>
+  route(app, "space", "GET", "/api/github", async (c) =>
     c.json(parseAnswer(githubStatusSchema, await connections.read(c, "github-status"))),
   );
 
-  app.get("/api/github/repos", async (c) =>
-    c.json(parseAnswer(githubReposSchema, await connections.read(c, "github-repos"))),
-  );
+  route(app, "space", "GET", "/api/github/repos", async (c) => {
+    const repos = parseAnswer(githubReposSchema, await connections.read(c, "github-repos"));
+    const names = repos.flatMap((repo) => (repo.app === null ? [] : [repo.app]));
+    const sees = await tools.reachable(c, names);
+    return c.json(
+      repos.map((repo) => (repo.app === null || sees(repo.app) ? repo : { ...repo, app: null })),
+    );
+  });
 
-  app.get("/api/github/repos/:id", async (c) => {
-    const id = c.req.param("id");
+  route(app, "space", "GET", "/api/github/repos/:id", async (c) => {
+    const id = c.req.param("id") ?? "";
     const repo = Number(id);
     if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(repo))
       return c.json({ error: "ID repositori tidak valid." }, 400);
@@ -205,7 +227,7 @@ export function mountGithub(
     return c.json(parseAnswer(githubInspectionSchema, answer));
   });
 
-  app.post("/api/apps/:name/github", async (c) => {
+  route(app, "app", "POST", "/api/apps/:name/github", async (c) => {
     const { name, refused } = editableApp(c, c.req.param("name"));
     if (refused) return refused;
     const body = await readBody(c);
@@ -227,7 +249,7 @@ export function mountGithub(
     return c.json({ job });
   });
 
-  app.get("/api/apps/:name/github", async (c) => {
+  route(app, "app", "GET", "/api/apps/:name/github", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     const answer = await githubProgress(c, name, c.req.query("fresh") !== undefined);

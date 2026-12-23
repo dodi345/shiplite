@@ -1,11 +1,13 @@
 import { Link } from "react-router";
 import type { Session } from "../../api";
 import { useOverview } from "../../overview";
+import { useSession } from "../../session";
 import { Card } from "../../ui/controls";
 
 /** Who is signed in, and to which server. The menu shows only the name. */
 export function AccountTab({ session, onLogout }: { session: Session; onLogout: () => void }) {
   const { data } = useOverview();
+  const { space } = useSession();
   return (
     <Card
       title="Akun"
@@ -16,10 +18,14 @@ export function AccountTab({ session, onLogout }: { session: Session; onLogout: 
         </button>
       }
       footer={
-        <span>
-          Untuk mengganti kata sandi atau 2FA, pilih Atur ulang di{" "}
-          <Link to="/settings/users">Pengguna</Link>.
-        </span>
+        session.role === "manager" ? (
+          <span>
+            Untuk mengganti kata sandi atau 2FA, pilih Atur ulang di{" "}
+            <Link to="/settings/users">Pengguna</Link>.
+          </span>
+        ) : (
+          <span>Untuk mengganti kata sandi atau 2FA, minta kode baru kepada pengelola server.</span>
+        )
       }
       pad
     >
@@ -34,10 +40,12 @@ export function AccountTab({ session, onLogout }: { session: Session; onLogout: 
             <dd className="email">{session.cfEmail}</dd>
           </div>
         )}
-        <div>
-          <dt>Server</dt>
-          <dd className="email">{data?.server.hostname ?? "Memuat…"}</dd>
-        </div>
+        {session.role === "manager" && space !== null && (
+          <div>
+            <dt>Server</dt>
+            <dd className="email">{data?.server?.hostname ?? "Memuat…"}</dd>
+          </div>
+        )}
       </dl>
     </Card>
   );

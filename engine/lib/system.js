@@ -2,6 +2,7 @@
 // Semua efek samping (perintah, HTTP, waktu, log) lewat objek System, supaya test bisa
 // menggantinya tanpa menyentuh systemd/Caddy sungguhan.
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
@@ -115,12 +116,21 @@ export function platformPaths(root = "/") {
     dnsConfig: at("etc", "shiplite", "dns.json"),
     /** Mode DNS per domain, {"<domain>": "auto" | "manual"} (lib/dns-modes.js); penulisannya lewat dnsModesLock. */
     dnsModes: at("etc", "shiplite", "dns-modes.json"),
+    /** Space of a mode, {"<domain>": "<id>" | null} (lib/dns-modes.js); no entry = main, null = nobody. A file of its own,
+     * because 0.5 refuses dnsModes when it has anything but modes. Written inside dnsModesLock. */
+    dnsModeSpaces: at("etc", "shiplite", "dns-mode-spaces.json"),
     dnsModesLock: at("var", "lib", "shiplite", "dns-modes.lock"),
     /** GitHub App milik pengguna beserta kuncinya (root, 600), dan hash `state` yang menunggu GitHub; keduanya ditulis
      * lib/github-admin.js di dalam githubLock. */
     githubConfig: at("etc", "shiplite", "github.json"),
     githubPending: at("var", "lib", "shiplite", "github-pending.json"),
     githubLock: at("var", "lib", "shiplite", "github.lock"),
+    /** List of spaces (root, 600), written inside spacesLock; connections of every space but main in spacesDir/<id>
+     * and its state in spacesState/<id>, both 700 (lib/spaces.js). */
+    spaces: at("etc", "shiplite", "spaces.json"),
+    spacesDir: at("etc", "shiplite", "spaces"),
+    spacesState: at("var", "lib", "shiplite", "spaces"),
+    spacesLock: at("var", "lib", "shiplite", "spaces.lock"),
     setupConfig: at("etc", "shiplite", "setup.json"),
     /** Status pintu panel ({"version": 3, ip, ipOpen, domain, access, tunnel, ipTls}; versi 2 tanpa tunnel, versi
      * lama: {"domain": …}); ada setelah sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */
@@ -158,6 +168,7 @@ export function platformPaths(root = "/") {
     deployBin: "/usr/local/bin/shiplite-deploy",
     /** Pelaksana satu pekerjaan panel, dinyalakan lewat systemd-run (lib/jobs.js). */
     jobBin: "/usr/local/bin/shiplite-job",
+    shipliteBin: "/usr/local/bin/shiplite",
     /** Socket agent untuk app yang diberi `shiplite agent-access` (shiplite-agent.socket). */
     agentSocket: "/run/shiplite/agent.sock",
     /** Socket agent khusus panel: operasi di atas + lib/agent-admin.js (shiplite-admin.socket). */
@@ -168,3 +179,25 @@ export function platformPaths(root = "/") {
 }
 
 /** @typedef {ReturnType<typeof platformPaths>} PlatformPaths */
+
+/**
+ * RAM, swap and disk of the server in MB. 0 = none, or it cannot be read.
+ * @param {PlatformPaths} paths
+ */
+export function serverSize({ root }) {
+  /** @template T @param {() => T} read @param {T} otherwise */
+  const attempt = (read, otherwise) => {
+    try {
+      return read();
+    } catch {
+      return otherwise;
+    }
+  };
+  const memory = attempt(() => fs.readFileSync(path.join(root, "proc", "meminfo"), "utf8"), "");
+  const mb = (/** @type {string} */ key) => Math.floor(Number(new RegExp(`^${key}:\\s+(\\d+) kB$`, "m").exec(memory)?.[1] ?? 0) / 1024);
+  const diskBytes = attempt(() => {
+    const { blocks, bsize } = fs.statfsSync(root);
+    return blocks * bsize;
+  }, 0);
+  return { memoryMb: mb("MemTotal"), swapMb: mb("SwapTotal"), diskMb: Math.floor(diskBytes / 1024 ** 2) };
+}

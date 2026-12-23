@@ -1,7 +1,14 @@
-import { type Agent, type AgentApp, agentAppListSchema, isServiceType } from "../agent.js";
+import {
+  type Agent,
+  type AgentApp,
+  agentAppListSchema,
+  isServiceType,
+  spaceUsageSchema,
+} from "../agent.js";
 import type { Channel, ChannelName } from "../notify.js";
 import type { CertResult, CpuTimes, HealthResult } from "../probe.js";
 import { cpuUsage } from "../probe.js";
+import { MAIN_SPACE, PANEL_SPACE, type Store } from "../store.js";
 import type { ServerStats } from "../system.js";
 import type { TunnelStatus } from "../tunnel.js";
 import {
@@ -18,7 +25,16 @@ import {
   summaryText,
   tunnelText,
 } from "./messages.js";
-import type { AlertLevel, AppSample, MonitorStore } from "./store.js";
+import {
+  type Alert,
+  type AlertKey,
+  type AlertKind,
+  type AlertLevel,
+  type AppSample,
+  AUDIENCE,
+  type MonitorStore,
+  parseAlertKey,
+} from "./store.js";
 
 // Satu putaran per menit: catat metrik server + app, nilai aturan peringatan, cek sertifikat
 // (tiap 12 jam), ringkasan harian, heartbeat, lalu kirim antrean pesan dan alamat tunnel panel.
@@ -45,6 +61,9 @@ export const RULES = {
   certWarnDays: 14,
   certCriticalDays: 7,
   certIntervalMs: 12 * HOUR,
+  /** Quota of a space: from 90% a warning, over below 85%. */
+  quotaHigh: 0.9,
+  quotaOk: 0.85,
   agentFailures: 3,
   /** Tunnel panel dianggap mati setelah dua pemeriksaan gagal berturut-turut. */
   tunnelFailures: 2,
@@ -52,6 +71,8 @@ export const RULES = {
   pruneIntervalMs: HOUR,
   /** Ringkasan harian hanya dikirim dalam satu jam setelah jamnya (panel mati = dilewati). */
   summaryWindowMinutes: 60,
+  /** After this long no further queued message is sent to a channel in this round, so that the next one starts in time. */
+  sendMs: 20_000,
 } as const;
 
 export type MonitorDeps = {
@@ -64,6 +85,10 @@ export type MonitorDeps = {
   checkCert: (domain: string) => Promise<CertResult>;
   /** Kanal pengiriman (Telegram, Discord). Kosong = peringatan hanya tercatat di panel. */
   channels: Channel[];
+  /** What the panel knows about spaces, and where messages for them go. Not given = only the main space. */
+  spaces?: Pick<Store, "everShared" | "listSpaces"> & {
+    channelsFor: (space: string | null) => Channel[];
+  };
   heartbeat: (() => Promise<void>) | null;
   now: () => number;
   /** URL panel untuk tautan di pesan; null = tidak ada pintu terbuka (tautan dihilangkan). */
@@ -78,10 +103,19 @@ export type MonitorDeps = {
 const CHANNEL_LABEL: Record<ChannelName, string> = { telegram: "Telegram", discord: "Discord" };
 
 const TUNNEL_ALERT = "tunnel";
+const ofSpace = (space: string | null) => (space === null ? "" : `:${space}`);
 /** Host terakhir yang berhasil dikirim ke kanal ini. */
-const announcedKey = (channel: ChannelName) => `tunnel-announced:${channel}`;
+const announcedKey = (channel: ChannelName, space: string | null = null) =>
+  `tunnel-announced:${channel}${ofSpace(space)}`;
 /** Sidik jari saluran yang menerima pengumuman terakhir itu. */
-const announcedToKey = (channel: ChannelName) => `tunnel-announced-to:${channel}`;
+const announcedToKey = (channel: ChannelName, space: string | null = null) =>
+  `tunnel-announced-to:${channel}${ofSpace(space)}`;
+/** Last minute in which this space was seen frozen. store.ts removes these keys of a space that is gone. */
+const frozenAtKey = (space: string) => `frozen-at:${space}`;
+const deploySeenKey = (app: string) => `deploy-seen:${app}`;
+/** Deployment gagal atau rollback terakhir sudah diketahui kalau tandanya sama. */
+const deployMarker = ({ at, sha, result }: NonNullable<AgentApp["lastDeploy"]>) =>
+  `${at}|${sha}|${result}`;
 /** "1" = tunnel sudah pulih, tapi kanal ini belum berhasil dikabari. */
 const recoveredKey = (channel: ChannelName) => `tunnel-recovered:${channel}`;
 
@@ -89,8 +123,17 @@ const healthy = (status: number) => status >= 200 && status < 400;
 const short = (sha: string) => sha.slice(0, 7);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+type OwnedApp = AgentApp & { space: string };
+/** One channel; `space` = whose it is, null = the server's. */
+type Destination = { space: string | null; channel: Channel };
+
 export function createMonitor(deps: MonitorDeps) {
   const { store } = deps;
+  const spaces = deps.spaces ?? {
+    everShared: () => false,
+    listSpaces: () => [{ id: MAIN_SPACE, name: "", frozen: false }],
+    channelsFor: () => deps.channels,
+  };
   let previousCpu: CpuTimes | null = null;
   let agentFailures = 0;
   let tunnelFailures = 0;
@@ -116,8 +159,48 @@ export function createMonitor(deps: MonitorDeps) {
     deps.log(message);
   };
 
-  const notify = (text: string, at: number) => {
-    for (const channel of deps.channels) store.enqueue(channel.name, text, at);
+  /** The word "ruang" is not used while there is only one. */
+  const isShared = () => spaces.listSpaces().length > 1;
+
+  /** The channels for these spaces (null = the server), each once. */
+  const destinations = (targets: (string | null)[]): Destination[] => {
+    const found = new Map<string, Destination>();
+    for (const target of targets)
+      for (const channel of target === null ? deps.channels : spaces.channelsFor(target)) {
+        // The main space and the panel app may use the server's channels.
+        const space = deps.channels.includes(channel) ? null : target;
+        const key = `${channel.name}${ofSpace(space)}`;
+        if (!found.has(key)) found.set(key, { space, channel });
+      }
+    return [...found.values()];
+  };
+  /** The same without a chat that is already in the list for another space. */
+  const distinct = (list: Destination[]) =>
+    list.filter(
+      ({ channel }, i) =>
+        list.findIndex((other) => other.channel.fingerprint === channel.fingerprint) === i,
+    );
+  const everyone = () => destinations([null, ...spaces.listSpaces().map(({ id }) => id)]);
+
+  const notify = (
+    targets: (string | null)[],
+    at: number,
+    textFor: (target: string | null) => string,
+  ) => {
+    for (const { space, channel } of distinct(destinations(targets)))
+      store.enqueue(channel.name, textFor(space), at, space);
+  };
+  /** For whom an alert about this space is. */
+  const audienceOf = ({ key, space }: Pick<Alert, "key" | "space">): (string | null)[] => {
+    switch (AUDIENCE[parseAlertKey(key).kind as AlertKind]) {
+      case "manager":
+        return [null];
+      case "both":
+        return [space, null];
+      case "space":
+        // Not known whose: tell nobody. The panel app is of the server, see channelsFor.
+        return space === null ? [] : [space];
+    }
   };
   const panelLink = (path: string) => {
     const base = deps.panelUrl();
@@ -128,29 +211,33 @@ export function createMonitor(deps: MonitorDeps) {
 
   const open = (
     at: number,
-    key: string,
+    key: AlertKey,
+    space: string | null,
     level: AlertLevel,
     title: string,
     detail: string | null,
     link: string | null,
+    serverLink = link,
   ) => {
-    const alert = store.openAlert(key, level, title, detail, at);
-    if (alert) notify(alertText(alert, link), at);
+    const alert = store.openAlert(key, level, title, detail, at, space);
+    if (alert)
+      notify(audienceOf(alert), at, (to) => alertText(alert, to === null ? serverLink : link));
   };
   const resolve = (at: number, key: string) => {
     const alert = store.resolveAlert(key, at);
-    if (alert) notify(resolvedText(alert), at);
+    if (alert) notify(audienceOf(alert), at, () => resolvedText(alert));
   };
   const event = (
     at: number,
-    key: string,
+    key: AlertKey,
+    space: string,
     level: AlertLevel,
     title: string,
     detail: string | null,
     link: string | null,
   ) => {
-    store.recordEvent(key, level, title, detail, at);
-    notify(alertText({ level, title, detail }, link), at);
+    store.recordEvent(key, level, title, detail, at, space);
+    notify(audienceOf({ key, space }), at, () => alertText({ level, title, detail }, link));
   };
 
   // --- Server ---------------------------------------------------------------------------
@@ -188,6 +275,7 @@ export function createMonitor(deps: MonitorDeps) {
       open(
         now,
         "ram",
+        null,
         "warning",
         "RAM hampir habis",
         `Tersedia ${bytes(latest.memAvailable)} dari ${bytes(latest.memTotal)} (${percent(availableFraction(latest))}) selama ${RULES.ramLowSamples} menit`,
@@ -202,6 +290,7 @@ export function createMonitor(deps: MonitorDeps) {
       open(
         now,
         "disk",
+        null,
         diskUsed >= RULES.diskCritical ? "critical" : "warning",
         "Disk hampir penuh",
         `Terpakai ${percent(diskUsed)}, sisa ${bytes(latest.diskAvailable)}`,
@@ -233,6 +322,7 @@ export function createMonitor(deps: MonitorDeps) {
         open(
           now,
           TUNNEL_ALERT,
+          null,
           "critical",
           `Tunnel panel mati sejak ${localClock(tunnelFailedAt, deps.timeZone).time}`,
           "Periksa dengan: sudo shiplite periksa. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600",
@@ -250,25 +340,92 @@ export function createMonitor(deps: MonitorDeps) {
   }
 
   /**
-   * Kabari tiap kanal yang belum tahu alamat ini. Dikirim langsung, tidak lewat antrean: yang gagal dicoba lagi
+   * Kabari kanal ini kalau belum tahu alamatnya. Dikirim langsung, tidak lewat antrean: yang gagal dicoba lagi
    * putaran berikutnya tanpa batas, selalu dengan alamat terbaru.
    */
-  async function announceTunnel(now: number, host: string) {
-    for (const { name, fingerprint, notifier } of deps.channels) {
-      const sameChannel = store.getValue(announcedToKey(name)) === fingerprint;
-      const announced = sameChannel ? store.getValue(announcedKey(name)) : null;
-      const recovered = store.getValue(recoveredKey(name)) === "1";
-      if (!recovered && announced === host) continue;
-      // Antrean dulu: "pulih" tidak boleh mendahului "mati" yang belum terkirim.
-      if (store.pendingMessages(name, now, 1).length > 0) continue;
-      const news = recovered ? "recovered" : announced === null ? "first" : "changed";
-      try {
-        await notifier.send(tunnelText(news, host));
-        store.setValue(announcedKey(name), host);
-        store.setValue(announcedToKey(name), fingerprint);
-        store.setValue(recoveredKey(name), "");
-      } catch (error) {
-        logOnce(`kirim:${name}`, `[monitor] ${errorText(error)}`);
+  async function announceTunnel(now: number, host: string, { space, channel }: Destination) {
+    const { name, fingerprint, notifier } = channel;
+    const sameChannel = store.getValue(announcedToKey(name, space)) === fingerprint;
+    const announced = sameChannel ? store.getValue(announcedKey(name, space)) : null;
+    // Only the managers were told that the tunnel was down.
+    const recovered = space === null && store.getValue(recoveredKey(name)) === "1";
+    if (!recovered && announced === host) return;
+    // Antrean dulu: "pulih" tidak boleh mendahului "mati" yang belum terkirim.
+    if (store.pendingMessages(name, now, 1, space).length > 0) return;
+    const news = recovered ? "recovered" : announced === null ? "first" : "changed";
+    try {
+      await notifier.send(tunnelText(news, host));
+      store.setValue(announcedKey(name, space), host);
+      store.setValue(announcedToKey(name, space), fingerprint);
+      if (space === null) store.setValue(recoveredKey(name), "");
+    } catch (error) {
+      logSendError(space, name, error);
+    }
+  }
+
+  // --- Owners ---------------------------------------------------------------------------
+
+  /**
+   * From the same answer as what is reported about the app, so that it never reaches a later owner. null = the engine
+   * cannot tell: no alert about it, for anyone.
+   */
+  const spaceOf = ({ name, space }: AgentApp): string | null => {
+    if (name === PANEL_SPACE) return PANEL_SPACE;
+    return space === undefined ? (spaces.everShared() ? null : MAIN_SPACE) : space;
+  };
+  /** Domains of active versions; null = not known, or claimed by apps of different spaces. */
+  const domainSpaces = (apps: AgentApp[]): Map<string, string | null> => {
+    const owners = new Map<string, string | null>();
+    for (const app of apps.filter(({ current }) => current !== null))
+      for (const domain of app.domains) {
+        const space = spaceOf(app);
+        owners.set(domain, (owners.get(domain) ?? space) === space ? space : null);
+      }
+    return owners;
+  };
+
+  /** Spaces that are frozen: their apps are stopped on purpose, so nothing about them is a problem. */
+  const frozenSpaces = () =>
+    new Set(spaces.listSpaces().flatMap(({ id, frozen }) => (frozen ? [id] : [])));
+  const frozenAt = (space: string) => Number(store.getValue(frozenAtKey(space)) ?? 0);
+  /** Just unfrozen: its apps may still be starting. As long as an app may be down before it is reported. */
+  const isThawing = (space: string, ts: number) => {
+    const since = ts - frozenAt(space);
+    return since >= 0 && since < RULES.appDownSamples * MINUTE;
+  };
+
+  /**
+   * An app or domain that is gone or has another owner takes its samples and open alerts with it, without a message. The
+   * new owner gets an alert of their own if the problem persists. The open alerts of a frozen space close as well.
+   */
+  function followOwners(now: number, ts: number, apps: AgentApp[], frozen: Set<string>) {
+    const owners = new Map(apps.map((app) => [app.name, spaceOf(app)]));
+    const moved = store.syncSampledApps(owners);
+    // What happened before is not for the new owner, and after a freeze it is old news.
+    for (const { name, space, lastDeploy } of apps)
+      if (lastDeploy && (moved.has(name) || frozen.has(space ?? "")))
+        store.setValue(deploySeenKey(name), deployMarker(lastDeploy));
+    for (const space of frozen) store.setValue(frozenAtKey(space), String(ts));
+    const domains = domainSpaces(apps);
+    const shared = spaces.everShared();
+    for (const { id, key, space } of store.listOpenAlerts()) {
+      const { kind, subject } = parseAlertKey(key);
+      if (space !== null && frozen.has(space)) {
+        store.resolveAlert(key, now);
+        // Looked at again as soon as the space is active.
+        if (kind === "cert" && subject !== null) store.forgetCert(subject);
+        continue;
+      }
+      if (subject === null || AUDIENCE[kind as AlertKind] !== "space") continue;
+      const owner = (kind === "cert" ? domains : owners).get(subject);
+      if (owner === null || owner === space) continue;
+      // With one space nothing changes hands, except a domain between an app and the panel.
+      if (!shared && owner !== undefined) store.setAlertSpace(id, owner);
+      // As before 0.6, sampleApps and checkCerts then report these as solved.
+      else if (!shared && kind !== "backup") continue;
+      else {
+        store.resolveAlert(key, now);
+        if (kind === "cert") store.forgetCert(subject);
       }
     }
   }
@@ -289,6 +446,7 @@ export function createMonitor(deps: MonitorDeps) {
         open(
           now,
           "agent",
+          null,
           "critical",
           "Agent Shiplite tidak dapat dihubungi",
           `${errorText(error)} (${agentFailures} menit berturut-turut). Status aplikasi tidak terpantau.`,
@@ -336,7 +494,13 @@ export function createMonitor(deps: MonitorDeps) {
     return `Pemeriksaan kesehatan ${app.health ?? "/"}: ${answer} · systemd: ${sample.active ?? "?"}`;
   }
 
-  async function sampleApps(now: number, ts: number, apps: AgentApp[]) {
+  async function sampleApps(now: number, ts: number, listed: AgentApp[], frozen: Set<string>) {
+    const apps = listed.flatMap((app) => {
+      const space = spaceOf(app);
+      if (space !== null) return frozen.has(space) ? [] : [{ ...app, space }];
+      logOnce(`owner:${app.name}`, `[monitor] ruang aplikasi ${app.name} tidak diketahui`);
+      return [];
+    });
     const samples = (await Promise.all(apps.map((app) => sampleApp(ts, app)))).filter(
       (s): s is AppSample => s !== null,
     );
@@ -351,12 +515,13 @@ export function createMonitor(deps: MonitorDeps) {
         const recent = store.lastAppSamples(app.name, RULES.appDownSamples);
         const down =
           recent.length === RULES.appDownSamples &&
-          recent.every((s) => !s.up) &&
+          recent.every((s) => !s.up && s.ts > frozenAt(app.space)) &&
           (recent.at(-1)?.ts ?? 0) >= ts - (RULES.appDownSamples + 2) * MINUTE;
         if (down) {
           open(
             now,
             `app:${app.name}`,
+            app.space,
             "critical",
             `${app.name} tidak sehat`,
             `${downDetail(app, sample)} (${RULES.appDownSamples} menit berturut-turut)`,
@@ -372,11 +537,13 @@ export function createMonitor(deps: MonitorDeps) {
           before?.restarts !== null &&
           before?.restarts !== undefined &&
           sample.restarts !== null &&
-          sample.restarts > before.restarts
+          sample.restarts > before.restarts &&
+          !isThawing(app.space, ts)
         ) {
           event(
             now,
             `crash:${app.name}`,
+            app.space,
             "warning",
             `${app.name} berhenti mendadak dan dimulai ulang oleh systemd`,
             `Mulai ulang otomatis ke-${sample.restarts} sejak terakhir dijalankan. Periksa log di panel.`,
@@ -389,15 +556,15 @@ export function createMonitor(deps: MonitorDeps) {
     }
 
     // App yang sudah dihapus dari platform: peringatannya ditutup.
-    const names = new Set(apps.map((a) => a.name));
+    const names = new Set(listed.map((a) => a.name));
     for (const alert of store.listOpenAlerts()) {
       if (alert.key.startsWith("app:") && !names.has(alert.key.slice(4))) resolve(now, alert.key);
     }
   }
 
   /** Backup off-site: gagal → kritis; tidak ada yang berhasil > 26 jam → peringatan. */
-  function checkBackup(now: number, app: AgentApp) {
-    const key = `backup:${app.name}`;
+  function checkBackup(now: number, app: OwnedApp) {
+    const key = `backup:${app.name}` as const;
     const backup = app.backup;
     const backupLink = panelLink(`/backups/${app.name}`);
     if (!backup?.enabled || backup.lastAt === null) {
@@ -408,6 +575,7 @@ export function createMonitor(deps: MonitorDeps) {
       open(
         now,
         key,
+        app.space,
         "critical",
         `Cadangan ${app.name} gagal`,
         `${sentence(backup.error)} Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.`,
@@ -420,6 +588,7 @@ export function createMonitor(deps: MonitorDeps) {
       open(
         now,
         key,
+        app.space,
         "warning",
         `Cadangan ${app.name} terlambat`,
         `Cadangan terakhir yang berhasil dibuat ${durationText(now - last)} yang lalu. Pilih Cadangkan sekarang di halaman Cadangan. Jika besok masih terlambat, periksa jadwalnya di server: systemctl status shiplite-backup.timer`,
@@ -431,11 +600,11 @@ export function createMonitor(deps: MonitorDeps) {
   }
 
   /** Deploy gagal atau rollback (lastDeploy). Pertama kali = patokan. */
-  function checkDeploy(now: number, app: AgentApp) {
+  function checkDeploy(now: number, app: OwnedApp) {
     const last = app.lastDeploy;
     if (!last) return;
-    const key = `deploy-seen:${app.name}`;
-    const marker = `${last.at}|${last.sha}|${last.result}`;
+    const key = deploySeenKey(app.name);
+    const marker = deployMarker(last);
     const seen = store.getValue(key);
     if (seen === marker) return;
     store.setValue(key, marker);
@@ -444,6 +613,7 @@ export function createMonitor(deps: MonitorDeps) {
       event(
         now,
         `deploy:${app.name}`,
+        app.space,
         "critical",
         `Deployment ${app.name} gagal (${short(last.sha)})`,
         `${sentence(last.error)}${app.current === null ? "" : " Versi sebelumnya tetap berjalan."}`,
@@ -453,6 +623,7 @@ export function createMonitor(deps: MonitorDeps) {
       event(
         now,
         `deploy:${app.name}`,
+        app.space,
         "warning",
         `${app.name} dikembalikan ke versi ${short(last.sha)}`,
         null,
@@ -463,21 +634,27 @@ export function createMonitor(deps: MonitorDeps) {
 
   // --- Sertifikat -----------------------------------------------------------------------
 
-  async function checkCerts(now: number, apps: AgentApp[]) {
-    const domains = [...new Set(apps.filter((a) => a.current !== null).flatMap((a) => a.domains))];
-    const known = new Set(store.listCerts().map((c) => c.domain));
-    const due = now - Number(store.getValue("certs-checked-at") ?? 0) >= RULES.certIntervalMs;
-    const toCheck = due ? domains : domains.filter((d) => !known.has(d));
+  async function checkCerts(now: number, apps: AgentApp[], frozen: Set<string>) {
+    const owners = domainSpaces(apps);
+    const domains = [...owners.keys()];
+    const checkedAt = new Map(store.listCerts().map((c) => [c.domain, c.checkedAt]));
+    const isDue = (at: number) => now - at >= RULES.certIntervalMs;
+    const due = isDue(Number(store.getValue("certs-checked-at") ?? 0));
+    // Also one that was skipped when the others were checked, because its owner was not known or its space was frozen.
+    const toCheck = due ? domains : domains.filter((d) => isDue(checkedAt.get(d) ?? 0));
 
     for (const domain of toCheck) {
+      const space = owners.get(domain) ?? null;
+      if (space === null || frozen.has(space)) continue;
       const result = await deps.checkCert(domain);
       store.upsertCert({ domain, checkedAt: now, ...result });
-      const key = `cert:${domain}`;
+      const key = `cert:${domain}` as const;
       const days = certDaysLeft(result, now);
       if (result.error !== null || days === null) {
         open(
           now,
           key,
+          space,
           "critical",
           `Sertifikat ${domain} bermasalah`,
           `${sentence(certProblem(result.error ?? "masa berlaku tidak terbaca"))} Pastikan DNS domain mengarah ke server ini, lalu periksa log Caddy (journalctl -u caddy).`,
@@ -487,6 +664,7 @@ export function createMonitor(deps: MonitorDeps) {
         open(
           now,
           key,
+          space,
           days < RULES.certCriticalDays ? "critical" : "warning",
           `Sertifikat ${domain} tinggal ${days} hari`,
           `Berlaku sampai ${dateText(result.validTo ?? now, deps.timeZone)}. Caddy seharusnya sudah memperpanjang; periksa log Caddy (journalctl -u caddy).`,
@@ -505,9 +683,74 @@ export function createMonitor(deps: MonitorDeps) {
     }
   }
 
+  // --- Quota ----------------------------------------------------------------------------
+
+  /** Use against the quota of each space. An engine without this operation: nothing to compare. */
+  async function checkQuotas(now: number, ts: number, frozen: Set<string>) {
+    if (!spaces.everShared()) return;
+    const answer = await deps.agent.call<unknown>({ op: "space-usage", actor: "monitor" });
+    const names = new Map(spaces.listSpaces().map(({ id, name }) => [id, name]));
+    const watched = new Set<string>();
+    for (const { space, memoryMb, diskMb, limits } of spaceUsageSchema.parse(answer)) {
+      const name = names.get(space);
+      if (limits === null || name === undefined) continue;
+      if (frozen.has(space) || isThawing(space, ts)) continue;
+      const where = isShared() ? ` ruang ${name}` : "";
+      const check = (
+        key: AlertKey,
+        what: string,
+        used: number,
+        allowed: number,
+        effect: string,
+      ) => {
+        const share = used / allowed;
+        if (share >= RULES.quotaHigh)
+          open(
+            now,
+            key,
+            space,
+            "warning",
+            `Jatah ${what}${where} hampir habis`,
+            `Terpakai ${used} MB dari jatah ${allowed} MB (${percent(share)}). ${effect}`,
+            panelLink("/usage"),
+            panelLink(`/spaces/${space}`),
+          );
+        else if (share < RULES.quotaOk) resolve(now, key);
+      };
+      const [ram, disk] = [`quota-ram:${space}`, `quota-disk:${space}`] as const;
+      watched.add(ram).add(disk);
+      // null: nothing runs in this space.
+      check(
+        ram,
+        "RAM",
+        memoryMb ?? 0,
+        limits.memoryMb,
+        "Jika jatah habis, sistem memulai ulang aplikasi terbesar.",
+      );
+      // null: not measured yet.
+      if (diskMb !== null)
+        check(
+          disk,
+          "disk",
+          diskMb,
+          limits.diskMb,
+          "Jika jatah habis, deployment, pemulihan, dan aplikasi baru ditolak.",
+        );
+    }
+    // No quota any more, or no space.
+    for (const { key } of store.listOpenAlerts())
+      if (AUDIENCE[parseAlertKey(key).kind as AlertKind] === "both" && !watched.has(key))
+        store.resolveAlert(key, now);
+  }
+
   // --- Ringkasan, heartbeat, pengiriman -------------------------------------------------
 
-  function dailySummary(now: number, stats: ServerStats, apps: AgentApp[] | null) {
+  function dailySummary(
+    now: number,
+    stats: ServerStats,
+    apps: AgentApp[] | null,
+    frozen: Set<string>,
+  ) {
     if (!deps.summaryTime || deps.channels.length === 0) return;
     const [hour = 0, minute = 0] = deps.summaryTime.split(":").map(Number);
     const target = hour * 60 + minute;
@@ -515,7 +758,17 @@ export function createMonitor(deps: MonitorDeps) {
     if (clock.minutes < target || clock.minutes >= target + RULES.summaryWindowMinutes) return;
     if (store.getValue("summary-date") === clock.date) return;
     store.setValue("summary-date", clock.date);
-    notify(
+    // One summary, for the managers: of other spaces only what they may see, which is names, status and usage.
+    const shared = spaces.everShared();
+    const own = (space: string | null | undefined) =>
+      !shared || space === MAIN_SPACE || space === PANEL_SPACE;
+    const domains = domainSpaces(apps ?? []);
+    const detailed = (alert: Alert) => {
+      const { kind } = parseAlertKey(alert.key);
+      const ofServer = AUDIENCE[kind as AlertKind] !== "space";
+      return ofServer || own(alert.space);
+    };
+    notify([null], now, () =>
       summaryText({
         now,
         timeZone: deps.timeZone,
@@ -530,22 +783,25 @@ export function createMonitor(deps: MonitorDeps) {
             ? null
             : apps
                 .filter((a) => a.current !== null)
-                .map((a) => ({ name: a.name, uptime: store.uptime(a.name, now - DAY) })),
-        certs: store.listCerts(),
+                .map((a) => ({
+                  name: a.name,
+                  uptime: store.uptime(a.name, now - DAY),
+                  frozen: frozen.has(spaceOf(a) ?? ""),
+                })),
+        certs: store.listCerts().filter(({ domain }) => own(domains.get(domain))),
         backups:
           apps === null
             ? null
             : apps
-                .filter((a) => a.backup?.enabled)
+                .filter((a) => a.backup?.enabled && own(spaceOf(a)))
                 .map((a) => ({
                   name: a.name,
                   ok: a.backup?.ok ?? null,
                   bytes: a.backup?.bytes ?? null,
                 })),
-        openAlerts: store.listOpenAlerts(),
+        openAlerts: store.listOpenAlerts().filter(detailed),
         link: panelLink("/"),
       }),
-      now,
     );
   }
 
@@ -562,20 +818,41 @@ export function createMonitor(deps: MonitorDeps) {
     }
   }
 
+  const logSendError = (space: string | null, name: ChannelName, error: unknown) =>
+    logOnce(
+      `kirim:${name}${ofSpace(space)}`,
+      `[monitor] ${space === null ? "" : `ruang ${space}: `}${errorText(error)}`,
+    );
+
   /** Tiap kanal punya antrean sendiri: satu kanal bermasalah tidak menahan kanal lain. */
-  async function flushOutbox(now: number) {
-    for (const channel of deps.channels) {
-      for (const message of store.pendingMessages(channel.name, now, 5)) {
-        try {
-          await channel.notifier.send(message.text);
-          store.markSent(message.id, deps.now());
-        } catch (error) {
-          store.markFailed(message.id, errorText(error));
-          logOnce(`kirim:${channel.name}`, `[monitor] ${errorText(error)}`);
-          break; // Kanal ini bermasalah: coba lagi menit berikutnya.
-        }
+  async function flushOutbox(now: number, { space, channel }: Destination) {
+    const started = performance.now();
+    for (const message of store.pendingMessages(channel.name, now, 5, space)) {
+      try {
+        await channel.notifier.send(message.text);
+        store.markSent(message.id, deps.now());
+      } catch (error) {
+        store.markFailed(message.id, errorText(error));
+        logSendError(space, channel.name, error);
+        break; // Kanal ini bermasalah: coba lagi menit berikutnya.
       }
+      if (performance.now() - started > RULES.sendMs) break;
     }
+  }
+
+  /** All channels at the same time. */
+  async function deliver(now: number, tunnelHost: string | null) {
+    // Main has no channel of its own (any more): what waits for one goes to the server's.
+    if (spaces.channelsFor(MAIN_SPACE) === deps.channels) store.giveToServer(MAIN_SPACE);
+    const all = everyone();
+    const announced = distinct(all);
+    await Promise.all(
+      all.map(async (destination) => {
+        await step("kirim pesan", () => flushOutbox(now, destination));
+        if (tunnelHost !== null && announced.includes(destination))
+          await step("alamat tunnel", () => announceTunnel(now, tunnelHost, destination));
+      }),
+    );
   }
 
   async function step<T>(name: string, run: () => T | Promise<T>): Promise<T | null> {
@@ -599,34 +876,70 @@ export function createMonitor(deps: MonitorDeps) {
         const tunnelHost = await step("tunnel", () => checkTunnel(now));
         const stats = await step("server", () => sampleServer(ts));
         if (stats) await step("aturan server", () => evaluateServer(now, ts));
-        const apps = await listApps(now);
-        if (apps) await step("app", () => sampleApps(now, ts, apps));
+        const listed = await listApps(now);
+        const frozen = frozenSpaces();
+        const followed =
+          listed !== null &&
+          (await step("pemilik", () => {
+            followOwners(now, ts, listed, frozen);
+            return true;
+          })) === true;
+        // Without the owners of this round, an alert could reach the former one.
+        const apps = followed ? listed : null;
+        if (apps) await step("app", () => sampleApps(now, ts, apps, frozen));
         if (stats) await step("heartbeat", () => sendHeartbeat(now));
-        if (apps) await step("sertifikat", () => checkCerts(now, apps));
-        if (stats) await step("ringkasan", () => dailySummary(now, stats, apps));
+        if (apps) await step("sertifikat", () => checkCerts(now, apps, frozen));
+        if (apps) await step("jatah", () => checkQuotas(now, ts, frozen));
+        // Not sent in a round without owners: the next one is still in time.
+        if (stats && (apps || listed === null))
+          await step("ringkasan", () => dailySummary(now, stats, apps, frozen));
         await step("bersih-bersih", () => {
           if (now - Number(store.getValue("pruned-at") ?? 0) < RULES.pruneIntervalMs) return;
           store.prune(now);
           store.setValue("pruned-at", String(now));
         });
-        await step("kirim pesan", () => flushOutbox(now));
-        if (tunnelHost !== null) await step("alamat tunnel", () => announceTunnel(now, tunnelHost));
+        await step("kirim pesan", () => deliver(now, tunnelHost));
         lastTickAt = now;
       } finally {
         running = false;
       }
     },
 
-    /** Pesan uji langsung ke satu saluran (tanpa antrean); error dilempar ke pemanggil. */
+    /** A message for the channels of these spaces, sent in the next round. Only on a shared server. */
+    tell(targets: string[], text: string): void {
+      if (isShared()) notify(targets, deps.now(), () => text);
+    },
+
+    /** `apps`: the apps that use this runtime, per space. Each space is told only about its own. */
+    runtimeUpdate(label: string, apps: Map<string, string[]>): void {
+      if (!isShared()) return;
+      for (const [space, names] of apps)
+        if (names.length > 0)
+          event(
+            deps.now(),
+            `runtime:${space}`,
+            space,
+            "info",
+            `Pembaruan runtime ${label} dimulai`,
+            `Jika ada versi baru, aplikasi berikut dimulai ulang: ${names.join(", ")}.`,
+            alertsLink(),
+          );
+    },
+
+    /**
+     * Pesan uji langsung ke satu saluran (tanpa antrean); error dilempar ke pemanggil. `space`: name of the space that
+     * the channel is of, on a shared server.
+     */
     async sendTest(
       username: string,
       name: ChannelName,
       channels: Channel[] = deps.channels,
+      space: string | null = null,
     ): Promise<void> {
       const channel = channels.find((c) => c.name === name);
       if (!channel) throw new Error(`${CHANNEL_LABEL[name]} belum diatur`);
       await channel.notifier.send(
-        `🔔 Pesan uji dari panel server (dikirim oleh ${username}). Peringatan akan dikirim ke ${CHANNEL_LABEL[name]} ini.${alertsLink() === null ? "" : `\n${alertsLink()}`}`,
+        `🔔 Pesan uji dari panel server (dikirim oleh ${username}). Peringatan${space === null ? "" : ` ruang ${space}`} akan dikirim ke ${CHANNEL_LABEL[name]} ini.${alertsLink() === null ? "" : `\n${alertsLink()}`}`,
       );
     },
 

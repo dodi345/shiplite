@@ -13,6 +13,7 @@ import { ago, bytes, dateTime, duration, percent } from "../format";
 import { checkHelp, checkSummary } from "../lib/check-links";
 import { type RamPart, ramParts } from "../lib/ram";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { CertPill, CertProblem } from "../ui/cert";
 import { Card, Empty, Meter, PageHead, Spinner, type Status, Tick } from "../ui/controls";
 import { CopyButton } from "../ui/copy";
@@ -23,25 +24,27 @@ import { RetryNotice } from "./Backups";
 const PERCENT_TICKS = [0, 0.5, 1];
 
 export function ServerPage() {
-  const { data, error, reload } = useOverview();
+  const { data, error, loading, reload } = useOverview();
   return (
     <>
       <PageHead
         title="Kondisi server"
-        text={data && `${data.server.hostname}, menyala ${duration(data.server.uptimeSeconds)}`}
+        text={
+          data?.server && `${data.server.hostname}, menyala ${duration(data.server.uptimeSeconds)}`
+        }
       />
-      {data && <Usage server={data.server} cpu={data.cpu} />}
+      {data?.server && <Usage server={data.server} cpu={data.cpu} />}
       <Checks />
       {!data && error !== null && (
         <RetryNotice title="Data server tidak dapat dibaca" reason={error} onRetry={reload} />
       )}
-      {!data && error === null && <p className="page-state">Memuat…</p>}
-      {data && <Ram data={data} />}
+      {!data && error === null && loading && <p className="page-state">Memuat…</p>}
+      {data?.server && <Ram memory={data.server.memory} apps={data.apps} />}
       <History />
       {data && (
         <div className="grid2">
           <Certs data={data} />
-          <System server={data.server} />
+          {data.server && <System server={data.server} />}
         </div>
       )}
     </>
@@ -138,21 +141,21 @@ function Usage({ server, cpu }: { server: ServerStats; cpu: number | null }) {
           <strong>
             {cpu === null ? "-" : percent(cpu)} <small>dari {server.cpus} vCPU</small>
           </strong>
-          <Meter value={cpu ?? 0} max={1} label="CPU terpakai" />
+          <Meter value={cpu ?? 0} max={1} label="CPU terpakai" tone="cpu" />
         </div>
         <div>
           <span>RAM</span>
           <strong>
             {bytes(used(memory))} <small>dari {bytes(memory.totalBytes)}</small>
           </strong>
-          <Meter value={used(memory)} max={memory.totalBytes} label="RAM terpakai" />
+          <Meter value={used(memory)} max={memory.totalBytes} label="RAM terpakai" tone="ram" />
         </div>
         <div>
           <span>Disk</span>
           <strong>
             {bytes(used(disk))} <small>dari {bytes(disk.totalBytes)}</small>
           </strong>
-          <Meter value={used(disk)} max={disk.totalBytes} label="Disk terpakai" />
+          <Meter value={used(disk)} max={disk.totalBytes} label="Disk terpakai" tone="disk" />
         </div>
       </div>
     </Card>
@@ -191,10 +194,14 @@ function CheckRow({ check }: { check: Check }) {
   );
 }
 
-/** Batang seluruh RAM. Warna membedakan aplikasi, sistem, dan yang tersedia; namanya ada di daftar dengan urutan sama. */
+const ramClass = ({ kind, slot }: RamPart) =>
+  slot === null ? (kind === "app" ? "rest" : kind) : `data-${slot}`;
+
+/** All RAM in one bar. Apps stand in the order of their colours, so that neighbours are easy to tell apart. */
 function RamBar({ parts, total }: { parts: RamPart[]; total: number }) {
   const width = 1000;
   let x = 0;
+  const order = ({ kind, slot }: RamPart) => slot ?? (kind === "app" ? 9 : 10);
   return (
     <svg
       className="ram-bar"
@@ -202,36 +209,70 @@ function RamBar({ parts, total }: { parts: RamPart[]; total: number }) {
       preserveAspectRatio="none"
       aria-hidden="true"
     >
-      {parts.map(({ key, label, bytes: size, kind }) => {
-        const share = (size / total) * width;
-        const from = x;
-        x += share;
-        return (
-          <rect key={key} className={kind} x={from} width={Math.max(share - 3, 1)} height="24">
-            <title>{`${label}: ${bytes(size)}`}</title>
-          </rect>
-        );
-      })}
+      {[...parts]
+        .sort((a, b) => order(a) - order(b))
+        .map((part) => {
+          const share = (part.bytes / total) * width;
+          const from = x;
+          x += share;
+          return (
+            <rect
+              key={part.key}
+              className={ramClass(part)}
+              x={from}
+              width={Math.max(share - 3, 1)}
+              height="24"
+            >
+              <title>{`${part.label}: ${bytes(part.bytes)}`}</title>
+            </rect>
+          );
+        })}
     </svg>
   );
 }
 
-function Ram({ data }: { data: Overview }) {
-  const { memory } = data.server;
-  const parts = ramParts(memory, data.apps);
+function Ram({ memory, apps }: { memory: ServerStats["memory"]; apps: Overview["apps"] }) {
+  // The list has only the apps of the active space.
+  const { shared } = useSession().session;
+  const parts = ramParts(memory, apps, shared ? "Sistem dan ruang lain" : "Sistem");
+  const inApps = parts.filter(({ kind }) => kind === "app");
+  const largest = Math.max(...inApps.map((part) => part.bytes));
   return (
     <Card title="Pembagian RAM" text="Aplikasi, sistem, dan yang masih tersedia" pad>
       <RamBar parts={parts} total={memory.totalBytes} />
-      <ul className="ram-list">
-        {parts.map(({ key, label, bytes: size, kind }) => (
-          <li key={key}>
-            <span className={`ram-key ${kind}`} aria-hidden="true" />
-            <span className="cut">{label}</span>
-            <b className="num">{bytes(size)}</b>
-            <span className="dim num">{percent(size / memory.totalBytes)}</span>
-          </li>
-        ))}
+      <ul className="ram-legend">
+        {parts
+          .filter(({ kind }) => kind !== "app")
+          .map((part) => (
+            <li key={part.key}>
+              <span className={`ram-key ${ramClass(part)}`} aria-hidden="true" />
+              {part.label} <b className="num">{bytes(part.bytes)}</b>
+              <span className="dim num">{percent(part.bytes / memory.totalBytes)}</span>
+            </li>
+          ))}
       </ul>
+      {inApps.length > 0 && (
+        <>
+          <h3 className="chart-title">Per aplikasi</h3>
+          <ul className="ram-list">
+            {inApps.map((part) => (
+              <li key={part.key}>
+                <span className={`ram-key ${ramClass(part)}`} aria-hidden="true" />
+                <span className="cut">{part.label}</span>
+                <svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+                  <rect
+                    className={ramClass(part)}
+                    width={Math.max((part.bytes / largest) * 100, 1)}
+                    height="10"
+                  />
+                </svg>
+                <b className="num">{bytes(part.bytes)}</b>
+                <span className="dim num">{percent(part.bytes / memory.totalBytes)}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </Card>
   );
 }
@@ -270,7 +311,7 @@ function History() {
             <h3 className="chart-title">CPU terpakai</h3>
             <LineChart
               label="CPU terpakai"
-              series={[{ key: "cpu", label: "CPU", slot: 1, values: points.map((p) => p.cpu) }]}
+              series={[{ key: "cpu", label: "CPU", tone: "cpu", values: points.map((p) => p.cpu) }]}
               {...shared}
             />
           </div>
@@ -279,9 +320,9 @@ function History() {
             <LineChart
               label="Memori dan disk terpakai"
               series={[
-                { key: "mem", label: "RAM", slot: 1, values: points.map((p) => p.mem) },
-                { key: "swap", label: "Swap", slot: 2, values: points.map((p) => p.swap) },
-                { key: "disk", label: "Disk", slot: 3, values: points.map((p) => p.disk) },
+                { key: "mem", label: "RAM", tone: "ram", values: points.map((p) => p.mem) },
+                { key: "swap", label: "Swap", tone: "swap", values: points.map((p) => p.swap) },
+                { key: "disk", label: "Disk", tone: "disk", values: points.map((p) => p.disk) },
               ]}
               {...shared}
             />

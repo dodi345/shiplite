@@ -14,6 +14,8 @@ import { setEnvValue, unsetEnvValue } from "./envfile.js";
 import { updateAuthorizedKeys, withoutAppKey } from "./keys.js";
 import { DOMAIN_RE } from "./manifest.js";
 import { appPaths, createAppAccount, isRegistered, readActiveManifest } from "./registry.js";
+import { domainClash } from "./space-domains.js";
+import { inSpace, PANEL_SPACE, spacePaths } from "./spaces.js";
 import { must } from "./system.js";
 import { startTunnel, stopTunnel, TUNNEL_METRICS_URL, TUNNEL_PORT, tunnelInstalled, waitTunnel } from "./tunnel.js";
 
@@ -326,7 +328,7 @@ export function panelDoorsFile(paths) {
 export function panelDoorsView(paths, state) {
   let dnsAuto = false;
   try {
-    dnsAuto = readDnsConfig(paths) !== null;
+    dnsAuto = readDnsConfig(spacePaths(paths, PANEL_SPACE)) !== null;
   } catch {
     dnsAuto = false; // dns.json rusak: memasang domain akan gagal dengan pesan dari dns-setup
   }
@@ -435,7 +437,12 @@ export async function applyPanel(ctx, next, opts = {}) {
   }
 
   const domainChanged = previous === undefined || (previous?.domain ?? null) !== state.domain;
-  if (state.domain !== null && (domainChanged || opts.ensureDns === true)) await ensureAppDns(ctx, PANEL_NAME, [state.domain]);
+  if (state.domain !== null && domainChanged) {
+    const clash = domainClash(paths, PANEL_NAME, state.domain);
+    if (clash !== null) throw new DeployError(clash);
+  }
+  const dns = inSpace(ctx, PANEL_SPACE);
+  if (state.domain !== null && (domainChanged || opts.ensureDns === true)) await ensureAppDns(dns, PANEL_NAME, [state.domain]);
   if (!state.tunnel) {
     try {
       stopTunnel(paths, sys);
@@ -465,7 +472,7 @@ export async function applyPanel(ctx, next, opts = {}) {
       tunnelError = messageOf(error);
     }
   }
-  if (domainChanged) await pruneAppDns(ctx, PANEL_NAME, state.domain === null ? [] : [state.domain], previous?.domain ? [previous.domain] : []);
+  if (domainChanged) await pruneAppDns(dns, PANEL_NAME, state.domain === null ? [] : [state.domain], previous?.domain ? [previous.domain] : []);
   return tunnelError;
 }
 

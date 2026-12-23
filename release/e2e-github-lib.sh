@@ -1,10 +1,12 @@
 # shellcheck shell=bash
-# The fake GitHub (e2e/github.mjs) for e2e-github.sh and e2e-upgrade.sh: start it, point the engine at it, and connect
-# the panel. Source it after e2e-lib.sh and after setting GITHUB to the folder of its control socket.
+# The fake GitHub (e2e/github.mjs) for e2e-github.sh, e2e-upgrade.sh and e2e-spaces.sh: start it, point the engine at it,
+# and connect the panel. Source it after e2e-lib.sh and after setting GITHUB to the folder of its control socket.
 
 GITHUB_API_PORT=4810
 AGENT_DROP_IN="/etc/systemd/system/shiplite-admin@.service.d/90-ci-github.conf"
 GITHUB_PID=""
+GITHUB_PEOPLE=()                    # set before start_github: people who each get an account; none = one account
+GITHUB_JSON="/etc/shiplite/github.json" # where the engine keeps the connection that is being made
 
 # One action at the fake GitHub: JSON on stdin, JSON answer on stdout.
 github() {
@@ -13,10 +15,13 @@ github() {
 
 # Secrets the fake GitHub has handed out so far, for redact and for the search at the end.
 collect_secrets() {
-  local lines
+  local lines="" person answer
   # Without an answer the list stays as it is.
-  lines="$(github secrets <<< '{}' | jq -r '.lines[] | "github " + .')" || return 1
-  { grep -v '^github ' "$SECRETS" || true; printf '%s\n' "$lines"; } > "$WORK/secrets.new"
+  for person in "${GITHUB_PEOPLE[@]:-}"; do
+    answer="$(GITHUB="${person:+$GITHUB_ROOT/}${person:-$GITHUB}" github secrets <<< '{}')" || return 1
+    lines+="$(jq -r '.lines[] | "github " + .' <<< "$answer")"$'\n'
+  done
+  { grep -v '^github ' "$SECRETS" || true; printf '%s' "$lines"; } > "$WORK/secrets.new"
   mv "$WORK/secrets.new" "$SECRETS"
 }
 
@@ -31,11 +36,15 @@ wait_until() {
 }
 
 # The address of the API is changed for the agent's unit, which only root can do. The package has no such setting.
+# With GITHUB_PEOPLE, GITHUB has to be $GITHUB_ROOT/<person> of the one who acts.
 start_github() {
-  mkdir -p "$GITHUB"
-  node "$HERE/e2e/github.mjs" serve "$GITHUB_API_PORT" "$GITHUB" > "$WORK/github.txt" 2>&1 &
+  local folder folders=("$GITHUB")
+  GITHUB_ROOT="$GITHUB"
+  if ((${#GITHUB_PEOPLE[@]} > 0)); then folders=("${GITHUB_PEOPLE[@]/#/$GITHUB/}"); fi
+  mkdir -p "$GITHUB_ROOT"
+  node "$HERE/e2e/github.mjs" serve "$GITHUB_API_PORT" "$GITHUB_ROOT" "${GITHUB_PEOPLE[@]}" > "$WORK/github.txt" 2>&1 &
   GITHUB_PID=$!
-  wait_until 20 "fake GitHub" test -S "$GITHUB/control.sock"
+  for folder in "${folders[@]}"; do wait_until 20 "fake GitHub" test -S "$folder/control.sock"; done
   sudo mkdir -p "$(dirname "$AGENT_DROP_IN")"
   printf '[Service]\nEnvironment=SHIPLITE_GITHUB_API=http://127.0.0.1:%s\n' "$GITHUB_API_PORT" | sudo tee "$AGENT_DROP_IN" > /dev/null
   sudo systemctl daemon-reload
@@ -80,7 +89,7 @@ connect_github() {
   expect 200 POST /api/github/finish "$finish"
   equals "state before the installation" "$(body .state)" "not-installed"
   expect 403 POST /api/github/finish "$finish"
-  equals "github.json" "$(sudo stat -c '%U:%G %a' /etc/shiplite/github.json)" "root:root 600"
+  equals "github.json" "$(sudo stat -c '%U:%G %a' "$GITHUB_JSON")" "root:root 600"
 }
 
 # GitHub returns the browser to an address with code and state. While the panel is down Caddy answers 502 and logs the

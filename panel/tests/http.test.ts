@@ -605,7 +605,7 @@ describe("pantau dan aksi", () => {
       ["api", { status: 200, ms: 12 }],
       ["asing", null],
     ]);
-    expect(calls).toEqual([{ op: "list", actor: "admin" }]);
+    expect(calls).toEqual([{ op: "list", spaces: ["main", "panel"], actor: "admin" }]);
   });
 
   it("daftar env hanya nama variabel (dari agent), tanpa nilai", async () => {
@@ -1085,6 +1085,9 @@ describe("pintu masuk", () => {
       username: "admin",
       cfEmail: "admin@example.test",
       entry: "domain",
+      role: "manager",
+      spaces: [{ id: "main", name: "Utama", frozen: false }],
+      shared: false,
       doorWarning: null,
       notice: null,
     });
@@ -1188,7 +1191,7 @@ describe("pintu masuk (fase 1)", () => {
       tunnelReady: false,
       telegram: "off",
     });
-    expect(calls.at(-1)).toEqual({ op: "panel-doors", actor: "admin" });
+    expect(calls.at(-1)).toEqual({ op: "panel-doors", spaces: "*", actor: "admin" });
   });
 
   it("GET /api/doors: status tunnel dari satu pembacaan saat pintu terbuka, tanpa membaca saat tertutup", async () => {
@@ -1242,7 +1245,7 @@ describe("pintu masuk (fase 1)", () => {
 
     doors = { ...doors, access: null };
     expect((await post({ open: true })).status).toBe(200);
-    expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: true, actor: "admin" });
+    expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: true, spaces: "*", actor: "admin" });
     expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "dibuka" });
     agentFailures["panel-tunnel"] = "cloudflared belum terpasang";
     expect((await post({ open: true })).status).toBe(424);
@@ -1265,7 +1268,12 @@ describe("pintu masuk (fase 1)", () => {
     expect(calls.some((c) => c.op === "panel-tunnel")).toBe(false);
     for (const headers of [{}, IP_ENTRY]) {
       expect((await close(headers)).status).toBe(200);
-      expect(calls.at(-1)).toEqual({ op: "panel-tunnel", open: false, actor: "admin" });
+      expect(calls.at(-1)).toEqual({
+        op: "panel-tunnel",
+        open: false,
+        spaces: "*",
+        actor: "admin",
+      });
     }
     expect(auditOf("pintu-tunnel")).toMatchObject({ ok: true, detail: "ditutup" });
   });
@@ -1286,11 +1294,12 @@ describe("pintu masuk (fase 1)", () => {
     expect(calls.at(-1)).toEqual({
       op: "panel-domain",
       domain: "baru.example.com",
+      spaces: "*",
       actor: "admin",
     });
     expect(auditOf("pintu-domain")).toMatchObject({ target: "baru.example.com", ok: true });
     await app.request("/api/doors/domain", json({ domain: null, confirmSsh: true }, { cookie }));
-    expect(calls.at(-1)).toEqual({ op: "panel-domain", domain: null, actor: "admin" });
+    expect(calls.at(-1)).toEqual({ op: "panel-domain", domain: null, spaces: "*", actor: "admin" });
     expect(auditOf("pintu-domain")).toMatchObject({ ok: true });
     const bad = await app.request(
       "/api/doors/domain",
@@ -1487,6 +1496,7 @@ describe("pintu masuk (fase 1)", () => {
       op: "panel-access",
       teamDomain: "tim.cloudflareaccess.com",
       aud: "aud-baru",
+      spaces: "*",
       actor: "admin",
     });
     expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "diaktifkan" });
@@ -1499,7 +1509,7 @@ describe("pintu masuk (fase 1)", () => {
       headers: { ...CF, origin: ORIGIN, "content-type": "application/json", cookie },
     });
     expect(res.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ op: "panel-access", off: true, actor: "admin" });
+    expect(calls.at(-1)).toEqual({ op: "panel-access", off: true, spaces: "*", actor: "admin" });
     expect(auditOf("pintu-access")).toMatchObject({ ok: true, detail: "dinonaktifkan" });
   });
 
@@ -1524,7 +1534,7 @@ describe("pintu masuk (fase 1)", () => {
     for (const headers of [{}, TUNNEL_ENTRY]) {
       const ok = await app.request("/api/doors/ip", json({ open: false }, { cookie, ...headers }));
       expect(ok.status).toBe(200);
-      expect(calls.at(-1)).toEqual({ op: "panel-ip", open: false, actor: "admin" });
+      expect(calls.at(-1)).toEqual({ op: "panel-ip", open: false, spaces: "*", actor: "admin" });
     }
     expect(auditOf("pintu-ip")).toMatchObject({ ok: true });
   });

@@ -6,8 +6,9 @@ import path from "node:path";
 import { DeployError } from "./errors.js";
 import { isService } from "./manifest.js";
 import { appPaths, readActiveManifest } from "./registry.js";
-import { renderWorkerDropIn } from "./render.js";
+import { isolationLines, renderWorkerDropIn } from "./render.js";
 import { phpBinary, resolveCommand } from "./runtime.js";
+import { sliceOf } from "./spaces.js";
 import { must } from "./system.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -49,6 +50,31 @@ function workerDropInDir(paths, name, worker) {
   return path.join(paths.systemdDir, `${workerUnit(name, worker)}.d`);
 }
 
+/** Drop-in that puts a unit in the slice of its space (lib/space-units.js). */
+export const SPACE_CONF = "20-space.conf";
+export const SPACE_CONF_HEADER = "# Shiplite: dibuat otomatis dari ruang aplikasi dan jatahnya. Jangan diedit manual.\n";
+
+/** @param {string} file its folder may be new @param {string} text */
+export function writeUnitFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, text, { mode: 0o644 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Put a worker in the slice of its app's space from its next start on; the caller reloads systemd. The isolation is here
+ * as well: the 10-deploy.conf of a worker from before 0.6 does not have it.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {string} worker
+ */
+export function writeWorkerSpace(paths, name, worker) {
+  const slice = sliceOf(paths, name);
+  const file = path.join(workerDropInDir(paths, name, worker), SPACE_CONF);
+  writeUnitFile(file, `${SPACE_CONF_HEADER}[Service]\n${slice === null ? "" : `Slice=${slice}\n`}${isolationLines(appPaths(paths, name))}`);
+}
+
 /**
  * Nama worker yang drop-in-nya terpasang, urut.
  * @param {PlatformPaths} paths
@@ -67,18 +93,22 @@ export function installedWorkers(paths, name) {
     .sort();
 }
 
+/** The two drop-ins of a worker. @typedef {{ deploy: string, space: string | null }} SavedWorker space null: from before 0.6 */
+
 /**
  * Isi drop-in per worker (untuk dikembalikan kalau deploy gagal).
  * @param {PlatformPaths} paths
  * @param {string} name
- * @returns {Record<string, string>}
+ * @returns {Record<string, SavedWorker>}
  */
 export function snapshotWorkers(paths, name) {
-  /** @type {Record<string, string>} */
+  /** @type {Record<string, SavedWorker>} */
   const saved = {};
   for (const worker of installedWorkers(paths, name)) {
     try {
-      saved[worker] = fs.readFileSync(workerDropIn(paths, name, worker), "utf8");
+      const deploy = fs.readFileSync(workerDropIn(paths, name, worker), "utf8");
+      const space = path.join(workerDropInDir(paths, name, worker), SPACE_CONF);
+      saved[worker] = { deploy, space: fs.existsSync(space) ? fs.readFileSync(space, "utf8") : null };
     } catch {
       // folder tanpa 10-deploy.conf: tidak ada yang perlu dikembalikan
     }
@@ -113,6 +143,7 @@ export async function applyWorkers(ctx, manifest) {
       const file = workerDropIn(paths, name, worker.name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, renderWorkerDropIn(manifest, worker, resolveCommand(paths, app.current, manifest, worker.start), app, paths));
+      writeWorkerSpace(paths, name, worker.name);
     }
   }
   if (wanted.length === 0 && removed.length === 0) return;
@@ -159,7 +190,7 @@ export function workerHealthy(sys, unit) {
  * Kembalikan drop-in worker persis seperti `saved` (yang lain dihapus), lalu restart kalau `start`.
  * @param {WorkerContext} ctx
  * @param {string} name
- * @param {Record<string, string>} saved
+ * @param {Record<string, SavedWorker>} saved
  * @param {boolean} start
  */
 export async function restoreWorkers(ctx, name, saved, start) {
@@ -169,16 +200,21 @@ export async function restoreWorkers(ctx, name, saved, start) {
   for (const worker of present) {
     if (!(worker in saved)) removeWorker(ctx, worker);
   }
-  for (const [worker, content] of Object.entries(saved)) {
+  for (const [worker, { deploy, space }] of Object.entries(saved)) {
     const file = workerDropIn(paths, name, worker);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, content);
+    fs.writeFileSync(file, deploy);
+    // As it was, because the list of spaces may be unreadable now. No app moves during its deployment.
+    if (space === null) writeWorkerSpace(paths, name, worker);
+    else writeUnitFile(path.join(path.dirname(file), SPACE_CONF), space);
   }
   must(sys.run, "systemctl", ["daemon-reload"]);
   if (!start) return;
+  // All of them before the first start: that fails when the space is frozen now, and what is enabled counts as belonging to
+  // this version (stopApp in space-freeze.js).
+  for (const worker of Object.keys(saved)) sys.run("systemctl", ["enable", "--quiet", workerUnit(name, worker)]);
   for (const worker of Object.keys(saved)) {
     const unit = workerUnit(name, worker);
-    sys.run("systemctl", ["enable", "--quiet", unit]);
     sys.run("systemctl", ["reset-failed", unit]);
     must(sys.run, "systemctl", ["restart", unit]);
   }
@@ -209,23 +245,27 @@ export function startWorkers(sys, paths, name) {
  * Restart semua worker manifest (setelah env diubah) lalu tunggu stabil.
  * @param {WorkerContext} ctx
  * @param {Manifest} manifest
+ * @param {string[]} [units] only these; default all
  */
-export async function restartWorkers(ctx, manifest) {
+export async function restartWorkers(ctx, manifest, units) {
   if (!isService(manifest)) return;
-  for (const worker of manifest.workers) {
+  const workers = manifest.workers.filter((worker) => units === undefined || units.includes(workerUnit(ctx.name, worker.name)));
+  for (const worker of workers) {
     const unit = workerUnit(ctx.name, worker.name);
     ctx.sys.run("systemctl", ["reset-failed", unit]);
     must(ctx.sys.run, "systemctl", ["restart", unit]);
   }
-  await waitWorkersStable(ctx, ctx.name, manifest.workers.map((w) => w.name));
+  await waitWorkersStable(ctx, ctx.name, workers.map((w) => w.name));
 }
 
 /**
- * Pengamanan perintah sekali jalan (opsi systemd-run), sama dengan di app@.service. Tanpa NoNewPrivileges, program
- * setuid/setgid bisa dipakai, mis. `crontab` untuk memasang jadwal yang bertahan setelah app dihapus. Tanpa /run/dbus,
- * user app tidak bisa meminta logind menyalakan `systemd --user` miliknya (linger), dan tanpa /run/user tidak bisa
- * menjalankan proses lewat situ: proses itu tidak mewarisi satu pun pengamanan ini. ProtectSystem, ProtectHome, dan
- * PrivateTmp sengaja tidak ada: perintah release seperti `php artisan config:cache` menulis ke folder release.
+ * Hardening of one-off commands (systemd-run options), the same as in app@.service. Without NoNewPrivileges, setuid/setgid
+ * programs work, e.g. `crontab` to install a schedule that survives removing the app. Without /run/dbus the app user
+ * cannot ask logind to start its own `systemd --user` (linger), and without /run/user it cannot start processes through
+ * it: such a process would inherit none of these restrictions. ProtectSystem, ProtectHome, and PrivateTmp are left out on
+ * purpose: they would make paths read-only or hide them from release commands, and what such a command may write is left
+ * to the file permissions (release folders belong to root, so normally only shared/ and /tmp). The folder and process
+ * isolation depends on the app, so appCommandArgs adds it.
  */
 export const APP_RUN_SANDBOX = [
   ...["--property", "NoNewPrivileges=yes"],
@@ -242,9 +282,9 @@ export const APP_RUN_SANDBOX = [
  * @param {Manifest | null} manifest
  * @param {string} workDir
  * @param {string[]} command
- * @param {{ tty: boolean, timeoutSec?: number, exec?: boolean, unit?: string, memory?: string }} opts exec: perintah
+ * @param {{ tty: boolean, timeoutSec?: number, exec?: boolean, unit?: string, memory?: string, slice: string | null }} opts exec: perintah
  *   ketikan `shiplite exec` (lib/runtime.js resolveCommand); unit: nama unit, supaya bisa dihentikan dari luar;
- *   memory: MemoryMax
+ *   memory: MemoryMax; slice: always sliceOf(paths, name), which refuses an app whose space cannot be determined
  * @returns {string[]}
  */
 export function appRunArgs(paths, name, manifest, workDir, command, opts) {
@@ -252,7 +292,9 @@ export function appRunArgs(paths, name, manifest, workDir, command, opts) {
 }
 
 /**
- * appRunArgs tanpa APP_RUN_SANDBOX; pemanggil langsung (cli.js) harus menambahkannya sendiri.
+ * appRunArgs without APP_RUN_SANDBOX; direct callers (cli.js) must add it themselves. The folder and process isolation
+ * of app@.service is included here, with BindPaths= so that the command can write wherever the file permissions allow,
+ * and so is the slice: the command counts in the quota of the app's space.
  * @param {PlatformPaths} paths
  * @param {string} name
  * @param {Manifest | null} manifest
@@ -278,10 +320,14 @@ export function appCommandArgs(paths, name, manifest, workDir, command, opts) {
     opts.tty ? "--pty" : "--pipe",
     `--uid=${app.user}`,
     `--gid=${app.user}`,
+    ...(opts.slice ? [`--slice=${opts.slice}`] : []),
     // Bernama = perintah dari panel: argumennya diteruskan apa adanya (bawaan systemd-run mengganti ${NAMA} dan $$),
     // dan proses yang mengabaikan SIGTERM dimatikan setelah 30 detik, sama dengan app@.service.
     ...(opts.unit === undefined ? [] : [`--unit=${opts.unit}`, "--expand-environment=no", "--property", "TimeoutStopSec=30"]),
     ...(opts.memory === undefined ? [] : ["--property", `MemoryMax=${opts.memory}`]),
+    ...["--property", "ProtectProc=invisible"],
+    ...["--property", `TemporaryFileSystem=${paths.apps}:ro`],
+    ...["--property", `BindPaths=${app.dir}`],
     "--property",
     `EnvironmentFile=${app.env}`,
     "--property",
@@ -310,7 +356,7 @@ export function runRelease(ctx, manifest, releaseDir) {
   sys.log(`[release] $ ${manifest.release.join(" ")}`);
   const result = sys.run(
     "systemd-run",
-    appRunArgs(paths, name, manifest, releaseDir, manifest.release, { tty: false, timeoutSec: ctx.releaseTimeoutSec ?? 600 }),
+    appRunArgs(paths, name, manifest, releaseDir, manifest.release, { tty: false, slice: sliceOf(paths, name), timeoutSec: ctx.releaseTimeoutSec ?? 600 }),
   );
   const output = `${result.stdout}${result.stderr}`.trimEnd();
   if (output !== "") {

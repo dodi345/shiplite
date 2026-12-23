@@ -22,10 +22,13 @@ import {
   supportsX25519,
 } from "../lib/backup-key";
 import { restoreFailure, verifyFailure } from "../lib/backup-outcome";
+import { blocking } from "../lib/job-watch";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { Card, Crumb, Empty, Field, Notice, PageHead, Spinner } from "../ui/controls";
 import { useConfirm } from "../ui/dialog";
 import { jobPath, problemText, useJob } from "../ui/jobs";
+import { useAppSpace } from "./app/use-app-space";
 import {
   BackupNow,
   type Configured,
@@ -271,7 +274,7 @@ function restoreResult(name: string, when: string, error: string | null) {
 
 function WorkNotice({ work, name }: { work: Work; name: string }) {
   const { action, when, job } = work;
-  const { running } = useJob();
+  const { jobs } = useJob();
   const log = (
     <Link className="btn sm" to={jobPath(job.id)}>
       Lihat log
@@ -279,7 +282,7 @@ function WorkNotice({ work, name }: { work: Work; name: string }) {
   );
   if (job.status === "running") {
     // Catatannya hilang dari server sebelum hasilnya terbaca: penanda pun sudah tidak ada.
-    if (running?.id !== job.id) return null;
+    if (!jobs.some(({ id }) => id === job.id)) return null;
     return (
       <Notice
         status="off"
@@ -421,7 +424,8 @@ function Restore({
 }) {
   const supported = useKeySupport();
   const confirm = useConfirm();
-  const { begin, running } = useJob();
+  const { begin, jobs } = useJob();
+  const { session } = useSession();
   const [chosenKey, setChosenKey] = useState<string | null>(null);
   const [privateKey, setPrivateKey] = useState("");
   const [withEnv, setWithEnv] = useState(false);
@@ -444,7 +448,8 @@ function Restore({
   const chosen = files.find(({ key }) => key === chosenKey) ?? files[0];
   if (!chosen) return null;
   const when = dateTime(chosen.at);
-  const waiting = busy !== null || running !== null;
+  const blocked = blocking(jobs, session.shared, name).length > 0;
+  const waiting = busy !== null || blocked;
 
   /** Setelah pekerjaannya diterima server, kunci privat tidak diperlukan lagi. */
   const send = async (action: Action, request: Promise<JobStarted>) => {
@@ -462,7 +467,7 @@ function Restore({
   };
 
   const run = async (action: Action) => {
-    if (sending.current || running) return;
+    if (sending.current || blocked) return;
     sending.current = true;
     setBusy(action);
     setKeyProblem(null);
@@ -692,6 +697,7 @@ function AppBackups({ name }: { name: string }) {
 
 export function AppBackupsPage() {
   const { name = "" } = useParams();
+  useAppSpace(name);
   // key: pindah aplikasi memulai dari awal, termasuk kunci privat yang sudah diketik.
   return <AppBackups key={name} name={name} />;
 }

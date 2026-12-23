@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { jobView, makePanel } from "./panel.js";
+import { jobView, makePanel, makeSharedPanel, TOKO } from "./panel.js";
 
 const FILE_KEY = randomBytes(32).toString("base64url");
 const KEY = "apps/tools/2026-12-20T20-00-03Z.tar.gz.spb";
@@ -17,21 +17,57 @@ describe("rute baca", () => {
       zoneNames: ["example.com"],
     };
     panel.state.answers["dns-status"] = answer;
-    expect(await panel.send("GET", "/api/dns")).toEqual({ status: 200, body: answer });
+    const body = { ...answer, serverIp: null };
+    expect(await panel.send("GET", "/api/dns")).toEqual({ status: 200, body });
+  });
+
+  it("GET /api/dns tells every member the server's address for a manual record, and nothing else about the doors", async () => {
+    const panel = makeSharedPanel();
+    const { answers, failures, calls } = panel.state;
+    answers["dns-status"] = { configured: false };
+    answers["panel-doors"] = {
+      ip: "203.0.113.10",
+      ipOpen: true,
+      domain: "panel.example.com",
+      access: { teamDomain: "tim.cloudflareaccess.com", aud: "a".repeat(64) },
+      dnsAuto: true,
+      tunnel: true,
+    };
+    const read = () => panel.send("GET", "/api/dns", {}, panel.budi);
+    const body = { configured: false, serverIp: "203.0.113.10" };
+    expect(await read()).toEqual({ status: 200, body });
+    expect(calls).toContainEqual({ op: "dns-status", spaces: [TOKO], actor: "budi" });
+    expect(calls).toContainEqual({ op: "panel-doors", spaces: "*", actor: "budi" });
+    expect(panel.audits()).toEqual([]);
+    // Not known: the page still opens.
+    const unknown = { status: 200, body: { configured: false, serverIp: null } };
+    failures["panel-doors"] = "kesalahan internal agent";
+    expect(await read()).toEqual(unknown);
+    delete failures["panel-doors"];
+    answers["panel-doors"] = {
+      ip: null,
+      ipOpen: false,
+      domain: null,
+      access: null,
+      dnsAuto: false,
+    };
+    expect(await read()).toEqual(unknown);
+    // Someone without a space learns nothing.
+    panel.store.removeMembership(panel.store.findUser("budi")?.id ?? 0, TOKO);
+    expect((await read()).status).toBe(404);
   });
 
   it.each([
-    ["/api/dns", { op: "dns-status" }],
-    ["/api/dns/origin", { op: "dns-origin-plan" }],
-    ["/api/backup", { op: "backup-status" }],
-    ["/api/backup/tools", { op: "backup-list", name: "tools" }],
+    ["/api/dns/origin", { op: "dns-origin-plan", spaces: ["main"] }],
+    ["/api/backup", { op: "backup-status", spaces: ["main"] }],
+    ["/api/backup/tools", { op: "backup-list", name: "tools", spaces: ["main", "panel"] }],
     [
       `/api/backup/tools/header?key=${encodeURIComponent(KEY)}`,
-      { op: "backup-header", name: "tools", key: KEY },
+      { op: "backup-header", name: "tools", key: KEY, spaces: ["main", "panel"] },
     ],
-    ["/api/runtimes", { op: "runtime-list" }],
-    ["/api/checks", { op: "checks" }],
-    ["/api/version", { op: "version" }],
+    ["/api/runtimes", { op: "runtime-list", spaces: "*" }],
+    ["/api/checks", { op: "checks", spaces: "*" }],
+    ["/api/version", { op: "version", spaces: "*" }],
   ])("%s meneruskan jawaban agent tanpa audit", async (path, request) => {
     const panel = makePanel();
     const answer = { apa: "adanya" };
@@ -53,24 +89,30 @@ describe("rute baca", () => {
 
 describe("pekerjaan server", () => {
   it.each([
-    ["/api/dns/sync", {}, { type: "dns-sync" }],
-    ["/api/dns/sync", { app: "tools" }, { type: "dns-sync", name: "tools" }],
-    ["/api/backup/now", {}, { type: "backup-now" }],
-    ["/api/backup/now", { app: "tools" }, { type: "backup-now", name: "tools" }],
+    ["/api/dns/sync", {}, { type: "dns-sync", spaces: ["main"] }],
+    ["/api/dns/sync", { app: "tools" }, { type: "dns-sync", name: "tools", spaces: ["main"] }],
+    ["/api/backup/now", {}, { type: "backup-now", spaces: ["main"] }],
+    ["/api/backup/now", { app: "tools" }, { type: "backup-now", name: "tools", spaces: ["main"] }],
     [
       "/api/backup/tools/verify",
       { key: KEY, fileKey: FILE_KEY },
-      { type: "backup-verify", name: "tools", args: { key: KEY }, fileKey: FILE_KEY },
+      {
+        type: "backup-verify",
+        name: "tools",
+        args: { key: KEY },
+        fileKey: FILE_KEY,
+        spaces: ["main", "panel"],
+      },
     ],
     [
       "/api/runtimes",
       { action: "add", lang: "python", version: "3.13" },
-      { type: "runtime-add", args: { lang: "python", version: "3.13" } },
+      { type: "runtime-add", args: { lang: "python", version: "3.13" }, spaces: "*" },
     ],
     [
       "/api/runtimes",
       { action: "remove", lang: "node", version: "22" },
-      { type: "runtime-remove", args: { lang: "node", version: "22" } },
+      { type: "runtime-remove", args: { lang: "node", version: "22" }, spaces: "*" },
     ],
   ])("%s %j", async (path, body, request) => {
     const panel = makePanel();
@@ -120,6 +162,7 @@ describe("pekerjaan server", () => {
       name: "tools",
       args: { key: KEY, withEnv: true },
       fileKey: FILE_KEY,
+      spaces: ["main", "panel"],
       actor: "admin",
     });
     expect(panel.audits()[0]).toMatchObject({ target: "tools", detail: `${KEY}, dengan .env` });
@@ -142,6 +185,7 @@ describe("pekerjaan server", () => {
       op: "backup-setup",
       storage,
       publicKey: null,
+      spaces: ["main"],
       actor: "admin",
     });
   });
@@ -159,7 +203,9 @@ describe("pekerjaan server", () => {
     panel.state.answers["dns-setup"] = answer;
     const res = await panel.send("POST", "/api/dns/setup", { token: " abc ", code: panel.code() });
     expect(res).toEqual({ status: 200, body: answer });
-    expect(panel.state.calls).toEqual([{ op: "dns-setup", token: "abc", actor: "admin" }]);
+    expect(panel.state.calls).toEqual([
+      { op: "dns-setup", token: "abc", spaces: ["main"], actor: "admin" },
+    ]);
   });
 });
 
@@ -180,6 +226,7 @@ describe("runtime", () => {
         op: "job-start",
         type: `runtime-${action}`,
         args: { lang: "go", version: null },
+        spaces: "*",
         actor: "admin",
       },
     ]);

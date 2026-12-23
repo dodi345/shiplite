@@ -4,12 +4,14 @@ import { type AppDetail, type DeployKey, getGithub } from "../../api";
 import { bytes, isService, langLabel, limitBytes } from "../../format";
 import { githubReady } from "../../lib/github-problem";
 import { repositoryOf } from "../../lib/inspection";
+import { findRunning } from "../../lib/job-watch";
 import { Card, Notice } from "../../ui/controls";
 import { DeploySecrets, RotateKeyDialog } from "../../ui/deploy-key";
 import { useJob } from "../../ui/jobs";
 import { LinkHint } from "../../ui/link-hint";
 import { Outside } from "../connections/Guide";
 import { RemoveAppDialog } from "./actions";
+import { MoveApp, UnfinishedMove, useUnfinishedMove } from "./MoveApp";
 import { useLive } from "./use-live";
 
 export function SettingsTab({
@@ -24,16 +26,18 @@ export function SettingsTab({
   const { name } = app;
   const [removing, setRemoving] = useState(false);
   const [rotating, setRotating] = useState(false);
-  const { running } = useJob();
+  const { jobs } = useJob();
+  const unfinished = useUnfinishedMove(app);
   const { data: github } = useLive(getGithub, null);
   const connected = githubReady(github);
   const cutOff = app.repo != null && connected === false;
   /** Filled in by hand, although the server could do it. */
   const canLink = !app.repo && connected === true;
-  const beingRemoved = running?.type === "app-remove" && running.target === name;
+  const beingRemoved = findRunning(jobs, "app-remove", name) !== null;
 
   return (
     <>
+      {unfinished && <UnfinishedMove name={name} {...unfinished} />}
       <Manifest app={app} />
       {app.repo && <Repository fullName={app.repo.fullName} />}
       {name !== "panel" && (
@@ -75,6 +79,7 @@ export function SettingsTab({
             </div>
             {newKey && <NewKey deployKey={newKey} onDone={() => onNewKey(null)} />}
           </Card>
+          {!unfinished && <MoveApp name={name} waiting={beingRemoved || newKey !== null} />}
           <Card
             title="Hapus aplikasi"
             footer={

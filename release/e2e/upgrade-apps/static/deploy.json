@@ -1,0 +1,7 @@
+{
+  "name": "site",
+  "type": "static",
+  "root": "public",
+  "domains": ["site.example.test"],
+  "package": ["public"]
+}

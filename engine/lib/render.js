@@ -1,6 +1,7 @@
 // @ts-check
 // Config Caddy dan drop-in systemd dari manifest yang sudah divalidasi (lib/manifest.js).
 
+import path from "node:path";
 import { isService } from "./manifest.js";
 import { phpBinary } from "./runtime.js";
 
@@ -33,6 +34,35 @@ export function renderCaddySite(manifest, currentDir) {
     lines.push("", `${www} {`, `\tredir https://${www.slice(4)}{uri} permanent`, "}");
   }
   return `${lines.join("\n")}\n`;
+}
+
+/** Page of a frozen space. No braces or backticks: Caddy reads those. It says nothing about the reason or the owner. */
+const FROZEN_PAGE = [
+  '<!doctype html><html lang="id"><head><meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">',
+  "<title>Situs sedang tidak tersedia</title></head>",
+  '<body style="margin:0;padding:20vh 24px 0;font:16px/1.6 system-ui,sans-serif;text-align:center;color:#171717;background:#fff">',
+  '<h1 style="font-size:24px">Situs ini sedang tidak tersedia</h1>',
+  "<p>Layanan dihentikan untuk sementara. Silakan coba lagi nanti.</p></body></html>",
+].join("");
+
+/**
+ * The site of an app whose space is frozen: every domain, www too, answers 503. They stay in Caddy, and so do their
+ * certificates.
+ * @param {Manifest} manifest
+ * @returns {string | null} null = no domains
+ */
+export function renderFrozenSite(manifest) {
+  if (manifest.domains.length === 0) return null;
+  const lines = [
+    `${manifest.domains.join(", ")} {`,
+    "\theader -Server",
+    '\theader Content-Type "text/html; charset=utf-8"',
+    '\theader Cache-Control "no-store"',
+    `\trespond \`${FROZEN_PAGE}\` 503`,
+    "}",
+  ];
+  return `${HEADER(manifest.name)}${lines.join("\n")}\n`;
 }
 
 /**
@@ -156,6 +186,17 @@ export function renderSystemdDropIn(manifest, argv, app, paths) {
 }
 
 /**
+ * Folder and process isolation for a worker drop-in (app@.service has the same rules, written with %i): the folder that
+ * holds all apps is replaced by an empty one, only this app's folder is mounted back, and processes of other users are
+ * hidden. ReadWritePaths= still opens shared/ inside it.
+ * @param {{ dir: string }} app
+ * @returns {string}
+ */
+export function isolationLines(app) {
+  return `ProtectProc=invisible\nTemporaryFileSystem=${path.dirname(app.dir)}:ro\nBindReadOnlyPaths=${app.dir}\n`;
+}
+
+/**
  * Drop-in untuk template app-worker@.service: satu proses pendamping app.
  * @param {import("./manifest.js").ServiceManifest} manifest
  * @param {import("./manifest.js").Worker} worker
@@ -167,7 +208,7 @@ export function renderSystemdDropIn(manifest, argv, app, paths) {
 export function renderWorkerDropIn(manifest, worker, argv, app, paths) {
   return (
     `${HEADER(manifest.name)}[Service]\nUser=${app.user}\nGroup=${app.user}\n` +
-    `WorkingDirectory=${app.current}\nEnvironmentFile=${app.env}\nReadWritePaths=${app.shared}\n` +
+    `WorkingDirectory=${app.current}\nEnvironmentFile=${app.env}\nReadWritePaths=${app.shared}\n${isolationLines(app)}` +
     `ExecStart=${argv.join(" ")}\n${envLines(manifest, app, paths)}MemoryMax=${worker.memory}\n`
   );
 }

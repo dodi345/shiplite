@@ -609,6 +609,22 @@ describe("restoreAndStart", () => {
     for (const encoding of /** @type {const} */ (["hex", "base64", "base64url"])) assert.ok(!output.includes(fileKey.toString(encoding)));
   });
 
+  for (const restart of [0, 1]) {
+    it(`the disk use of the space is measured after the data was restored (restart of the app ends with ${restart})`, async () => {
+      const { keys, s3, data } = await backedUp();
+      /** Content of the data at each measurement. @type {string[]} */
+      const seen = [];
+      const c = context(s3, {
+        runHook: (cmd, args) => {
+          if (args.includes("du")) seen.push(fs.readFileSync(data, "utf8"));
+          return cmd === "systemctl" && args[0] === "restart" && restart !== 0 ? { status: restart, stdout: "", stderr: "gagal" } : undefined;
+        },
+      });
+      const failed = await restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: false }).then(() => false, () => true);
+      assert.deepEqual([failed, seen], [restart !== 0, ["lama"]]);
+    });
+  }
+
   it("restoreAndStart app yang belum pernah di-deploy memulihkan data tanpa mencoba start", async () => {
     const { app, keys, s3, data } = await backedUp();
     // Dihapus tanpa --purge lalu didaftarkan lagi: tidak ada versi aktif.

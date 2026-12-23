@@ -10,7 +10,7 @@ Deploy banyak app ke **satu VM kecil** tanpa Docker: Caddy (HTTPS otomatis), sys
 pekerjaan sehari-hari: menambah dan menghapus aplikasi, variabel lingkungan, log, perintah sekali jalan, cadangan,
 domain, runtime, dan peringatan.
 
-Status: Fase 2b (menghubungkan GitHub, Cloudflare, penyimpanan, dan notifikasi dari panel; belum diumumkan).
+Status: Fase 2c (satu server untuk beberapa orang, masing-masing di ruangnya sendiri; belum diumumkan).
 
 ## Syarat
 
@@ -67,7 +67,8 @@ Di akhir, installer mencetak:
    Anda.
 
 Kode hilang atau kedaluwarsa: `sudo shiplite panel-setup-code`. Menambah atau mengatur ulang pengguna:
-**Pengaturan › Pengguna**, atau `sudo shiplite panel-user add <nama>` / `sudo shiplite panel-user reset <nama>`.
+**Pengaturan › Pengguna**, atau `sudo shiplite panel-user add <nama>` / `sudo shiplite panel-user reset <nama>`. Pengguna
+yang hanya mengurus aplikasinya sendiri: [Berbagi server](#berbagi-server).
 
 ### Periksa server
 
@@ -90,8 +91,8 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite
 ```
 
 Server yang memakai rilis uji (`-rc.N`) diperbarui dengan menyebut versinya, karena `latest` hanya menunjuk rilis penuh
-dan bisa lebih lama daripada yang terpasang: [engine/README.md](engine/README.md) bagian 8. Cara kembali dari 0.5 ke 0.4
-ada di bagian yang sama.
+dan bisa lebih lama daripada yang terpasang: [engine/README.md](engine/README.md) bagian 8. Cara kembali ke versi
+sebelumnya ada di bagian yang sama.
 
 App yang sedang jalan tidak di-restart. Update pertama ke 0.3 me-restart Caddy satu kali, jadi semua situs putus
 beberapa detik. Panel dipasang ulang dengan pengaturan pintu yang tersimpan (tunnel, domain, Access, pintu IP), dan
@@ -101,6 +102,20 @@ untuk melanjutkan.
 cloudflared diperbarui bersama paket sistem: `sudo apt update && sudo apt upgrade`. Update keamanan otomatis bawaan
 Ubuntu (unattended-upgrades) tidak mencakup repo Cloudflare. Supaya versi barunya dipakai:
 `sudo systemctl restart shiplite-tunnel`. Alamat tunnel berganti setiap kali cloudflared mulai ulang.
+
+### Yang berubah dari 0.5
+
+- **Mulai ulang setiap aplikasi satu kali** setelah memperbarui. Aplikasi yang sedang berjalan baru terpisah dari aplikasi
+  lain, dan baru dihitung dalam jatah ruangnya, setelah dimulai ulang. `sudo shiplite space list` menyebut aplikasi yang
+  belum; pilih **Mulai ulang** di halaman aplikasinya, atau jalankan `sudo shiplite restart <nama>`. Di server yang dibagi,
+  halaman **Pemakaian** juga menampilkan aplikasi itu beserta tombolnya.
+- **Aplikasi hanya melihat foldernya sendiri.** Aplikasi yang membaca folder aplikasi lain di `/srv/apps` mendapat galat
+  setelah dimulai ulang.
+- **Aplikasi dimulai sesudah database di server yang sama** saat server menyala: PostgreSQL, MySQL, MariaDB, atau Redis dari
+  paket Ubuntu. Hal yang sama berlaku untuk worker.
+- **Semua pengguna yang sudah ada menjadi pengelola server**, karena itu kuasa mereka selama ini. Sebelum
+  [berbagi server](#berbagi-server), periksa daftarnya di **Pengaturan › Pengguna**.
+- Selama server tidak dibagi, tampilan panel dan perintah terminal tetap sama.
 
 ### Yang berubah dari 0.4
 
@@ -237,11 +252,12 @@ daftar berkas dan beberapa berkas kecil lewat API GitHub.
 | Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Program Go, Rust, dan Bun tidak memerlukan runtime di server |
 | Sambungan | Satu tab untuk setiap jenis: repositori (GitHub), domain (Cloudflare), cadangan, dan notifikasi. Hubungkan, tes, putuskan |
 | Pengaturan | Akun, akses panel, ringkasan harian, pengguna, versi |
+| Ruang, Pemakaian | Hanya di server yang dibagi: anggota dan jatah setiap ruang, serta RAM, CPU, dan disk yang dipakainya |
 | Panduan | Cara menggunakan panel, per topik (`/guide`) |
 
 Tindakan berisiko meminta kode 2FA lagi. Untuk Variabel dan Perintah, satu kode berlaku 10 menit untuk satu aplikasi.
 Pekerjaan panjang tetap berjalan walaupun tab ditutup atau panel dimulai ulang, dan hanya satu pekerjaan berjalan pada
-satu waktu.
+satu waktu. Di server yang dibagi, perintah aplikasi dari ruang yang berbeda dapat berjalan bersamaan.
 
 ### Yang tetap di terminal
 
@@ -293,6 +309,51 @@ mengubah catatan manual, jadi perbarui sendiri jika alamat server berganti.
 Jika Cloudflare terhubung, mode dipilih per domain dan dapat diubah di halaman **Domain**, atau dengan
 `sudo shiplite dns-manual <domain>` dan `sudo shiplite dns-auto <domain>`.
 
+## Berbagi server
+
+Satu server dapat dipakai beberapa orang. Setiap orang atau tim mendapat **ruang**: aplikasi, GitHub, Cloudflare,
+penyimpanan cadangan, dan notifikasinya sendiri, tanpa melihat milik ruang lain.
+
+- **Memulai:** **Pengaturan › Pengguna › Pakai server ini bersama**. Isi nama ruang dan nama pengguna anggota pertamanya,
+  lalu kirimkan undangan yang tampil. Yang sudah ada di server menjadi ruang **Utama**.
+- **Peran:** pengelola mengurus server, ruang, anggota, runtime, dan akses panel. Anggota hanya mengurus ruangnya, dan semua
+  anggota satu ruang memiliki kuasa yang sama di sana.
+- **Jatah RAM dan disk opsional.** Tanpa jatah, semua ruang berbagi RAM dan disk, jadi satu ruang dapat menghabiskannya. CPU
+  dibagi rata saat server sibuk. Jatah diatur saat membuat ruang atau sesudahnya, dan dapat dihapus lagi.
+- **Domain:** domain yang sama dengan milik ruang lain, di atasnya, atau di bawahnya ditolak. Untuk yang di atas atau di
+  bawahnya, pengelola dapat memberi izin per domain; domain yang sama persis tidak pernah dapat dipakai dua ruang.
+- **Membekukan ruang** adalah rem darurat: semua yang berjalan di ruang itu langsung dihentikan, dan datanya tetap. Dapat
+  dicairkan lagi.
+- **Menghapus ruang** membuat cadangan terakhir lebih dahulu. Jika ada data yang tidak termasuk di dalamnya, tidak ada yang
+  dihapus, kecuali Anda memilih menghapus tanpa cadangan terakhir. Cadangan itu berada di folder `spaces/<id ruang lama>/`
+  di penyimpanannya. Untuk memulihkannya ke ruang baru, salin dahulu ke folder ruang baru itu.
+- **Anggota keluar:** keluarkan dari halaman ruangnya. Jika ia anggota terakhir, bekukan ruangnya, pindahkan aplikasinya,
+  atau hapus ruang itu beserta datanya.
+
+Padanannya di terminal: `sudo shiplite space`, dan `--space <ruang>` pada perintah sambungan serta cadangan
+([engine/README.md](engine/README.md) bagian 12).
+
+**Batas kepercayaan.** Berbagilah hanya dengan orang yang saling percaya:
+
+- Pemegang root, termasuk pengelola dengan akses SSH, dapat melihat semuanya: data, variabel, kunci GitHub App, token
+  Cloudflare, dan kunci penyimpanan semua ruang. Token bot Telegram dan webhook Discord setiap ruang berada di database
+  panel, yang ikut dicadangkan ke penyimpanan ruang Utama, jadi pemegang kunci cadangannya juga dapat membacanya.
+  Pengelola juga dapat mengatur ulang akun anggota, lalu masuk sebagai orang itu. Jika itu tidak dapat diterima, gunakan
+  server sendiri.
+- Panel yang diambil alih dapat bertindak sebagai siapa pun, dan celah pada kernel atau runtime mengenai semua ruang.
+- Aplikasi dapat menghubungi port aplikasi lain di dalam server, jadi setiap aplikasi tetap harus memeriksa penggunanya
+  sendiri.
+- Aplikasi dapat membaca nama, repositori, domain, dan port semua aplikasi di server ini dari berkas sistem, termasuk milik ruang lain.
+  Data dan kode aplikasi lain tidak dapat dibaca aplikasi lain; situs statis memang publik.
+- Semua ruang memakai satu alamat IP. Penyalahgunaan oleh satu orang dapat membuat server diblokir untuk semua.
+
+**Kembali ke 0.5** aman selama hanya ada ruang Utama. Sesudah memasang 0.5, jalankan
+`sudo chmod 755 /srv/apps/*/releases`; tanpa itu, situs statis baru dapat menjawab 403. Jika ada ruang lain, yang paling
+aman adalah menyalin datanya ke luar server dan menghapus ruang itu lebih dahulu. Membekukannya dan menghapus akun
+anggotanya hanya menutup akses: 0.5 tetap mengirim cadangan malam aplikasi semua ruang, termasuk variabelnya, ke penyimpanan ruang Utama dengan kunci ruang
+Utama, dan memakai token Cloudflare ruang Utama untuk semua domain. Langkahnya, termasuk cara menghentikan keduanya, ada
+di [engine/README.md](engine/README.md) bagian 8.
+
 ## Bahasa dan framework
 
 | Bahasa | Diuji otomatis dari awal sampai akhir | Juga dikenali |
@@ -338,7 +399,7 @@ Peramban harus mendukung X25519 di WebCrypto. Jika tidak, panel menampilkan peri
 
 ## Jika panel diambil alih
 
-Panel dapat mengurus seluruh aplikasi, jadi perlakukan aksesnya seperti akses ke server. Kode 2FA menahan sesi yang
+Panel dapat mengurus seluruh aplikasi, di semua ruang, jadi perlakukan aksesnya seperti akses ke server. Kode 2FA menahan sesi yang
 dicuri dan laptop yang tertinggal dalam keadaan masuk. Kode itu **tidak** menahan penyerang yang menguasai proses panel,
 karena panel sendiri yang memeriksanya.
 
@@ -351,7 +412,8 @@ Yang mengurangi risikonya: pasang Cloudflare Access di depan domain panel, atau 
 lewat terowongan SSH. Aplikasi lain di server tidak mendapat kuasa panel. Kecuali yang Anda beri `agent-access`: aplikasi
 itu tidak dapat memakai operasi admin (menghapus aplikasi, menjalankan perintah, mengatur cadangan) atau mengubah variabel
 panel, tetapi dapat membaca log dan mengubah variabel aplikasi lain, memulai ulang dan mengembalikan versi semua aplikasi,
-serta mengubah domain, Access, pintu IP, dan tunnel panel. Beri `agent-access` hanya ke aplikasi yang Anda percayai seperti panel itu
+serta mengubah domain, Access, pintu IP, dan tunnel panel. Di server yang dibagi, aplikasi itu hanya menjangkau aplikasi
+di ruangnya sendiri dan tidak dapat mengubah akses panel. Beri `agent-access` hanya ke aplikasi yang Anda percayai seperti panel itu
 sendiri.
 
 **Setelah kejadian**, memasang ulang panel saja belum cukup. Periksa juga dari terminal server:

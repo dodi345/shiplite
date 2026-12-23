@@ -4,6 +4,8 @@
 [Unit]
 Description=Worker %i (Shiplite)
 After=network-online.target
+# A database on this server starts first; units that are not installed are ignored.
+After=postgresql.service mysql.service mariadb.service redis-server.service
 Wants=network-online.target
 # Gagal start 5x dalam 5 menit (mis. error 409 Telegram) = berhenti mencoba.
 StartLimitIntervalSec=300

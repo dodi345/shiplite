@@ -44,7 +44,38 @@ export type Draft = {
   before: string | null;
 };
 
-const keyOf = (app: string) => `panel-new-app:${app}`;
+type Owner = { username: string; shared: boolean; space: string | null };
+let owner: Owner | null = null;
+/** Whose drafts are read and written from here on. */
+export function ownDrafts(next: Owner | null): void {
+  owner = next;
+}
+/**
+ * For what is stored after an answer of the server: the user may have switched spaces by then. The result runs `act` for
+ * the owner of now, whoever is the owner at that time.
+ */
+export function sameOwner(): (act: () => void) => void {
+  const mine = owner;
+  return (act) => {
+    const present = owner;
+    owner = mine;
+    try {
+      act();
+    } finally {
+      owner = present;
+    }
+  };
+}
+/** The key of 0.5, still used by a server with one space. */
+const oldKey = (app: string) => `panel-new-app:${app}`;
+/** On a shared server another space or account can have an app of the same name. */
+const keyOf = (app: string) =>
+  owner?.shared
+    ? `panel-new-app:${owner.space ?? ""}:${encodeURIComponent(owner.username)}:${app}`
+    : oldKey(app);
+/** Every key a draft can be under: the main space goes on with those from before the server was shared. */
+const keysOf = (app: string) =>
+  owner?.shared && owner.space !== "main" ? [keyOf(app)] : [keyOf(app), oldKey(app)];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -99,7 +130,8 @@ function waitingOf(value: unknown): Draft["waiting"] {
 
 export function readDraft(app: string): Draft | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(keyOf(app)) ?? "null");
+    const texts = keysOf(app).map((key) => localStorage.getItem(key));
+    const saved = JSON.parse(texts.find((text) => text !== null) ?? "null");
     if (!saved) return null;
     const form = formOf(saved.form, app);
     const repo = repoOf(saved.repo);
@@ -139,7 +171,7 @@ function write(app: string, draft: Draft): void {
 /** Only for what the user drops; everything else goes through `endDraft`. */
 export function dropDraft(app: string): void {
   try {
-    localStorage.removeItem(keyOf(app));
+    for (const key of keysOf(app)) localStorage.removeItem(key);
   } catch {
     // Tidak ada yang tersimpan.
   }
@@ -167,6 +199,7 @@ export function startDraft(
   dns: DomainDns[] = [],
   repo: RepoRef | null = null,
 ): () => void {
+  const mine = sameOwner();
   const old = readDraft(form.name);
   write(form.name, {
     ...EMPTY,
@@ -177,7 +210,7 @@ export function startDraft(
     reserved: form.port,
     fresh: true,
   });
-  return () => (old ? write(form.name, old) : dropDraft(form.name));
+  return () => mine(() => (old ? write(form.name, old) : dropDraft(form.name)));
 }
 
 const EMPTY: Draft = {

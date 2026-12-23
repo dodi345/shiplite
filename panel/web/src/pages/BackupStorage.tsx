@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { parseStorage } from "../../../src/http/storage-fields";
 import {
@@ -9,9 +9,17 @@ import {
   getConnections,
   saveBackupStorage,
 } from "../api";
-import { generateKeys, isPublicKey, readBackupKey, sameKey } from "../lib/backup-key";
+import {
+  generateKeys,
+  isPublicKey,
+  keyFileName,
+  readBackupKey,
+  sameKey,
+  setupCommand,
+} from "../lib/backup-key";
 import { answerLost, endpointHost } from "../lib/backup-outcome";
 import { connectionWords, type Words } from "../lib/connection-words";
+import { useSession } from "../session";
 import { useToast } from "../toast";
 import { Card, Crumb, Field, Notice, PageHead } from "../ui/controls";
 import { useConfirm } from "../ui/dialog";
@@ -56,14 +64,14 @@ function problemIn(storage: BackupStorage): string | null {
   return "problem" in parsed ? parsed.problem : null;
 }
 
-function downloadKey({ privateKey, publicKey }: Keys): void {
+/** `space` = name of the space on a shared server, else null. */
+function downloadKey({ privateKey, publicKey }: Keys, space: string | null): void {
   // Isinya hanya kunci, supaya berkasnya juga dapat dipakai dengan --key-file di terminal.
   const url = URL.createObjectURL(new Blob([`${privateKey}\n`], { type: "text/plain" }));
   const link = document.createElement("a");
   link.href = url;
   // Awal kunci publik dan tanggalnya membedakan berkas ini dari kunci lain yang pernah diunduh.
-  const start = publicKey.slice("spb-pub-".length, SHORT);
-  link.download = `kunci-privat-cadangan-${start}-${new Date().toLocaleDateString("sv")}.txt`;
+  link.download = keyFileName(publicKey, new Date().toLocaleDateString("sv"), space);
   link.click();
   // Unduhan dapat menunggu pengguna memilih tempat menyimpannya.
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -83,6 +91,8 @@ function NewKey({
 }) {
   const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
   const [problem, setProblem] = useState<string | null>(null);
+  const { session, space } = useSession();
+  const owner = session.shared ? (space?.name ?? null) : null;
 
   if (keys === null)
     return (
@@ -119,7 +129,7 @@ function NewKey({
           >
             {copy === "done" ? "Tersalin" : "Salin"}
           </button>
-          <button type="button" className="btn sm" onClick={() => downloadKey(keys)}>
+          <button type="button" className="btn sm" onClick={() => downloadKey(keys, owner)}>
             Unduh berkas
           </button>
         </div>
@@ -128,6 +138,7 @@ function NewKey({
         )}
       </div>
       <p className="dim">
+        {owner !== null && `Kunci ini hanya untuk cadangan ruang ${owner}. `}
         Simpan di pengelola kata sandi atau tempat aman lain di luar server ini. Kunci ini hanya
         ditampilkan sekarang dan tidak dikirim ke server. Jika halaman ini dibuka ulang sebelum
         disimpan, buat dan simpan kunci yang baru.{" "}
@@ -245,6 +256,8 @@ function KeyCard({
   onChoice: (choice: KeyChoice) => void;
   children: ReactNode;
 }) {
+  const { session, space } = useSession();
+  const command = setupCommand(session.role, space?.id ?? "main");
   const options: { value: KeyChoice; label: string; note: ReactNode }[] = [
     {
       value: "existing",
@@ -287,8 +300,14 @@ function KeyCard({
       footer={
         !supported && (
           <span>
-            Peramban ini belum dapat membuat kunci baru. Perbarui peramban Anda, atau jalankan{" "}
-            <code>sudo shiplite backup-setup</code> di terminal server.
+            Peramban ini belum dapat membuat kunci baru. Perbarui peramban Anda, atau{" "}
+            {command === null ? (
+              "minta bantuan pengelola server."
+            ) : (
+              <>
+                jalankan <code>{command}</code> di terminal server.
+              </>
+            )}
           </span>
         )
       }
@@ -363,23 +382,27 @@ function landed({ sent, place, unread }: Lost, status: Configured | null): boole
 
 /** Hanya kunci publik, supaya muat ulang tidak menghilangkan peringatannya. Kunci privat tidak pernah disimpan. */
 const SENT_KEY = "shiplite:backup-key-sent";
-const sentKey = {
-  read(): string | null {
-    try {
-      const text = sessionStorage.getItem(SENT_KEY);
-      return text !== null && isPublicKey(text) ? text : null;
-    } catch {
-      return null;
-    }
-  },
-  write(publicKey: string | null): void {
-    try {
-      if (publicKey === null) sessionStorage.removeItem(SENT_KEY);
-      else sessionStorage.setItem(SENT_KEY, publicKey);
-    } catch {
-      // Penyimpanan peramban diblokir: peringatannya hanya ada selama halaman terbuka.
-    }
-  },
+/** Every space has its own storage and key. */
+const sentKeyOf = (space: string) => {
+  const name = space === "main" ? SENT_KEY : `${SENT_KEY}:${space}`;
+  return {
+    read(): string | null {
+      try {
+        const text = sessionStorage.getItem(name);
+        return text !== null && isPublicKey(text) ? text : null;
+      } catch {
+        return null;
+      }
+    },
+    write(publicKey: string | null): void {
+      try {
+        if (publicKey === null) sessionStorage.removeItem(name);
+        else sessionStorage.setItem(name, publicKey);
+      } catch {
+        // Penyimpanan peramban diblokir: peringatannya hanya ada selama halaman terbuka.
+      }
+    },
+  };
 };
 
 function LostNotice({
@@ -490,6 +513,8 @@ function StorageForm({
   const confirm = useConfirm();
   const navigate = useNavigate();
   const toast = useToast();
+  const space = useSession().space?.id ?? "main";
+  const sentKey = useMemo(() => sentKeyOf(space), [space]);
   const [storage, setStorage] = useState({ ...EMPTY, ...(status && fieldsOf(status)) });
   /** Tetap selama halaman terbuka, supaya bagiannya tidak menutup sendiri saat diketik. */
   const [regionShown] = useState(storage.region !== "auto");
@@ -546,7 +571,7 @@ function StorageForm({
   const typeable = !saving && (!unknown || !lost.onPage);
   useEffect(() => {
     if (settled) sentKey.write(null);
-  }, [settled]);
+  }, [settled, sentKey]);
   useEffect(() => {
     if (!locked) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();

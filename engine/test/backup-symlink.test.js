@@ -9,7 +9,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { asAppUser } from "../lib/app-files.js";
 import { restoreAndStart } from "../lib/backup-admin.js";
 import { BackupError, objectKey, readBackupState, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
 import { encryptFile, generateBackupKeys } from "../lib/backup-crypto.js";
@@ -539,5 +540,83 @@ describe("folder kerja", () => {
     const nested = { ...c.ctx, paths: { ...env.paths, backupTmp: path.join(backupTmp, "job-20261222000000-abcdef") } };
     await assert.rejects(verifyBackup(nested, s3.client, "words", "latest", keys.privateKey), /tidak aman/);
     assert.deepEqual(fs.readdirSync(outside), ["rahasia"]);
+  });
+});
+
+describe("a declared path below a symlink", () => {
+  it("a symlink above the path that leaves the shared folder is refused and nothing is uploaded; one that stays inside is followed as in 0.5", async () => {
+    const target = await app(["data/biasa", "data/link/rahasia/shadow"]);
+    const data = path.join(target.shared, "data");
+    fs.writeFileSync(path.join(data, "biasa"), "x");
+    fs.mkdirSync(path.join(data, "asli", "rahasia"), { recursive: true });
+    fs.writeFileSync(path.join(data, "asli", "rahasia", "shadow"), "di dalam");
+
+    // Out of shared: refused, nothing uploaded.
+    fs.symlinkSync(outside, path.join(data, "link"));
+    const bad = storage();
+    const refusedBackup = (await runBackup(context(bad).ctx)).words;
+    assert.deepEqual([refusedBackup?.ok, bad.objects.size], [false, 0]);
+    assert.match(refusedBackup?.error ?? "", /^data\/link\/rahasia\/shadow: data\/link adalah symlink/);
+    assert.deepEqual(fs.readdirSync(env.paths.backupTmp), []);
+
+    // Inside shared: followed, the file is backed up (a nightly backup that worked on 0.5 keeps working).
+    fs.rmSync(path.join(data, "link"), { force: true });
+    fs.symlinkSync("asli", path.join(data, "link"));
+    const good = storage();
+    const madeOk = (await runBackup(context(good).ctx)).words;
+    assert.equal(madeOk?.error, null);
+    assert.equal(good.objects.size, 1);
+  });
+
+  it("the restore is refused before the app stops; with a folder in its place the same backup is restored", async () => {
+    const target = await app(["data/sub/dalam/isi"]);
+    const sub = path.join(target.shared, "data", "sub");
+    fs.mkdirSync(path.join(sub, "dalam"), { recursive: true });
+    fs.writeFileSync(path.join(sub, "dalam", "isi"), "cadangan");
+    const s3 = storage();
+    assert.equal((await runBackup(context(s3).ctx)).words?.error, null);
+
+    fs.renameSync(sub, path.join(target.shared, "data", "lama"));
+    fs.mkdirSync(path.join(outside, "dalam"));
+    fs.writeFileSync(path.join(outside, "dalam", "isi"), "milik orang lain");
+    fs.symlinkSync(outside, sub);
+    const c = context(s3);
+    await assert.rejects(restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: false }), (/** @type {unknown} */ e) => {
+      assert.ok(e instanceof BackupError);
+      assert.match(e.message, /data tidak diubah:\n  - data\/sub\/dalam\/isi: data\/sub adalah symlink/);
+      return true;
+    });
+    assert.deepEqual(c.calls.filter((call) => call.startsWith("systemctl")), []);
+    assert.deepEqual(fs.readdirSync(path.join(outside, "dalam")), ["isi"]);
+    assert.equal(fs.readFileSync(path.join(outside, "dalam", "isi"), "utf8"), "milik orang lain");
+
+    // A symlink that stays inside shared is followed, so the restore writes through it as 0.5 did.
+    fs.unlinkSync(sub);
+    fs.mkdirSync(path.join(target.shared, "data", "nyata", "dalam"), { recursive: true });
+    fs.symlinkSync("nyata", sub);
+    await restoreAndStart(context(s3).ctx, "words", "latest", keys.privateKey, { withEnv: false });
+    assert.equal(fs.readFileSync(path.join(target.shared, "data", "nyata", "dalam", "isi"), "utf8"), "cadangan");
+  });
+});
+
+describe("work in the data folder of an app on a real server", () => {
+  // Here `unshare` is refused, because these tests do not run as root. backup-root.test.js has the case where it works.
+  it("without the view of the app nothing runs at all: no other way to the files", { skip: process.getuid?.() === 0 ? "not as root" : false }, async () => {
+    const target = await app(["data/isi"]);
+    const data = path.join(target.shared, "data");
+    fs.writeFileSync(path.join(data, "isi"), "x");
+    const own = `${process.getuid?.()}\n`;
+    const { sys } = fakeSystem({ runHook: (cmd) => (cmd === "id" ? { status: 0, stdout: own, stderr: "" } : undefined) });
+    const root = mock.method(/** @type {{ getuid: () => number }} */ (process), "getuid", () => 0);
+    try {
+      const user = asAppUser(sys, target);
+      const refused = /tidak dapat dipisahkan dari aplikasi lain/;
+      assert.throws(() => user.call("mkdirs", { base: data, folders: ["baru"] }), refused);
+      assert.throws(() => user.call("inspect", { file: path.join(data, "isi") }), refused);
+      assert.throws(() => user.run("touch", [path.join(data, "sentuh")]), refused);
+    } finally {
+      root.mock.restore();
+    }
+    assert.deepEqual(fs.readdirSync(data), ["isi"]);
   });
 });

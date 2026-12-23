@@ -3,7 +3,11 @@ import { createPortal } from "react-dom";
 import { IconTick } from "../icons";
 
 export type MenuItem = {
+  /** If two items can have the same label. */
+  id?: string;
   label: string;
+  /** Beside the label. */
+  note?: string;
   icon?: ReactNode;
   /** Pilihan satu dari beberapa: `true` = yang sedang dipakai. */
   checked?: boolean;
@@ -13,15 +17,22 @@ export type MenuItem = {
 
 const EDGE = 8;
 
-/** Tombol ikon yang membuka menu kecil. `label` = nama tombol untuk pembaca layar. */
+/**
+ * Tombol ikon yang membuka menu kecil. `label` = nama tombol untuk pembaca layar. `wide` = the menu stands below the button,
+ * from its left edge and at least as wide.
+ */
 export function Menu({
   label,
   icon,
   items,
+  className = "btn icon",
+  wide = false,
 }: {
   label: string;
   icon: ReactNode;
   items: MenuItem[];
+  className?: string;
+  wide?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -31,8 +42,9 @@ export function Menu({
     const list = menu.current;
     const from = button.current?.getBoundingClientRect();
     if (!open || !list || !from) return;
+    if (wide) list.style.width = `${Math.max(list.offsetWidth, from.width)}px`;
     const left = Math.min(
-      from.right - list.offsetWidth,
+      wide ? from.left : from.right - list.offsetWidth,
       window.innerWidth - list.offsetWidth - EDGE,
     );
     const top = Math.min(from.bottom + 4, window.innerHeight - list.offsetHeight - EDGE);
@@ -55,7 +67,7 @@ export function Menu({
       window.removeEventListener("resize", away);
       window.removeEventListener("scroll", away, true);
     };
-  }, [open]);
+  }, [open, wide]);
 
   const close = () => {
     setOpen(false);
@@ -81,7 +93,7 @@ export function Menu({
     <>
       <button
         type="button"
-        className="btn icon"
+        className={className}
         ref={button}
         aria-label={label}
         title={label}
@@ -97,7 +109,7 @@ export function Menu({
             {items.map((item) => (
               // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-checked hanya diisi pada menuitemradio
               <button
-                key={item.label}
+                key={item.id ?? item.label}
                 type="button"
                 role={item.checked === undefined ? "menuitem" : "menuitemradio"}
                 aria-checked={item.checked}
@@ -110,7 +122,10 @@ export function Menu({
                 }}
               >
                 {item.icon}
-                {item.label}
+                <span>
+                  {item.label}
+                  {item.note && <small>{item.note}</small>}
+                </span>
                 {item.checked && <IconTick className="end" />}
               </button>
             ))}

@@ -1,4 +1,4 @@
-import type { DnsStatus, DomainCheck, JobView } from "../api";
+import type { DnsStatus, DomainCheck, JobView, Session } from "../api";
 import { sentence } from "../format";
 import type { ToastInput } from "../toast";
 import type { Status } from "../ui/controls";
@@ -37,12 +37,26 @@ export function conflictText(reason: string | null): string {
   const owner = /^dipakai app "(.+)"$/.exec(reason ?? "")?.[1];
   if (owner)
     return `Domain ini sudah digunakan oleh aplikasi ${owner}. Hapus domain ini dari salah satu deploy.json, lalu lakukan deployment.`;
+  // The app is in a space this user cannot see.
+  if (reason === "dipakai app lain")
+    return "Domain ini sudah digunakan oleh aplikasi lain di server ini. Hubungi pengelola server jika domain ini milik Anda.";
   const types = /^sudah punya record (\S+) yang tidak dibuat platform$/.exec(reason ?? "")?.[1];
   if (types)
     return `Sudah ada catatan ${types.split("+").join(" dan ")} yang tidak dibuat oleh Shiplite. Hapus catatan tersebut di Cloudflare, lalu sinkronkan DNS.`;
   const text = sentence(reason);
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/** Address for a DNS record made by hand; null = not known. */
+export const serverAddress = (dns: DnsStatus | null): string | null =>
+  (dns?.configured ? dns.originIp : null) ?? dns?.serverIp ?? null;
+
+/** Is it left to a manager to ask for that address elsewhere? The DNS state could not be read, and it has the address. */
+export const asksDoors = (
+  role: Session["role"],
+  dns: DnsStatus | null,
+  error: string | null,
+): boolean => role === "manager" && error !== null && serverAddress(dns) === null;
 
 // ---- Automatic or manual ------------------------------------------------------------------------
 

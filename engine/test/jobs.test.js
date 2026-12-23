@@ -11,6 +11,8 @@ import { DeployError } from "../lib/errors.js";
 import { JOB_ID_RE, listJobs, pruneJobs, readJob, runJob, startJob, stopJob } from "../lib/jobs.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { writeSetup } from "../lib/runtime.js";
+import { updateSpace } from "../lib/spaces.js";
+import { measureDisk } from "../lib/space-units.js";
 import { realStream } from "../lib/system.js";
 import { fakeCloudflare, createTestEnv, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
 
@@ -117,7 +119,7 @@ describe("startJob", () => {
       const job = await startJob(ctx, request);
       assert.match(job.id, JOB_ID_RE);
       assert.deepEqual(job, {
-        id: job.id, type: request.type, target: request.target, actor: "budi", startedAt: job.startedAt, finishedAt: null, status: "running", error: null,
+        id: job.id, type: request.type, target: request.target, space: "main", actor: "budi", startedAt: job.startedAt, finishedAt: null, status: "running", error: null,
       });
       assert.equal(job.id.slice(0, 14), job.startedAt.replace(/\D/g, "").slice(0, 14));
       assert.deepEqual(started(calls), [
@@ -531,9 +533,11 @@ describe("app-exec", () => {
         [
           "--property", "NoNewPrivileges=yes", "--property", "PrivateDevices=yes",
           "--property", "InaccessiblePaths=-/run/user -/run/dbus",
-          "--quiet", "--wait", "--pipe", "--uid=app-words", "--gid=app-words",
+          "--quiet", "--wait", "--pipe", "--uid=app-words", "--gid=app-words", "--slice=shiplite-main.slice",
           `--unit=shiplite-exec-${job.id}`, "--expand-environment=no", "--property", "TimeoutStopSec=30",
           "--property", "MemoryMax=200M",
+          "--property", "ProtectProc=invisible", "--property", `TemporaryFileSystem=${env.paths.apps}:ro`,
+          "--property", `BindPaths=${app.dir}`,
           "--property", `EnvironmentFile=${app.env}`, "--property", `WorkingDirectory=${app.current}`,
           "--property", "RuntimeMaxSec=600", "--setenv=NODE_ENV=production", "--setenv=PORT=4300",
           "--", `${env.paths.runtimes}/node/24/bin/node`, "cli.js", "a b", "$HOME", "${X}",
@@ -633,6 +637,58 @@ describe("app-exec", () => {
     assert.equal(fs.existsSync(path.join(jobDir(id), "stop")), false);
   });
 
+  it("out of memory in a space with a quota: the message names both limits", async () => {
+    addApp("words", nodeManifest("words", { memory: "200M" }));
+    const { ctx } = context(
+      { runHook: (_cmd, args) => (args.includes("Result") ? { status: 0, stdout: "oom-kill\n", stderr: "" } : undefined) },
+      { stream: async () => 1 },
+    );
+    await updateSpace(ctx, "main", { limits: { memoryMb: 500, diskMb: 1000 } });
+    const { id } = await startJob(ctx, exec());
+    assert.equal(
+      (await runJob(ctx, id)).error,
+      "kehabisan memori: batas perintah ini 200 MB, atau jatah RAM ruang sebesar 500 MB habis dipakai bersama aplikasi lain di ruang ini",
+    );
+  });
+
+  for (const code of [0, 1]) {
+    it(`a command that ends with ${code} in a full space starts a new disk measurement; in one with room it does not`, async () => {
+      addApp("words");
+      let mb = 1200;
+      const { ctx, calls } = context(
+        { runHook: (_cmd, args) => (args.includes("du") ? { status: 0, stdout: `${mb * 1024}\ttotal\n`, stderr: "" } : undefined) },
+        { stream: async () => code },
+      );
+      await updateSpace(ctx, "main", { limits: { memoryMb: 500, diskMb: 1000 } });
+      const measure = "systemd-run --quiet --collect --unit=shiplite-measure-main -- /usr/local/bin/shiplite space measure main";
+      const run = async () => {
+        calls.length = 0;
+        const { id } = await startJob(ctx, exec());
+        await runJob(ctx, id);
+        return calls.filter((call) => call === measure).length;
+      };
+      await measureDisk(ctx, "main");
+      assert.equal(await run(), 1);
+      mb = 999;
+      await measureDisk(ctx, "main");
+      assert.equal(await run(), 0);
+    });
+  }
+
+  it("a command that ended well stays so when the list of spaces cannot be read by then", async () => {
+    addApp("words");
+    const { ctx } = context({}, {
+      stream: async () => {
+        fs.mkdirSync(path.dirname(env.paths.spaces), { recursive: true });
+        fs.writeFileSync(env.paths.spaces, "{rusak");
+        return 0;
+      },
+    });
+    const { id } = await startJob(ctx, exec());
+    const ended = await runJob(ctx, id);
+    assert.deepEqual([ended.status, ended.error], ["ok", null]);
+  });
+
   for (const [result, memory, error] of [
     ["oom-kill", "200M", "kehabisan memori (batas 200 MB)"],
     ["oom-kill", "1G", "kehabisan memori (batas 1024 MB)"],
@@ -728,12 +784,16 @@ describe("runJob", () => {
   it("sys.log dan keluaran perintah masuk log pekerjaan, bukan journald; perintah tanya-jawab tidak ikut", async () => {
     addApp("words");
     const { ctx, logs } = context({
-      runHook: (cmd) => (cmd === "caddy" ? { status: 0, stdout: "", stderr: "Valid configuration" } : undefined),
+      // Not from Caddy: its answer is about the sites of all apps, so it is left out (space-domains.test.js).
+      runHook: (cmd, args) => {
+        if (cmd === "caddy") return { status: 0, stdout: "", stderr: "Valid configuration" };
+        return cmd === "systemctl" && args[0] === "daemon-reload" ? { status: 0, stdout: "", stderr: "Units were reloaded" } : undefined;
+      },
     });
     const job = await startJob(ctx, plain("app-remove", "words", { purge: false }));
     logs.length = 0;
     assert.equal((await runJob(ctx, job.id)).status, "ok");
-    assert.equal(readJob(ctx, job.id, 0).text, 'Valid configuration\nApp "words" dihapus.\n');
+    assert.equal(readJob(ctx, job.id, 0).text, 'Units were reloaded\nApp "words" dihapus.\n');
     assert.deepEqual(logs, []);
     assert.equal(fs.existsSync(appPaths(env.paths, "words").registration), false);
   });

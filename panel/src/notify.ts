@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import net from "node:net";
 import type { Config } from "./config.js";
+import { MAIN_SPACE, PANEL_SPACE } from "./store.js";
 
 // Pengiriman keluar: pesan Telegram (Bot API) dan heartbeat ke Healthchecks.io.
 // Token bot dan URL ping tidak pernah masuk ke pesan error atau log.
@@ -158,11 +159,11 @@ export function createDiscordNotifier(
 const fingerprint = (...parts: string[]) =>
   createHash("sha256").update(parts.join("\n")).digest("hex");
 
+/** Telegram and Discord of the server or of one space. The values are secrets. */
+export type ChannelSettings = Pick<Config, "telegram" | "discordWebhookUrl">;
+
 /** Saluran yang siap mengirim menurut pengaturan; token tanpa chat ID belum mengirim. */
-export function createChannels(
-  config: Pick<Config, "telegram" | "discordWebhookUrl">,
-  fetchFn: FetchFn = fetch,
-): Channel[] {
+export function createChannels(config: ChannelSettings, fetchFn: FetchFn = fetch): Channel[] {
   const channels: Channel[] = [];
   const { telegram, discordWebhookUrl } = config;
   if (telegram !== null && telegram.chatId !== null)
@@ -179,6 +180,18 @@ export function createChannels(
     });
   return channels;
 }
+
+/**
+ * Where messages for a space go; null and the panel app = the server. The main space uses the server's channels until it
+ * has its own. No other space does. `saved` is read each time, so a change needs no restart.
+ */
+export const createChannelsFor =
+  (server: Channel[], saved: (space: string) => ChannelSettings, fetchFn: FetchFn = fetch) =>
+  (space: string | null): Channel[] => {
+    if (space === null || space === PANEL_SPACE) return server;
+    const own = createChannels(saved(space), fetchFn);
+    return own.length === 0 && space === MAIN_SPACE ? server : own;
+  };
 
 /** Ping Healthchecks.io: kalau ping berhenti datang, Healthchecks.io yang memberi tahu. */
 export function createHeartbeat(url: string, fetchFn: FetchFn = fetch, timeoutMs = 10_000) {

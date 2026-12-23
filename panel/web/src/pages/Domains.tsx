@@ -6,7 +6,6 @@ import {
   type DnsZone,
   errorText,
   getDns,
-  getDoors,
   getOriginPlan,
   type JobView,
   moveOrigin,
@@ -23,6 +22,7 @@ import {
 } from "../lib/dns-words";
 import { joinWords } from "../lib/runtime-rules";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { useToast } from "../toast";
 import { CertPill, CertProblem } from "../ui/cert";
 import { Card, Empty, Field, Notice, PageHead, Pill, Spinner, type Status } from "../ui/controls";
@@ -33,6 +33,7 @@ import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
 import { ManualDomains } from "./domains/ManualDomains";
 import { ModeDialog } from "./domains/ModeDialog";
+import { useServerAddress } from "./domains/use-server-address";
 
 type Configured = Extract<DnsStatus, { configured: true }>;
 type State = DnsZone["domains"][number]["state"] | "outside";
@@ -63,7 +64,8 @@ function advice({ state, reason }: Row, status: Configured): string | null {
 export function DomainsPage() {
   const toast = useToast();
   const { data, error, loading, reload } = useLive(getDns, null);
-  const { data: doors } = useLive(getDoors, null);
+  const ip = useServerAddress(data, error);
+  const frozen = useSession().space?.frozen === true;
   const apps = useOverview().data?.apps ?? null;
   const [plan, setPlan] = useState<OriginPlan | null>(null);
   const [change, setChange] = useState<DomainDns | null>(null);
@@ -112,21 +114,18 @@ export function DomainsPage() {
       {status && <ZoneNotices status={status} onPlan={setPlan} />}
       {status && automatic > 0 && <DomainTable status={status} onMode={setChange} />}
       {data && manual && manual.length > 0 && (
-        <ManualDomains
-          items={manual}
-          dns={data}
-          ip={status?.originIp ?? doors?.ip ?? null}
-          onMode={setChange}
-        />
+        <ManualDomains items={manual} dns={data} ip={ip} onMode={setChange} />
       )}
       {manual?.length === 0 && automatic === 0 && (
         <Card>
           <Empty
             title="Belum ada domain"
             action={
-              <Link className="btn" to="/apps/new">
-                Tambah aplikasi
-              </Link>
+              !frozen && (
+                <Link className="btn" to="/apps/new">
+                  Tambah aplikasi
+                </Link>
+              )
             }
           >
             Domain tampil di sini setelah aplikasi yang menggunakannya selesai di-deploy.

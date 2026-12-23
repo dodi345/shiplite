@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobView } from "../../web/src/api";
-import { watchJobs } from "../../web/src/lib/job-watch";
+import { blocking, findRunning, watchJobs } from "../../web/src/lib/job-watch";
 
 const job = (extra: Partial<JobView> = {}): JobView => ({
   id: "a",
@@ -32,7 +32,7 @@ it("pekerjaan yang sudah berjalan ditemukan walau pemeriksaan pertama gagal", as
   const { list, shown } = setup(failed);
   list.mockResolvedValue([job()]);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(shown).toHaveBeenLastCalledWith(job());
+  expect(shown).toHaveBeenLastCalledWith([job()]);
 });
 
 it("tanpa pekerjaan berjalan, server tidak ditanya terus", async () => {
@@ -46,11 +46,11 @@ it("selesai: penanda hilang, hasil dan onDone dipanggil sekali", async () => {
   await vi.advanceTimersByTimeAsync(0);
   const onDone = vi.fn();
   watch.follow(job(), onDone);
-  expect(shown).toHaveBeenLastCalledWith(job());
+  expect(shown).toHaveBeenLastCalledWith([job()]);
   const done = job({ status: "failed", error: "x" });
   list.mockResolvedValue([done]);
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(shown).toHaveBeenLastCalledWith(null);
+  expect(shown).toHaveBeenLastCalledWith([]);
   expect(finished.mock.calls).toEqual([[done]]);
   expect(onDone.mock.calls).toEqual([[done]]);
 });
@@ -92,7 +92,7 @@ it("benar-benar hilang: penanda dihapus, onDone tidak dipanggil", async () => {
   const onDone = vi.fn();
   watch.follow(job(), onDone);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(shown).toHaveBeenLastCalledWith(null);
+  expect(shown).toHaveBeenLastCalledWith([]);
   list.mockClear();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(list).not.toHaveBeenCalled();
@@ -111,7 +111,7 @@ it("pekerjaan yang baru diikuti tidak ditimpa jawaban pemeriksaan sebelumnya", a
   watch.follow(next);
   reply([]);
   await vi.advanceTimersByTimeAsync(0);
-  expect(shown).toHaveBeenLastCalledWith(next);
+  expect(shown).toHaveBeenLastCalledWith([job(), next]);
 });
 
 it("setelah berhenti tidak ada pemeriksaan lagi", async () => {
@@ -142,7 +142,7 @@ it("look: pekerjaan yang jawabannya hilang ditemukan walau halaman sudah diam", 
   list.mockImplementationOnce(failed).mockResolvedValue([job()]);
   watch.look();
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(shown).toHaveBeenLastCalledWith(job());
+  expect(shown).toHaveBeenLastCalledWith([job()]);
 });
 
 it("look: pekerjaan yang baru dicatat server beberapa saat kemudian tetap ditemukan, lalu berhenti mencari", async () => {
@@ -153,7 +153,7 @@ it("look: pekerjaan yang baru dicatat server beberapa saat kemudian tetap ditemu
   expect(shown).not.toHaveBeenCalled();
   list.mockResolvedValue([job()]);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(shown).toHaveBeenLastCalledWith(job());
+  expect(shown).toHaveBeenLastCalledWith([job()]);
 
   list.mockResolvedValue([job({ status: "ok" })]);
   await vi.advanceTimersByTimeAsync(60_000);
@@ -176,7 +176,7 @@ it("look: tetap mencari setelah pekerjaan yang sedang diikuti berakhir", async (
   const next = job({ id: "b" });
   list.mockResolvedValue([next, done]);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(shown).toHaveBeenLastCalledWith(next);
+  expect(shown).toHaveBeenLastCalledWith([next]);
 });
 
 it("tab yang diam memeriksa sekali saat terlihat lagi", async () => {
@@ -189,7 +189,7 @@ it("tab yang diam memeriksa sekali saat terlihat lagi", async () => {
   list.mockResolvedValue([job()]);
   watch.wake();
   await vi.advanceTimersByTimeAsync(0);
-  expect(shown).toHaveBeenLastCalledWith(job());
+  expect(shown).toHaveBeenLastCalledWith([job()]);
 });
 
 it("setelah berhenti, look tidak menyalakan pemeriksaan lagi", async () => {
@@ -200,4 +200,96 @@ it("setelah berhenti, look tidak menyalakan pemeriksaan lagi", async () => {
   watch.look();
   await vi.advanceTimersByTimeAsync(30_000);
   expect(list).not.toHaveBeenCalled();
+});
+
+describe("a freeze beside another job", () => {
+  const freeze = job({ id: "f", type: "space-freeze", target: "Toko Budi" });
+  const ended = (one: JobView): JobView => ({ ...one, status: "ok" });
+
+  it("both are shown, and the end of each is told once, in either order", async () => {
+    for (const [first, second] of [
+      [job(), freeze],
+      [freeze, job()],
+    ] as const) {
+      const { list, shown, finished, watch } = setup();
+      await vi.advanceTimersByTimeAsync(0);
+      const firstDone = vi.fn();
+      const secondDone = vi.fn();
+      watch.follow(job(), first.id === "a" ? firstDone : secondDone);
+      watch.follow(freeze, first.id === "f" ? firstDone : secondDone);
+      list.mockResolvedValue([job(), freeze]);
+      expect(shown).toHaveBeenLastCalledWith([job(), freeze]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      list.mockResolvedValue([ended(first), second]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(shown).toHaveBeenLastCalledWith([second]);
+      expect(finished.mock.calls).toEqual([[ended(first)]]);
+      list.mockResolvedValue([ended(first), ended(second)]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(shown).toHaveBeenLastCalledWith([]);
+      expect(finished.mock.calls).toEqual([[ended(first)], [ended(second)]]);
+      expect(firstDone.mock.calls).toEqual([[ended(first)]]);
+      expect(secondDone.mock.calls).toEqual([[ended(second)]]);
+      watch.stop();
+    }
+  });
+
+  it("both end between two looks", async () => {
+    const { list, finished, watch } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    watch.follow(job());
+    watch.follow(freeze);
+    list.mockResolvedValue([ended(freeze), ended(job())]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(finished.mock.calls).toEqual([[ended(job())], [ended(freeze)]]);
+  });
+
+  it("one started elsewhere is found while another is followed", async () => {
+    const { list, shown, finished, watch } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    watch.follow(job());
+    list.mockResolvedValue([freeze, job()]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(shown).toHaveBeenLastCalledWith([job(), freeze]);
+    list.mockResolvedValue([ended(freeze), job()]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(finished.mock.calls).toEqual([[ended(freeze)]]);
+  });
+
+  it("one that cannot be looked up does not hold back the end of the other", async () => {
+    const { list, find, shown, finished, watch } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    watch.follow(job());
+    watch.follow(freeze);
+    find.mockImplementation(failed);
+    list.mockResolvedValue([ended(freeze)]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(finished.mock.calls).toEqual([[ended(freeze)]]);
+    expect(shown).toHaveBeenLastCalledWith([job()]);
+    find.mockResolvedValue(ended(job()));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(finished.mock.calls).toEqual([[ended(freeze)], [ended(job())]]);
+  });
+
+  it("a page looks for its own job among all", () => {
+    const jobs = [freeze, job({ target: "kasir" })];
+    expect(findRunning(jobs, "backup-now", "kasir")?.id).toBe("a");
+    expect(findRunning(jobs, "backup-now", null)).toBeNull();
+    expect(findRunning([], "backup-now", null)).toBeNull();
+  });
+});
+
+describe("blocking: what a new job waits for", () => {
+  const command = job({ id: "b", type: "app-exec", target: "toko" });
+  it("a command holds up nothing else on a shared server", () => {
+    expect(blocking([command], true)).toEqual([]);
+    expect(blocking([command], true, "blog")).toEqual([]);
+  });
+  it("but it holds up a change to its own app", () =>
+    expect(blocking([command], true, "toko")).toEqual([command]));
+  it("on a server of one person everything waits, as before", () =>
+    expect(blocking([command], false)).toEqual([command]));
+  it("other jobs always count", () => {
+    expect(blocking([command, job()], true)).toEqual([job()]);
+  });
 });

@@ -9,6 +9,9 @@ export class DeployError extends Error {
   }
 }
 
+/** Not there, or not for the caller: the agent answers both the same (lib/agent.js). */
+export class NotFoundError extends DeployError {}
+
 export class RuntimeError extends Error {
   /** @param {string} message */
   constructor(message) {

@@ -1,0 +1,268 @@
+# Shiplite Fase 4: Database (rancangan teknis)
+
+Status: **menunggu persetujuan pemilik.** Ditulis 2026-12-23 atas permintaannya ("iya, tulis"). Isinya dicocokkan dengan kode
+`v0.6.0` yang sedang dikerjakan. Rilis sasaran: `v0.7.0`, sesudah Ruang dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah
+server).
+
+## Tujuan
+
+Aplikasi yang memerlukan PostgreSQL atau MySQL dapat dipakai dari panel, baik databasenya dibuat Shiplite, sudah ada di server
+itu, maupun berada di layanan lain. Semuanya dapat diuji, dicadangkan, dan dipulihkan.
+
+Permintaan pemilik (2026-12-23): "sekarang ini berdasarkan resource resource yang gua pake, tapi kan harus compatible juga kalo
+user pake db local vm".
+
+**Bukan tujuan v0.7.0:**
+- Redis, MongoDB, dan database lain. Aplikasi tetap dapat memakainya lewat variabel, tanpa dibantu panel.
+- Membuka port database ke internet, replika, atau pemulihan ke detik tertentu.
+- Penyunting tabel dan SQL di panel. Untuk itu ada jalan aman dari laptop (bagian 8).
+- Naik versi utama, misalnya PostgreSQL 16 ke 18.
+
+**Anti-tujuan:**
+- Mengubah, memperbarui, atau menghapus layanan database yang tidak dipasang Shiplite.
+- Menyarankan database server kepada aplikasi kecil yang cukup dengan SQLite.
+- Membuat server 1 GB kehabisan RAM tanpa peringatan.
+
+## Keadaan sekarang (hasil pemeriksaan kode)
+
+| Bagian | Keadaan |
+|---|---|
+| Akses ke database | Aplikasi boleh menghubungi `127.0.0.1` dan alamat luar. Isolasi 0.6 tidak menghalanginya |
+| Urutan menyala | Sejak 0.6, aplikasi menunggu PostgreSQL, MySQL, MariaDB, dan Redis di server yang sama. Sebelumnya aplikasi dapat berhenti mencoba setelah sekitar 25 detik |
+| PHP | Ekstensi MySQL, PostgreSQL, dan Redis sudah tersedia |
+| Cadangan | Hanya berkas di `shared/` dan variabel. Database server tidak ikut |
+| **Ukuran cadangan** | **Arsip dibaca utuh ke memori, paling besar 256 MB.** Tidak cukup untuk database |
+| Penyiapan aplikasi | `deploy.json` dapat menjalankan migrasi lewat `release`, tetapi databasenya harus sudah ada sebelum deployment pertama |
+
+## Pendekatan yang dipertimbangkan
+
+**Cara menjalankan database di server**
+1. **Paket Ubuntu, satu layanan untuk seluruh server, satu database dan satu pengguna per kebutuhan.** *(Dipilih.)* Hemat RAM,
+   dan pembaruan keamanannya datang dari Ubuntu.
+2. **Satu layanan per aplikasi.** Pemisahan paling tegas. Ditolak: setiap layanan memakai RAM sendiri.
+3. **Container.** Pilihan versi lebih bebas. Ditolak: Shiplite tidak memakai Docker, dan Docker sendiri memakai RAM.
+
+**Database yang sudah ada di server**
+1. **Dihubungkan lewat alamat, nama pengguna, dan kata sandi.** *(Dipilih.)* Berlaku sama untuk paket Ubuntu, Docker, dan
+   pemasangan sendiri, dan Shiplite tidak memerlukan hak admin.
+2. **Diambil alih penuh.** Ditolak: Shiplite dapat merusak pengaturan yang tidak dikenalnya.
+
+**Tempat menyimpan cadangannya**
+1. **Cadangan sendiri per database.** *(Dipilih.)* Satu database dapat dipakai beberapa aplikasi, dan dapat dipulihkan tanpa
+   mengembalikan berkas aplikasinya.
+2. **Di dalam arsip aplikasi.** Ditolak: data ganda jika dipakai bersama, dan memulihkan salah satunya selalu memulihkan keduanya.
+
+## Keputusan
+
+### 1. Dua jenis database
+
+| | Dibuat Shiplite | Dihubungkan |
+|---|---|---|
+| Letak | Server ini | Server ini (paket, Docker, pemasangan sendiri) atau layanan lain (Supabase, Neon, hosting) |
+| Yang diisi pengguna | Nama | Alamat, port, nama database, pengguna, kata sandi, atau satu alamat lengkap |
+| Jenis yang didukung | PostgreSQL, MariaDB | PostgreSQL, MariaDB, MySQL |
+| Tes koneksi | ya | ya |
+| Cadangan | nyala | Pilihan. Diusulkan nyala jika di server ini, mati jika di layanan lain |
+| Pemulihan | ya | Ke database kosong yang disediakan pengguna |
+| Reset kata sandi, hapus database | ya | Tidak. **Lepaskan** hanya menghapus catatannya di Shiplite |
+
+- **MariaDB dipasang untuk aplikasi MySQL**, karena RAM-nya jauh lebih kecil dan berjalan dengan Laravel serta sebagian besar aplikasi MySQL.
+  Panel menamainya "MariaDB (untuk aplikasi MySQL)". Aplikasi yang harus memakai MySQL asli memakai jalur **Dihubungkan**.
+- Satu database milik satu ruang dan dapat dipakai beberapa aplikasi di ruang itu, misalnya API dan halaman adminnya.
+
+### 2. Memasang layanan
+
+- Pengelola menekan **Pasang PostgreSQL** atau **Pasang MariaDB**, seperti memasang runtime. Setelah itu anggota setiap ruang dapat
+  membuat database sendiri.
+- Versi mengikuti Ubuntu 24.04: PostgreSQL 16 dan MariaDB 10.11. Unduhannya 91 MB dan 35 MB; ruang disk 353 MB dan 265 MB.
+- Sebelum memasang, panel menampilkan RAM yang tersedia dan perkiraan sesudahnya. Jika tersisa kurang dari 200 MB, panel
+  memperingatkan dan meminta persetujuan terpisah.
+- Pengaturan hemat memori ditulis sebagai satu berkas tambahan, menurut RAM server. Pengguna yang mengubah berkas lain tidak
+  tertimpa. Hanya mendengarkan `127.0.0.1`.
+- **Jika layanan yang sama sudah ada dari paket Ubuntu**, Shiplite memakainya untuk database baru lewat akses root lokal, dan tidak
+  mengubah pengaturannya.
+- **Jika MySQL sudah terpasang, MariaDB tidak dapat dipasang**, karena apt akan menghapus MySQL itu. Shiplite selalu memasang dengan
+  larangan menghapus paket, dan memakai MySQL yang ada untuk database baru.
+- Jika port 5432 atau 3306 dipakai hal lain, misalnya Docker, pemasangan ditolak dan panel mengusulkan jalur **Dihubungkan**.
+- Melepas layanan hanya mungkin jika tidak ada database di dalamnya, dan hanya layanan yang dipasang Shiplite.
+
+### 3. Pemisahan
+
+- Setiap database memiliki pengguna sendiri dengan kata sandi acak. Izin bawaan PostgreSQL yang membolehkan semua pengguna masuk ke
+  semua database dicabut.
+- **PostgreSQL memperlihatkan nama semua database kepada setiap pengguna.** Karena itu nama aslinya netral, misalnya `d_k3f9x2`,
+  dan nama yang mudah dibaca hanya ada di panel. MariaDB tidak memperlihatkannya, tetapi memakai aturan yang sama.
+- Batas koneksi per database: 15. Server kecil memiliki 40 seluruhnya. Pengelola dapat mengubahnya.
+- **Semua pekerjaan SQL dijalankan sebagai pemilik database itu, tidak pernah sebagai admin**: cadangan, pemulihan, dan impor.
+  Berkas SQL dapat berisi perintah, dan admin database dapat menjalankan program di server.
+- Program yang berbicara dengan database (tes, cadangan, impor) berjalan sebagai pengguna sementara tanpa hak, di dalam jatah RAM
+  ruangnya. Dengan begitu tes koneksi tidak membuka akses yang belum dimiliki aplikasi di ruang itu.
+- RAM layanan database **tidak dihitung ke jatah ruang**, karena dipakai bersama. Ukuran datanya dihitung ke jatah disk ruang.
+
+### 4. Menyambungkan ke aplikasi
+
+- Panel mengisi variabel aplikasi. Bentuknya dipilih dari `.env.example` dan framework:
+
+| Aplikasi | Variabel |
+|---|---|
+| Laravel, atau yang menyebut `DB_HOST` | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` |
+| Lainnya | `DATABASE_URL` |
+
+- Nama variabel dapat diubah sebelum disimpan. Jika variabelnya sudah berisi, panel menyebut namanya dan meminta persetujuan
+  sebelum menggantinya. Aplikasi lalu dimulai ulang.
+- **Saat menambah aplikasi**, langkah Variabel mendapat pilihan **Database: tidak perlu, buat baru, atau pakai yang ada**, supaya
+  migrasi di deployment pertama langsung berjalan. Pilihan ini diusulkan jika repositori menyebut `DB_HOST` atau `DATABASE_URL`.
+- Untuk Laravel dengan SQLite, saran yang sekarang tetap ada; database server bukan bawaan.
+- Build berjalan di GitHub, jadi **build tidak dapat membaca database di server ini**. Panduan menyebutnya.
+
+### 5. Tes koneksi
+
+- Dijalankan dari server, dengan urutan: alamat dikenal → port menjawab → sandi diterima → database ada → boleh membuat tabel.
+  Hasilnya menyebut langkah yang gagal, penyebab, dan lamanya jawaban.
+- Untuk alamat di luar server, tes juga menyebut apakah sambungannya terenkripsi. Bawaannya wajib terenkripsi. Sertifikat yang
+  tidak dikenal ditolak, kecuali pengguna mengunggah sertifikat penyedianya atau menyetujui tanpa pemeriksaan.
+- Tes tidak pernah menampilkan kata sandi. Hak membuat tabel diuji dengan tabel sementara, yang hilang saat koneksi ditutup.
+
+### 6. Cadangan dan pemulihan
+
+- Ikut jadwal harian, penyimpanan, kunci, dan lama simpan ruangnya. Ruang tanpa penyimpanan diperingatkan, seperti sekarang.
+- **Diunggah bertahap** dari disk, tidak lagi lewat memori, sehingga batas 256 MB hilang. Cadangan aplikasi memakai cara yang sama.
+  Kode ini juga diperlukan Fase 3.
+- Ruang disk diperiksa sebelum mulai. Database tetap dapat dipakai selama pencadangan.
+- Tabel MariaDB yang bukan InnoDB dapat tidak konsisten; hasil cadangannya memberi peringatan.
+- **Pemulihan tidak menimpa.** Isinya dipasang ke database baru, lalu variabel aplikasi diarahkan ke sana. Database lama disimpan 7
+  hari dan dapat dipakai kembali dengan satu tombol. Jika pemulihan gagal, aplikasi tidak terpengaruh. Panel menyebut bahwa ruang
+  disk terpakai dua kali selama itu.
+- Memulihkan aplikasi dan databasenya adalah dua tindakan. Halaman pemulihan aplikasi mengingatkan database yang dipakainya, dengan
+  waktu cadangan terdekat.
+- PostgreSQL di layanan lain dapat lebih baru daripada 16, dan alat cadangan menolak server yang lebih baru. Dalam keadaan itu saja
+  Shiplite memasang alat dari repositori resmi PostgreSQL, tanpa layanannya.
+
+### 7. Membawa data lama masuk
+
+- **Salin dari database lain:** isi alamat database lama, tekan **Tes koneksi**, lalu **Salin**. Berguna untuk pindah dari hosting,
+  tanpa mengunduh berkas.
+- **Unggah berkas SQL** (`.sql`, `.sql.gz`, atau arsip PostgreSQL), paling besar 100 MB dari panel, karena Cloudflare membatasi
+  unggahan pada angka itu. Berkas yang lebih besar lewat terminal: `shiplite db import`.
+- Keduanya memasang ke database baru, seperti pemulihan, jadi kegagalan di tengah jalan tidak merusak apa pun.
+- Dump MySQL 8 memakai aturan urutan huruf (`utf8mb4_0900_ai_ci`) yang tidak dikenal MariaDB 10.11. Saat impor, Shiplite
+  menggantinya dengan `utf8mb4_unicode_520_ci` dan menyebutkannya. Baris pemilik dan hak akses dilewati.
+
+### 8. Halaman di panel
+
+- Menu baru **Database**, di antara Domain dan Cadangan: tabel berisi nama, jenis, letak, ukuran, aplikasi, dan cadangan terakhir.
+  Halaman kosongnya menjelaskan kapan SQLite sudah cukup.
+- Halaman satu database: **Ringkasan** (status, ukuran, jumlah koneksi, aplikasi, Tes koneksi), **Cadangan**, **Impor**, dan
+  **Pengaturan** (alamat, reset kata sandi, hapus).
+- **Tampilkan alamat** meminta kode 2FA dan tercatat di Aktivitas.
+- **Buka dari laptop:** perintah SSH siap salin dan isian untuk TablePlus atau DBeaver. Hanya bagi yang memiliki akses SSH ke server.
+- Reset kata sandi mengganti variabel di semua aplikasi yang memakainya, lalu memulai ulang aplikasi itu.
+- Menghapus meminta nama database diketik, membuat cadangan terakhir, dan ditolak selama masih dipakai aplikasi.
+- Halaman aplikasi menampilkan database yang dipakainya. Menghapus aplikasi tidak menghapus databasenya, dan panel menyebutnya.
+- **Kondisi server** menampilkan layanan database dan RAM yang dipakainya, dengan warna sendiri di Pembagian RAM.
+
+### 9. Ruang
+
+- Aturan 0.6 berlaku: anggota hanya melihat database ruangnya, dan setiap rute serta operasi baru masuk ke matriks akses.
+- Pengelola melihat nama, ukuran, dan ruang pemiliknya, tetapi tidak alamat atau isinya.
+- **Memindahkan aplikasi** membawa databasenya jika hanya dipakai aplikasi itu. Jika dipakai bersama, pemindahan ditolak dan
+  aplikasi lain yang memakainya disebutkan.
+- **Menghapus ruang** mencadangkan databasenya lebih dahulu. Aturan 0.6 tetap: jika cadangan terakhir tidak lengkap, penghapusan
+  ditolak.
+
+### 10. Peringatan
+
+| Kejadian | Dikirim ke |
+|---|---|
+| Layanan database mati atau dimulai ulang karena kehabisan RAM | Pengelola; ruang yang memakainya |
+| Koneksi satu database hampir habis | Ruang pemilik |
+| Cadangan database gagal | Ruang pemilik |
+| Database yang dihubungkan tidak dapat dihubungi 5 menit | Ruang pemilik |
+
+`shiplite periksa` memeriksa bahwa layanan berjalan dan port database tidak terbuka ke internet, juga untuk database yang
+dipasang sendiri.
+
+### 11. Terminal
+
+`shiplite db install | list | create | connect | link | unlink | test | backup | restore | import | password | remove`, dengan
+`--space <ruang>` seperti perintah lain. Setiap tindakan di panel dapat dilakukan dari terminal.
+
+### 12. Penyimpanan rahasia, pembaruan, dan jalan kembali
+
+- Daftar database dan kata sandinya disimpan engine di `databases.json` (root, 600), satu per ruang seperti sambungan lain. Panel
+  tidak menyimpan kata sandi.
+- Server tanpa database tidak berubah setelah pembaruan, selain satu menu baru.
+- Kembali ke 0.6: layanan dan aplikasi tetap berjalan, karena alamatnya ada di variabel. Database berhenti dicadangkan. Catatan
+  rilis menyebutnya.
+
+## Pemakaian RAM
+
+Diukur di container Ubuntu 24.04, dengan pengaturan hemat memori di atas:
+
+| | Bawaan, diam | Hemat, diam | Hemat, 15 koneksi |
+|---|---|---|---|
+| PostgreSQL 16 | 27 MB | 17 MB | 72 MB |
+| MariaDB 10.11 | 95 MB | 50 MB | 97 MB |
+
+Angka ini bertambah menurut data yang sering dibaca. Untuk server 1 GB, satu layanan masih wajar; keduanya sekaligus tidak
+disarankan, dan panel menyebutnya.
+
+## Yang harus dibuktikan sebelum rencana kerja dikunci
+
+1. RAM kedua layanan dengan pengaturan hemat.
+2. Satu aplikasi tidak dapat membuka database aplikasi lain, membaca berkas server, atau menjalankan program lewat database.
+3. Cadangan dan pemulihan berjalan sebagai pemilik database, tanpa hak admin, termasuk ekstensi yang umum.
+4. MariaDB tidak menghapus MySQL yang sudah ada.
+5. Alat MariaDB dapat mencadangkan MySQL 8.
+6. Alat PostgreSQL yang lebih baru dapat dipasang tanpa layanannya.
+7. Tes dan cadangan dapat berjalan sebagai pengguna sementara di dalam batas ruangnya.
+8. Unggahan bertahap ke R2 dan MinIO, termasuk saat terputus, dengan RAM tetap.
+9. Setelah server menyala ulang, aplikasi menunggu database dan tidak mati.
+10. Pemulihan dan impor dump sungguhan: Laravel dengan MySQL 8, dan Prisma dengan PostgreSQL 17.
+
+**Hasil 2026-12-23** (container Ubuntu 24.04):
+- Nomor 1 terbukti; angkanya ada di tabel di atas. MySQL 8 memakai 380 MB saat diam dengan pengaturan bawaan, empat kali
+  MariaDB. Ini alasan utama memilih MariaDB.
+- Nomor 2 terbukti untuk keduanya. **Tanpa pencabutan izin, pengguna PostgreSQL dapat masuk ke database aplikasi lain**; setelah
+  dicabut, ditolak. Nama database lain tetap terlihat di PostgreSQL, tetapi isi query-nya tidak. Membaca berkas server dan
+  menjalankan program ditolak. Koneksi ke-16 dan seterusnya ditolak.
+- Nomor 3 terbukti: 1 juta baris (157 MB di PostgreSQL) menjadi berkas 23 MB dalam 4 detik, dan pulih utuh ke database milik
+  pengguna lain. MariaDB 17 detik di laptop yang sedang sibuk. Ekstensi `pgcrypto` dapat dipasang pemilik database sendiri.
+- Nomor 4: **tanpa larangan, apt menghapus 4 paket MySQL**. Dengan larangan, pemasangan berhenti sebelum mengubah apa pun.
+- Nomor 5 terbukti dengan MySQL 8.0 dan cara masuk bawaannya. Alatnya perlu diminta melewati *tablespace*, karena pemilik database
+  tidak memiliki hak itu.
+- Nomor 6 sebagian: alat PostgreSQL 17 dan 18 tersedia untuk Ubuntu 24.04 di repositori resminya. Pemakaiannya belum dicoba.
+- Nomor 7 sampai 10 belum dibuktikan; dikerjakan sebagai langkah pertama setelah rancangan ini disetujui.
+
+## Pengujian dan selesai kalau
+
+- Matriks akses 0.6 mencakup semua rute dan operasi database.
+- Tes di container dengan layanan sungguhan: pasang, buat, sambungkan, cadangkan, pulihkan, impor, reset kata sandi, hapus, untuk
+  PostgreSQL dan MariaDB; database di Docker dan MySQL paket lewat jalur **Dihubungkan**.
+- Berkas SQL jahat: perintah shell, permintaan hak admin, dan akses ke database lain tidak berhasil.
+- Gagal di tengah pemulihan, disk penuh, layanan mati, dan sandi salah: aplikasi tetap memakai database lama, dan pesannya jelas.
+- Kata sandi tidak muncul di log, daftar proses, riwayat pekerjaan, notifikasi, atau pesan galat.
+- Database 1 GB dicadangkan dan dipulihkan di server 1 GB tanpa kehabisan RAM.
+- Tes 0.6 lolos tanpa diubah pada server tanpa database. Halaman baru diperiksa di 360, 800, dan 1280 px, terang dan gelap.
+- **Selesai kalau** aplikasi Laravel dengan MariaDB dan aplikasi Node dengan PostgreSQL dipasang dari panel saja, database yang sudah
+  ada di VM dapat dihubungkan, dan ketiganya pulih dari cadangan.
+
+## Risiko
+
+- **RAM.** Database dapat membuat server kecil kehabisan RAM dan mematikan aplikasi lain. Dikurangi dengan pengaturan hemat,
+  peringatan sebelum memasang, dan batas koneksi.
+- **Satu layanan dipakai bersama.** Query berat satu aplikasi memperlambat yang lain. Panel menampilkan jumlah koneksi; pemisahan
+  penuh memerlukan server lain.
+- **Database aplikasi lama tidak cocok dengan MariaDB.** Jalur **Dihubungkan** tetap menerima MySQL asli.
+- **Pemulihan memerlukan ruang disk dua kali.** Diperiksa lebih dahulu dan ditolak dengan angka yang jelas.
+
+## Pengaruh ke fase lain
+
+- Fase 3 (pindah server) tinggal memasukkan daftar database ke cadangan menyeluruh; unggahan bertahap sudah tersedia.
+- Fase 5 (operasi harian) mendapat naik versi utama database.
+
+## Urutan kerja
+
+1. Pembuktian yang tersisa. 2. Unggahan bertahap. 3. Daftar database, pembuatan, dan pemisahan di engine. 4. Pemasangan layanan.
+5. Menghubungkan dan tes koneksi. 6. Cadangan, pemulihan, impor. 7. Ruang, pindah, hapus, peringatan. 8. Halaman Database dan
+langkah di Tambah aplikasi. 9. Terminal, Panduan, README. 10. Uji ujung ke ujung, tinjauan keamanan, pembaruan dari 0.6.

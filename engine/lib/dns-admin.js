@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import tls from "node:tls";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
-import { appDomains, checkManualDomain, makeAllManual, readDnsModes } from "./dns-modes.js";
+import { appDomains, checkManualDomain, makeAllManual, spaceModes } from "./dns-modes.js";
 import {
   ensureAppDns,
   findZone,
@@ -14,11 +14,14 @@ import {
   planOriginMoves,
   pruneAppDns,
   readDnsConfig,
+  setupHint,
   writeDnsConfig,
 } from "./dns.js";
 import { DeployError } from "./errors.js";
 import { PANEL_NAME, readPanelState } from "./panel.js";
-import { listAppNames, readActiveManifest } from "./registry.js";
+import { readActiveManifest } from "./registry.js";
+import { domainClash } from "./space-domains.js";
+import { appsHere, connectionSpace, inSpaceOf } from "./spaces.js";
 import { must } from "./system.js";
 
 /** @typedef {import("./dns.js").DnsContext} DnsContext */
@@ -102,7 +105,8 @@ export async function saveDnsConfig(ctx, { apiToken, originIp }) {
 }
 
 /**
- * Terapkan DNS app yang sudah di-deploy (yang belum dilewati). Kegagalan satu app tidak menghentikan yang lain.
+ * Terapkan DNS app yang sudah di-deploy (yang belum dilewati). Kegagalan satu app tidak menghentikan yang lain. Every app
+ * with the token of its own space.
  * @param {DnsContext} ctx
  * @param {string[]} names
  * @returns {Promise<boolean>} false = ada app yang DNS-nya tidak bisa diterapkan
@@ -120,8 +124,9 @@ export async function syncDns(ctx, names) {
         ctx.sys.log(`[dns] ${name}: tanpa domain, dilewati`);
         continue;
       }
-      const applied = await ensureAppDns(ctx, name, domains);
-      const pruned = applied && (await pruneAppDns(ctx, name, domains));
+      const own = inSpaceOf(ctx, name);
+      const applied = await ensureAppDns(own, name, domains);
+      const pruned = applied && (await pruneAppDns(own, name, domains));
       if (!pruned) ok = false;
     } catch (error) {
       if (!(error instanceof DeployError)) throw error;
@@ -135,16 +140,17 @@ export async function syncDns(ctx, names) {
 /**
  * Rencana cutover, hanya membaca. notHere: app pemilik record di zone yang dipindah tapi belum di-deploy di sini.
  * missingCertificates: domain app di sini (di zone itu) yang belum punya sertifikat. Domain manual tidak dihitung.
+ * Only apps of the space whose connections ctx.paths has.
  * @param {DnsContext} ctx
  * @returns {Promise<{ moves: OriginMove[], notHere: string[], missingCertificates: string[] }>}
  */
 export async function originPlan(ctx) {
   const moves = await planOriginMoves(ctx);
   if (moves.length === 0) return { moves, notHere: [], missingCertificates: [] };
-  const here = listAppNames(ctx.paths).filter((n) => readActiveManifest(ctx.paths, n) !== null);
+  const here = appsHere(ctx.paths).filter((n) => readActiveManifest(ctx.paths, n) !== null);
   const notHere = [...new Set(moves.flatMap((m) => m.apps))].filter((a) => !here.includes(a));
   const zones = moves.map((m) => ({ id: m.zoneId, name: m.zone, status: "active" }));
-  const modes = readDnsModes(ctx.paths);
+  const modes = spaceModes(ctx);
   const domains = here
     .flatMap((n) => readActiveManifest(ctx.paths, n)?.domains ?? [])
     .filter((d) => modes[d] !== "manual" && findZone(zones, d) !== null);
@@ -158,7 +164,7 @@ export async function originPlan(ctx) {
  */
 export async function moveOrigins(ctx, moves) {
   const config = readDnsConfig(ctx.paths);
-  if (config === null) throw new DeployError("DNS otomatis belum diatur: sudo shiplite dns-setup");
+  if (config === null) throw new DeployError(`DNS otomatis belum diatur: ${setupHint(ctx.paths)}`);
   const cf = (ctx.cloudflare ?? createCloudflare)(config.apiToken);
   for (const m of moves) {
     // Hanya isi: penanda origin (baru atau lama) dipertahankan, supaya engine lama tetap mengenalinya.
@@ -205,7 +211,11 @@ function certificateState(domain, { port = 443, ca, timeoutMs = CHECK_TLS_MS } =
  * @param {string} domain
  */
 export async function checkAppDomain(ctx, domain) {
-  if (!appDomains(ctx.paths).includes(domain) && readDnsModes(ctx.paths)[domain] !== "manual") {
+  // A domain of another space gets the same answer as one that is not used at all.
+  const { paths } = ctx;
+  const isOwnManual = () => spaceModes(ctx, { own: true })[domain] === "manual" && domainClash(paths, null, domain) === null;
+  const known = appDomains(paths).includes(domain) || isOwnManual();
+  if (!known) {
     throw new DeployError("domain ini tidak dipakai aplikasi yang aktif di server ini, dan tidak bermode manual");
   }
   const [records, certificate] = await Promise.all([

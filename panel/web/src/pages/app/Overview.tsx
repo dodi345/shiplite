@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import type { AppDetail, AppMetrics, RangeKey } from "../../api";
 import { LineChart, niceMax, RangePicker, useRemote } from "../../chart";
 import { ago, bytes, isService, langLabel, limitBytes, sentence, uptimeText } from "../../format";
+import { useSession } from "../../session";
 import { Card, Empty, Notice, Pill } from "../../ui/controls";
 import { readDraft, recentFailure, setupPath } from "../new-app/draft";
 import { versionTitle } from "./actions";
@@ -19,6 +20,7 @@ export function OverviewTab({
   onRollback: () => void;
 }) {
   const { name, current } = app;
+  const frozen = useSession().space?.frozen === true;
   const failed = current
     ? app.lastDeploy?.result === "failed"
       ? app.lastDeploy
@@ -71,8 +73,10 @@ export function OverviewTab({
         </Card>
       </>
     );
-  const running = isRunning(app);
-  const { status, label } = running ? { status: "ok" as const, label: "Berjalan" } : appStatus(app);
+  const running = isRunning(app, frozen);
+  const { status, label } = running
+    ? { status: "ok" as const, label: "Berjalan" }
+    : appStatus(app, frozen);
   return (
     <div className="grid2">
       <div>
@@ -231,7 +235,9 @@ function History({ app }: { app: AppDetail }) {
           <LineChart
             {...common}
             label="RAM aplikasi"
-            series={[{ key: "memory", label: "RAM", slot: 1, values: points.map((p) => p.memory) }]}
+            series={[
+              { key: "memory", label: "RAM", tone: "ram", values: points.map((p) => p.memory) },
+            ]}
             yMax={memoryTop}
             yTicks={[0, memoryTop / 2, memoryTop]}
             format={(value) => bytes(value)}
@@ -245,7 +251,9 @@ function History({ app }: { app: AppDetail }) {
           <LineChart
             {...common}
             label="Waktu respons"
-            series={[{ key: "ms", label: "Respons", slot: 1, values: points.map((p) => p.ms) }]}
+            series={[
+              { key: "ms", label: "Respons", tone: "time", values: points.map((p) => p.ms) },
+            ]}
             yMax={msTop}
             yTicks={[0, msTop / 2, msTop]}
             format={(value) => `${Math.round(value)} ms`}

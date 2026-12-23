@@ -4,19 +4,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { asAppUser } from "./app-files.js";
-import { readDnsModes } from "./dns-modes.js";
+import { spaceModes } from "./dns-modes.js";
 import { ensureAppDns, pruneAppDns } from "./dns.js";
 import { envValue, missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
-import { conflicts, isService, ManifestError, parseManifest } from "./manifest.js";
+import { isService, ManifestError, parseManifest, suffixProblems } from "./manifest.js";
 import {
   appPaths,
   currentRelease,
+  endMove,
   isRegistered,
-  listAppNames,
-  readActiveManifest,
+  protectReleases,
   MANIFEST_MAX_BYTES,
+  movingFrom,
+  readActiveManifest,
   readManifestIn,
   readManifestText,
   readState,
@@ -24,7 +26,10 @@ import {
 } from "./registry.js";
 import { renderCaddySite, renderFrankenphpConfig, renderSystemdDropIn } from "./render.js";
 import { phpBinary, runtimeHome, runtimeLabel, runtimeOf, serviceArgv } from "./runtime.js";
-import { must } from "./system.js";
+import { foreignConflicts, manifestConflicts } from "./space-domains.js";
+import { memoryWarning, measureSoon, requireDiskRoom, writeAppSpace } from "./space-units.js";
+import { inFrozenSpace, inSpaceOf, knownFrozen, ownerOf, readSpaces, requireActive, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
+import { CommandError, must } from "./system.js";
 import {
   applyWorkers,
   installedWorkers,
@@ -46,6 +51,8 @@ export const SHA_RE = /^[0-9a-f]{7,40}$/;
 export const KEEP_RELEASES = 3;
 /** Lama menunggu kunci app (restart, env, rollback, remove, restore, runtime-update). */
 export const APP_LOCK_WAIT_MS = 60_000;
+/** Work that starts an app, refused in a frozen space. Restoring a backup starts it as well. @type {ReadonlySet<string>} */
+const STARTING = new Set(["deploy", "rollback", "restart", "restore"]);
 /** Deploy dari GitHub menunggu lebih lama, supaya restart atau restore tidak menggagalkannya. */
 const DEPLOY_LOCK_WAIT_MS = 600_000;
 /** Berkas di akar paket berisi judul commit (baris pertama), ditulis workflow. */
@@ -80,7 +87,7 @@ export function releaseName(date, sha) {
  * Pegang kunci app selama fn: deploy, rollback, restart, env, remove, restore, dan runtime-update tidak pernah
  * bersamaan di satu app. App dicek lagi setelah kunci didapat, karena bisa dihapus selama menunggu.
  * @template T
- * @param {{ paths: PlatformPaths, sys: System }} ctx
+ * @param {{ paths: PlatformPaths, sys: System, space?: string | null }} ctx space: the one the caller was allowed into
  * @param {string} name
  * @param {import("./lock.js").LockKind} kind
  * @param {number} waitMs
@@ -110,6 +117,9 @@ export async function withAppLock(ctx, name, kind, waitMs, fn) {
       async () => {
         entered = true;
         if (!isRegistered(paths, name)) throw unregistered();
+        // Another space's app since: removed and registered again, or moved, during the wait.
+        if (typeof ctx.space === "string" && ownerOf(paths, name) !== ctx.space) throw unregistered();
+        if (STARTING.has(kind)) requireActive(paths, spaceOf(paths, name));
         return fn();
       },
     );
@@ -133,7 +143,7 @@ function readOrNull(file) {
  * @param {string} file
  * @param {string | null} content null = hapus
  */
-function writeOrRemove(file, content) {
+export function writeOrRemove(file, content) {
   if (content === null) {
     fs.rmSync(file, { force: true });
     return;
@@ -158,21 +168,6 @@ function pointCurrent(app, release) {
   fs.rmSync(tmp, { force: true });
   fs.symlinkSync(path.join("releases", release), tmp);
   fs.renameSync(tmp, app.current);
-}
-
-/**
- * @param {PlatformPaths} paths
- * @param {string} name
- */
-export function activeManifestsOfOthers(paths, name) {
-  /** @type {Manifest[]} */
-  const result = [];
-  for (const other of listAppNames(paths)) {
-    if (other === name) continue;
-    const manifest = readActiveManifest(paths, other);
-    if (manifest !== null) result.push(manifest);
-  }
-  return result;
 }
 
 /** @param {fs.Stats} stat */
@@ -297,6 +292,14 @@ function takeTitle(dir) {
   return title.trimEnd();
 }
 
+/** @param {PlatformPaths} paths those of the app's space @param {Manifest} manifest */
+function refuseConflicts(paths, manifest) {
+  const suffixes = suffixProblems(manifest.domains);
+  if (suffixes.length > 0) throw new DeployError(`deploy.json ditolak:\n  - ${suffixes.join("\n  - ")}`);
+  const clash = manifestConflicts(paths, manifest);
+  if (clash.length > 0) throw new DeployError(`bentrok dengan app lain:\n  - ${clash.join("\n  - ")}`);
+}
+
 /**
  * Siapkan release di folder sementara: cek manifest, bentrok, env, versi Node/Python, folder shared.
  * @param {DeployOptions & { name: string, app: AppPaths, dir: string }} ctx
@@ -318,8 +321,7 @@ function prepareRelease(ctx) {
   if (manifest.name !== name) {
     throw new DeployError(`deploy.json berisi name "${manifest.name}", padahal key deploy ini untuk app "${name}"`);
   }
-  const clash = conflicts(manifest, activeManifestsOfOthers(paths, name));
-  if (clash.length > 0) throw new DeployError(`bentrok dengan app lain:\n  - ${clash.join("\n  - ")}`);
+  refuseConflicts(paths, manifest);
 
   if (isService(manifest)) {
     if (fs.existsSync(path.join(dir, paths.platformDir)) || isLink(path.join(dir, paths.platformDir))) {
@@ -398,7 +400,7 @@ function createLaravelFolders(sys, app) {
     sys.log(`[deploy] peringatan: ${what} tidak dapat dibuat: ${text}`);
   };
   try {
-    const failed = new Map(asAppUser(sys, app.user).call("mkdirs", { base: path.join(app.shared, "storage"), folders: LARAVEL_FOLDERS }));
+    const failed = new Map(asAppUser(sys, app).call("mkdirs", { base: path.join(app.shared, "storage"), folders: LARAVEL_FOLDERS }));
     for (const folder of LARAVEL_FOLDERS) if (failed.has(folder)) warn(`folder storage/${folder}`, failed.get(folder));
   } catch (error) {
     warn("subfolder storage", error);
@@ -628,15 +630,47 @@ async function waitAnswering(ctx, manifest) {
   throw new DeployError(`${url} tidak menjawab dalam ${Math.round(timeoutMs / 1000)} detik`);
 }
 
+/** One space on this server? No, when nobody can say. @param {PlatformPaths} paths */
+function isSingleSpace(paths) {
+  try {
+    return readSpaces(paths).length === 1;
+  } catch (error) {
+    if (error instanceof DeployError) return false;
+    throw error;
+  }
+}
+
+/**
+ * Let Caddy check the config of all sites. Its answer can be about the site of any app on the server, and the error goes
+ * to a log that the members of one space read: with several spaces it has only the lines about the site of this app, and
+ * all of the answer goes to the journal.
+ * @param {{ paths: PlatformPaths, sys: System }} ctx
+ * @param {string} site the file of this app
+ */
+export function validateCaddy({ paths, sys }, site) {
+  const args = ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"];
+  if (isSingleSpace(paths)) {
+    must(sys.run, "caddy", args);
+    return;
+  }
+  const { status, stdout, stderr } = sys.run("caddy", args);
+  if (status === 0) return;
+  const answer = (stderr || stdout).trim();
+  sys.run("logger", ["-t", "shiplite"], { input: `[caddy] ${path.basename(site, ".caddy")}: caddy validate (${status})\n${answer}\n` });
+  const own = answer.split("\n").filter((line) => line.includes(site) && !line.replaceAll(site, "").includes(paths.caddySites));
+  throw new CommandError(
+    `caddy validate gagal (kode ${status})${own.length > 0 ? `:\n${own.join("\n").slice(-800)}` : "; Caddy tidak menyebut situs aplikasi ini, jadi hubungi pengelola server (journalctl -t shiplite)"}`,
+  );
+}
+
 /**
  * Tulis config Caddy app, validasi seluruh config, lalu reload Caddy tanpa downtime.
- * @param {DeployOptions & { app: AppPaths }} ctx
- * @param {Manifest} manifest
+ * @param {{ paths: PlatformPaths, sys: System, app: AppPaths }} ctx
+ * @param {string | null} site null = tanpa situs
  */
-function applyCaddy(ctx, manifest) {
-  const { paths, sys, app } = ctx;
-  writeOrRemove(app.site, renderCaddySite(manifest, app.current));
-  must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
+export function applyCaddy({ paths, sys, app }, site) {
+  writeOrRemove(app.site, site);
+  validateCaddy({ paths, sys }, app.site);
   must(sys.run, "systemctl", ["reload", "caddy"]);
 }
 
@@ -649,13 +683,17 @@ function applyCaddy(ctx, manifest) {
 async function activate(ctx, manifest, release) {
   const { paths, sys, app } = ctx;
   pointCurrent(app, release);
+  // Before Caddy reloads: a static site's folder must be readable, a service's must be closed.
+  protectReleases(sys, app, !isService(manifest));
   if (isService(manifest)) {
     writeOrRemove(app.dropIn, renderSystemdDropIn(manifest, serviceArgv(paths, app.current, manifest), app, paths));
+    writeAppSpace(paths, ctx.name);
     must(sys.run, "systemctl", ["daemon-reload"]);
     must(sys.run, "systemctl", ["enable", "--quiet", app.unit]);
     sys.log(`[deploy] restart ${app.unit}`);
     // Batas start systemd (5x/5 menit) dari crash sebelumnya tidak boleh memblokir versi ini.
     sys.run("systemctl", ["reset-failed", app.unit]);
+    requireActive(paths, spaceOf(paths, ctx.name));
     must(sys.run, "systemctl", ["restart", app.unit]);
     await waitHealthy(ctx, manifest);
   } else {
@@ -666,8 +704,23 @@ async function activate(ctx, manifest, release) {
       must(sys.run, "systemctl", ["daemon-reload"]);
     }
   }
-  applyCaddy(ctx, manifest);
+  // The health check took a while.
+  requireActive(paths, spaceOf(paths, ctx.name));
+  applyCaddy(ctx, renderCaddySite(manifest, app.current));
   await applyWorkers(ctx, manifest);
+}
+
+/**
+ * Why a deployment failed: a freeze stops what it started, which looks like any other failure. What went wrong itself is
+ * logged then, because it may have been something else.
+ * @param {DeployOptions & { name: string }} ctx
+ * @param {unknown} error
+ */
+function failureOf({ paths, sys, name }, error) {
+  const failure = error instanceof DeployError ? error : new DeployError(error instanceof Error ? error.message : String(error));
+  if (!knownFrozen(paths, name)) return failure;
+  sys.log(`[deploy] penyebab: ${failure.message}`);
+  return new DeployError(STOPPED_BY_FREEZE);
 }
 
 /**
@@ -675,7 +728,7 @@ async function activate(ctx, manifest, release) {
  * @property {string | null} release
  * @property {Manifest | null} manifest
  * @property {string | null} dropIn
- * @property {Record<string, string>} workers isi drop-in per worker
+ * @property {Record<string, import("./workers.js").SavedWorker>} workers
  * @property {string | null} site
  */
 
@@ -698,12 +751,14 @@ function snapshot(paths, name, app) {
 
 /**
  * Kembalikan kondisi sebelum activate(). Error di sini hanya dicatat, supaya error aslinya
- * tetap yang dilaporkan.
+ * tetap yang dilaporkan. In a frozen space nothing is started: the units are only enabled, by which freezing knows that
+ * they belong to the version that is current again (stopApp in space-freeze.js).
  * @param {DeployOptions & { app: AppPaths, name: string }} ctx
  * @param {Snapshot} before
  */
 async function restore(ctx, before) {
   const { sys, app, paths, name } = ctx;
+  const frozen = knownFrozen(paths, name);
   const attempt = async (/** @type {string} */ label, /** @type {() => unknown} */ fn) => {
     try {
       await fn();
@@ -717,10 +772,16 @@ async function restore(ctx, before) {
     if (logs.stdout.trim()) sys.log(logs.stdout.trimEnd());
   }
   await attempt("current", () => pointCurrent(app, before.release));
+  // Back to what the restored version needs: a service that was briefly a static site is closed again, and the other way.
+  // Decided from the snapshot, not the manifest: a live static site whose deploy.json cannot be read (before.manifest
+  // null) must still be opened for Caddy, so a deployed version with no service drop-in is served.
+  await attempt("izin folder", () => protectReleases(sys, app, before.release !== null && before.dropIn === null));
   await attempt("systemd", () => {
     writeOrRemove(app.dropIn, before.dropIn);
     must(sys.run, "systemctl", ["daemon-reload"]);
     if (before.dropIn !== null && before.release !== null) {
+      sys.run("systemctl", ["enable", "--quiet", app.unit]);
+      if (frozen) return must(sys.run, "systemctl", ["stop", app.unit]);
       sys.run("systemctl", ["reset-failed", app.unit]);
       must(sys.run, "systemctl", ["restart", app.unit]);
     } else {
@@ -735,10 +796,14 @@ async function restore(ctx, before) {
     const logs = sys.run("journalctl", ["-u", unit, "-n", "40", "--no-pager", "-o", "cat"]);
     if (logs.stdout.trim()) sys.log(logs.stdout.trimEnd());
   }
-  await attempt("worker", () => restoreWorkers(ctx, name, before.workers, before.release !== null));
+  await attempt("worker", async () => {
+    await restoreWorkers(ctx, name, before.workers, before.release !== null && !frozen);
+    if (before.release === null || !frozen) return;
+    for (const worker of Object.keys(before.workers)) sys.run("systemctl", ["enable", "--quiet", workerUnit(name, worker)]);
+  });
   await attempt("caddy", () => {
     writeOrRemove(app.site, before.site);
-    must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
+    validateCaddy(ctx, app.site);
     must(sys.run, "systemctl", ["reload", "caddy"]);
   });
   sys.log(before.release === null ? "[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)" : `[deploy] dikembalikan ke release ${before.release}`);
@@ -769,9 +834,11 @@ export async function deploy(opts) {
   if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar (sudo shiplite register ${name})`);
   if (!SHA_RE.test(sha)) throw new DeployError("commit sha tidak valid");
   const app = appPaths(paths, name);
-  const ctx = { ...opts, app };
 
-  return withAppLock(opts, name, "deploy", DEPLOY_LOCK_WAIT_MS, async () => {
+  const space = await withAppLock(opts, name, "deploy", DEPLOY_LOCK_WAIT_MS, async () => {
+    const ctx = { ...inSpaceOf(opts, name), app };
+    const owner = spaceOf(paths, name);
+    await requireDiskRoom(ctx, owner);
     fs.mkdirSync(app.releases, { recursive: true });
     const release = releaseName(sys.now(), sha);
     const dir = path.join(app.releases, release);
@@ -784,6 +851,8 @@ export async function deploy(opts) {
       unpack(sys, archive, tmp);
       title = takeTitle(tmp);
       manifest = prepareRelease({ ...ctx, dir: tmp });
+      const warning = memoryWarning(paths, name, manifest);
+      if (warning !== null) sys.log(`[deploy] peringatan: ${warning}`);
       // DNS sebelum app disentuh: bentrok = deploy ditolak; Cloudflare bermasalah = peringatan saja.
       if (opts.dns !== false) await ensureAppDns(ctx, name, manifest.domains);
       must(sys.run, "chown", ["-R", "-h", "root:root", tmp]);
@@ -804,25 +873,29 @@ export async function deploy(opts) {
     };
     // Perintah release (mis. migrasi) jalan di folder release baru sebelum versi lama disentuh.
     try {
+      requireActive(paths, owner); // unpacking and DNS took a while
       runRelease(ctx, manifest, dir);
+      requireActive(paths, owner); // a command that a freeze stopped can still answer 0
+      // That can take minutes: another app may have taken the domain or port since.
+      refuseConflicts(ctx.paths, manifest);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      sys.log(`[deploy] GAGAL: ${message}`);
+      const failure = failureOf(ctx, error);
+      sys.log(`[deploy] GAGAL: ${failure.message}`);
       fs.rmSync(dir, { recursive: true, force: true });
-      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: message.slice(0, 300) }] });
-      throw error instanceof DeployError ? error : new DeployError(message);
+      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: failure.message.slice(0, 300) }] });
+      throw failure;
     }
     const before = snapshot(paths, name, app);
     const domainsBefore = readActiveManifest(paths, name)?.domains ?? [];
     try {
       await activate(ctx, manifest, release);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      sys.log(`[deploy] GAGAL: ${message}`);
+      const failure = failureOf(ctx, error);
+      sys.log(`[deploy] GAGAL: ${failure.message}`);
       await restore(ctx, before);
       fs.rmSync(dir, { recursive: true, force: true });
-      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: message.slice(0, 300) }] });
-      throw error instanceof DeployError ? error : new DeployError(message);
+      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: failure.message.slice(0, 300) }] });
+      throw failure;
     }
 
     writeState(app, {
@@ -831,11 +904,15 @@ export async function deploy(opts) {
       previous: before.release === null ? state.previous : state.current,
       history: [...state.history, { ...ref, result: "ok" }],
     });
+    // It runs, in the slice of its new space: nothing is left of a move that stopped halfway.
+    if (movingFrom(paths, name) !== null) endMove(paths, name);
     if (opts.dns !== false) await pruneAppDns(ctx, name, manifest.domains, domainsBefore);
     const after = readState(app, name);
     pruneReleases(app, [release, after.previous?.release ?? ""].filter(Boolean));
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);
+    return owner;
   });
+  measureSoon(opts, space);
 }
 
 /**
@@ -848,7 +925,8 @@ export async function restartApp(opts) {
 
 /**
  * Isi restartApp tanpa mengambil kunci: untuk pemanggil yang sudah memegang kunci app ini.
- * @param {DeployOptions & { name: string }} opts
+ * @param {DeployOptions & { name: string, units?: string[] }} opts units: only these of the app's services and workers;
+ *   for unfreezing (space-freeze.js), which starts them while the space is still frozen
  */
 export async function restartUnlocked(opts) {
   const { paths, sys, name } = opts;
@@ -860,10 +938,18 @@ export async function restartUnlocked(opts) {
     must(sys.run, "systemctl", ["reload", "caddy"]);
     return;
   }
-  sys.run("systemctl", ["reset-failed", app.unit]);
-  must(sys.run, "systemctl", ["restart", app.unit]);
-  await waitHealthy({ ...opts, app }, manifest);
-  await restartWorkers(opts, manifest);
+  const { units } = opts;
+  const allowed = () => {
+    if (units === undefined && inFrozenSpace(paths, name)) requireActive(paths, spaceOf(paths, name));
+  };
+  allowed();
+  if (units === undefined || units.includes(app.unit)) {
+    sys.run("systemctl", ["reset-failed", app.unit]);
+    must(sys.run, "systemctl", ["restart", app.unit]);
+    await waitHealthy({ ...opts, app }, manifest);
+  }
+  allowed(); // the health check took a while
+  await restartWorkers(opts, manifest, units);
 }
 
 /**
@@ -874,8 +960,8 @@ export async function rollback(opts) {
   const { paths, sys, name } = opts;
   if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
   const app = appPaths(paths, name);
-  const ctx = { ...opts, app };
   return withAppLock(opts, name, "rollback", APP_LOCK_WAIT_MS, async () => {
+    const ctx = { ...inSpaceOf(opts, name), app };
     const state = readState(app, name);
     const target = state.previous;
     if (target === null || !fs.existsSync(path.join(app.releases, target.release))) {
@@ -884,13 +970,17 @@ export async function rollback(opts) {
     const manifest = readManifestIn(path.join(app.releases, target.release), name);
     if (manifest === null) throw new DeployError(`deploy.json release ${target.release} rusak`);
     checkOldRelease(path.join(app.releases, target.release), target.release);
+    // Another space may have taken a domain or the port since. Within the space the health check and Caddy decide, as before.
+    const taken = [...suffixProblems(manifest.domains), ...foreignConflicts(ctx.paths, manifest)];
+    if (taken.length > 0) throw new DeployError(`rollback ditolak:\n  - ${taken.join("\n  - ")}`);
     const current = readActiveManifest(paths, name);
     const before = snapshot(paths, name, app);
     try {
       await activate(ctx, manifest, target.release);
     } catch (error) {
+      const failure = failureOf(ctx, error);
       await restore(ctx, before);
-      throw error instanceof DeployError ? error : new DeployError(String(error));
+      throw failure;
     }
     const ref = { ...target, at: sys.now().toISOString() };
     writeState(app, {
@@ -901,15 +991,15 @@ export async function rollback(opts) {
     });
     sys.log(`[rollback] ${name} kembali ke ${target.release} ✅`);
     // Rollback tidak memanggil Cloudflare (juga dipakai panel lewat agent); cukup beri saran.
-    /** @type {ReturnType<typeof readDnsModes>} */
+    /** @type {ReturnType<typeof spaceModes>} */
     let modes = {};
     try {
-      modes = readDnsModes(paths);
+      modes = spaceModes(ctx);
     } catch {
       // Rollback sudah berhasil dan ini hanya saran: dns-sync sendiri yang menolak berkas rusak.
     }
     const back = manifest.domains.filter((d) => !(current?.domains ?? []).includes(d) && modes[d] !== "manual");
-    if (back.length > 0 && fs.existsSync(paths.dnsConfig)) {
+    if (back.length > 0 && fs.existsSync(ctx.paths.dnsConfig)) {
       sys.log(`[dns] domain ${back.join(", ")} kembali dipakai; jalankan sudo shiplite dns-sync ${name} kalau record-nya sudah terhapus`);
     }
   });

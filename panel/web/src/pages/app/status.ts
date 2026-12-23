@@ -4,8 +4,12 @@ import type { Status } from "../../ui/controls";
 
 const healthy = (status: number) => status >= 200 && status < 400;
 
-/** Keadaan satu aplikasi. Yang sedang terjadi lebih penting daripada hasil deployment terakhir. */
-export function appStatus(app: AppInfo): { status: Status; label: string } {
+/**
+ * Keadaan satu aplikasi. Yang sedang terjadi lebih penting daripada hasil deployment terakhir. In a `frozen` space every app
+ * is stopped on purpose, also a static site.
+ */
+export function appStatus(app: AppInfo, frozen = false): { status: Status; label: string } {
+  if (frozen) return { status: "off", label: "Dibekukan" };
   const deployFailed = app.lastDeploy?.result === "failed";
   if (!app.current)
     return deployFailed
@@ -27,8 +31,8 @@ export function appStatus(app: AppInfo): { status: Status; label: string } {
 }
 
 /** Melayani pengunjung saat ini, termasuk yang deployment terakhirnya gagal. */
-export function isRunning(app: AppInfo): boolean {
-  const { label } = appStatus(app);
+export function isRunning(app: AppInfo, frozen = false): boolean {
+  const { label } = appStatus(app, frozen);
   return label === "Berjalan" || (label === "Deployment gagal" && app.current !== null);
 }
 

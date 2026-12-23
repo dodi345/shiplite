@@ -4,6 +4,8 @@
 [Unit]
 Description=App %i (Shiplite)
 After=network-online.target
+# A database on this server starts first; units that are not installed are ignored.
+After=postgresql.service mysql.service mariadb.service redis-server.service
 Wants=network-online.target
 # Gagal start 5x dalam 5 menit (mis. error 409 Telegram) = berhenti mencoba.
 StartLimitIntervalSec=300
@@ -32,6 +34,10 @@ PrivateDevices=yes
 InaccessiblePaths=-/run/dbus
 ProtectSystem=strict
 ProtectHome=yes
+# The app sees only its own folder under /srv/apps, and no process of another user. Files on disk keep their permissions.
+ProtectProc=invisible
+TemporaryFileSystem=/srv/apps:ro
+BindReadOnlyPaths=/srv/apps/%i
 ReadWritePaths=/srv/apps/%i/shared
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

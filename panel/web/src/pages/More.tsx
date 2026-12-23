@@ -1,17 +1,23 @@
 import { Link } from "react-router";
-import type { Session } from "../api";
 import { IconLogout } from "../icons";
+import { menuFor } from "../lib/space";
+import { useSession } from "../session";
 import { Card, PageHead } from "../ui/controls";
-import { SERVER } from "../ui/shell";
+import { menuIcon, splitMenu } from "../ui/shell";
 
-/** Bagian Server dan tombol keluar untuk HP, yang tidak punya sidebar. */
-export function MorePage({ session, onLogout }: { session: Session; onLogout: () => void }) {
+/** Menu yang tidak muat di bilah bawah, dan tombol keluar, untuk HP yang tidak punya sidebar. */
+export function MorePage({ onLogout }: { onLogout: () => void }) {
+  const { session } = useSession();
+  const entries = splitMenu(menuFor(session)).more.map((item) => ({
+    ...item,
+    Icon: menuIcon(item),
+  }));
   return (
     <>
       <PageHead title="Lainnya" />
       <Card>
         <ul className="list">
-          {SERVER.map(({ to, label, text, Icon }) => (
+          {entries.map(({ to, label, text, Icon }) => (
             <li key={to}>
               <Icon />
               <div>

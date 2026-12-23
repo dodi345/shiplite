@@ -2,14 +2,17 @@ import { type PointerEvent, useCallback, useEffect, useRef, useState } from "rea
 import { ApiError, api, type RangeKey } from "./api";
 import { Segmented } from "./ui/controls";
 
-// Grafik garis SVG buatan sendiri (tanpa library). Garis dari CSS (.series-1..3), tanpa atribut
+// Grafik garis SVG buatan sendiri (tanpa library). Warna garis dari CSS (.data-*), tanpa atribut
 // style (CSP). Crosshair mengikuti pointer; untuk keyboard dan pembaca layar ada <input type="range">
 // tersembunyi (panah kiri/kanan memilih titik). Angka tampil di baris baca di atas grafik.
+
+export type Tone = "cpu" | "ram" | "swap" | "disk" | "time";
 
 export type ChartSeries = {
   key: string;
   label: string;
-  slot: 1 | 2 | 3;
+  /** What is measured. The same measure has the same colour on every page. */
+  tone: Tone;
   values: (number | null)[];
 };
 
@@ -166,7 +169,7 @@ export function LineChart(props: ChartProps) {
           const value = shown === null ? null : (s.values[shown] ?? null);
           return (
             <span key={s.key} className="readout-item">
-              <span className={`swatch series-${s.slot}`} aria-hidden="true" />
+              <span className={`swatch data-${s.tone}`} aria-hidden="true" />
               <strong>{value === null ? "-" : format(value)}</strong>
               <span className="dim">{s.label}</span>
             </span>
@@ -226,7 +229,7 @@ export function LineChart(props: ChartProps) {
             </g>
           )}
           {series.map((s) => (
-            <path key={s.key} className={`line series-${s.slot}`} d={path(s.values)} />
+            <path key={s.key} className={`line data-${s.tone}`} d={path(s.values)} />
           ))}
           {series.map((s) => {
             if (lastIndex === null || hover !== null) return null;
@@ -236,7 +239,7 @@ export function LineChart(props: ChartProps) {
             return (
               <circle
                 key={`end${s.key}`}
-                className={`dot series-${s.slot}`}
+                className={`dot data-${s.tone}`}
                 cx={x(t)}
                 cy={y(value)}
                 r={4}
@@ -258,7 +261,7 @@ export function LineChart(props: ChartProps) {
                 return (
                   <circle
                     key={`h${s.key}`}
-                    className={`dot series-${s.slot}`}
+                    className={`dot data-${s.tone}`}
                     cx={x(times[hover] ?? 0)}
                     cy={y(value)}
                     r={4}
@@ -353,15 +356,16 @@ export function RangePicker({
   );
 }
 
-/** Ambil data dari API, ulang tiap `intervalMs`; data lama tetap tampil saat memuat ulang. */
-export function useRemote<T>(path: string, intervalMs: number) {
+/** Ambil data dari API, ulang tiap `intervalMs`; data lama tetap tampil saat memuat ulang. `path` null = no request. */
+export function useRemote<T>(path: string | null, intervalMs: number) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(path !== null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const reloadRef = useRef<() => void>(() => {});
 
   useEffect(() => {
+    if (path === null) return;
     let alive = true;
     const load = () => {
       setLoading(true);

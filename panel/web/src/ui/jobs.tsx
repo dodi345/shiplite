@@ -22,9 +22,10 @@ import { jobTitle } from "../format";
 import { ActionProblem } from "../lib/action-problem";
 import { hasNotes, jobResult } from "../lib/job-result";
 import { startProblem } from "../lib/job-start";
-import { watchJobs } from "../lib/job-watch";
+import { findRunning, watchJobs } from "../lib/job-watch";
 import { followsSetup } from "../lib/repo-setup";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { useToast } from "../toast";
 import { Spinner } from "./controls";
 
@@ -45,61 +46,66 @@ type JobApi = {
   begin: (request: Promise<JobStarted>, onDone?: (job: JobView) => unknown) => Promise<JobView>;
   /** Seperti `begin`, untuk tombol tanpa tempat pesan: kegagalannya menjadi notifikasi. */
   start: (request: Promise<JobStarted>, onDone?: (job: JobView) => unknown) => void;
-  running: JobView | null;
+  /** Everything that runs now and that this user may see; a freeze can run beside another job. */
+  jobs: JobView[];
 };
 const JobContext = createContext<JobApi | null>(null);
 
 export function JobProvider({ children }: { children: ReactNode }) {
-  const [running, setRunning] = useState<JobView | null>(null);
+  const [jobs, setJobs] = useState<JobView[]>([]);
   const watch = useRef<ReturnType<typeof watchJobs> | null>(null);
-  /** Yang meminta pekerjaan terakhir dari halaman ini. */
-  const asked = useRef<{ id: string; onDone?: (job: JobView) => unknown } | null>(null);
+  /** `onDone` of the jobs asked for on this page, by id. */
+  const asked = useRef(new Map<string, ((job: JobView) => unknown) | undefined>());
   const toast = useToast();
   const { reload } = useOverview();
+  const { session, space } = useSession();
+  // Without a space the server has a list only for managers: its own jobs.
+  const listed = space !== null || session.role === "manager";
   const reloadRef = useRef(reload);
   useEffect(() => {
     reloadRef.current = reload;
   });
 
   useEffect(() => {
+    if (!listed) return;
     /** Some jobs end well with something left to do, which is only in their log. */
     const announce = async (job: JobView) => {
       const log = hasNotes(job) ? await getJobLog(job, 0).catch(() => null) : null;
       toast.show(jobResult(job, log?.text));
     };
-    const jobs = watchJobs({
+    const watching = watchJobs({
       list: getJobs,
       find: findJob,
       hidden: () => document.hidden,
-      shown: setRunning,
+      shown: setJobs,
       finished: (job) => {
-        const seen = asked.current?.id === job.id && asked.current.onDone?.(job) === true;
-        asked.current = null;
+        const seen = asked.current.get(job.id)?.(job) === true;
+        asked.current.delete(job.id);
         if (!seen && !followsSetup(job, window.location)) void announce(job);
         reloadRef.current();
       },
     });
-    watch.current = jobs;
+    watch.current = watching;
     const visible = () => {
-      if (!document.hidden) jobs.wake();
+      if (!document.hidden) watching.wake();
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
       document.removeEventListener("visibilitychange", visible);
-      jobs.stop();
+      watching.stop();
     };
-  }, [toast]);
+  }, [toast, listed]);
 
   const begin = useCallback<JobApi["begin"]>(async (request, onDone) => {
     try {
       const { job } = await request;
-      asked.current = { id: job.id, onDone };
+      asked.current.set(job.id, onDone);
       watch.current?.follow(job);
       return job;
     } catch (error) {
       const problem = startProblem(error);
       if (problem === null) throw error;
-      watch.current?.look();
+      if (problem.jobs) watch.current?.look();
       throw problem;
     }
   }, []);
@@ -118,11 +124,11 @@ export function JobProvider({ children }: { children: ReactNode }) {
     [begin, toast],
   );
 
-  const value = useMemo(() => ({ begin, start, running }), [begin, start, running]);
+  const value = useMemo(() => ({ begin, start, jobs }), [begin, start, jobs]);
   return (
     <JobContext.Provider value={value}>
       {children}
-      <JobMark job={running} />
+      <JobMark jobs={jobs} />
     </JobContext.Provider>
   );
 }
@@ -137,16 +143,21 @@ export function problemText(error: unknown): ReactNode {
   );
 }
 
-function JobMark({ job }: { job: JobView | null }) {
+/** The running job, or how many there are. */
+function JobMark({ jobs }: { jobs: JobView[] }) {
   const page = useLocation();
+  const others = jobs.filter((job) => !followsSetup(job, page));
+  const job = others.at(-1);
   return (
     <div className="job" role="status">
-      {job && page.pathname !== JOBS_PATH && !followsSetup(job, page) && (
+      {job && page.pathname !== JOBS_PATH && (
         <>
           <Spinner />
-          <span className="cut">{jobTitle(job)}</span>
-          <Link className="btn sm" to={jobPath(job.id)}>
-            Lihat log
+          <span className="cut">
+            {others.length > 1 ? `${others.length} proses berjalan` : jobTitle(job)}
+          </span>
+          <Link className="btn sm" to={others.length > 1 ? JOBS_PATH : jobPath(job.id)}>
+            {others.length > 1 ? "Lihat proses" : "Lihat log"}
           </Link>
         </>
       )}
@@ -162,22 +173,22 @@ export function useJob(): JobApi {
 
 /** Jalankan `run` setiap kali sebuah proses berakhir selama halaman ini terbuka, bukan saat halamannya dibuka. */
 export function useJobsEnded(run: () => void) {
-  const id = useJob().running?.id;
-  const seen = useRef(id);
+  const { jobs } = useJob();
+  const seen = useRef(jobs);
   const latest = useRef(run);
   useEffect(() => {
     latest.current = run;
   });
   useEffect(() => {
-    const ended = seen.current !== undefined && seen.current !== id;
-    seen.current = id;
+    const ended = seen.current.some(({ id }) => !jobs.some((job) => job.id === id));
+    seen.current = jobs;
     if (ended) latest.current();
-  }, [id]);
+  }, [jobs]);
 }
 
 /**
- * Tombol yang langsung memulai satu pekerjaan, tanpa konfirmasi. Server menjalankan satu pekerjaan pada satu waktu,
- * jadi tombolnya menunggu selama ada yang berjalan.
+ * Tombol yang langsung memulai satu pekerjaan, tanpa konfirmasi. The server refuses most jobs beside another one, so the
+ * button waits while anything runs.
  */
 export function JobButton({
   type,
@@ -199,13 +210,13 @@ export function JobButton({
   what?: string;
   children: ReactNode;
 }) {
-  const { start, running } = useJob();
+  const { start, jobs } = useJob();
   const [sending, setSending] = useState(false);
   /** Klik kedua dapat tiba sebelum React sempat memasang `sending`. */
   const sent = useRef(false);
-  const mine = running?.type === type && running.target === target;
+  const mine = findRunning(jobs, type, target) !== null;
   const click = () => {
-    if (sent.current || running) return;
+    if (sent.current || jobs.length > 0) return;
     const started = request();
     const answered = () => {
       sent.current = false;
@@ -220,7 +231,7 @@ export function JobButton({
     <button
       type="button"
       className={go ? "btn go" : "btn sm"}
-      aria-disabled={sending || running !== null}
+      aria-disabled={sending || jobs.length > 0}
       onClick={click}
     >
       {(sending || mine) && <Spinner />}

@@ -9,6 +9,7 @@ const result = (
   { target = "kasir" as string | null, status = "failed" } = {},
 ) => jobResult({ type, target, status, error } as JobView);
 const LIMIT = "melewati batas waktu";
+const STOPPED_BY_FREEZE = "dihentikan karena ruang dibekukan";
 const KILLED = "dihentikan sebelum selesai (server dimatikan atau layanannya dihentikan)";
 
 it("selesai dan dihentikan pengguna", () => {
@@ -149,6 +150,42 @@ describe("pekerjaan lain", () => {
     }
   });
 
+  it("work on a space that was cut off: the engine says whether something was deleted", () => {
+    const started =
+      "Penghapusan sudah dimulai, jadi sebagian data mungkin sudah dihapus. Hapus ruang ini sekali lagi untuk menyelesaikannya.";
+    const lost = "pekerjaan terhenti tanpa hasil (server mati atau prosesnya dihentikan)";
+    for (const [type, error, status] of [
+      ["space-remove", `${LIMIT}. ${started}`, "failed"],
+      ["space-freeze", `${KILLED}. ${started}`, "failed"],
+      ["space-unfreeze", `${lost}. ${started}`, "lost"],
+    ] as const)
+      expect(result(type, error, { status, target: "Toko Budi" })).toMatchObject({
+        tone: "warn",
+        title: expect.stringMatching(/: terhenti$/),
+        description: started,
+      });
+    // Without that sentence nothing is known.
+    for (const error of [LIMIT, KILLED, lost, null])
+      expect(result("space-remove", error, { status: "lost" }).description).toContain(
+        "belum pasti",
+      );
+    // An ordinary failure of such a job is shown as the engine tells it.
+    expect(
+      result("space-remove", "Cadangan terakhir gagal. Tidak ada yang dihapus.").description,
+    ).toBe("Cadangan terakhir gagal. Tidak ada yang dihapus.");
+  });
+
+  it("a command stopped by a freeze is not an error of the command", () => {
+    const { tone, title, description } = result("app-exec", STOPPED_BY_FREEZE);
+    expect({ tone, title }).toEqual({
+      tone: "info",
+      title: "Perintah di kasir: dihentikan karena ruang dibekukan",
+    });
+    expect(description).toContain("tidak dibatalkan");
+    const job = { type: "app-exec", target: "kasir", status: "failed", error: STOPPED_BY_FREEZE };
+    expect(jobEnd(job as JobView).status).toBe("off");
+  });
+
   it("gagal hanya jika tidak ada yang berubah", () => {
     for (const [type, error] of [
       ["app-remove", 'app "kasir" belum terdaftar'],
@@ -180,6 +217,11 @@ it("teks yang dikenali memang ditulis engine", () => {
     .replace(/\$\{[^}]*\}/g, "…");
   for (const text of [
     "`pencadangan gagal: …; lihat log`",
+    '"melewati batas waktu"',
+    '"dihentikan sebelum selesai (server dimatikan atau layanannya dihentikan)"',
+    "`pekerjaan terhenti tanpa hasil (server mati atau prosesnya dihentikan)…`",
+    "function cutOffHint(",
+    '"dihentikan karena ruang dibekukan"',
     "`kode keluar …`",
     "`kehabisan memori (batas ",
     '"sebagian DNS tidak dapat diterapkan; lihat log"',

@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
 import { DeployError, deploy, KEEP_RELEASES, releaseName, restartApp, rollback } from "../lib/deploy.js";
 import { writeDnsConfig } from "../lib/dns.js";
-import { appPaths, readActiveManifest, readState } from "../lib/registry.js";
+import { appPaths, createAppAccount, readActiveManifest, readState } from "../lib/registry.js";
+import { createSpace, updateSpace } from "../lib/spaces.js";
 import { realRun } from "../lib/system.js";
 import {
   createTestEnv,
@@ -58,6 +59,38 @@ function run(name, sha, manifest, fake, files = NODE_FILES) {
   const archive = makeArchive(env.root, manifest, files);
   return deploy({ paths: env.paths, sys: fake.sys, name, sha, archive, healthTimeoutMs: 5_000, stableMs: 0 });
 }
+
+describe("izin folder release (isolasi antaraplikasi)", () => {
+  it("app service menutup folder release (root:app, 0750); situs statis membukanya untuk Caddy (0755); ganti tipe membalik", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    // Baru terdaftar, belum ada release aktif: tertutup.
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o750);
+
+    await run("words", SHA1, nodeManifest("words", { domains: ["words.example.com"] }), fakeSystem());
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o750, "service: tertutup");
+
+    await run("words", "b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1", { name: "words", type: "static", domains: ["words.example.com"], package: ["index.html"], root: "." }, fakeSystem(), { "index.html": "<h1>hi</h1>" });
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o755, "statik: terbuka untuk Caddy");
+
+    await run("words", "c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2", nodeManifest("words", { domains: ["words.example.com"] }), fakeSystem());
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o750, "kembali ke service: tertutup lagi");
+  });
+
+  it("a live static site with an unreadable deploy.json stays open to Caddy after a failed deployment", async () => {
+    await register("situs");
+    const app = appPaths(env.paths, "situs");
+    const stat = { name: "situs", type: "static", domains: ["situs.example.com"], package: ["index.html"], root: "." };
+    await run("situs", SHA1, stat, fakeSystem(), { "index.html": "<h1>hi</h1>" });
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o755);
+    // The snapshot has no manifest then, so the type must come from the drop-in.
+    fs.writeFileSync(path.join(app.current, "deploy.json"), "{rusak");
+    await assert.rejects(
+      run("situs", "b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1", stat, fakeSystem({ caddyValid: false }), { "index.html": "<h1>v2</h1>" }),
+    );
+    assert.equal(fs.statSync(app.releases).mode & 0o777, 0o755);
+  });
+});
 
 describe("register (sudo shiplite register)", () => {
   it("membuat folder, .env 600, registrasi, dan key deploy yang dikunci ke app", async () => {
@@ -1211,6 +1244,8 @@ describe("workers dan release", () => {
     await run("toko", SHA1, phpManifest("toko", { workers: QUEUE }), fake, PHP_FILES);
     const dropIn = fs.readFileSync(workerDropIn("queue"), "utf8");
     assert.ok(dropIn.includes("User=app-toko"));
+    const own = appPaths(env.paths, "toko").dir;
+    assert.ok(dropIn.includes(`ProtectProc=invisible\nTemporaryFileSystem=${env.paths.apps}:ro\nBindReadOnlyPaths=${own}\n`), dropIn);
     assert.ok(dropIn.includes(`ExecStart=${env.paths.runtimes}/php/8.4/php artisan queue:work --max-time=3600\n`), dropIn);
     assert.ok(dropIn.includes(`Environment=PHP_BINARY=${env.paths.runtimes}/php/8.4/php\n`), dropIn);
     assert.ok(fake.calls.includes("systemctl enable --quiet app-worker@toko:queue.service"));
@@ -1265,6 +1300,7 @@ describe("workers dan release", () => {
     assert.ok(call.includes(`WorkingDirectory=${app.releases}${path.sep}`), call);
     assert.ok(call.includes("RuntimeMaxSec=600"), call);
     assert.ok(call.includes("--uid=app-toko"), call);
+    assert.ok(call.includes(` --property TemporaryFileSystem=${env.paths.apps}:ro --property BindPaths=${app.dir} `), call);
     assert.ok(call.includes(` --setenv=PHP_BINARY=${env.paths.runtimes}/php/8.4/php `), call);
     assert.ok(call.endsWith(` -- ${env.paths.runtimes}/php/8.4/php artisan migrate --force`), call);
     assert.ok(fake.logs.some((l) => l.startsWith("[release] $ php artisan migrate --force")));
@@ -1312,7 +1348,7 @@ describe("workers dan release", () => {
     await register("words");
     const fake = fakeSystem();
     await run("words", SHA1, nodeManifest("words"), fake);
-    assert.ok(!fake.calls.some((c) => c.startsWith("systemd-run") || c.includes("app-worker")), fake.calls.join("\n"));
+    assert.ok(!fake.calls.some((c) => (c.startsWith("systemd-run") && !c.includes("--unit=shiplite-measure-main ")) || c.includes("app-worker")), fake.calls.join("\n"));
   });
 
   it("file worker tidak ada di paket ditolak dengan label workers.<nama>", async () => {
@@ -1328,5 +1364,34 @@ describe("workers dan release", () => {
       deploy({ paths: env.paths, sys: fakeSystem().sys, name: "api", sha: SHA1, archive, stableMs: 0 }),
       /file release "migrate" tidak bisa dijalankan/,
     );
+  });
+});
+
+describe("deploying to a frozen space", () => {
+  it("refused inside the lock, also when the space is frozen during the wait or the download; nothing changes", async () => {
+    const c = { paths: env.paths, sys: fakeSystem().sys };
+    const { id } = await createSpace(c, { name: "Budi", limits: null });
+    createAppAccount(c, "toko", { space: id });
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+    const app = appPaths(env.paths, "toko");
+    const before = [fs.readFileSync(app.state, "utf8"), fs.readdirSync(app.releases), fs.readlinkSync(app.current)];
+
+    const free = holdLock(app.lock, "restart");
+    const fake = fakeSystem();
+    let waited = 0;
+    fake.sys.sleep = async () => {
+      waited += 1;
+      if (waited > 1) return;
+      await updateSpace(c, id, { frozen: true });
+      free();
+    };
+    await assert.rejects(run("toko", SHA2, nodeManifest("toko"), fake), (/** @type {Error} */ e) => e instanceof DeployError && /sedang dibekukan.*pengelola server/.test(e.message));
+    assert.equal(waited, 1);
+    assert.deepEqual(fake.calls, []);
+    for (const work of [rollback, restartApp]) await assert.rejects(work({ ...c, name: "toko" }), /sedang dibekukan/);
+    assert.deepEqual([fs.readFileSync(app.state, "utf8"), fs.readdirSync(app.releases), fs.readlinkSync(app.current)], before);
+
+    await updateSpace(c, id, { frozen: false });
+    await run("toko", SHA2, nodeManifest("toko"), fakeSystem());
   });
 });

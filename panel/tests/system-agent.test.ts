@@ -3,7 +3,13 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentError, agentAppSchema, createAgent, panelDoorsSchema } from "../src/agent.js";
+import {
+  AgentError,
+  agentAppSchema,
+  createAgent,
+  panelDoorsSchema,
+  spaceListSchema,
+} from "../src/agent.js";
 import { parseMeminfo, parseUpdates } from "../src/system.js";
 import { appKind, isService } from "../web/src/format.js";
 
@@ -70,6 +76,17 @@ describe("klien agent (socket Unix)", () => {
     setTimeoutSpy.mockRestore();
   });
 
+  it("the code of a refusal is kept", async () => {
+    const refusal = { ok: false, code: "not-found", error: "aplikasi tidak ditemukan" };
+    const socketPath = await fakeAgent((_line, socket) =>
+      socket.end(`${JSON.stringify(refusal)}\n`),
+    );
+    await expect(createAgent(socketPath).call({ op: "status", name: "x" })).rejects.toMatchObject({
+      message: "aplikasi tidak ditemukan",
+      code: "not-found",
+    });
+  });
+
   it("penolakan agent, socket tidak ada, dan agent diam → AgentError", async () => {
     const socketPath = await fakeAgent((_line, socket) =>
       socket.end(`${JSON.stringify({ ok: false, error: "app tidak terdaftar" })}\n`),
@@ -95,6 +112,15 @@ describe("jawaban panel-doors", () => {
     expect(panelDoorsSchema.parse(view).tunnel).toBe(false);
     expect(panelDoorsSchema.safeParse({ ...view, tunnel: "ya" }).success).toBe(false);
   });
+});
+
+it("an engine without movePending has no interrupted move to finish", () => {
+  const read = (extra: object) => agentAppSchema.parse({ name: "x", type: "node", ...extra });
+  expect(read({}).movePending).toBe(false);
+  expect(read({ movePending: true }).movePending).toBe(true);
+  const space = { id: "main", name: "Utama", createdAt: null, frozen: false, limits: null };
+  const [listed] = spaceListSchema.parse([{ ...space, apps: [{ name: "x" }] }]);
+  expect(listed?.apps[0]?.movePending).toBe(false);
 });
 
 describe("tipe app", () => {

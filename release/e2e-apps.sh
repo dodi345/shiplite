@@ -496,7 +496,7 @@ equals "kunci $A di authorized_keys" "$(authorized_lines "$A")" "1"
 cp "$WORK/kunci-$A" "$WORK/kunci-lama"
 expect_with_code 200 POST "/api/apps/$A/remove" "{\"confirm\":\"$A\",\"purge\":false}"
 job_ends "penghapusan $A" ok
-expect 424 GET "/api/apps/$A"
+expect 404 GET "/api/apps/$A"
 if systemctl is-active --quiet "app@$A"; then fail "app@$A masih jalan setelah dihapus"; fi
 if sudo test -e "/etc/caddy/sites/$A.caddy"; then fail "situs Caddy $A masih ada setelah dihapus"; fi
 equals "authorized_keys" "$(sudo stat -c '%U:%G %a' /home/deploy/.ssh/authorized_keys)" "deploy:deploy 600"

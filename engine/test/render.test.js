@@ -6,7 +6,7 @@ import { authorizedKeyLine, hostKeyValue, withoutAppKey } from "../lib/keys.js";
 import { parseManifest } from "../lib/manifest.js";
 import { readFileSync } from "node:fs";
 import { appPaths } from "../lib/registry.js";
-import { renderCaddySite, renderFrankenphpConfig, renderSystemdDropIn, renderWorkerDropIn } from "../lib/render.js";
+import { renderCaddySite, renderFrankenphpConfig, renderFrozenSite, renderSystemdDropIn, renderWorkerDropIn } from "../lib/render.js";
 import { resolveCommand, serviceArgv } from "../lib/runtime.js";
 import { appCommandArgs } from "../lib/workers.js";
 import { platformPaths } from "../lib/system.js";
@@ -29,6 +29,22 @@ describe("renderCaddySite", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("renderFrozenSite: every domain answers 503 with a neutral page; null without domains", () => {
+    const m = parseManifest(nodeManifest("words", { domains: ["words.example.com", "www.words.example.com"], redirect_www: true }));
+    const site = String(renderFrozenSite(m));
+    assert.match(site, /^words\.example\.com, www\.words\.example\.com \{$/m);
+    assert.equal(site.match(/^\S.*\{$/gm)?.length, 1, "no redirect");
+    assert.match(site, /^\theader Content-Type "text\/html; charset=utf-8"$/m);
+    assert.match(site, /^\theader Cache-Control "no-store"$/m);
+    const page = /^\trespond `(.*)` 503$/m.exec(site)?.[1] ?? "";
+    assert.match(page, /^<!doctype html><html lang="id">.*sedang tidak tersedia.*<\/html>$/);
+    // Caddy would read these; and nothing says why, or whose it is.
+    assert.doesNotMatch(page, /[{}`]/);
+    assert.doesNotMatch(page, /ruang|beku|words|Shiplite/i);
+    assert.doesNotMatch(site, /4300|reverse_proxy/);
+    assert.equal(renderFrozenSite(parseManifest(nodeManifest("words", { domains: [] }))), null);
   });
 
   it("renderCaddySite null untuk app tanpa domain", () => {
@@ -202,7 +218,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     if (w === undefined) throw new Error("worker");
     assert.equal(
       renderWorkerDropIn(m, w, resolveCommand(paths, app.current, m, w.start), app, paths),
-      `${HDR("toko")}[Service]\nUser=app-toko\nGroup=app-toko\nWorkingDirectory=/srv/apps/toko/current\nEnvironmentFile=/srv/apps/toko/shared/.env\nReadWritePaths=/srv/apps/toko/shared\nExecStart=/opt/runtimes/php/8.4/php artisan schedule:work\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=128M\n`,
+      `${HDR("toko")}[Service]\nUser=app-toko\nGroup=app-toko\nWorkingDirectory=/srv/apps/toko/current\nEnvironmentFile=/srv/apps/toko/shared/.env\nReadWritePaths=/srv/apps/toko/shared\nProtectProc=invisible\nTemporaryFileSystem=/srv/apps:ro\nBindReadOnlyPaths=/srv/apps/toko\nExecStart=/opt/runtimes/php/8.4/php artisan schedule:work\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=128M\n`,
     );
   });
 
@@ -235,6 +251,15 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     assert.match(t, /^ProtectSystem=strict$/m);
     assert.match(t, /^Environment=NODE_ENV=production$/m);
     assert.doesNotMatch(t, /^ExecStart=/m);
+  });
+
+  it("apps and workers start after a database on the same server", () => {
+    for (const unit of ["app@.service", "app-worker@.service"]) {
+      const text = readFileSync(new URL(`../systemd/${unit}`, import.meta.url), "utf8");
+      const after = [...text.matchAll(/^After=(.*)$/gm)].flatMap(([, units]) => units.split(" "));
+      for (const name of ["postgresql", "mysql", "mariadb", "redis-server"]) assert.ok(after.includes(`${name}.service`), `${unit}: ${name}`);
+      assert.doesNotMatch(text, /^(Requires|BindsTo)=/m);
+    }
   });
 
   it("template app@.service tetap memberi NODE_ENV=production", () => {
@@ -306,6 +331,60 @@ describe("template unit app dan worker", () => {
       // Termasuk /run/user, tempat bus user itu.
       assert.match(t, /^ProtectHome=yes$/m, unit);
     }
+  });
+});
+
+describe("folder and process isolation", () => {
+  const paths = platformPaths("/");
+  const template = (/** @type {string} */ unit) => readFileSync(new URL(`../systemd/${unit}`, import.meta.url), "utf8");
+  const manifest = () => {
+    const m = parseManifest(nodeManifest("words", { workers: { queue: { start: ["node", "w.js"] } } }));
+    if (m.type === "static") throw new Error("service");
+    return m;
+  };
+  const workerUnitText = () => {
+    const m = manifest();
+    const w = m.workers[0];
+    if (w === undefined) throw new Error("worker");
+    const app = appPaths(paths, "words");
+    return renderWorkerDropIn(m, w, resolveCommand(paths, app.current, m, w.start), app, paths);
+  };
+  /** systemd-run properties (before "--"). */
+  const properties = () => {
+    const args = appCommandArgs(paths, "words", manifest(), "/srv/apps/words/releases/x", ["ls"], { tty: false });
+    return args.slice(0, args.indexOf("--")).filter((_, i, all) => all[i - 1] === "--property");
+  };
+  const HIDDEN = ["ProtectProc=invisible", "TemporaryFileSystem=/srv/apps:ro"];
+
+  it("app unit, worker drop-in, release and exec all hide /srv/apps and other users' processes", () => {
+    for (const [where, lines] of [
+      ["app unit", template("app@.service").split("\n")],
+      ["worker drop-in", workerUnitText().split("\n")],
+      ["release and exec", properties()],
+    ]) {
+      for (const line of HIDDEN) assert.ok(/** @type {string[]} */ (lines).includes(line), `${where}: ${line}`);
+    }
+  });
+
+  it("release and exec keep the app folder writable where file permissions allow it; service and worker get it read-only", () => {
+    assert.ok(properties().includes("BindPaths=/srv/apps/words"));
+    assert.ok(!properties().some((p) => p.startsWith("BindReadOnlyPaths=")));
+    assert.match(template("app@.service"), /^BindReadOnlyPaths=\/srv\/apps\/%i$/m);
+    assert.match(workerUnitText(), /^BindReadOnlyPaths=\/srv\/apps\/words$/m);
+    for (const text of [template("app@.service"), workerUnitText()]) assert.doesNotMatch(text, /^BindPaths=/m);
+  });
+
+  it("the panel's own unit starts with the same rules", () => {
+    // The panel is app@panel: the template above, plus a drop-in that must not loosen it.
+    assert.equal(appPaths(paths, "panel").unit, "app@panel.service");
+    // `shiplite panel-deploy` adds the domains to this file.
+    const raw = JSON.parse(readFileSync(new URL("../../panel/deploy.template.json", import.meta.url), "utf8"));
+    const m = parseManifest({ ...raw, domains: [] });
+    if (m.type === "static") throw new Error("service");
+    const app = appPaths(paths, "panel");
+    const dropIn = renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths);
+    assert.doesNotMatch(dropIn, /ProtectProc|TemporaryFileSystem|Bind(ReadOnly)?Paths/);
+    for (const line of [...HIDDEN, "BindReadOnlyPaths=/srv/apps/%i"]) assert.ok(template("app@.service").split("\n").includes(line), line);
   });
 });
 

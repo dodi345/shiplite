@@ -39,10 +39,15 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/var/log/shiplite/setup.log` | log lengkap bootstrap/install (root, 600) |
 | `/etc/shiplite/dns.json` | token API Cloudflare + IP server ini (root, 600), dari `shiplite dns-setup` |
 | `/etc/shiplite/dns-modes.json` | mode DNS per domain, `auto` atau `manual` (root, 600), dari `shiplite dns-manual` dan `dns-auto` |
+| `/etc/shiplite/dns-mode-spaces.json` | hanya ada jika server memiliki beberapa ruang: ruang pemilik mode DNS sebuah domain; tanpa catatan = ruang utama, `null` = tidak ada pemiliknya; `waiting` = pilihan ruang lain untuk domain yang sama (root, 600) |
 | `/etc/shiplite/backup.json` | penyimpanan cadangan dan kredensialnya (root, 600), dari `shiplite backup-setup` |
 | `/etc/shiplite/backup-kept.json` | hanya ada setelah penyimpanan diputuskan dari panel: kunci publik, `.env` ikut, retensi, endpoint, dan region, tanpa kredensial (root, 600) |
 | `/etc/shiplite/github.json` | GitHub App milik pengguna beserta kuncinya (root, 600), dari panel |
 | `/var/lib/shiplite/github-pending.json` | hash `state` yang menunggu GitHub kembali, paling lama satu jam (root, 600) |
+| `/etc/shiplite/spaces.json` | daftar ruang: nama, jatah, izin domain, dan keadaan beku (root, 600); belum ada = hanya ruang utama |
+| `/etc/shiplite/spaces/<id ruang>/` | sambungan satu ruang: `github.json`, `dns.json`, `backup.json` (root, 700); ruang utama memakai berkas di atas |
+| `/var/lib/shiplite/spaces/<id ruang>/` | catatan satu ruang, misalnya hasil backup terakhirnya (root, 700) |
+| `/etc/systemd/system/shiplite-<id ruang>.slice` | batas RAM, CPU, dan proses satu ruang (bagian 12) |
 
 ## 1. Server baru (sekali, sebagai root)
 
@@ -247,7 +252,45 @@ menyisipkan config Caddy lain. `Cache-Control` diatur platform lewat `immutable`
 
 App service (node, python, php, binary) berjalan dengan `WorkingDirectory` = folder release, sebagai user `app-<nama>`, dengan env dari
 `shared/.env`. App hanya bisa menulis ke `shared/` (dan `/tmp` pribadinya), dan harus listen di
-`127.0.0.1:<port>`; Caddy yang melayani publik.
+`127.0.0.1:<port>`; Caddy yang melayani publik. Saat server menyala, app dan worker menunggu PostgreSQL, MySQL, MariaDB, atau
+Redis yang terpasang di server yang sama dari paket Ubuntu menyala lebih dahulu.
+
+**Isolasi antaraplikasi.** Di dalam service, worker, `release`, dan perintah sekali jalan, `/srv/apps` hanya berisi
+folder aplikasi itu sendiri, dan proses milik pengguna lain tidak terlihat. Aplikasi yang membaca folder aplikasi lain
+mendapat galat "tidak ada" (`ENOENT`). Aplikasi dan worker yang sudah berjalan mendapatkan aturan ini saat dimulai ulang.
+
+Isolasi berbasis *mount namespace* saja tidak cukup: aplikasi dapat membuka `/proc/<pid>/root` proses lain miliknya
+(worker, `release`, `exec`) dan membacanya sesudah proses itu selesai, saat kernel melepas *mount*-nya satu per satu. Karena
+itu isinya ditutup juga dengan izin berkas: folder `releases/` aplikasi **service** menjadi `root:app-<nama>` tanpa hak bagi
+user lain, jadi kode aplikasi lain tidak terbaca walau pandangan host tercapai. Folder **situs statis** tetap terbaca
+(isinya memang publik; Caddy menyajikannya). Jika aplikasi berubah dari service menjadi situs statis, kode service di release
+lama yang masih disimpan untuk rollback ikut terbaca oleh aplikasi lain, sampai release itu terhapus oleh deploy berikutnya.
+Selain itu user aplikasi tidak boleh memiliki `systemd --user`:
+`user@<uid>.service` di-*mask*, jadi walau aplikasi mengaktifkan *linger* lewat bus sistem, logind menolak menyalakannya,
+sehingga aplikasi tidak dapat menjalankan proses di luar isolasinya.
+
+Yang **masih** dapat dilakukan aplikasi: menghubungi port aplikasi lain di `127.0.0.1` (jadi aplikasi tetap harus memeriksa
+penggunanya sendiri), dan membaca nama, domain, serta port semua aplikasi dari berkas sistem (`/etc/caddy/sites`,
+`/etc/systemd/system`). Lewat `/proc/<pid>/root` proses miliknya
+yang sudah selesai, aplikasi juga dapat membaca `app.json` aplikasi lain (nama, repositori GitHub, dan ruangnya; tanpa
+rahasia) serta isi situs statis, tetapi bukan kode service, data, atau variabelnya.
+
+Proses yang membuka data aplikasi untuk backup, pemulihan, dan deployment berjalan sebagai user aplikasi itu dengan
+pandangan yang lebih sempit: root menyiapkan *mount namespace* dengan root sistem berkas sendiri (`unshare`, `pivot_root`),
+lalu melepas haknya (`setpriv`). Yang ada di dalamnya hanya program sistem, `/etc`, folder aplikasi itu, dan folder kerja
+backup-nya. Jika pandangan itu tidak dapat disiapkan, misalnya di kontainer
+tanpa hak *mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo shiplite periksa` menyebutkannya).
+
+**Jatah per ruang.** Service, worker, `release`, dan perintah sekali jalan milik satu ruang berada dalam satu *slice* systemd,
+`shiplite-<id ruang>.slice`. Bobot CPU setiap ruang sama, dan satu ruang paling banyak memiliki 512 proses dan *thread*
+(ruang utama tanpa jatah tidak dibatasi selama belum ada ruang lain). Jatah
+RAM dan swap hanya ada jika diatur; jika habis, sistem menghentikan satu aplikasi di ruang itu, lalu memulainya ulang. Angka
+jatah yang diubah langsung berlaku, tetapi aplikasi baru masuk ke *slice* saat dimulai ulang. Panel berada di luar semua
+*slice* itu. Disk hanya diukur: setiap malam, sebelum dan sesudah deployment dan pemulihan, serta sesudah aplikasi dihapus.
+Pengukuran sesudah deployment berjalan di latar belakang, jadi GitHub Action tidak menunggunya. Mulai 100% dari jatah, deployment, pemulihan, dan aplikasi baru ditolak, sedangkan mulai ulang, rollback, penghapusan, dan perubahan
+variabel tetap dapat dilakukan. Yang dihitung adalah folder aplikasi di `/srv/apps`; `/tmp` dan `/var/tmp` milik setiap
+aplikasi tidak dihitung. Jatah paling kecil 128 MB RAM dan 100 MB disk, dan paling besar sama dengan kapasitas server.
+`sudo shiplite space sync` menulis ulang semua *slice* tanpa memulai ulang aplikasi; hal yang sama dikerjakan setiap malam.
 
 **`PORT`.** App service mendapat env `PORT` = `port` di `deploy.json`, juga di perintah `release` dan
 `shiplite exec`, jadi app yang membaca `PORT` tidak perlu `.env`. Alamatnya tetap harus `127.0.0.1` (mis. Bun:
@@ -394,7 +437,8 @@ sudo shiplite panel-ip on|off        buka/tutup pintu IP panel; `on` tetap bisa 
 sudo shiplite panel-tunnel on|off    buka/tutup pintu tunnel panel (quick tunnel Cloudflare, alamat bisa berganti)
 sudo shiplite panel-url [--motd]     alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris saja)
 sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) + alamat membukanya
-sudo shiplite panel-user add|reset <nama>   kode setup untuk pengguna panel baru / reset password + 2FA-nya
+sudo shiplite panel-user add <nama> [manager | member <ruang>]   kode setup untuk pengguna panel baru
+sudo shiplite panel-user reset <nama>        kode untuk mengatur ulang password + 2FA pengguna itu
 sudo shiplite periksa                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
                                      IP publik, disk, RAM); hanya membaca, kode keluar 1 kalau ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
@@ -407,6 +451,7 @@ sudo shiplite dns-status                     origin tiap zone + status record se
 sudo shiplite dns-sync [nama]                terapkan DNS app yang sudah di-deploy (ambil alih record A lama)
 sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cutover saat pindah VM)
 sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
+sudo shiplite space list | add | rename | limit | freeze | unfreeze | move | remove | sync   ruang (bagian 12)
 ```
 
 ## 5. Keamanan
@@ -424,6 +469,8 @@ sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-
 - **Service app memakai pengamanan systemd:** `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, `PrivateDevices`
   (hanya perangkat semu seperti `/dev/null`, `/dev/urandom`, `/dev/shm`), tanpa bus sistem (`/run/dbus`), dan tulis hanya
   ke `shared/`.
+- **Aplikasi hanya melihat foldernya sendiri** (`TemporaryFileSystem=/srv/apps`) dan prosesnya sendiri
+  (`ProtectProc=invisible`), juga di worker, `release`, dan perintah sekali jalan.
 - **Perintah sekali jalan** (`release`, `shiplite exec`, Perintah di panel) memakai `NoNewPrivileges` dan
   `PrivateDevices`, tanpa `/run/dbus` dan `/run/user`: `sudo`, `crontab`, `loginctl`, dan `systemd-run --user` tidak bisa
   dipakai di sana. Untuk jadwal, pakai `workers`. `remove` juga menghapus crontab dan linger user app yang tertinggal
@@ -476,6 +523,13 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
   `job-start` menyalakan pekerjaan panjang (hapus app, penyiapan repositori GitHub, perintah, sinkron DNS, pencadangan,
   pemulihan, runtime)
   di unit systemd sendiri; catatan dan lognya di `/var/lib/shiplite/jobs`, dan log perintah app dibuang setelah 24 jam.
+- **Ruang:** setiap permintaan panel menyebut ruang yang boleh dijangkaunya (`spaces`: daftar id, atau `"*"` untuk urusan
+  server). App di luar ruang itu dijawab seperti app yang tidak ada. Permintaan tanpa `spaces` hanya diterima selama server
+  memiliki satu ruang. Di `agent.sock`, ruangnya adalah ruang app pemanggil, dikenali dari user-nya; begitu ada ruang kedua, app
+  itu tidak dapat lagi memakai operasi `panel-*`.
+  Operasinya: `space-list`, `space-create`, `space-update`, `space-limits`, `space-domain-allow`, `space-domain-disallow`
+  (hanya pengelola), `space-usage`, dan `space-move-plan`. Pekerjaannya: `space-freeze`, `space-unfreeze`, `space-remove`,
+  dan `app-move`.
 - **Batas untuk app `panel`:** tidak bisa didaftarkan, diganti key-nya, dihapus, dijalankan perintahnya, atau dipulihkan
   dari cadangan lewat agent. Env-nya hanya bisa diubah lewat socket admin, dan hanya untuk notifikasi (`PANEL_ENV_KEYS` di
   `lib/envfile.js`).
@@ -490,7 +544,7 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
   `sudo shiplite github-link <nama> <pemilik/repo>`. `deploy.json` tidak diusulkan jika repositori itu sudah memiliki
   workflow yang memakai Shiplite dan pemicunya bukan hanya push ke branch utama, karena `build` di dalamnya dapat berjalan
   sebelum pull request digabungkan.
-- **Sambungan GitHub** (`lib/github-admin.js`): hanya satu App. `github-start` dan `github-finish` menolak selama App lain
+- **Sambungan GitHub** (`lib/github-admin.js`): hanya satu App per ruang. `github-start` dan `github-finish` menolak selama App lain
   masih terhubung, dan `github-finish` menolak App yang bukan milik organisasi yang diminta.
 - **`env-set` / `env-unset` dengan `"restart": true`, dan `env-set-many` (beberapa nilai, satu restart):** app langsung di-restart + health check.
   Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
@@ -514,7 +568,9 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
 - **Isi:** file dan folder di `backup` (SQLite disnapshot dengan API backup SQLite **sebagai user app**, supaya file
   `-wal`/`-shm` tidak berubah jadi milik root, lalu dicek `integrity_check`), `.env` app, dan manifest
   (checksum tiap file, versi yang sedang jalan). Dibaca sebagai user app. Symlink yang keluar dari foldernya dilewati,
-  begitu juga file yang tidak dapat dibaca user app; keduanya dicatat sebagai peringatan.
+  begitu juga file yang tidak dapat dibaca user app; keduanya dicatat sebagai peringatan. Path di `backup` yang melewati
+  symlink yang **keluar** dari folder `shared` ditolak, juga saat pemulihan; sebutkan folder aslinya. Symlink yang tetap di
+  dalam `shared` diikuti seperti pada 0.5.
 - **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**; isi backup di R2 tidak bisa
   dibaca dari server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan sekali saat
   setup dan hanya dipakai untuk restore/verify; simpan di password manager. Dari panel, kunci privat dibuat dan tetap
@@ -526,6 +582,12 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   Backup < 2 hari tidak pernah dihapus. Gagal menghapus (mis. *bucket lock*) hanya dicatat.
 - **Pantauan:** hasil per app di `/var/lib/shiplite/backup-state.json`, dibaca panel lewat agent
   (peringatan kalau gagal atau terlambat). Log: `journalctl -u shiplite-backup`.
+- **Ruang:** backup malam mengerjakan semua ruang bergantian, masing-masing ke penyimpanan dan dengan kunci publiknya
+  sendiri. Ruang tanpa penyimpanan dilewati; ruang yang gagal tidak menghentikan yang lain, tetapi hasil akhirnya tetap
+  gagal. Yang paling lama tidak selesai dikerjakan lebih dahulu. `backup-now` dan `dns-sync` tanpa nama app hanya untuk
+  ruang utama, atau ruang di `--space`. Nama objek ruang utama `apps/<app>/…`, ruang lain `spaces/<id ruang>/apps/<app>/…`, supaya dua ruang dengan
+  bucket yang sama tidak saling menghapus. Untuk memulihkan ruang lain di server baru (id-nya berbeda), pindahkan dulu
+  objeknya ke folder id yang baru.
 
 **Setup (sekali):** buat bucket R2 (tanpa akses publik) dan API token **Object Read & Write** khusus bucket
 itu, lalu:
@@ -581,6 +643,71 @@ App yang sedang jalan tidak terganggu. Dari 0.3, installer menambah grup `platfo
 folder pekerjaan; panel lama tetap bekerja lewat `agent.sock` sampai panel dipasang ulang di langkah terakhir.
 `shiplite register panel` ditolak kalau panel sudah terpasang; panel tidak memakai key deploy.
 
+**Sesudah memperbarui dari 0.5,** mulai ulang setiap app satu kali: `sudo shiplite restart <nama>`, atau **Mulai ulang** di
+halaman app-nya di panel. App dan worker yang sudah berjalan baru mendapat isolasi folder dan batas ruangnya saat itu.
+`sudo shiplite space list` menyebut app yang belum, juga di server yang tidak dibagi. Di server yang dibagi, halaman
+**Pemakaian** menampilkannya beserta tombolnya. Saat server menyala, app dan worker kini dimulai sesudah database di server
+yang sama (PostgreSQL, MySQL, MariaDB, atau Redis dari paket Ubuntu), kalau ada.
+
+**Kembali dari 0.6 ke 0.5:**
+
+Di setiap server, juga dengan satu ruang, jalankan ini sesudah memasang 0.5:
+
+```bash
+sudo chmod 755 /srv/apps/*/releases
+```
+
+0.6 menutup folder `releases/` milik service dan app yang belum pernah di-deploy, dan 0.5 tidak membukanya lagi. Tanpa
+perintah itu, app tersebut menjawab 403 jika di-deploy sebagai situs statis di 0.5. Situs statis yang sudah berjalan tidak
+terpengaruh. Memasang 0.6 lagi menutup folder service kembali.
+
+Dengan satu ruang, hanya itu yang perlu dilakukan. Jika ada ruang lain, 0.5 tidak mengenalnya, dan setiap akun panel memiliki
+kuasa penuh atas semua app. Yang paling aman: minta anggotanya menyalin datanya, lalu hapus ruang itu sebelum kembali
+(`sudo shiplite space remove <ruang>`). Jika ruang itu harus tetap ada, bekukan (langkah 2) dan hapus akun anggotanya
+(langkah 3). **Kedua langkah itu tidak mencegah hal berikut:**
+
+- **Backup malam 0.5 mengirim data app semua ruang, juga yang beku, ke penyimpanan ruang utama, terenkripsi dengan kunci ruang
+  utama.** Isinya juga variabel setiap app (`.env`), kecuali backup `.env` dimatikan. Pemegang kunci itu dapat membukanya.
+  Untuk mencegahnya, simpan `backup.json` di tempat lain sebelum memasang 0.5
+  (langkah 4): tanpa berkas itu 0.5 melewati semua backup, termasuk milik ruang utama.
+- **0.5 memakai token Cloudflare ruang utama untuk domain semua ruang,** saat deploy, sinkron DNS, dan penghapusan app. Tanpa
+  `dns.json` (langkah 4), 0.5 tidak mengubah DNS sama sekali; record yang sudah ada tetap berlaku.
+
+Yang juga perlu diketahui:
+
+- **Ruang beku:** app-nya tetap berhenti di 0.5, tetapi restart, rollback, atau deploy dari GitHub, yang diterima lagi oleh
+  0.5, menjalankannya kembali. Sesudah 0.6 terpasang lagi, bekukan ruang itu sekali lagi.
+- **App ruang lain yang dihapus di 0.5 tanpa `--purge`:** sisa datanya dianggap milik ruang utama sesudah 0.6 terpasang lagi.
+  Hapus dengan `--purge`, atau tunggu sampai kembali ke 0.6.
+- **Pesan notifikasi ruang lain yang belum terkirim** (paling lama 24 jam) dikirim 0.5 ke saluran server.
+- **Akun yang dibuat di 0.5** tidak memiliki akses di 0.6 sampai pengelola memberinya. Jika server tidak pernah memiliki
+  ruang kedua, akun itu menjadi pengelola.
+
+```bash
+# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
+#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+systemctl list-units --no-legend 'shiplite-job-*'
+# 2. Hanya kalau ada ruang selain utama: bekukan satu per satu.
+sudo shiplite space list
+sudo shiplite space freeze <ruang>
+# 3. Hanya kalau ada ruang selain utama: keluarkan anggotanya dari halaman ruangnya di panel, lalu hapus akunnya
+#    (Pengaturan > Pengguna). Akun anggota terakhir sebuah ruang tidak dapat dihapus sebelum ia dikeluarkan.
+# 4. Hanya kalau ada ruang selain utama dan akibat di atas tidak diterima: hentikan backup dan DNS otomatis semua ruang.
+sudo mv /etc/shiplite/backup.json /etc/shiplite/backup.json.simpan
+sudo mv /etc/shiplite/dns.json /etc/shiplite/dns.json.simpan
+# 5. Pasang 0.5. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.5.0-rc.3/shiplite-install.sh \
+  | sudo bash -s -- --version v0.5.0-rc.3 install
+# 6. Periksa, lalu masuk ke panel.
+sudo shiplite version
+sudo shiplite periksa
+```
+
+App tidak di-restart. Daftar ruang, sambungan, dan jatahnya tetap tersimpan dan berlaku lagi sesudah 0.6 terpasang. Kalau
+langkah 4 dijalankan, kembalikan kedua berkas itu ke nama semula sesudah 0.6 terpasang. Batas RAM
+yang sudah terpasang tetap berlaku di 0.5. Jalur 0.5 → 0.6 → 0.5 → 0.6, dengan satu ruang dan dengan ruang beku, diuji oleh
+`release/e2e-upgrade.sh`, kecuali langkah 4.
+
 **Kembali dari 0.5 ke 0.4:**
 
 Aplikasi yang sedang berjalan tidak terganggu. Yang dapat berubah atau gagal adalah **deploy berikutnya** di 0.4. Periksa
@@ -614,8 +741,7 @@ sudo shiplite periksa
 
 App tidak di-restart. Sambungan GitHub (`github.json`) tidak dipakai 0.4, tetapi tetap tersimpan dan berlaku lagi sesudah
 kembali ke 0.5. Kalau langkah 2 dijalankan, kembalikan tokennya sesudah 0.5 terpasang lagi:
-`sudo mv /etc/shiplite/dns.json.simpan /etc/shiplite/dns.json`. Jalur 0.4 → 0.5 → 0.4 → 0.5 diuji CI
-(`release/e2e-upgrade.sh`).
+`sudo mv /etc/shiplite/dns.json.simpan /etc/shiplite/dns.json`.
 
 **Kembali dari 0.4 ke 0.3:**
 
@@ -779,6 +905,82 @@ sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release akti
   `sudo shiplite runtime update php 8.6` menjelaskan hal yang sama di layar.
 - **Python 3.13 dari PPA Canonical:** hapus PPA itu sebelum upgrade rilis Ubuntu (saran Canonical).
 - Node milik platform (NodeSource, `/usr/bin/node`) terpisah dari runtime app dan selalu terpasang.
+
+## 12. Ruang: beberapa orang di satu server
+
+Setiap ruang memiliki app, sambungan GitHub, token Cloudflare, dan penyimpanan cadangan sendiri. Server baru hanya memiliki
+**ruang utama**. Nama app tetap unik di seluruh server. `<ruang>` di bawah ini adalah nama atau id-nya.
+
+```
+sudo shiplite space list                         ruang, pemakaian, jatah, app, dan app yang perlu dimulai ulang
+sudo shiplite space add "Toko Budi"              ruang baru, tanpa jatah
+sudo shiplite panel-user add budi member <ruang>   kode untuk anggota baru (panel mengenal ruang baru dalam satu menit)
+sudo shiplite space rename <ruang> <nama>
+sudo shiplite space limit <ruang> --ram <MB> --disk <MB>   keduanya wajib; --no-limit menghapus batasnya
+sudo shiplite space freeze | unfreeze <ruang>
+sudo shiplite space move <nama app> <ruang>
+sudo shiplite space remove <ruang> [--without-backup]
+sudo shiplite space domain allow | disallow <ruang> <domain>
+```
+
+`--space <ruang>` berlaku untuk `register`, `github-link`, `dns-*`, dan `backup-*`. Tanpa opsi itu, perintah yang menyebut
+app memakai ruang app tersebut, dan yang lain memakai ruang utama; hanya `backup-run` (jadwal malam) yang mengerjakan semua
+ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
+
+- **Jatah** opsional. Cara kerjanya ada di bagian 3 (Jatah per ruang).
+- **Membekukan** adalah rem darurat: semua yang berjalan di ruang itu langsung dihentikan, termasuk perintah dan deploy yang
+  sedang berjalan. Yang harus selesai lebih dahulu hanya pekerjaan lain pada ruang yang sama (bekukan, cairkan, hapus) dan
+  pemindahan app dari atau ke ruang itu; penghapusan ruang lain tidak ditunggu. Sesudah itu app-nya tidak menyala saat boot,
+  situsnya menjawab 503, dan deploy, restart, perintah, serta pemulihan baru ditolak. Data tetap, dan backup malam tetap
+  berjalan. Ruang utama tidak dapat dibekukan atau dihapus.
+  - App yang sedang dikerjakan hal lain sudah berhenti, tetapi langkah terakhirnya menunggu paling lama 10 menit. Jika
+    perintahnya melaporkan belum selesai, bekukan sekali lagi.
+  - Backup yang sedang berjalan diselesaikan. Pemulihan yang sudah mulai mengganti data juga diselesaikan, tetapi app-nya
+    tidak dijalankan.
+  - Deploy yang terhenti dikembalikan ke versi sebelumnya; log deploy juga memuat penyebab aslinya. Perintah `release` yang
+    terhenti dapat meninggalkan database app dalam keadaan setengah berubah.
+  - App yang ruangnya tidak dapat ditentukan (`app.json` rusak) ikut berhenti jika berjalan di ruang itu. Log menyebut
+    namanya; perbaiki, lalu mulai ulang sendiri, karena pencairan tidak menjalankannya.
+- **Mencairkan** menjalankan lagi yang tadinya berjalan, dengan service dan worker dari versi yang aktif. Ditolak selama
+  pemindahan app keluar dari ruang itu belum selesai; jalankan dahulu pemindahan itu sekali lagi.
+- **Memindahkan app** membawa data, variabel, dan key deploy, lalu memulai ulang app itu satu kali. Backup lama tetap di
+  penyimpanan lama; backup berikutnya memakai penyimpanan dan kunci ruang tujuan. Jika GitHub App ruang tujuan tidak dapat
+  membuka repositorinya, hubungannya dilepas. Jika token Cloudflare ruang tujuan tidak melihat zone-nya, domainnya menjadi
+  manual. Izin memakai agent (`agent-access`) dicabut; berikan lagi jika memang diperlukan. Akibatnya ditampilkan sebelum Anda menyetujui.
+- **Menghapus ruang** membekukannya, membuat backup terakhir, lalu menghapus app beserta datanya, sambungan, dan log
+  pekerjaannya. Berbeda dengan membekukan, penghapusan ditolak selama pekerjaan panel lain berjalan, kecuali perintah app dan
+  pembekuan di ruang lain. Berkas backup di bucket, repositori, GitHub App, record DNS yang tidak dibuat Shiplite, dan akun
+  panel tidak dihapus.
+  - **Backup terakhir** harus memuat semua berkas di `shared/` dan variabel setiap app. Jika backup gagal atau ada yang tidak
+    termasuk, tidak ada yang dihapus dan ruang itu tetap beku. Yang sering tidak termasuk: folder yang tidak disebut di
+    `backup`, salinan `*.sebelum-restore-*` dari pemulihan, dan variabel jika backup `.env` dimatikan. Lengkapi `backup` atau
+    hapus salinan itu, atau pakai `--without-backup`. Yang dibuat ulang sendiri tidak dihitung: `.frankenphp` pada app PHP,
+    serta cache, sesi, dan log di `storage/` jika versi yang aktif memiliki berkas `artisan` (Laravel). Database SQLite di
+    folder itu tetap dihitung sebagai data. App tanpa versi aktif tidak mendapat pengecualian.
+  - **Variabel** tidak dapat diubah selama penghapusan berjalan, supaya backup terakhir tetap lengkap.
+  - **Record DNS** yang tidak dapat dihapus, atau yang dibiarkan karena zone-nya mengarah ke server lain, disebut per app di
+    log. Hapus sendiri di Cloudflare jika tidak dipakai server lain.
+  - **Jika terputus,** jalankan sekali lagi. Pesannya di panel menyebut apakah penghapusan sudah dimulai.
+  - **Secret `DEPLOY_*`** dapat tertinggal di repositori jika penghapusan dimatikan tepat setelah sebuah app terhapus. Kuncinya
+    sudah tidak berlaku; hapus sendiri di GitHub.
+- **Batas waktu dari panel:** menghapus ruang 3 jam; membekukan, mencairkan, dan memindahkan app 30 menit. Dari terminal tidak
+  ada batas waktu.
+- **Domain** yang sama dengan milik ruang lain, induknya, atau anaknya ditolak saat didaftarkan dan saat deploy: tanpa aturan
+  ini, orang lain dapat memasang halaman palsu di subdomain Anda. Sesama subdomain (`toko.example.com` dan
+  `blog.example.com`) tetap boleh. Pengelola dapat mengizinkan domain di atas atau di bawah domain ruang lain, di halaman
+  ruangnya atau dengan `space domain allow`. Domain yang sama persis tidak dapat dipakai dua ruang. Akhiran umum seperti
+  `co.id`, `web.id`, dan `co.uk` tidak dapat menjadi domain app, juga di server yang tidak dibagi. Daftarnya hanya memuat
+  yang lazim.
+- **Mode DNS** disimpan per ruang, paling banyak 500 domain di setiap ruang. Jika beberapa ruang memilih mode untuk domain
+  yang sama, yang berlaku adalah pilihan ruang yang melayaninya.
+- **Galat `caddy validate`** di log app hanya memuat baris tentang situs app itu; selengkapnya di `journalctl -t shiplite`.
+
+**Batasnya:** root melihat semua ruang; app dapat menghubungi port app lain di `127.0.0.1`; jatah disk diukur, bukan dikunci;
+dan semua ruang memakai satu alamat IP. Selengkapnya di [README utama](../README.md#berbagi-server).
+
+`space freeze`, `unfreeze`, `move`, dan `remove` dari terminal juga tampil di daftar proses panel milik pengelola, dan menahan
+pekerjaan lain seperti jika dijalankan dari panel. `freeze` hanya menahan pekerjaan lain pada ruang yang sama dan pemindahan
+app dari atau ke ruang itu.
 
 ## Pengembangan
 

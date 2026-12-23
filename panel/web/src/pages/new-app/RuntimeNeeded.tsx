@@ -3,9 +3,12 @@ import { changeRuntime, type JobView } from "../../api";
 import { langLabel } from "../../format";
 import { ActionProblem } from "../../lib/action-problem";
 import { jobEnd } from "../../lib/job-result";
+import { findRunning } from "../../lib/job-watch";
+import { useSession } from "../../session";
 import { Notice, Spinner } from "../../ui/controls";
 import { JobLog } from "../../ui/job-log";
 import { problemText, useJob } from "../../ui/jobs";
+import { useOnReturn } from "../app/use-return";
 
 /** Pemasangan yang dimulai dari halaman ini. */
 export type Install = JobView;
@@ -15,21 +18,53 @@ export type Install = JobView;
  * oleh formulir, supaya tetap ada saat berpindah bahasa.
  */
 export function RuntimeNeeded({
+  onLook,
+  ...props
+}: InstallProps & {
+  /** Read the list of runtimes again. */
+  onLook: () => void;
+}) {
+  const { role } = useSession().session;
+  return role === "manager" ? <Offer {...props} /> : <AskManager {...props} onLook={onLook} />;
+}
+
+/** Members cannot install a runtime: it is of the whole server. */
+function AskManager({
   lang,
   version,
-  install,
-  onInstall,
-  onInstalled,
-}: {
+  onLook,
+}: Pick<InstallProps, "lang" | "version"> & { onLook: () => void }) {
+  const name = langLabel({ type: lang, runtime: { lang, version } });
+  useOnReturn(true, onLook);
+  return (
+    <div className="new-gap">
+      <Notice
+        status="warn"
+        title={`${name} belum terpasang di server`}
+        action={
+          <button type="button" className="btn sm" onClick={onLook}>
+            Periksa lagi
+          </button>
+        }
+      >
+        Minta pengelola server memasang {name}. Isian Anda tidak hilang selama halaman ini terbuka.
+      </Notice>
+    </div>
+  );
+}
+
+type InstallProps = {
   lang: string;
   version: string;
   install: Install | null;
   onInstall: (install: Install) => void;
   onInstalled: () => void;
-}) {
+};
+
+function Offer({ lang, version, install, onInstall, onInstalled }: InstallProps) {
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<{ unsure: boolean; text: ReactNode } | null>(null);
-  const { begin, running } = useJob();
+  const { begin, jobs } = useJob();
   const name = langLabel({ type: lang, runtime: { lang, version } });
 
   const run = async () => {
@@ -45,7 +80,7 @@ export function RuntimeNeeded({
   };
 
   // Pemasangan yang sama tetapi tidak dimulai dari sini, atau jawabannya hilang: ikuti seperti milik sendiri.
-  const same = running?.type === "runtime-add" && running.target === name ? running : null;
+  const same = findRunning(jobs, "runtime-add", name);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sekali untuk tiap pekerjaan yang ditemukan
   useEffect(() => {
     if (same === null || same.id === install?.id) return;
@@ -70,7 +105,7 @@ export function RuntimeNeeded({
         />
       </section>
     );
-  const other = install === null && running?.type.startsWith("runtime-");
+  const other = install === null && jobs.some(({ type }) => type.startsWith("runtime-"));
   const ended = problem === null && install && install.status !== "ok" ? jobEnd(install) : null;
   const failure = problem?.text ?? (ended && (ended.description ?? `${ended.state}.`));
   /** Pemasangan yang terputus belum tentu gagal. */

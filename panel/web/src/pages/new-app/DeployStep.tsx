@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router";
-import { type AppDetail, getDns, getDoors, getEnv } from "../../api";
+import { type AppDetail, getDns, getEnv } from "../../api";
 import { ago, followed, sentence } from "../../format";
 import { IconExternal } from "../../icons";
 import { checkSettled, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
@@ -12,6 +12,7 @@ import { Paste } from "../app/Env";
 import { useLive } from "../app/use-live";
 import { ManualRecord } from "../domains/ManualRecord";
 import { useDomainCheck } from "../domains/use-domain-check";
+import { useServerAddress } from "../domains/use-server-address";
 import { readDraft, recentFailure, setupPath } from "./draft";
 
 /** Langkah 3: variabel (opsional), lalu menunggu deployment pertama. `detail` diperbarui oleh halamannya. */
@@ -90,8 +91,8 @@ export function DeployStep({
 
 /** The record can be made and checked before the first deployment. */
 export function NewDomain({ domain, deployed = false }: { domain: string; deployed?: boolean }) {
-  const { data: dns } = useLive(getDns, null);
-  const { data: doors } = useLive(getDoors, null);
+  const { data: dns, error: dnsError } = useLive(getDns, null);
+  const ip = useServerAddress(dns, dnsError);
   const check = useDomainCheck(domain, deployed);
   // After the deployment only a domain that still needs something is worth a card.
   const settled = check.result !== null && checkSettled(check.result, deployed);
@@ -111,7 +112,7 @@ export function NewDomain({ domain, deployed = false }: { domain: string; deploy
       <ManualRecord
         domain={domain}
         zone={zoneOf(domain, knownZones(dns))}
-        ip={(dns?.configured ? dns.originIp : null) ?? doors?.ip ?? null}
+        ip={ip}
         deployed={deployed}
         check={check}
       />

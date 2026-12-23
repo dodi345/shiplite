@@ -8,13 +8,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { appIds, asAppUser, CHILD_ENV, operations } from "./app-files.js";
+import { asAppUser, CHILD_ENV, operations } from "./app-files.js";
 import { checkFileKey, decryptFile, decryptFileWithKey, encryptFile, parsePrivateKey, parsePublic } from "./backup-crypto.js";
 import { withLock } from "./lock.js";
 import { isService, NAME_RE } from "./manifest.js";
-import { appPaths, listAppNames, readActiveManifest, readState } from "./registry.js";
+import { appPaths, readActiveManifest, readState } from "./registry.js";
 import { DEFAULT_RETENTION, backupTime, planRetention } from "./retention.js";
 import { createS3 } from "./s3.js";
+import { appsHere, connectionSpace, inFrozenSpace, inSpaceOf, knownFrozen, MAIN_SPACE, STOPPED_BY_FREEZE } from "./spaces.js";
 import { must } from "./system.js";
 import { startWorkers, stopWorkers } from "./workers.js";
 
@@ -51,6 +52,14 @@ const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.met
  * @property {string[]} warnings
  * @property {string | null} error
  * @property {string | null} lastSuccessAt
+ */
+
+/**
+ * What a backup has of the folder shared/ of an app. Not stored: for who is about to delete that folder.
+ * @typedef {object} Captured
+ * @property {string[]} files relative to shared/; of a folder everything in it, of a database also its side files
+ * @property {boolean} env
+ * @property {boolean} whole false = something in those folders was left out
  */
 
 /**
@@ -139,17 +148,46 @@ export function writeKeptSettings(paths, { publicKey, includeEnv, retention, end
   writePrivate(paths.backupKept, { publicKey, includeEnv, retention, endpoint, region });
 }
 
+/**
+ * Client for the storage of the space whose connections ctx.paths has. Two spaces can be given the same bucket, and a
+ * name can go from one space to another after a purge or a move. Their objects would then be in the same apps/<name>/,
+ * where the retention of the one deletes the backups of the other. So every space but main has its own folder in the
+ * bucket, spaces/<id>/. Ids are never reused. Callers do not see that folder: keys are apps/<name>/… everywhere.
+ * @param {BackupContext} ctx
+ * @param {BackupConfig} config
+ * @param {{ timeoutMs?: number }} [deps]
+ * @returns {S3Client}
+ */
+export function storageClient(ctx, config, deps) {
+  const s3 = ctx.s3?.(config) ?? createS3(config, deps);
+  const space = connectionSpace(ctx.paths);
+  if (space === MAIN_SPACE) return s3;
+  const folder = `spaces/${space}/`;
+  return {
+    putObject: (key, body, type) => s3.putObject(folder + key, body, type),
+    getObject: (key) => s3.getObject(folder + key),
+    getRange: (key, start, end) => s3.getRange(folder + key, start, end),
+    deleteObject: (key) => s3.deleteObject(folder + key),
+    createBucket: () => s3.createBucket(),
+    listObjects: async (prefix) => (await s3.listObjects(folder + prefix)).filter((o) => o.key.startsWith(folder)).map((o) => ({ ...o, key: o.key.slice(folder.length) })),
+  };
+}
+
 /** Perintah mengatur cadangan; setelah diputuskan, dengan kunci yang sama. @param {PlatformPaths} paths */
-export const setupCommand = (paths) => `sudo shiplite backup-setup${readSettings(paths.backupKept) === null ? "" : " --keep-key"}`;
+export function setupCommand(paths) {
+  if (connectionSpace(paths) !== MAIN_SPACE) return "hubungkan penyimpanan cadangan untuk ruang ini di panel";
+  return `sudo shiplite backup-setup${readSettings(paths.backupKept) === null ? "" : " --keep-key"}`;
+}
 
 /**
  * @param {PlatformPaths} paths
- * @returns {{ lastRun: { at: string, ok: boolean } | null, apps: Record<string, AppBackupResult> }}
+ * @returns {{ lastRun: { at: string, ok: boolean } | null, firstAt?: string, apps: Record<string, AppBackupResult> }}
+ *   firstAt: when this space was the first of the night (backupAllSpaces); absent with one space
  */
 export function readBackupState(paths) {
   try {
     const raw = JSON.parse(fs.readFileSync(paths.backupState, "utf8"));
-    return { lastRun: raw.lastRun ?? null, apps: raw.apps ?? {} };
+    return { lastRun: raw.lastRun ?? null, ...(typeof raw.firstAt === "string" ? { firstAt: raw.firstAt } : {}), apps: raw.apps ?? {} };
   } catch {
     return { lastRun: null, apps: {} };
   }
@@ -198,7 +236,7 @@ export function backupPlan(paths, name, config) {
   return { files, env };
 }
 
-/** apps/<app>/2026-11-25T20-00-03Z.tar.gz.spb */
+/** apps/<app>/2026-11-25T20-00-03Z.tar.gz.spb, in the folder of the space (storageClient) */
 export function objectKey(/** @type {string} */ app, /** @type {Date} */ date) {
   return `apps/${app}/${date.toISOString().replace(/\.\d{3}Z$/, "Z").replace(/:/g, "-")}.tar.gz.spb`;
 }
@@ -229,21 +267,29 @@ function sha256File(file) {
 
 /**
  * Snapshot SQLite di proses terpisah, sebagai user app kalau dijalankan root.
- * @param {System} sys
- * @returns {(source: string, target: string, user: string) => SnapshotResult}
+ * @param {import("./app-files.js").AppUser} user its view must include the folder of the target
+ * @returns {(source: string, target: string) => SnapshotResult}
  */
-export function realSnapshot(sys) {
-  return (source, target, user) => {
-    /** @type {import("node:child_process").SpawnSyncOptionsWithStringEncoding} */
-    const options = { ...appIds(sys, user), encoding: "utf8", timeout: 10 * 60_000, killSignal: "SIGKILL", cwd: "/", env: CHILD_ENV };
-    const result = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", SNAPSHOT_SCRIPT, source, target], options);
+function realSnapshot(user) {
+  return (source, target) => {
+    const result = user.run(process.execPath, ["--disable-warning=ExperimentalWarning", SNAPSHOT_SCRIPT, source, target]);
     try {
       return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
     } catch {
-      return { ok: false, error: (result.stderr || result.error?.message || "snapshot gagal").trim().slice(-300) };
+      return { ok: false, error: (result.stderr || "snapshot gagal").slice(-300) };
     }
   };
 }
+
+/**
+ * Why a declared path is not read or written: a folder above it is a symlink. The view in app-files.js is what protects
+ * other apps; this only says it in words.
+ * @param {string} rel normalized
+ * @param {unknown} depth from linkAbove in a process of the app, so nothing but a number is taken from it
+ * @returns {string | null}
+ */
+const symlinkAbove = (rel, depth) =>
+  Number(depth) > 0 ? `${rel}: ${rel.split("/").slice(0, Number(depth)).join("/")} adalah symlink; ganti dengan folder biasa, atau sebutkan folder aslinya di "backup" (deploy.json)` : null;
 
 /** @param {unknown} error */
 const reasonOf = (error) => (error instanceof Error ? error.message : String(error));
@@ -524,7 +570,7 @@ function place(stage, { rel, inside, file, sqlite }) {
  * @param {S3Client} s3
  * @param {string} name
  * @param {{ files: string[], env: boolean }} plan
- * @returns {Promise<Omit<AppBackupResult, "lastSuccessAt">>}
+ * @returns {Promise<Omit<AppBackupResult, "lastSuccessAt"> & { captured: Captured }>}
  */
 async function backupApp(ctx, config, s3, name, plan) {
   const { paths, sys } = ctx;
@@ -532,6 +578,7 @@ async function backupApp(ctx, config, s3, name, plan) {
   const at = sys.now();
   /** @type {string[]} */
   const warnings = [];
+  let whole = true;
   /** @type {string | null} */
   let work = null;
   try {
@@ -543,8 +590,8 @@ async function backupApp(ctx, config, s3, name, plan) {
     fs.mkdirSync(path.join(stage, "files"), { mode: 0o700 });
     fs.mkdirSync(snapDir, { mode: 0o700 });
     if (process.getuid?.() === 0) must(sys.run, "chown", [`${app.user}:${app.user}`, snapDir]);
-    const snapshot = ctx.snapshot ?? realSnapshot(sys);
-    const user = asAppUser(sys, app.user);
+    const user = asAppUser(sys, { ...app, work });
+    const snapshot = ctx.snapshot ?? realSnapshot(user);
 
     /** @type {{ rel: string, inside: string, file: string, folder: boolean, sqlite: boolean }[]} */
     const captured = [];
@@ -552,10 +599,12 @@ async function backupApp(ctx, config, s3, name, plan) {
       const inside = path.posix.normalize(rel);
       let seen;
       try {
-        seen = user.call("inspect", { file: path.join(app.shared, inside) });
+        seen = user.call("inspect", { file: path.join(app.shared, inside), base: app.shared });
       } catch (error) {
         throw new BackupError(`${rel}: ${reasonOf(error)}`);
       }
+      const linked = symlinkAbove(inside, seen.linkAbove);
+      if (linked !== null) throw new BackupError(linked);
       if (seen.kind === null) {
         warnings.push(`${rel}: tidak ada`);
         return;
@@ -574,6 +623,7 @@ async function backupApp(ctx, config, s3, name, plan) {
         copy = fetchCopy(sys, user, copies, app.shared, inside);
       }
       if (copy.kind !== seen.kind) throw new BackupError(`${rel}: tidak dapat dibaca atau berubah selama dicadangkan`);
+      if (copy.unreadable > 0) whole = false;
       if (copy.unreadable > 0) warnings.push(`${rel}: ${copy.unreadable} berkas atau folder tidak dapat dibaca user app, dilewati`);
       captured.push({ rel, inside, file: copy.file, folder: copy.kind === "folder", sqlite: seen.sqlite });
     });
@@ -599,6 +649,7 @@ async function backupApp(ctx, config, s3, name, plan) {
         skipped.set(rel, (skipped.get(rel) ?? 0) + outside.length);
       }
     }
+    if (skipped.size > 0) whole = false;
     for (const [rel, count] of skipped) warnings.push(`${rel}: ${count} symlink keluar folder dilewati`);
     const files = captured.map(({ rel, inside, folder }) => {
       const target = path.join(staged, inside);
@@ -641,9 +692,10 @@ async function backupApp(ctx, config, s3, name, plan) {
         break;
       }
     }
-    return { at: at.toISOString(), ok: true, key, bytes, warnings, error: null };
+    const inside = captured.flatMap((copy) => (copy.sqlite ? ["", "-wal", "-shm", "-journal"] : [""]).map((suffix) => copy.inside + suffix));
+    return { at: at.toISOString(), ok: true, key, bytes, warnings, error: null, captured: { files: inside, env: plan.env, whole } };
   } catch (error) {
-    return { at: at.toISOString(), ok: false, key: null, bytes: null, warnings, error: reasonOf(error) };
+    return { at: at.toISOString(), ok: false, key: null, bytes: null, warnings, error: reasonOf(error), captured: { files: [], env: false, whole: false } };
   } finally {
     if (work !== null) removeWork(sys, work);
   }
@@ -655,7 +707,7 @@ async function backupApp(ctx, config, s3, name, plan) {
  * mengambil kunci app, jadi keduanya tidak bisa saling menunggu. Sisa folder kerja lama dibuang sebelum fn.
  * @template T
  * @param {BackupContext} ctx
- * @param {"backup" | "restore"} kind
+ * @param {"backup" | "restore" | "move"} kind move: of an app to another space, which has its own storage
  * @param {number} waitMs
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
@@ -675,27 +727,32 @@ export async function withBackupLock(ctx, kind, waitMs, fn) {
 }
 
 /**
- * Backup semua app (atau satu). Hasil dicatat ke state (dibaca agent → panel). Hanya satu yang jalan pada satu waktu.
+ * Back up all apps of the space whose connections ctx.paths has, or one app, to the storage of its own space. Hasil
+ * dicatat ke state (dibaca agent → panel). Hanya satu yang jalan pada satu waktu.
  * @param {BackupContext} ctx
- * @param {{ app?: string, waitMs?: number }} [opts] waitMs: lama menunggu backup lain atau restore (default 0 = langsung ditolak)
- * @returns {Promise<Record<string, AppBackupResult>>}
+ * @param {{ app?: string, waitMs?: number, takeTurn?: () => boolean }} [opts] waitMs: lama menunggu backup lain atau restore
+ *   (default 0 = langsung ditolak); takeTurn: asked when the apps are about to be backed up, true = record that this
+ *   space is the first of the night
+ * @returns {Promise<Record<string, AppBackupResult & { captured: Captured }>>}
  */
 export async function runBackup(ctx, opts = {}) {
-  return withBackupLock(ctx, "backup", opts.waitMs ?? 0, () => runBackupUnlocked(ctx, opts));
+  return withBackupLock(ctx, "backup", opts.waitMs ?? 0, () => runBackupUnlocked(opts.app ? inSpaceOf(ctx, opts.app) : ctx, opts));
 }
 
 /**
  * @param {BackupContext} ctx
- * @param {{ app?: string }} opts
- * @returns {Promise<Record<string, AppBackupResult>>}
+ * @param {{ app?: string, takeTurn?: () => boolean }} opts
+ * @returns {ReturnType<typeof runBackup>}
  */
 async function runBackupUnlocked(ctx, opts) {
   const config = readBackupConfig(ctx.paths);
   if (config === null) throw new BackupError(`backup belum diatur: ${setupCommand(ctx.paths)}`);
-  const s3 = (ctx.s3 ?? createS3)(config);
-  const names = opts.app ? [opts.app] : listAppNames(ctx.paths);
+  const s3 = storageClient(ctx, config);
+  const all = appsHere(ctx.paths);
+  const names = opts.app ? [opts.app] : all;
   const state = readBackupState(ctx.paths);
-  /** @type {Record<string, AppBackupResult>} */
+  if (opts.takeTurn?.()) writeBackupState(ctx.paths, Object.assign(state, { firstAt: ctx.sys.now().toISOString() }));
+  /** @type {Awaited<ReturnType<typeof runBackup>>} */
   const results = {};
   for (const name of names) {
     const plan = backupPlan(ctx.paths, name, config);
@@ -703,16 +760,17 @@ async function runBackupUnlocked(ctx, opts) {
       if (opts.app) throw new BackupError(`${name}: tidak ada yang di-backup (isi "backup" di deploy.json)`);
       continue;
     }
-    const result = await backupApp(ctx, config, s3, name, plan);
+    const { captured, ...result } = await backupApp(ctx, config, s3, name, plan);
     const lastSuccessAt = result.ok ? result.at : (state.apps[name]?.lastSuccessAt ?? null);
-    results[name] = { ...result, lastSuccessAt };
-    state.apps[name] = results[name];
+    state.apps[name] = { ...result, lastSuccessAt };
+    results[name] = { ...result, lastSuccessAt, captured };
+    writeBackupState(ctx.paths, state); // systemd can stop a long night before the last app
     const size = result.bytes === null ? "" : ` (${(result.bytes / 1024).toFixed(0)} KB)`;
     ctx.sys.log(result.ok ? `✓ ${name}${size} → ${result.key}` : `✗ ${name}: ${result.error}`);
     for (const warning of result.warnings) ctx.sys.log(`  ! ${warning}`);
   }
   // App yang sudah dihapus dari platform tidak dilaporkan lagi.
-  for (const name of Object.keys(state.apps)) if (!listAppNames(ctx.paths).includes(name)) delete state.apps[name];
+  for (const name of Object.keys(state.apps)) if (!all.includes(name)) delete state.apps[name];
   if (!opts.app) state.lastRun = { at: ctx.sys.now().toISOString(), ok: Object.values(results).every((r) => r.ok) };
   writeBackupState(ctx.paths, state);
   return results;
@@ -805,7 +863,7 @@ function sourceProblems(out, file) {
  */
 export async function openBackup(ctx, s3, app, which, secret) {
   if (typeof secret === "string") {
-    const config = readBackupConfig(ctx.paths);
+    const config = readBackupConfig(inSpaceOf(ctx, app).paths);
     if (config && parsePrivateKey(secret).publicKey !== config.publicKey) {
       throw new BackupError("kunci privat ini bukan pasangan kunci publik di config backup server");
     }
@@ -849,21 +907,21 @@ export async function verifyBackup(ctx, s3, app, which, secret) {
   const opened = await openBackup(ctx, s3, app, which, secret);
   try {
     const problems = [...opened.problems];
-    const snapshot = ctx.snapshot ?? realSnapshot(ctx.sys);
-    const { user } = appPaths(ctx.paths, app);
+    const target = appPaths(ctx.paths, app);
     const files = path.join(opened.dir, "files");
     for (const [index, file] of opened.manifest.files.entries()) {
       if (!file.sqlite || kindBelow(files, relOf(file)) !== "file") continue;
       // Isi database juga tidak dipercaya: dibuka dengan hak user app, di folder tanpa berkas -wal/-journal dari arsip
       // (SQLite mengikuti dan bisa menghapus berkas yang disebut di dalamnya).
-      const ids = appIds(ctx.sys, user);
+      const user = asAppUser(ctx.sys, { ...target, work: opened.work });
+      const { ids } = user;
       const dir = fs.mkdtempSync(path.join(opened.work, "cek-"));
       const copy = path.join(dir, `${index}.db`);
       fs.copyFileSync(path.join(files, relOf(file)), copy);
       fs.chmodSync(copy, 0o600);
       // Foldernya diserahkan terakhir, jadi berkasnya tidak bisa ditukar sebelum itu.
       if (ids !== null) for (const target of [copy, dir]) fs.lchownSync(target, ids.uid, ids.gid);
-      const result = snapshot(copy, path.join(dir, "salinan.db"), user);
+      const result = (ctx.snapshot ?? realSnapshot(user))(copy, path.join(dir, "salinan.db"), target.user);
       if (!result.ok) problems.push(`${file.path}: ${result.error ?? `integrity_check: ${result.integrity}`}`);
     }
     return { key: opened.key, manifest: opened.manifest, problems };
@@ -884,9 +942,15 @@ export async function verifyBackup(ctx, s3, app, which, secret) {
 function sharedFiles(ctx, app) {
   const { shared } = app;
   if (!isRootOnly(app.dir) || !isRootOnly(shared)) throw new BackupError(`${shared} harus folder milik root yang tidak dapat ditulis app`);
-  const user = asAppUser(ctx.sys, app.user);
+  const user = asAppUser(ctx.sys, app);
   const atTop = (/** @type {string} */ file) => path.dirname(file) === shared;
   return {
+    /** @param {string[]} rels @returns {string[]} */
+    symlinksAbove(rels) {
+      const depths = user.call("linksAbove", { base: shared, rels });
+      return rels.flatMap((rel, i) => symlinkAbove(rel, depths?.[i]) ?? []);
+    },
+
     /** @param {string} dest @param {string[]} suffixes @param {string} stamp */
     setAside(dest, suffixes, stamp) {
       if (atTop(dest)) return operations.setAside({ dest, suffixes, stamp });
@@ -964,7 +1028,8 @@ function undoRestore(sys, paths, app, unit, stopped, files, touched, cause) {
     }
   }
   let started = "";
-  if (stopped) {
+  if (stopped && knownFrozen(paths, app)) started = `; ${app} tidak dijalankan karena ruang dibekukan`;
+  else if (stopped) {
     const appStarted = sys.run("systemctl", ["start", unit]).status === 0;
     const workersFailed = startWorkers(sys, paths, app);
     const workers = workersFailed.length === 0 ? "" : `worker ${workersFailed.join(", ")}`;
@@ -999,10 +1064,14 @@ export async function restoreBackup(ctx, s3, app, which, secret, opts) {
   const opened = await openBackup(ctx, s3, app, which, secret);
   try {
     if (opened.problems.length > 0) throw new BackupError(`backup rusak, restore dibatalkan:\n  - ${opened.problems.join("\n  - ")}`);
+    // Downloading took a while. From here on it finishes: half of the old data and half of the new is worse than waiting.
+    if (inFrozenSpace(paths, app)) throw new BackupError(`pemulihan ${STOPPED_BY_FREEZE}; data tidak diubah`);
     const stamp = sys.now().toISOString().replace(/[:.]/g, "-");
     const manifestNow = readActiveManifest(paths, app);
     const service = isService(manifestNow);
     const files = sharedFiles(ctx, target);
+    const linked = files.symlinksAbove(opened.manifest.files.map(relOf));
+    if (linked.length > 0) throw new BackupError(`pemulihan ditolak, data tidak diubah:\n  - ${linked.join("\n  - ")}`);
     /** Yang sudah diubah, untuk dikembalikan kalau restore gagal di tengah. @type {RestoreTouched[]} */
     const touched = [];
     /** @param {string} dest @param {string[]} suffixes */

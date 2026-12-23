@@ -13,6 +13,7 @@ import { followed, sentence } from "../../format";
 import { ActionProblem } from "../../lib/action-problem";
 import { githubBlocked } from "../../lib/github-problem";
 import { jobEnd } from "../../lib/job-result";
+import { findRunning } from "../../lib/job-watch";
 import { type AppForm, buildManifest, manifestText, workflowFor } from "../../lib/manifest";
 import {
   latestSetup,
@@ -27,7 +28,7 @@ import { FormDialog } from "../../ui/form-dialog";
 import { jobPath, useJob } from "../../ui/jobs";
 import { useLive } from "../app/use-live";
 import { RepoFile } from "./ConnectStep";
-import { readDraft, saveSent, setupPath } from "./draft";
+import { readDraft, sameOwner, saveSent, setupPath } from "./draft";
 import { GithubBlocked, Inspected } from "./Inspected";
 import { StepRow } from "./Steps";
 import type { InspectionState } from "./use-inspection";
@@ -100,7 +101,7 @@ export function SetupStep({
   onEnded: () => void;
   onDone: () => void;
 }) {
-  const { begin, running } = useJob();
+  const { begin, jobs: runningJobs } = useJob();
   const { data: jobs, error, reload } = useLive(getJobs, null);
   /** Followed on this page, from its start until its end. */
   const [followed, setFollowed] = useState<JobView | null>(null);
@@ -112,7 +113,7 @@ export function SetupStep({
   const [reread, setReread] = useState<string | null>(null);
 
   // Also a job whose start was not answered, or one started in another tab.
-  const mine = running?.type === "github-setup" && running.target === app ? running : null;
+  const mine = findRunning(runningJobs, "github-setup", app);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once for every job that is found
   useEffect(() => {
     if (mine === null) return;
@@ -233,6 +234,7 @@ export function SetupStep({
             busyText="Memulai penyiapan…"
             code
             run={async ({ code }) => {
+              const mine = sameOwner();
               if (pull?.state === "open") {
                 // Merged while this page was open: a setup would only replace the key, without using the settings.
                 const latest = await getProgress(app, true).catch(() => null);
@@ -240,11 +242,11 @@ export function SetupStep({
               }
               const body = { repo: repo.id, manifest: buildManifest(form), code };
               // Until the server names the job, it is not known what the pull request holds.
-              saveSent(app, null);
+              mine(() => saveSent(app, null));
               try {
                 const started = await begin(setupRepo(app, body));
                 const latest = { job: started.id, manifest };
-                saveSent(app, latest);
+                mine(() => saveSent(app, latest));
                 setSent(latest);
                 setFollowed(started);
                 setAsking(false);
@@ -252,7 +254,7 @@ export function SetupStep({
                 if (error instanceof ActionProblem && error.unsure) {
                   setSent(null);
                   reload();
-                } else saveSent(app, sent);
+                } else mine(() => saveSent(app, sent));
                 throw error;
               }
             }}

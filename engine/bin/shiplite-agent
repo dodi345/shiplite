@@ -14,5 +14,6 @@ const sys = { ...realSystem(), log: (/** @type {string} */ message) => console.e
 serveRequest({
   // env-set-many: 32 KB nilai menjadi hampir 200 KB kalau setiap karakternya ditulis sebagai \u00xx di JSON.
   maxBytes: (admin ? 256 : 64) * 1024,
-  handle: (request) => handleRequest(request, { paths: platformPaths(), sys, admin }),
+  // SHIPLITE_PEER: who called, from systemd (shiplite-agent@.service).
+  handle: (request) => handleRequest(request, { paths: platformPaths(), sys, admin, peer: process.env.SHIPLITE_PEER }),
 });

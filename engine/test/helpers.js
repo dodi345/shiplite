@@ -72,6 +72,7 @@ export function fakeSystem(options = {}) {
         );
       }
       if (cmd === "caddy" && options.caddyValid === false) return { status: 1, stdout: "", stderr: "Error: adapting config" };
+      if (args.includes("du")) return ok("4\ttotal\n");
       if (cmd === "id") return { status: 1, stdout: "", stderr: "no such user" };
       if (cmd === "hostname") return ok("203.0.113.10 10.0.0.5\n");
       if (cmd === "journalctl") return ok("baris log aplikasi\n");

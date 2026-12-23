@@ -1,7 +1,10 @@
+import { useCallback } from "react";
 import type { AppType, Runtime } from "../api";
-import { changeRuntime, getRuntimes } from "../api";
+import { changeRuntime, getRuntimes, getSpaces } from "../api";
 import { langLabel } from "../format";
 import { appsText, joinWords, runtimeActions } from "../lib/runtime-rules";
+import { restartsText } from "../lib/space-words";
+import { useSession } from "../session";
 import { Card, Empty, LangMark, PageHead } from "../ui/controls";
 import { useConfirm } from "../ui/dialog";
 import { JobButton, useJob, useJobsEnded } from "../ui/jobs";
@@ -19,10 +22,19 @@ const markOf = (lang: string): AppType => (lang === "go" ? "binary" : (lang as A
 const keyOf = ({ lang, version }: Spec) => `${lang}:${version}`;
 
 export function RuntimesPage() {
-  const { begin, running } = useJob();
+  const { begin, jobs } = useJob();
   const confirm = useConfirm();
   const { data, error, loading, reload } = useLive(getRuntimes, null);
-  useJobsEnded(reload);
+  const { shared } = useSession().session;
+  // The update restarts apps of others too: say of which spaces before it is agreed to.
+  const { data: list, reload: reloadSpaces } = useLive(
+    useCallback(() => (shared ? getSpaces() : Promise.resolve(null)), [shared]),
+    null,
+  );
+  useJobsEnded(() => {
+    reload();
+    reloadSpaces();
+  });
 
   const installed = data?.installed ?? [];
   const available = (data?.available ?? []).filter(
@@ -37,8 +49,13 @@ export function RuntimesPage() {
       title: `Perbarui ${nameOf(runtime)} ke ${to}?`,
       text: [
         restarted.length > 0
-          ? `Aplikasi berikut dimulai ulang satu per satu: ${joinWords(restarted)}. Jika salah satunya gagal, semua dikembalikan ke ${back}.`
+          ? `${
+              list
+                ? restartsText(restarted, list.spaces)
+                : `Aplikasi berikut dimulai ulang satu per satu: ${joinWords(restarted)}.`
+            } Jika salah satunya gagal, semua dikembalikan ke ${back}.`
           : "Tidak ada aplikasi yang perlu dimulai ulang.",
+        list && restarted.length > 0 ? "Ruang yang terkena mendapat pemberitahuan." : "",
         // Panel sendiri memakai Node.
         lang === "node" ? "Panel dapat terputus selama beberapa detik." : "",
       ]
@@ -106,7 +123,7 @@ export function RuntimesPage() {
                           <button
                             type="button"
                             className="btn sm"
-                            disabled={running !== null}
+                            disabled={jobs.length > 0}
                             onClick={() => update(runtime, to)}
                           >
                             Perbarui ke {to}
@@ -116,7 +133,7 @@ export function RuntimesPage() {
                           <button
                             type="button"
                             className="btn sm risk"
-                            disabled={running !== null}
+                            disabled={jobs.length > 0}
                             aria-label={`Hapus ${nameOf(runtime)}`}
                             onClick={() => remove(runtime)}
                           >

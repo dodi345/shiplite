@@ -5,12 +5,21 @@ import { CLOSED_DOORS } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
 import { type PanelDeps, SESSION_COOKIE } from "../src/http/context.js";
 import { createMonitorStore } from "../src/monitor/store.js";
-import { openStore } from "../src/store.js";
+import { type Grant, openStore } from "../src/store.js";
 
 // Panel dengan agent palsu, dipakai tes rute. Permintaan masuk lewat pintu lokal (terowongan SSH).
 
 const ORIGIN = "http://localhost:4600";
 export const STARTED_AT = "2026-12-22T00:00:00.000Z";
+
+/** As the engine sends it (releaseRef in engine/lib/registry.js). */
+type Release = { release: string; sha: string; at: string; title?: string };
+export const RELEASE: Release = {
+  release: "versi-1",
+  sha: "abcdef1234",
+  at: STARTED_AT,
+  title: "Versi pertama",
+};
 
 export type Answer = { status: number; body: Record<string, unknown> };
 
@@ -25,9 +34,10 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
   // Store yang sama di dua panel = panel yang dimulai ulang.
   const store = overrides.store ?? openStore(":memory:", () => new Date(state.now));
   const secrets: Record<string, string> = {};
-  const addUser = (username: string) => {
+  /** Without `grant`: full power, as every account had before there were spaces. */
+  const addUser = (username: string, grant?: Grant) => {
     secrets[username] = generateSecret();
-    store.upsertUser(username, "hash", secrets[username]);
+    store.upsertUser(username, "hash", secrets[username], grant);
   };
   addUser("admin");
 
@@ -40,6 +50,7 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
       return (typeof answer === "function" ? await answer(request) : (answer ?? {})) as T;
     },
   };
+  const metrics = overrides.metrics ?? createMonitorStore(store.db);
   const app = createApp({
     config: parseConfig({}),
     store,
@@ -56,7 +67,7 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
       throw new Error("tidak dipakai");
     },
     checkHealth: async () => ({ status: 200, ms: 1 }),
-    metrics: createMonitorStore(store.db),
+    metrics,
     alerts: {
       telegram: "off",
       discord: "off",
@@ -79,6 +90,7 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
     app,
     state,
     store,
+    metrics,
     token,
     addUser,
     signIn,
@@ -95,13 +107,21 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
         (c) => !near.includes(c),
       ) as string;
     },
-    async send(method: string, path: string, body?: unknown, session = token): Promise<Answer> {
+    /** `space` = the header X-Space. */
+    async send(
+      method: string,
+      path: string,
+      body?: unknown,
+      session = token,
+      space?: string,
+    ): Promise<Answer> {
       const res = await app.request(path, {
         method,
         headers: {
           origin: ORIGIN,
           "content-type": "application/json",
           cookie: `${SESSION_COOKIE}=${session}`,
+          ...(space === undefined ? {} : { "x-space": space }),
         },
         ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }),
       });
@@ -116,6 +136,7 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
 
 export type Panel = ReturnType<typeof makePanel>;
 
+/** The shape of the engine's answers is checked against the real ones in engine-contract.test.ts. */
 export const jobView = (extra: Record<string, unknown> = {}) => ({
   id: "20261222100000-abc123",
   type: "app-remove",
@@ -127,3 +148,350 @@ export const jobView = (extra: Record<string, unknown> = {}) => ({
   error: null,
   ...extra,
 });
+
+// ---- A server with three spaces ---------------------------------------------------------------
+
+export const TOKO = "s1toko";
+export const BLOG = "s2blog";
+const JOB_IDS = {
+  toko: "20261222100000-000001",
+  blog: "20261222100000-000002",
+  exec: "20261222100000-000003",
+  server: "20261222100000-000004",
+  freeze: "20261222100000-000005",
+};
+/** Words of the space "Blog Siti" and its app; none of them may reach anyone else, except names in a manager's list. */
+export const BLOG_WORDS = ["warta", "Blog Siti", BLOG];
+
+/**
+ * main (admin) with the app "portal", TOKO (budi) with "kedai" and BLOG (siti) with "warta". `rina` is in TOKO and BLOG.
+ * The fake agent keeps to the protocol: it answers "not-found" for whatever is outside `spaces`.
+ */
+export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
+  const panel = makePanel({
+    readStats: () => ({
+      hostname: "server-uji",
+      uptimeSeconds: 1,
+      load: [0, 0, 0],
+      cpus: 2,
+      memory: { totalBytes: 2e9, availableBytes: 1e9 },
+      swap: { totalBytes: 0, freeBytes: 0 },
+      disk: { totalBytes: 4e10, availableBytes: 2e10 },
+      updatesPending: null,
+      rebootRequired: false,
+    }),
+    ...overrides,
+  });
+  const { state, store } = panel;
+  const spaces = [
+    { id: "main", name: "Utama", frozen: false },
+    { id: TOKO, name: "Toko Budi", frozen: false },
+    { id: BLOG, name: "Blog Siti", frozen: false },
+  ];
+  const app = (name: string, space: string) => ({
+    name,
+    space,
+    type: "node" as string | null,
+    runtime: { lang: "node", version: "24" } as object | null,
+    language: "node" as string | null,
+    framework: null,
+    repo: null,
+    domains: [`${name}.example.com`],
+    port: 4300 as number | null,
+    health: "/" as string | null,
+    memoryLimit: "300M" as string | null,
+    workers: [],
+    current: RELEASE as Release | null,
+    previous: null,
+    lastDeploy: { ...RELEASE, result: "ok" } as object | null,
+    backup: null,
+    unit: {
+      active: "active",
+      sub: "running",
+      restarts: 0,
+      memoryBytes: 1,
+      cpuNs: 1,
+      since: null,
+    } as object | null,
+  });
+  /** Registered, and never deployed. */
+  const newApp = (name: string, space: string): ReturnType<typeof app> => ({
+    ...app(name, space),
+    type: null,
+    runtime: null,
+    language: null,
+    domains: [],
+    port: null,
+    health: null,
+    memoryLimit: null,
+    current: null,
+    lastDeploy: null,
+    unit: null,
+  });
+  const deployKey = (request: AgentRequest) => ({
+    name: request.name,
+    privateKey: "kunci",
+    hostKey: "ssh-ed25519 AAAA",
+    host: "203.0.113.10",
+    port: 4300,
+  });
+  const doors = {
+    ip: "203.0.113.10",
+    ipOpen: false,
+    domain: null,
+    access: null,
+    tunnel: false,
+    dnsAuto: false,
+  };
+  const apps = [
+    app("panel", "panel"),
+    app("portal", "main"),
+    app("kedai", TOKO),
+    app("warta", BLOG),
+  ];
+  const jobs = [
+    jobView({ id: JOB_IDS.toko, target: "kedai", space: TOKO }),
+    jobView({ id: JOB_IDS.blog, target: "warta", space: BLOG }),
+    jobView({ id: JOB_IDS.exec, type: "app-exec", target: "warta", space: BLOG }),
+    jobView({ id: JOB_IDS.server, type: "runtime-add", target: "node 24", space: null }),
+    jobView({ id: JOB_IDS.freeze, type: "space-freeze", target: "Blog Siti", space: null }),
+  ];
+  const notFound = () => new AgentError("aplikasi tidak ditemukan", "not-found");
+  /** What was asked for, whatever it is; "*" opens no app. */
+  const within = (request: AgentRequest, space: string | null) =>
+    space === null ? request.spaces === "*" : (request.spaces ?? []).includes(space);
+  const openApp = (request: AgentRequest) => {
+    const found = apps.find(({ name }) => name === request.name);
+    if (!found || request.spaces === "*" || !within(request, found.space)) throw notFound();
+    return found;
+  };
+  const openJob = (request: AgentRequest) => {
+    const found = jobs.find(({ id }) => id === request.id);
+    if (!found || !showsJob(request, found)) throw notFound();
+    return found;
+  };
+  /** With one space the agent shows every job to whoever may ask, also those of the server. */
+  const showsJob = (request: AgentRequest, job: object) =>
+    spaces.length === 1 || within(request, (job as { space?: string | null }).space ?? null);
+  /** Apps whose move was interrupted: name → the space they came from. */
+  const unfinished = new Map<string, string>();
+  const shown = <T extends { name: string }>(entry: T) => ({
+    ...entry,
+    movePending: unfinished.has(entry.name),
+  });
+  /** The rules of the engine for a move (enterScope and checkRoute). */
+  const checkMove = (request: AgentRequest, to: unknown) => {
+    const found = apps.find(({ name }) => name === request.name);
+    if (!found) throw notFound();
+    const before = found.space === to ? unfinished.get(found.name) : undefined;
+    const from = before ?? found.space;
+    if (request.spaces === "*") {
+      if (spaces.find(({ id }) => id === from)?.frozen === false)
+        throw new AgentError("ruang asalnya tidak dibekukan");
+    } else if (!within(request, from) || !within(request, String(to))) throw notFound();
+    if (from === to) throw new AgentError("aplikasi sudah berada di ruang itu");
+  };
+  const oneSpace = (request: AgentRequest) => {
+    if (request.spaces?.length !== 1 || request.spaces === "*") throw notFound();
+    return request.spaces[0] as string;
+  };
+  const server = (request: AgentRequest) => {
+    if (request.spaces !== "*") throw notFound();
+  };
+  const forApp = (answer: unknown) => (request: AgentRequest) => {
+    openApp(request);
+    return answer;
+  };
+  const forSpace = (answer: unknown) => (request: AgentRequest) => {
+    oneSpace(request);
+    return answer;
+  };
+  const forServer = (answer: unknown) => (request: AgentRequest) => {
+    server(request);
+    return answer;
+  };
+  Object.assign(state.answers, {
+    list: (request: AgentRequest) =>
+      apps.filter(({ space }) => request.spaces === "*" || within(request, space)).map(shown),
+    status: (request: AgentRequest) => ({ ...shown(openApp(request)), history: [] }),
+    logs: forApp([{ time: STARTED_AT, priority: 6, message: "baris" }]),
+    restart: (request: AgentRequest) => ({ restarted: openApp(request).name }),
+    rollback: (request: AgentRequest) => ({ rolledBack: openApp(request).name }),
+    "env-keys": forApp({ keys: [], required: [], missing: [] }),
+    "env-set-many": forApp({ saved: ["KUNCI"], restart: { ok: true } }),
+    "env-unset": forApp({ key: "KUNCI", restart: { ok: true } }),
+    "app-rotate-key": (request: AgentRequest) => {
+      openApp(request);
+      return deployKey(request);
+    },
+    "app-register": (request: AgentRequest) => {
+      const space = oneSpace(request);
+      apps.push(newApp(String(request.name), space));
+      return deployKey(request);
+    },
+    "manifest-check": forSpace({ problems: [], port: 4300, runtime: null }),
+    "backup-list": forApp([]),
+    "backup-header": forApp({ header: "" }),
+    "github-runs": forApp({ pull: null, run: null }),
+    "job-list": (request: AgentRequest) => jobs.filter((job) => showsJob(request, job)),
+    "job-get": (request: AgentRequest) => ({
+      job: openJob(request),
+      text: "isi-log",
+      offset: 7,
+      truncated: false,
+    }),
+    "job-stop": openJob,
+    "job-start": (request: AgentRequest) => {
+      if (request.type === "app-move") {
+        checkMove(request, (request.args as { to?: unknown }).to);
+        // Between two spaces, so in neither.
+        return jobView({ type: request.type, target: request.name, space: null });
+      }
+      const own = request.spaces === "*" ? null : (request.spaces?.[0] ?? null);
+      const space = request.name === undefined || own === null ? own : openApp(request).space;
+      return jobView({ type: request.type, target: request.name ?? null, space });
+    },
+    "dns-status": forSpace({
+      configured: true,
+      originIp: "203.0.113.10",
+      zoneNames: [],
+      zones: [],
+      outside: [],
+      manual: [],
+    }),
+    "dns-origin-plan": forSpace({ moves: [], notHere: [], missingCertificates: [] }),
+    "dns-setup": forSpace({ zones: [], originIp: "203.0.113.10" }),
+    "dns-test": forSpace({ ok: true, problem: null }),
+    "dns-disconnect": forSpace({ ok: true, affected: [] }),
+    "domain-mode": (request: AgentRequest) => {
+      oneSpace(request);
+      return { domain: request.domain, mode: request.mode };
+    },
+    "domain-check": forSpace({ state: "ok", a: [], aaaa: [], expected: null, certificate: "ok" }),
+    "backup-status": forSpace({ configured: false }),
+    "backup-setup": forSpace({ ok: true }),
+    "backup-test": forSpace({ ok: true, problem: null }),
+    "backup-disconnect": forSpace({ ok: true }),
+    "github-status": forSpace({ state: "none", app: null, repos: 0, problem: null }),
+    "github-repos": forSpace([]),
+    "github-inspect": forSpace({
+      language: "node",
+      framework: null,
+      reason: "",
+      manifest: {},
+      warnings: [],
+      envNames: [],
+      existing: { deployJson: null, deployJsonProblems: [], workflow: false },
+      repo: { id: 42, fullName: "budi/kedai" },
+      branch: "main",
+      commit: null,
+    }),
+    "github-start": forSpace({
+      action: "https://github.com/settings/apps/new",
+      manifest: {},
+      state: "x".repeat(32),
+      expiresAt: STARTED_AT,
+    }),
+    "github-finish": forSpace({ state: "ok", app: null, repos: 0, problem: null }),
+    "github-disconnect": forSpace({ settingsUrl: null }),
+    "runtime-list": (request: AgentRequest) =>
+      server(request) ?? {
+        installed: [
+          {
+            lang: "node",
+            version: "24",
+            full: "24.1.0",
+            latest: null,
+            // More than was asked for: the panel must not rely on the agent alone.
+            apps: apps.map(({ name }) => name),
+          },
+        ],
+        available: [{ lang: "node", version: "24" }],
+      },
+    checks: forServer([
+      { name: "RAM", status: "warn", label: "RAM hampir habis", fix: "kurangi aplikasi" },
+    ]),
+    version: forServer({ version: "0.6.0", commit: null, latest: null }),
+    "panel-doors": forServer(doors),
+    "panel-domain": forServer(doors),
+    "panel-access": forServer(doors),
+    "panel-ip": forServer(doors),
+    "panel-tunnel": forServer(doors),
+    "space-list": (request: AgentRequest) => {
+      server(request);
+      return spaces.map((space) => ({
+        ...space,
+        createdAt: space.id === "main" ? new Date(0).toISOString() : STARTED_AT,
+        limits: null,
+        secret: "RAHASIA",
+        allowedDomains: [],
+        lastBackup: null,
+        apps: apps
+          .filter((entry) => entry.space === space.id)
+          .map(({ name, domains }) => ({
+            name,
+            domains,
+            status: "active",
+            memory: 1,
+            movePending: unfinished.has(name),
+            env: "RAHASIA",
+          })),
+      }));
+    },
+    "space-usage": (request: AgentRequest) =>
+      spaces
+        .filter(({ id }) => within(request, id) || request.spaces === "*")
+        .map(({ id }) => ({
+          space: id,
+          memoryMb: 1,
+          cpuUsec: 1,
+          diskMb: 1,
+          diskAt: null,
+          limits: null,
+          pendingRestart: [],
+        })),
+    "space-create": (request: AgentRequest) => {
+      server(request);
+      const space = { id: "s3baru", name: String(request.name), frozen: false };
+      spaces.push(space);
+      return { ...space, createdAt: STARTED_AT, limits: request.limits };
+    },
+    "space-update": (request: AgentRequest) => {
+      server(request);
+      const space = spaces.find(({ id }) => id === request.space);
+      if (!space) throw notFound();
+      space.name = String(request.name);
+      return { ...space, createdAt: STARTED_AT, limits: null };
+    },
+    "space-limits": forServer({ ok: true }),
+    "space-domain-allow": (request: AgentRequest) => {
+      server(request);
+      return { domain: request.domain, space: request.space };
+    },
+    "space-domain-disallow": (request: AgentRequest) => {
+      server(request);
+      return { domain: request.domain, space: request.space };
+    },
+    "space-move-plan": (request: AgentRequest) => {
+      checkMove(request, request.to);
+      return {
+        repo: "none",
+        domains: [],
+        backups: "none",
+        diskOk: true,
+        deployed: true,
+        notes: [],
+      };
+    },
+  });
+  store.syncSpaces(spaces);
+  store.syncApps("*", apps);
+  panel.addUser("budi", { role: "member", space: TOKO });
+  panel.addUser("siti", { role: "member", space: BLOG });
+  panel.addUser("rina", { role: "member", space: TOKO });
+  store.setMembership(store.findUser("rina")?.id ?? 0, BLOG);
+  const budi = panel.signIn("budi");
+  const siti = panel.signIn("siti");
+  const rina = panel.signIn("rina");
+  return { ...panel, spaces, apps, jobs, unfinished, jobIds: JOB_IDS, budi, siti, rina };
+}

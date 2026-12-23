@@ -4,7 +4,7 @@
   "node": "24",
   "package": ["dist", "node_modules", "package.json"],
   "port": 4600,
-  "start": ["node", "--disable-warning=ExperimentalWarning", "dist/index.js"],
+  "start": ["node", "--disable-warning=ExperimentalWarning", "--max-semi-space-size=1", "dist/index.js"],
   "health": "/api/health",
   "shared": ["data"],
   "backup": ["data/panel.db"],

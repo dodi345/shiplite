@@ -13,7 +13,9 @@ import {
   readBackupState,
   readSettings,
   restoreBackup,
+  runBackup,
   setupCommand,
+  storageClient,
   withBackupLock,
   writeBackupConfig,
   writeKeptSettings,
@@ -22,9 +24,11 @@ import { HEADER_LENGTH, MIN_FILE_LENGTH, parsePublic } from "./backup-crypto.js"
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
-import { isRegistered, listAppNames, readActiveManifest } from "./registry.js";
+import { isRegistered, readActiveManifest } from "./registry.js";
 import { DEFAULT_RETENTION } from "./retention.js";
-import { createS3, S3Error } from "./s3.js";
+import { S3Error } from "./s3.js";
+import { remeasureDisk, requireDiskRoom, trySyncSpaceUnits } from "./space-units.js";
+import { appsHere, appsWithoutSpace, inSpace, inSpaceOf, knownFrozen, MAIN_SPACE, readSpaces, spaceOf } from "./spaces.js";
 import { installedWorkers, startWorkers } from "./workers.js";
 
 /** @typedef {import("./backup.js").BackupContext} BackupContext */
@@ -92,7 +96,7 @@ export const previousSettings = ({ paths }) => readSettings(paths.backupConfig) 
 export function openStorage(ctx) {
   const config = readBackupConfig(ctx.paths);
   if (config === null) throw new DeployError(`backup belum diatur: ${setupCommand(ctx.paths)}`);
-  return (ctx.s3 ?? createS3)(config);
+  return storageClient(ctx, config);
 }
 
 /**
@@ -114,7 +118,7 @@ const TEST_TIMEOUT_MS = 15_000;
  * @param {BackupConfig} config
  */
 async function roundTrip(ctx, config) {
-  const s3 = ctx.s3?.(config) ?? createS3(config, { timeoutMs: TEST_TIMEOUT_MS });
+  const s3 = storageClient(ctx, config, { timeoutMs: TEST_TIMEOUT_MS });
   const testKey = `_setup-test/${ctx.sys.now().toISOString().replace(/[:.]/g, "-")}.txt`;
   const content = Buffer.from("shiplite backup-setup\n");
   let stored = false;
@@ -238,6 +242,106 @@ export async function saveStorage(ctx, storage, publicKey) {
   await writeStorage(ctx, storage, publicKey);
 }
 
+// ---- Semua ruang --------------------------------------------------------------------------
+
+/**
+ * Spaces in the order of the night. The unit has a time limit, so the last one can be cut off: the space whose last run
+ * is oldest goes first, main on a tie. A space that did not finish although it went first had its turn.
+ * @param {BackupContext} ctx
+ */
+function nightOrder({ paths }) {
+  const turn = (/** @type {string} */ id) => {
+    const { lastRun, firstAt } = readBackupState(inSpace({ paths }, id).paths);
+    return Math.max(...[lastRun?.at, firstAt].map((at) => Date.parse(at ?? "") || 0));
+  };
+  return readSpaces(paths)
+    .map((space) => ({ space, turn: turn(space.id) }))
+    .sort((a, b) => a.turn - b.turn || Number(b.space.id === MAIN_SPACE) - Number(a.space.id === MAIN_SPACE))
+    .map(({ space }) => space);
+}
+
+/**
+ * Back up every space to its own storage, one after the other. A space without storage is skipped; one that fails does
+ * not stop the next.
+ * @param {BackupContext} ctx
+ * @param {{ waitMs: number }} opts waitMs: for all spaces together, because the systemd unit has a time limit; only the
+ *   time spent waiting for another backup or a restore counts
+ * @returns {Promise<boolean>} false = something was not backed up; the log says what
+ * @throws {Error} the list of spaces cannot be read; or, with one space, what runBackup throws
+ */
+export async function backupAllSpaces(ctx, { waitMs }) {
+  const { log } = ctx.sys;
+  const spaces = nightOrder(ctx);
+  const several = spaces.length > 1;
+  // Heals a change of the limits that was cut off, or that systemd did not take.
+  await trySyncSpaceUnits(ctx);
+  // The nightly measurement; first, because the backups may use up the time limit of the unit.
+  for (const { id } of spaces) await remeasureDisk(ctx, id);
+  let left = waitMs;
+  /** A backup sleeps only while it waits for the lock. @type {import("./system.js").System} */
+  const sys = {
+    ...ctx.sys,
+    sleep: (ms) => {
+      left -= ms;
+      return ctx.sys.sleep(ms);
+    },
+  };
+  // Only a space that really starts has its turn: one with broken settings would otherwise keep it from the next, always.
+  let taken = !several;
+  const takeTurn = () => {
+    const isFirst = !taken;
+    taken = true;
+    return isFirst;
+  };
+  let ok = true;
+  for (const space of spaces) {
+    // Removed since the night began.
+    if (!readSpaces(ctx.paths).some(({ id }) => id === space.id)) continue;
+    const own = inSpace({ ...ctx, sys }, space.id);
+    const title = `Ruang "${space.name}"`;
+    const skipped = () => {
+      // For main an unreadable file has always counted as not set up.
+      if (readBackupConfig(own.paths) !== null || (space.id !== MAIN_SPACE && fs.existsSync(own.paths.backupConfig))) return false;
+      log(`${several ? `${title}: ` : ""}Backup belum diatur (${setupCommand(own.paths)}); dilewati.`);
+      return true;
+    };
+    try {
+      if (skipped()) continue;
+      if (several) log(`${title}:`);
+      const done = await backupSpace(own, { waitMs: Math.max(0, left), takeTurn }).catch((error) => {
+        // Penyimpanan bisa diputuskan selagi menunggu backup lain: bukan kegagalan.
+        if (skipped()) return true;
+        throw error;
+      });
+      if (!done) ok = false;
+    } catch (error) {
+      if (!several) throw error;
+      ok = false;
+      log(`✗ ${title}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return reportWithoutSpace(ctx) && ok;
+}
+
+/**
+ * Back up the space whose connections ctx.paths has.
+ * @param {BackupContext} ctx
+ * @param {{ waitMs: number, takeTurn?: () => boolean }} opts of runBackup
+ * @returns {Promise<boolean>} false = an app was not backed up; the log says which
+ */
+export async function backupSpace(ctx, opts) {
+  const results = Object.values(await runBackup(ctx, opts));
+  if (results.length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
+  return results.every((result) => result.ok);
+}
+
+/** Log the apps nobody backs up because their space is unknown. @param {BackupContext} ctx @returns {boolean} true = none */
+export function reportWithoutSpace(ctx) {
+  const lost = appsWithoutSpace(ctx.paths);
+  for (const { app, problem } of lost) ctx.sys.log(`✗ ${app}: tidak di-backup, ${problem}`);
+  return lost.length === 0;
+}
+
 // ---- Status -------------------------------------------------------------------------------
 
 /**
@@ -269,7 +373,7 @@ export function nextRun(sys) {
  */
 
 /**
- * Pengaturan (tanpa kredensial) dan hasil terakhir tiap app. Tidak menghubungi penyimpanan.
+ * Pengaturan (tanpa kredensial) dan hasil terakhir tiap app di ruang ini. Tidak menghubungi penyimpanan.
  * @param {BackupContext} ctx
  * @returns {{ configured: false, publicKey?: string } | BackupOverview} publicKey: kunci dari penyimpanan yang diputuskan,
  *   dipakai lagi oleh saveStorage dengan publicKey null
@@ -292,7 +396,7 @@ export function backupOverview(ctx) {
     retention: config.retention,
     nextRunAt: nextRun(sys).at,
     lastRun: state.lastRun,
-    apps: listAppNames(paths).map((name) => {
+    apps: appsHere(paths).map((name) => {
       const planned = backupPlan(paths, name, config) !== null;
       const reason = planned ? null : readActiveManifest(paths, name)?.type === "static" ? "static" : "no-backup";
       return { name, planned, reason, last: state.apps[name] ?? null };
@@ -311,7 +415,8 @@ export function backupOverview(ctx) {
  */
 export async function backupHeader(ctx, app, key) {
   if (!isBackupKey(app, key)) throw new BackupError("berkas cadangan ini bukan milik aplikasi tersebut");
-  const s3 = openStorage(ctx);
+  // Not registered (any more): the storage the caller chose with ctx.
+  const s3 = openStorage(isRegistered(ctx.paths, app) ? inSpaceOf(ctx, app) : ctx);
   const found = (await listBackups(s3, app)).find((b) => b.key === key);
   if (!found) throw new BackupError("berkas cadangan tidak ditemukan");
   const header = found.size < MIN_FILE_LENGTH ? null : await s3.getRange(key, 0, HEADER_LENGTH - 1);
@@ -333,16 +438,24 @@ export async function backupHeader(ctx, app, key) {
 export async function restoreAndStart(ctx, app, which, secret, opts) {
   const { paths, sys } = ctx;
   if (!isRegistered(paths, app)) throw new DeployError(`app "${app}" belum terdaftar`);
-  const s3 = openStorage(ctx);
-  return withAppLock(ctx, app, "restore", APP_LOCK_WAIT_MS, async () => {
+  openStorage(inSpaceOf(ctx, app)); // belum diatur = ditolak sebelum menunggu kunci
+  /** Set once the data was replaced. A restore that fails puts the old data back. @type {string | null} */
+  let space = null;
+  const work = async () => {
+    const s3 = openStorage(inSpaceOf(ctx, app));
+    const owner = spaceOf(paths, app);
+    await requireDiskRoom(ctx, owner);
     const { key, restored, stamp, startNeeded } = await withBackupLock(ctx, "restore", BACKUP_LOCK_WAIT_MS, () =>
       restoreBackup(ctx, s3, app, which, secret, { withEnv: opts.withEnv }),
     );
+    space = owner;
     sys.log(`✓ Dipulihkan dari ${path.basename(key)}: ${restored.join(", ")}`);
     if (startNeeded) {
       try {
         await restartUnlocked({ ...ctx, name: app });
       } catch (error) {
+        // "Data sudah dipulihkan, tapi": how the panel knows that the data was replaced (backup-outcome.ts).
+        if (knownFrozen(paths, app)) throw new BackupError(`Data sudah dipulihkan, tapi ${app} tidak dijalankan karena ruang dibekukan. Aplikasi ini berjalan lagi setelah ruangnya dicairkan.`);
         // Worker ikut dihentikan selama restore; restart baru menyalakannya setelah app sehat.
         const failed = startWorkers(sys, paths, app);
         const workers =
@@ -357,5 +470,11 @@ export async function restoreAndStart(ctx, app, which, secret, opts) {
       sys.log(`${app} jalan lagi dan sehat ✅`);
     }
     return { key, restored, stamp, started: startNeeded };
-  });
+  };
+  try {
+    return await withAppLock(ctx, app, "restore", APP_LOCK_WAIT_MS, work);
+  } finally {
+    // Also when the app does not start: the old data is still there, next to the restored data.
+    if (space !== null) await remeasureDisk(ctx, space);
+  }
 }

@@ -8,12 +8,14 @@ import {
   tabsNeedingAttention,
 } from "../lib/connection-tabs";
 import { connectionWords } from "../lib/connection-words";
+import { seesAccess } from "../lib/space-channels";
+import { useSession } from "../session";
 import { Card, NavTabs, PageHead } from "../ui/controls";
 import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
 import { ACCOUNT, RemoveButton, TestButton, useAccounts } from "./connections/account";
-import { Channels } from "./connections/Notifications";
 import { ConnectionRow } from "./connections/Row";
+import { NotificationsTab } from "./connections/SpaceChannels";
 
 type AccountTab = Exclude<ConnectionTab, "notifications">;
 const CARDS: Record<AccountTab, { title: string; text: string; kind: AccountKind }> = {
@@ -34,9 +36,14 @@ const CARDS: Record<AccountTab, { title: string; text: string; kind: AccountKind
   },
 };
 
+/** Cloudflare Access protects the panel, so it is a matter of the server. */
+const DOMAINS_ONLY = { ...CARDS.domains, title: "Domain", text: "Catatan DNS domain Anda." };
+
 /** All outside accounts, one kind per tab. `onSaved`: the notice in the shell depends on the notification channels. */
 export function ConnectionsPage({ onSaved }: { onSaved: () => void }) {
   const tab = connectionTab(useParams().tab);
+  const { session, space } = useSession();
+  const access = space !== null && seesAccess(session, space.id);
   const { data, error, loading, reload } = useLive(getConnections, 60_000);
   const { test, remove, ended, reasonOf } = useAccounts(reload);
   const [saving, setSaving] = useState(false);
@@ -48,6 +55,8 @@ export function ConnectionsPage({ onSaved }: { onSaved: () => void }) {
   }, [saving, loading]);
   if (tab === null) return <Navigate to="/connections" replace />;
 
+  const card =
+    tab === "notifications" ? null : tab === "domains" && !access ? DOMAINS_ONLY : CARDS[tab];
   const attention = data ? tabsNeedingAttention(data) : [];
   const account = (kind: AccountKind) => {
     if (!data) return null;
@@ -88,7 +97,11 @@ export function ConnectionsPage({ onSaved }: { onSaved: () => void }) {
     <>
       <PageHead
         title="Sambungan"
-        text="Akun Anda di layanan lain. Semuanya opsional dan hanya digunakan oleh server ini."
+        text={
+          session.shared && space
+            ? `Akun di layanan lain untuk ruang ${space.name}. Semuanya opsional, dan tidak digunakan oleh ruang lain.`
+            : "Akun Anda di layanan lain. Semuanya opsional dan hanya digunakan oleh server ini."
+        }
       />
       <NavTabs
         label="Jenis sambungan"
@@ -102,16 +115,16 @@ export function ConnectionsPage({ onSaved }: { onSaved: () => void }) {
         <RetryNotice title="Sambungan tidak dapat dibaca" reason={error} onRetry={reload} />
       )}
       {tab !== "notifications" && !data && error === null && <p className="page-state">Memuat…</p>}
-      {tab !== "notifications" && data && (
+      {card && data && (
         <Card
           key={tab}
-          title={CARDS[tab].title}
-          text={CARDS[tab].text}
+          title={card.title}
+          text={card.text}
           footer={<span>Token dan kunci yang tersimpan tidak pernah ditampilkan lagi.</span>}
         >
           <ul className="list">
-            {account(CARDS[tab].kind)}
-            {tab === "domains" && (
+            {account(card.kind)}
+            {tab === "domains" && access && (
               <ConnectionRow
                 mark="access"
                 name="Cloudflare Access"
@@ -128,7 +141,12 @@ export function ConnectionsPage({ onSaved }: { onSaved: () => void }) {
       {/* Kept while a channel is being saved: the panel restarts, and only this component knows when that is over. */}
       {(tab === "notifications" || saving) && (
         <div className="tab-content" hidden={tab !== "notifications"}>
-          <Channels connections={data} onTested={reload} onSaved={onSaved} onSaving={setSaving} />
+          <NotificationsTab
+            connections={data}
+            onTested={reload}
+            onSaved={onSaved}
+            onSaving={setSaving}
+          />
         </div>
       )}
     </>

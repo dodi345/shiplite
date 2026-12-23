@@ -149,6 +149,7 @@ describe("notifikasi", () => {
         op: "env-set-many",
         name: "panel",
         values: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: "-100123" },
+        spaces: ["panel"],
         actor: "admin",
       },
     ]);

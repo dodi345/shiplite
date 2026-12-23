@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
+import { useSession } from "../../session";
 import { CopyButton } from "../../ui/copy";
 
 // The usage guide. Names of pages and buttons are the ones on screen: change them here too when a label changes.
@@ -12,6 +13,21 @@ const Command = ({ children }: { children: string }) => (
     <CopyButton what="Perintah" value={children} />
   </div>
 );
+
+/** A page about the server. For a member it is only a name; `shared` = there is no such page with one space. */
+function ManagerLink({
+  to,
+  shared = false,
+  children,
+}: {
+  to: string;
+  shared?: boolean;
+  children: ReactNode;
+}) {
+  const { session } = useSession();
+  const opens = session.role === "manager" && (session.shared || !shared);
+  return opens ? <Link to={to}>{children}</Link> : children;
+}
 
 export const TOPICS: Topic[] = [
   {
@@ -161,6 +177,10 @@ export const TOPICS: Topic[] = [
         <p>
           Ubah <code>domains</code> di <code>deploy.json</code> pada repositori, lalu lakukan push.
         </p>
+        <p>
+          Di server yang dipakai bersama, domain yang berada di atas atau di bawah domain orang lain
+          memerlukan izin pengelola server.
+        </p>
       </>
     ),
   },
@@ -264,15 +284,21 @@ export const TOPICS: Topic[] = [
           <li>RAM yang tersedia kurang dari 10% selama 5 menit.</li>
           <li>Disk terpakai 85% atau lebih.</li>
           <li>Sertifikat HTTPS bermasalah atau berakhir dalam 14 hari.</li>
+          <li>Di server yang dipakai bersama: pemakaian ruang mencapai 90% dari jatahnya.</li>
         </ul>
         <p>
+          Di server yang dipakai bersama, peringatan RAM dan disk server hanya dikirim kepada
+          pengelola server.
+        </p>
+        <p>
           Semua peringatan juga tampil di <Link to="/activity">Aktivitas</Link>. Waktu ringkasan
-          harian diatur di <Link to="/settings/summary">Pengaturan</Link>.
+          harian diatur di <ManagerLink to="/settings/summary">Pengaturan</ManagerLink>.
         </p>
         <h2>Jika seluruh server mati</h2>
         <p>
           Server yang mati tidak dapat mengirim peringatan. Hubungkan{" "}
-          <strong>Healthchecks.io</strong> agar layanan itu yang memberi tahu Anda.
+          <strong>Healthchecks.io</strong> agar layanan itu yang memberi tahu Anda. Di server yang
+          dipakai bersama, layanan ini dihubungkan oleh pengelola server.
         </p>
       </>
     ),
@@ -285,21 +311,131 @@ export const TOPICS: Topic[] = [
       <>
         <h2>Menambah pengguna</h2>
         <p>
-          Buka <Link to="/settings/users">Pengaturan › Pengguna</Link>, lalu pilih{" "}
+          Buka <ManagerLink to="/settings/users">Pengaturan › Pengguna</ManagerLink>, lalu pilih{" "}
           <strong>Tambah pengguna</strong>. Berikan kode yang tampil kepada orang itu untuk membuat
-          kata sandi dan 2FA-nya sendiri. Setiap pengguna memiliki kuasa yang sama.
+          kata sandi dan 2FA-nya sendiri. Pengguna yang ditambahkan dengan cara ini memiliki akses
+          penuh.
+        </p>
+        <p>
+          Agar seseorang hanya dapat mengurus aplikasinya sendiri, gunakan{" "}
+          <Link to="/guide/sharing">Berbagi server</Link>. Setelah itu, pengguna ditambahkan dari
+          halaman ruangnya.
         </p>
         <h2>Mengganti kata sandi atau 2FA</h2>
         <p>
-          Di halaman yang sama, pilih <strong>Atur ulang</strong>, lalu gunakan kode yang tampil.
+          Di halaman yang sama, pilih <strong>Atur ulang</strong>, lalu gunakan kode yang tampil. Di
+          server yang dipakai bersama, mintalah kode itu kepada pengelola server.
         </p>
         <h2>Alamat panel</h2>
         <p>
           Alamat sementara dari Cloudflare dapat berganti, misalnya setelah server dimulai ulang.
           Untuk alamat tetap, pasang domain di{" "}
-          <Link to="/settings/access">Pengaturan › Akses panel</Link>. Cloudflare Access dapat
-          ditambahkan di sana sebagai lapisan masuk pertama.
+          <ManagerLink to="/settings/access">Pengaturan › Akses panel</ManagerLink>. Cloudflare
+          Access dapat ditambahkan di sana sebagai lapisan masuk pertama.
         </p>
+      </>
+    ),
+  },
+  {
+    id: "sharing",
+    title: "Berbagi server",
+    text: "Memakai satu server bersama orang lain, masing-masing di ruangnya sendiri.",
+    body: (
+      <>
+        <h2>Memulai</h2>
+        <p>
+          Ruang berisi aplikasi, sambungan, dan cadangan satu orang atau satu tim. Anggota hanya
+          melihat ruangnya sendiri. Yang sudah ada di server menjadi ruang Utama. Ruang, anggota,
+          dan jatahnya diatur oleh pengelola server.
+        </p>
+        <ol className="numbered">
+          <li>
+            Buka <ManagerLink to="/settings/users">Pengaturan › Pengguna</ManagerLink>, lalu pilih{" "}
+            <strong>
+              <ManagerLink to="/spaces/share">Pakai server ini bersama</ManagerLink>
+            </strong>
+            .
+          </li>
+          <li>Isi nama ruang dan nama pengguna anggota pertamanya.</li>
+          <li>Kirimkan pesan undangan yang tampil. Kodenya hanya ditampilkan satu kali.</li>
+        </ol>
+        <p>
+          Setelah itu, ruang berikutnya dibuat dari halaman{" "}
+          <ManagerLink to="/spaces" shared>
+            Ruang
+          </ManagerLink>
+          . Setiap ruang menghubungkan GitHub, Cloudflare, dan penyimpanan cadangannya sendiri.
+        </p>
+        <h2>Menambah anggota</h2>
+        <p>
+          Buka ruangnya, lalu pilih <strong>Tambah anggota</strong>. Semua anggota memiliki kuasa
+          yang sama di ruang itu. Pengelola server juga mengurus ruang, runtime, dan akses panel.
+        </p>
+        <h2>Membatasi RAM dan disk</h2>
+        <p>
+          Ruang baru tanpa batas, jadi satu ruang dapat menghabiskan RAM dan disk server. Jika
+          perlu, nyalakan <strong>Batasi RAM dan disk</strong> saat membuat ruang, atau pilih{" "}
+          <strong>Atur jatah</strong> di halaman ruangnya.
+        </p>
+        <ul>
+          <li>
+            RAM melewati jatah: aplikasi terbesar di ruang itu dihentikan, lalu dimulai ulang.
+          </li>
+          <li>
+            Disk melewati jatah: deployment, pemulihan, dan aplikasi baru ditolak. Aplikasi yang
+            berjalan tetap dapat menulis ke disk.
+          </li>
+        </ul>
+        <h2>Saat anggota keluar</h2>
+        <p>
+          Pilih <strong>Keluarkan</strong> di halaman ruangnya. Anggota yang tersisa perlu mengganti
+          kunci sambungan yang diketahui orang itu. Jika ia anggota terakhir, tentukan juga yang
+          terjadi dengan ruangnya:
+        </p>
+        <ul>
+          <li>
+            <strong>Bekukan</strong>: semua yang berjalan di ruang itu langsung berhenti, termasuk
+            deployment, dan datanya tetap. Dapat dibatalkan dengan <strong>Cairkan</strong>.
+          </li>
+          <li>
+            <strong>Pindahkan</strong>: aplikasi beserta datanya masuk ke ruang lain.
+          </li>
+          <li>
+            <strong>Hapus ruang</strong>: aplikasi dan datanya dihapus permanen, setelah cadangan
+            terakhir dibuat.
+          </li>
+        </ul>
+        <p>
+          Jika cadangan terakhir gagal atau ada data yang tidak termasuk di dalamnya, tidak ada yang
+          dihapus dan ruangnya tetap beku. Lengkapi pengaturan cadangannya, lalu hapus sekali lagi,
+          atau pilih menghapus tanpa cadangan terakhir.
+        </p>
+        <h2>Batas kepercayaan</h2>
+        <p>Berbagilah hanya dengan orang yang saling percaya.</p>
+        <ul>
+          <li>
+            Pengelola server secara teknis dapat membuka semua data, variabel, dan token sambungan:
+            GitHub, Cloudflare, dan penyimpanan cadangan. Ia juga dapat mengatur ulang akun anggota.
+            Jika itu tidak dapat diterima, gunakan server sendiri.
+          </li>
+          <li>
+            Token bot Telegram dan webhook Discord setiap ruang tersimpan di database panel, yang
+            ikut dicadangkan ke penyimpanan ruang Utama. Pengelola juga dapat membacanya.
+          </li>
+          <li>Jika panel atau sistem server ditembus, semua ruang terkena.</li>
+          <li>
+            Aplikasi dapat menghubungi port aplikasi lain di dalam server, jadi setiap aplikasi
+            tetap harus memeriksa penggunanya sendiri.
+          </li>
+          <li>
+            Aplikasi dapat membaca nama, domain, dan port semua aplikasi di server ini dari berkas
+            sistem, termasuk milik ruang lain.
+          </li>
+          <li>
+            Semua ruang memakai satu alamat IP. Penyalahgunaan oleh satu orang dapat membuat server
+            diblokir untuk semua.
+          </li>
+        </ul>
       </>
     ),
   },
@@ -324,7 +460,7 @@ export const TOPICS: Topic[] = [
         <h2>Situs tidak dapat dibuka</h2>
         <p>
           Periksa status DNS dan sertifikatnya di <Link to="/domains">Domain</Link>, lalu keadaan
-          server di <Link to="/server">Kondisi server</Link>.
+          server di <ManagerLink to="/server">Kondisi server</ManagerLink>.
         </p>
         <h2>Panel tidak dapat dibuka</h2>
         <p>Lihat alamat panel saat ini dari terminal server:</p>
@@ -344,14 +480,15 @@ export const TOPICS: Topic[] = [
     text: "Yang dilakukan di server, bukan di panel.",
     body: (
       <>
+        <p>Perintah ini memerlukan akses SSH ke server.</p>
         <h2>Memperbarui Shiplite</h2>
         <p>
-          Perintahnya tampil di <Link to="/settings/version">Pengaturan › Versi</Link> jika ada
-          versi baru. Aplikasi yang sedang berjalan tidak dihentikan.
+          Perintahnya tampil di <ManagerLink to="/settings/version">Pengaturan › Versi</ManagerLink>{" "}
+          jika ada versi baru. Aplikasi yang sedang berjalan tidak dihentikan.
         </p>
         <h2>Memeriksa server</h2>
         <p>
-          Hasilnya sama dengan halaman <Link to="/server">Kondisi server</Link>.
+          Hasilnya sama dengan halaman <ManagerLink to="/server">Kondisi server</ManagerLink>.
         </p>
         <Command>sudo shiplite periksa</Command>
         <h2>Melihat semua aplikasi</h2>

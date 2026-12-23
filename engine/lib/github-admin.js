@@ -10,6 +10,7 @@ import { DeployError } from "./errors.js";
 import { checkApp, createGithub, isId, suspendedError } from "./github.js";
 import { withLock } from "./lock.js";
 import { appsByRepo } from "./registry.js";
+import { appsHere } from "./spaces.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 /** @typedef {import("./github.js").Permissions} Permissions */
@@ -110,6 +111,9 @@ function readGithubConfig(paths) {
     throw new DeployError(`${paths.githubConfig} rusak; putuskan lalu hubungkan lagi GitHub`);
   }
 }
+
+/** Does this space have a GitHub App? @param {PlatformPaths} paths @throws {DeployError} the file is broken; names its path */
+export const hasGithub = (paths) => readGithubConfig(paths) !== null;
 
 /** @param {GithubContext} ctx */
 const githubOf = (ctx) => createGithub({ fetch: ctx.fetch, now: ctx.sys.now });
@@ -333,7 +337,7 @@ export async function githubStatus(ctx) {
 }
 
 /**
- * Repositories the owner allowed, at most 1,000. app = the application already bound to that repository.
+ * Repositories the owner allowed, at most 1,000. app = the application of this space already bound to that repository.
  * @param {GithubContext} ctx
  * @returns {Promise<(import("./github.js").GithubRepo & { app: string | null })[]>}
  */
@@ -341,7 +345,8 @@ export async function listRepos(ctx) {
   const { github, client, installation } = await openInstalledApp(ctx);
   const repos = await github.installation(await client.token(installation, READ_METADATA)).listRepos(MAX_REPOS);
   const apps = appsByRepo(ctx.paths);
-  return repos.map((repo) => ({ ...repo, app: apps.get(repo.id) ?? null }));
+  const own = appsHere(ctx.paths);
+  return repos.map((repo) => ({ ...repo, app: own.find((app) => app === apps.get(repo.id)) ?? null }));
 }
 
 /**

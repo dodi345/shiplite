@@ -59,13 +59,19 @@ export function alertText(
   return [`${ICON[alert.level]} ${alert.title}`, alert.detail, link].filter(Boolean).join("\n");
 }
 
-export function resolvedText(alert: Alert): string {
+export function resolvedText(alert: Omit<Alert, "space">): string {
   const after =
     alert.resolvedAt === null
       ? ""
       : ` (setelah ${durationText(alert.resolvedAt - alert.openedAt)})`;
   return `✅ Pulih: ${alert.title}${after}`;
 }
+
+/** What a space is told about its members; `by` = null for an account that was just made with a setup code. */
+export const memberText = (member: string, manager: boolean, space: string, by: string | null) =>
+  `${ICON.info} ${member} (${manager ? "pengelola server" : "anggota"}) menjadi anggota ruang ${space}. ${by === null ? "Akun ini baru dibuat." : `Ditambahkan oleh ${by}.`}`;
+export const accountResetText = (username: string, by: string) =>
+  `${ICON.info} Akun ${username} diatur ulang oleh ${by}. Pemegang kode penyiapannya dapat masuk sebagai ${username}. Jika ini tidak diminta, hubungi pengelola server.`;
 
 export type TunnelNews = "first" | "changed" | "recovered";
 const TUNNEL_NEWS: Record<TunnelNews, string> = {
@@ -117,11 +123,11 @@ export type SummaryInput = {
   updatesPending: number | null;
   rebootRequired: boolean;
   /** null = daftar app tidak bisa diambil (agent bermasalah). */
-  apps: { name: string; uptime: number | null }[] | null;
+  apps: { name: string; uptime: number | null; frozen?: boolean }[] | null;
   certs: CertRow[];
   /** App dengan backup off-site; null = daftar app tidak terbaca, [] = backup belum diatur. */
   backups?: { name: string; ok: boolean | null; bytes: number | null }[] | null;
-  openAlerts: Alert[];
+  openAlerts: Omit<Alert, "space">[];
   link: string | null;
 };
 
@@ -134,9 +140,10 @@ export function summaryText(input: SummaryInput): string {
   if (input.apps === null) {
     lines.push("Aplikasi: daftar tidak dapat diambil (agent bermasalah)");
   } else if (input.apps.length > 0) {
-    const apps = input.apps.map((app) =>
-      app.uptime === null ? `${app.name} -` : `${app.name} ${uptimeText(app.uptime)}`,
-    );
+    const apps = input.apps.map(({ name, uptime, frozen }) => {
+      if (frozen) return `${name} dibekukan`;
+      return uptime === null ? `${name} -` : `${name} ${uptimeText(uptime)}`;
+    });
     lines.push(`Waktu aktif 24 jam: ${apps.join(", ")}`);
   }
   const days = input.certs

@@ -103,7 +103,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 31);
+    assert.equal(ADMIN_OPERATIONS.length, 39);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };
@@ -400,7 +400,7 @@ describe("logs", () => {
       }
       const { response, fake } = await call({ op: "logs", name: "words", worker: "antrean", lines: 10 }, undefined, { admin });
       assert.equal(response.ok, true);
-      assert.deepEqual(fake.calls, ["journalctl -u app-worker@words:antrean.service -n 10 --no-pager -o json"]);
+      assert.deepEqual(fake.calls, ["journalctl -u app-worker@words:antrean.service -n 10 --no-pager -o json --since=@1795514401.000"], "not before the registration");
     }
   });
 });

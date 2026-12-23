@@ -2,7 +2,9 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router";
 import { type AppInfo, type BackupStatus, backupNow, errorText, getBackup } from "../api";
 import { ago, bytes, dateTime } from "../format";
+import { blocking, findRunning } from "../lib/job-watch";
 import { useOverview } from "../overview";
+import { useSession } from "../session";
 import { Card, Empty, LangMark, Notice, PageHead, Pill, Spinner } from "../ui/controls";
 import { useJob } from "../ui/jobs";
 import { type Column, RowLink, Table } from "../ui/table";
@@ -12,7 +14,8 @@ type AppBackup = Configured["apps"][number];
 
 /** Pengaturan dan hasil cadangan; dimuat ulang setiap kali sebuah proses di server mulai atau selesai. */
 export function useBackupStatus() {
-  const idle = useJob().running === null;
+  const { jobs } = useJob();
+  const working = jobs.map(({ id }) => id).join();
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Hanya jawaban atas permintaan terakhir yang dipakai. */
@@ -33,10 +36,10 @@ export function useBackupStatus() {
       return null;
     }
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: idle = tanda untuk memuat ulang
+  // biome-ignore lint/correctness/useExhaustiveDependencies: working = tanda untuk memuat ulang
   useEffect(() => {
     void reload();
-  }, [idle, reload]);
+  }, [working, reload]);
   return { status, error, reload };
 }
 
@@ -94,14 +97,15 @@ export function BackupNow({
   small?: boolean;
   children: ReactNode;
 }) {
-  const { start, running } = useJob();
+  const { start, jobs } = useJob();
   const [sending, setSending] = useState(false);
   /** Klik kedua dapat tiba sebelum React sempat memasang `sending`. */
   const sent = useRef(false);
-  const mine = running?.type === "backup-now" && running.target === (app ?? null);
+  const mine = findRunning(jobs, "backup-now", app ?? null) !== null;
+  const blocked = blocking(jobs, useSession().session.shared).length > 0;
 
   const click = () => {
-    if (sent.current || running) return;
+    if (sent.current || blocked) return;
     const request = backupNow(app);
     const answered = () => {
       sent.current = false;
@@ -116,7 +120,7 @@ export function BackupNow({
     <button
       type="button"
       className={small ? "btn sm" : "btn go"}
-      aria-disabled={sending || running !== null}
+      aria-disabled={sending || blocked}
       aria-label={small ? `${children} ${app}` : undefined}
       onClick={click}
     >
@@ -218,6 +222,7 @@ function Stats({ status }: { status: Configured }) {
 }
 
 function Overview({ status }: { status: Configured }) {
+  const frozen = useSession().space?.frozen === true;
   const infos = useOverview().data?.apps;
   const infoOf = (name: string) => infos?.find((app) => app.name === name);
   const failed = status.apps.filter(({ planned, last }) => planned && last?.ok === false);
@@ -295,9 +300,11 @@ function Overview({ status }: { status: Configured }) {
           <Empty
             title="Belum ada aplikasi"
             action={
-              <Link className="btn" to="/apps/new">
-                Tambah aplikasi
-              </Link>
+              !frozen && (
+                <Link className="btn" to="/apps/new">
+                  Tambah aplikasi
+                </Link>
+              )
             }
           >
             Aplikasi yang memiliki data ikut dicadangkan setelah deployment pertamanya.

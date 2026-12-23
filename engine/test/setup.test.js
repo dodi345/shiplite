@@ -1461,6 +1461,20 @@ describe("install.sh step_units", () => {
     assert.equal(calls.at(-1), "systemctl daemon-reload", "daemon-reload sesudah semua unit dipasang");
   });
 
+  it("the slices of the spaces are written after the units; a failure is a warning, not the end of the update", () => {
+    const log = path.join(tmp, "units-sync.log");
+    const PATH = fakeBin("units-sync", { install: "exit 0", systemctl: `echo "systemctl $*" >> "${log}"`, "fake-shiplite": `echo "shiplite $*" >> "${log}"; exit "\${SYNC_EXIT:-0}"` });
+    const run = (/** @type {string} */ exit) => {
+      fs.rmSync(log, { force: true });
+      const r = installFn("step_units", { PATH, SP_SHIPLITE_BIN: "fake-shiplite", SP_CADDY_ROOT: path.join(tmp, "belum-ada"), SYNC_EXIT: exit });
+      assert.equal(r.code, 0, r.err + r.out);
+      assert.deepEqual(fs.readFileSync(log, "utf8").trimEnd().split("\n"), ["systemctl daemon-reload", "shiplite space sync"]);
+      return r.out;
+    };
+    assert.doesNotMatch(run("0"), /^!/m);
+    assert.match(run("1"), /^! .*sudo shiplite space sync$/m);
+  });
+
   it("state.json yang sudah ada hanya untuk root; symlink tidak diikuti", () => {
     const root = path.join(tmp, "state-lama");
     const put = (/** @type {string} */ rel) => {

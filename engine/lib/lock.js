@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { DeployError } from "./errors.js";
 
 /** @typedef {import("./system.js").System} System */
-/** @typedef {"deploy"|"rollback"|"restart"|"env"|"remove"|"restore"|"runtime"|"backup"|"keys"|"job"|"dns"|"github"} LockKind */
+/** @typedef {"deploy"|"rollback"|"restart"|"env"|"remove"|"restore"|"runtime"|"backup"|"keys"|"job"|"dns"|"github"|"space"|"move"} LockKind */
 
 /** Jeda antara dua percobaan. */
 const RETRY_MS = 500;
@@ -61,6 +61,19 @@ function pidExists(pid) {
   }
 }
 
+/** This process, for a record that must not outlive it (stillRuns). */
+export const thisProcess = () => ({ pid: process.pid, start: startOf(process.pid) });
+
+/**
+ * Does the process written down by thisProcess still run? Its number may be in use by another one now.
+ * @param {any} owner
+ */
+export function stillRuns(owner) {
+  if (!Number.isInteger(owner?.pid) || owner.pid <= 0 || !pidExists(owner.pid)) return false;
+  const start = startOf(owner.pid);
+  return typeof owner.start !== "number" || start === null || start === owner.start;
+}
+
 /**
  * Jenis pemegang yang masih hidup; null = sisa proses mati atau isi rusak.
  * @param {string} text isi berkas kunci
@@ -76,10 +89,13 @@ function liveHolder(text) {
   }
   // Shiplite 0.3 hanya menulis pid, dan hanya untuk deploy dan rollback.
   if (typeof holder === "number") holder = { pid: holder, start: null, kind: "deploy" };
-  if (!Number.isInteger(holder?.pid) || holder.pid <= 0 || !pidExists(holder.pid)) return null;
-  const start = startOf(holder.pid);
-  if (typeof holder.start === "number" && start !== null && start !== holder.start) return null;
-  return holder.kind;
+  return stillRuns(holder) ? holder.kind : null;
+}
+
+/** What the lock is held for now; null = free, or left by a dead process. @param {string} file */
+export function lockHolder(file) {
+  const text = readOrNull(file);
+  return text === null ? null : liveHolder(text);
 }
 
 /** Nama berkas di samping kunci yang tidak dipakai proses lain. @param {string} file */
@@ -149,7 +165,7 @@ function removeStale(file, stale, mine) {
  * @returns {Promise<T>}
  */
 export async function withLock(file, kind, opts, fn) {
-  const mine = JSON.stringify({ pid: process.pid, start: startOf(process.pid), kind });
+  const mine = JSON.stringify({ ...thisProcess(), kind });
   let waited = 0;
   for (;;) {
     const text = readOrNull(file);

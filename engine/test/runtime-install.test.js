@@ -9,6 +9,7 @@ import { appPaths } from "../lib/registry.js";
 import { formatRuntime, readSetup, writeSetup } from "../lib/runtime.js";
 import { addRuntime, ensureRuntimes, latestNodeVersions, listRuntimes, removeRuntime, runtimeUsers, updateRuntime } from "../lib/runtime-install.js";
 import { NODE_DIST, PYTHON_PPA } from "../lib/runtime-sources.js";
+import { createSpace, updateSpace } from "../lib/spaces.js";
 import { realRun } from "../lib/system.js";
 import { createTestEnv, fakeSystem, holdLock, nodeManifest, phpManifest, pythonManifest } from "./helpers.js";
 
@@ -288,6 +289,80 @@ describe("app runtime update", () => {
     assert.deepEqual(await updateRuntime(c, NODE24), { from: "24.13.0", to: "24.13.0", restarted: [] });
     assert.ok(!fake.calls.slice(restarts).some((call) => call.startsWith("systemctl restart")));
     assert.deepEqual(leftovers(), []);
+  });
+
+  it("an app of a frozen space is not started by an update; it gets the new version when the space is unfrozen", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const fake = nodeAwareSystem();
+    const c = ctx(fake, f);
+    await addRuntime(c, NODE24);
+    const { id } = await createSpace(c, { name: "Budi", limits: null });
+    for (const name of ["beku", "lajur"]) installApp(name, nodeManifest(name));
+    fs.writeFileSync(appPaths(env.paths, "beku").registration, JSON.stringify({ name: "beku", space: id }));
+    await updateSpace(c, id, { frozen: true });
+    nodeRelease(f.routes, "24.12.0");
+    assert.deepEqual(await updateRuntime(c, NODE24), { from: "24.11.1", to: "24.12.0", restarted: ["lajur"] });
+    assert.ok(!fake.calls.some((call) => call.includes("app@beku")));
+    // One that fails puts the old version back, also without the frozen app.
+    nodeRelease(f.routes, "24.13.0");
+    const link = path.join(runtimeDir("node"), "24");
+    const ill = nodeAwareSystem({ health: () => (fs.readlinkSync(link) === "24.13.0" ? 500 : 200) });
+    await assert.rejects(updateRuntime(ctx(ill, f), NODE24), /gagal di app lajur; dikembalikan ke 24\.12\.0/);
+    assert.ok(!ill.calls.some((call) => call.includes("app@beku")));
+    assert.equal(fs.readlinkSync(link), "24.12.0");
+  });
+
+  it("a space that is frozen during an update does not undo it for the others", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const c = ctx(nodeAwareSystem(), f);
+    await addRuntime(c, NODE24);
+    const { id } = await createSpace(c, { name: "Budi", limits: null });
+    installApp("beku", nodeManifest("beku", { port: 4301 }));
+    installApp("lajur", nodeManifest("lajur"));
+    fs.writeFileSync(appPaths(env.paths, "beku").registration, JSON.stringify({ name: "beku", space: id }));
+    nodeRelease(f.routes, "24.12.0");
+    // Freezing stops the app while the update waits for its answer.
+    const health = (/** @type {string} */ url) => {
+      if (!url.includes(":4301/")) return 200;
+      const file = JSON.parse(fs.readFileSync(env.paths.spaces, "utf8"));
+      for (const space of file.spaces) if (space.id === id) space.frozen = true;
+      fs.writeFileSync(env.paths.spaces, JSON.stringify(file));
+      return 0;
+    };
+    assert.deepEqual(await updateRuntime(ctx(nodeAwareSystem({ health }), f), NODE24), { from: "24.11.1", to: "24.12.0", restarted: ["lajur"] });
+    assert.equal(fs.readlinkSync(path.join(runtimeDir("node"), "24")), "24.12.0");
+  });
+
+  it("an update that fails is undone when the list of spaces cannot be read meanwhile", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const c = ctx(nodeAwareSystem(), f);
+    await addRuntime(c, NODE24);
+    await createSpace(c, { name: "Budi", limits: null });
+    installApp("lajur", nodeManifest("lajur"));
+    nodeRelease(f.routes, "24.12.0");
+    const health = () => {
+      fs.writeFileSync(env.paths.spaces, "{rusak");
+      return 500;
+    };
+    await assert.rejects(updateRuntime(ctx(nodeAwareSystem({ health }), f), NODE24), /gagal di app lajur; dikembalikan ke 24\.11\.1/);
+    assert.equal(fs.readlinkSync(path.join(runtimeDir("node"), "24")), "24.11.1");
+  });
+
+  it("a runtime that only an app of a frozen space uses cannot be removed", async () => {
+    const f = fakeFetch();
+    nodeRelease(f.routes, "24.11.1");
+    const c = ctx(nodeAwareSystem(), f);
+    await addRuntime(c, NODE24);
+    const { id } = await createSpace(c, { name: "Budi", limits: null });
+    installApp("beku", nodeManifest("beku"));
+    fs.writeFileSync(appPaths(env.paths, "beku").registration, JSON.stringify({ name: "beku", space: id }));
+    await updateSpace(c, id, { frozen: true });
+    assert.throws(() => removeRuntime(c, NODE24), /Node 24 masih dipakai: beku \(aktif\)/);
+    assert.deepEqual(listDir(runtimeDir("node")), ["24", "24.11.1"]);
+    assert.deepEqual(setupNames(), ["node:24"]);
   });
 
   it("update node: health gagal → symlink kembali ke versi lama", async () => {

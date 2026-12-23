@@ -24,6 +24,8 @@ import { must } from "./system.js";
  * @property {ReleaseRef | null} current
  * @property {ReleaseRef | null} previous
  * @property {(ReleaseRef & { result: "ok" | "failed" | "rollback", error?: string })[]} history
+ * @property {unknown} [space] owner of the folder once the app is removed without its data (lib/spaces.js); readState
+ *   leaves it out: app.json decides while the app is registered, and a copy here could be older than a move
  */
 
 const LANGUAGES = /** @type {const} */ (["node", "php", "python", "go", "rust", "bun", "static", "other"]);
@@ -63,6 +65,61 @@ export function appPaths(paths, name) {
 
 /** @typedef {ReturnType<typeof appPaths>} AppPaths */
 
+/** uid of the app's user, or null when it cannot be read as a number above 0. @param {System} sys @param {string} user */
+function appUid(sys, user) {
+  const uid = sys.run("id", ["-u", user]).stdout.trim();
+  return /^[0-9]+$/.test(uid) && Number(uid) > 0 ? uid : null;
+}
+
+/**
+ * The app may never have a `systemd --user` manager: through it, reached over a held /proc/<pid>/root and the system bus,
+ * it could start processes outside its isolation. Masking user@<uid>.service makes logind refuse to start it, so enabling
+ * linger has no effect. Idempotent: when the unit is already a link to /dev/null the mask is skipped, so sync does not
+ * reload systemd for nothing.
+ * @param {System} sys @param {PlatformPaths} paths @param {string} user
+ */
+export function maskUserManager(sys, paths, user) {
+  const uid = appUid(sys, user);
+  if (uid === null) return;
+  try {
+    if (fs.readlinkSync(path.join(paths.systemdDir, `user@${uid}.service`)) === "/dev/null") return;
+  } catch {
+    // Not a link, or not there: mask it below.
+  }
+  must(sys.run, "systemctl", ["mask", `user@${uid}.service`]);
+}
+
+/** Undo maskUserManager, before the user is removed and the uid can be reused. @param {System} sys @param {string} user */
+export function unmaskUserManager(sys, user) {
+  const uid = appUid(sys, user);
+  if (uid !== null) sys.run("systemctl", ["unmask", `user@${uid}.service`]);
+}
+
+/**
+ * Whether Caddy serves this app's files directly. Decided from the files, not the active manifest: `activate` always
+ * writes the service drop-in for a service and removes it for a static site, so a live static site whose deploy.json
+ * cannot be read is still recognised (and not wrongly closed to Caddy). An app not yet deployed is not served.
+ * @param {AppPaths} app
+ */
+export function servesFiles(app) {
+  return fs.existsSync(app.current) && !fs.existsSync(app.dropIn);
+}
+
+/**
+ * Who may read an app's release folder. A service's code is closed (root:app-<name>, 0750): its own user reads it through
+ * the group, every other app's user is refused, however it reaches the host's view. A static site's files are public and
+ * Caddy (another user) must read them, so the folder stays world-readable. The files inside keep their own owner and mode.
+ * Idempotent; a no-op when the folder is not there yet.
+ * @param {System} sys @param {AppPaths} app
+ * @param {boolean} [served] Caddy serves this app's files. Omit to decide from the files (servesFiles), right before the
+ * chmod and after the chown, so the decision reflects what `activate` left on disk; the deploy itself passes it directly.
+ */
+export function protectReleases(sys, app, served) {
+  if (!fs.existsSync(app.releases)) return;
+  if (process.getuid?.() === 0) must(sys.run, "chown", [`root:${app.user}`, app.releases]);
+  fs.chmodSync(app.releases, (served ?? servesFiles(app)) ? 0o755 : 0o750);
+}
+
 const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang bisa membaca.
 # Format: NAMA=nilai, satu per baris, tanpa spasi di sekitar "=". Baris diawali # diabaikan.
 # Setelah diubah: sudo shiplite restart <nama>
@@ -74,8 +131,9 @@ const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile
  * --purge dipakai lagi (.env, data, riwayat), tapi app dianggap belum pernah di-deploy.
  * @param {{ paths: PlatformPaths, sys: System }} ctx
  * @param {string} name nama app yang sudah divalidasi (NAME_RE)
- * @param {{ reservedPort?: number, origin?: Partial<AppOrigin> }} [opts] reservedPort: port reserved until the first
- *   deployment; origin: already passed originProblem
+ * @param {{ reservedPort?: number, origin?: Partial<AppOrigin>, space?: string }} [opts] reservedPort: port reserved until
+ *   the first deployment; origin: already passed originProblem; space: the caller has checked that it exists and may use
+ *   this name, not given = main
  * @returns {boolean} true kalau baru dibuat; false kalau sudah terdaftar (tidak ada yang diubah)
  */
 export function createAppAccount(ctx, name, opts = {}) {
@@ -95,11 +153,19 @@ export function createAppAccount(ctx, name, opts = {}) {
       app.user,
     ]);
   }
+  // The owner first: a folder without app.json belongs to the space in state.json.
+  fs.mkdirSync(app.dir, { recursive: true });
+  if (opts.space !== undefined || fs.existsSync(app.state)) {
+    writeState(app, { ...readState(app, name), current: null, previous: null, space: opts.space });
+  }
   fs.mkdirSync(app.releases, { recursive: true });
   fs.mkdirSync(app.shared, { recursive: true });
   fs.chmodSync(app.dir, 0o755);
   must(sys.run, "chown", [`root:${app.user}`, app.shared]);
   fs.chmodSync(app.shared, 0o750);
+  // Closed until a deployment: a static site opens it again, a service keeps it shut.
+  protectReleases(sys, app, false);
+  maskUserManager(sys, paths, app.user);
   if (!fs.existsSync(app.env)) {
     const tmp = `${app.env}.tmp-${process.pid}`;
     fs.writeFileSync(tmp, ENV_TEMPLATE.replace("<nama>", name), { mode: 0o600 });
@@ -108,9 +174,8 @@ export function createAppAccount(ctx, name, opts = {}) {
   }
   // Layanan release lama sudah dihapus bersama registrasinya; tanpa ini app tampak aktif padahal tidak jalan.
   fs.rmSync(app.current, { force: true });
-  if (fs.existsSync(app.state)) writeState(app, { ...readState(app, name), current: null, previous: null });
   const { language, framework, repo } = opts.origin ?? {};
-  const registration = { name, created_at: sys.now().toISOString(), reserved_port: opts.reservedPort, language, framework, repo };
+  const registration = { name, created_at: sys.now().toISOString(), reserved_port: opts.reservedPort, language, framework, repo, space: opts.space };
   fs.writeFileSync(app.registration, `${JSON.stringify(registration, null, 2)}\n`);
   return true;
 }
@@ -356,6 +421,44 @@ export function writeAppOrigin(paths, name, patch) {
   if (problem !== null) throw new Error(`app "${name}": ${problem}`);
   const given = ORIGIN_KEYS.filter((key) => patch[key] !== undefined);
   updateRegistration(paths, name, Object.fromEntries(given.map((key) => [key, patch[key] === null ? null : ORIGIN_FIELDS[key](patch[key])])));
+}
+
+/** Its members may open agent.sock: apps with `shiplite agent-access`, and the panel. */
+export const AGENT_GROUP = "platform-agent";
+
+/**
+ * Whether the user of an app may use agent.sock now. A process that runs keeps the group it was started with.
+ * @param {System} sys
+ * @param {string} user
+ * @returns {boolean | null} null = it cannot be determined
+ */
+export function hasAgentAccess(sys, user) {
+  const { status, stdout } = sys.run("getent", ["group", AGENT_GROUP]);
+  if (status === 2) return false; // there is no such group
+  return status === 0 ? (stdout.trim().split(":")[3] ?? "").split(",").includes(user) : null;
+}
+
+/**
+ * Give an app to another space, in one write. Until endMove, app.json also says where it came from.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {{ from: string, to: string, unlink: boolean }} move unlink: forget the repository
+ */
+export function writeMove(paths, name, { from, to, unlink }) {
+  updateRegistration(paths, name, { space: to, moving_from: from, ...(unlink ? { repo: null } : {}) });
+}
+
+/** @param {PlatformPaths} paths @param {string} name */
+export const endMove = (paths, name) => updateRegistration(paths, name, { moving_from: undefined });
+
+/** The space an app came from in a move that was not finished; null = none. @param {PlatformPaths} paths @param {string} name @returns {string | null} */
+export function movingFrom(paths, name) {
+  try {
+    const { moving_from: from } = JSON.parse(fs.readFileSync(appPaths(paths, name).registration, "utf8"));
+    return typeof from === "string" ? from : null;
+  } catch {
+    return null; // not registered, or broken
+  }
 }
 
 /** Apps by repository id. @param {PlatformPaths} paths @returns {Map<number, string>} */

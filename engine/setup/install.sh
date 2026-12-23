@@ -226,6 +226,10 @@ step_units() {
     if [[ -f "$state" && ! -L "$state" ]]; then chmod 600 "$state"; fi
   done
   systemctl daemon-reload
+  # Slices of the spaces. Running apps are not restarted; the panel names those that are not in their slice yet.
+  if ! "$SHIPLITE_CMD" space sync; then
+    echo "! Batas RAM dan CPU aplikasi belum dipasang. Perbaiki, lalu: sudo shiplite space sync"
+  fi
 }
 
 # Agent, dua socket: /run/shiplite/agent.sock (grup platform-agent, app dengan `shiplite agent-access`) dan

@@ -4,16 +4,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { activeManifestsOfOthers, APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
+import { APP_LOCK_WAIT_MS, validateCaddy, withAppLock } from "./deploy.js";
 import { pruneAppDns } from "./dns.js";
 import { listeningPorts } from "./doctor.js";
 import { DeployError } from "./errors.js";
-import { authorizedKeyLine, generateAppKey, hostKeyValue, updateAuthorizedKeys, withoutAppKey } from "./keys.js";
-import { conflicts, isService, ManifestError, NAME_RE, parseManifest } from "./manifest.js";
+import { authorizedKeyLine, generateAppKey, hostKeyValue, updateAuthorizedKeys, withKeysLock, withoutAppKey } from "./keys.js";
+import { isService, ManifestError, NAME_RE, parseManifest, suffixProblems } from "./manifest.js";
 import { detectIp, PANEL_NAME, readPanelState } from "./panel.js";
-import { appPaths, appsByRepo, createAppAccount, isRegistered, listAppNames, originProblem, readActiveManifest, reservedPort } from "./registry.js";
+import { appPaths, appsByRepo, createAppAccount, isRegistered, listAppNames, originProblem, readActiveManifest, reservedPort, unmaskUserManager } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
 import { installedFull } from "./runtime-install.js";
+import { manifestConflicts } from "./space-domains.js";
+import { checkDiskQuota, remeasureDisk } from "./space-units.js";
+import { appsHere, inSpace, keepSpace, leftoverSpace, MAIN_SPACE, ownerOf, requireActive, requireSpace, spaceOf } from "./spaces.js";
 import { must } from "./system.js";
 import { installedWorkers, workerUnit } from "./workers.js";
 
@@ -67,8 +70,8 @@ function portClaims(paths, self) {
   return claims;
 }
 
-/** @param {PortClaim} claim */
-const claimText = (claim) => `port ${claim.port} sudah ${claim.how} app "${claim.app}"`;
+/** @param {PortClaim} claim @param {boolean} named may the reader know the other app? */
+const claimText = (claim, named) => (named ? `port ${claim.port} sudah ${claim.how} app "${claim.app}"` : `port ${claim.port} sudah dipakai di server ini`);
 
 /**
  * Port app ini sendiri: port manifest aktif, atau pesanannya sebelum deploy pertama.
@@ -98,10 +101,31 @@ export function suggestPort(ctx) {
  * @param {PlatformPaths} paths
  * @param {string} name
  * @param {import("./registry.js").AppRepo} repo
+ * @param {{ terminal?: boolean }} [opts] terminal: name the other app also when it is in another space than `paths`
  */
-export function checkRepoFree(paths, name, repo) {
+export function checkRepoFree(paths, name, repo, { terminal = false } = {}) {
   const owner = appsByRepo(paths).get(repo.id);
-  if (owner !== undefined && owner !== name) throw new DeployError(`repositori ${repo.fullName} sudah dipakai aplikasi "${owner}"`);
+  if (owner === undefined || owner === name) return;
+  const named = terminal || appsHere(paths).includes(owner);
+  throw new DeployError(`repositori ${repo.fullName} sudah dipakai ${named ? `aplikasi "${owner}"` : "di server ini"}`);
+}
+
+/** The same for an app, a left folder and the panel: it says nothing about whose it is. */
+const nameTaken = () => new DeployError("Nama ini sudah dipakai di server");
+
+/**
+ * The space that owns an app or the folder it left; null = the name is free. When that cannot be determined only main,
+ * the terminal included, learns why: for another space the name is simply taken.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @param {string} space the space that asks
+ */
+function nameOwner(paths, name, space) {
+  try {
+    return isRegistered(paths, name) ? spaceOf(paths, name) : leftoverSpace(paths, name);
+  } catch (error) {
+    throw space !== MAIN_SPACE && error instanceof DeployError ? nameTaken() : error;
+  }
 }
 
 /**
@@ -110,20 +134,23 @@ export function checkRepoFree(paths, name, repo) {
  * tidak mendapat key lagi.
  * @param {Context} ctx
  * @param {string} name
- * @param {{ rotateKey?: boolean, port?: number, key?: boolean, origin?: Partial<import("./registry.js").AppOrigin> }} opts
+ * @param {{ rotateKey?: boolean, port?: number, key?: boolean, origin?: Partial<import("./registry.js").AppOrigin>, space?: string }} opts
  *   port: reserved until the first deployment; key false: no deployment key (privateKey ""), github-setup creates it later;
  *   origin: the caller has verified its repo with GitHub. All three are for new apps only.
+ *   space: owner of the new app, or the space the existing app must be in; not given = the terminal, in main.
  * @returns {Promise<{ name: string, privateKey: string, hostKey: string, addresses: string[], port: number | null }>}
  */
 export async function registerApp(ctx, name, opts) {
   const { paths, sys } = ctx;
   if (!NAME_RE.test(name)) throw new DeployError("nama app: huruf kecil/angka/'-', diawali huruf, 2–31 karakter");
+  const { origin = {}, space = MAIN_SPACE } = opts;
+  const terminal = opts.space === undefined;
+  if (name === PANEL_NAME && space !== MAIN_SPACE) throw nameTaken();
   const wasRegistered = isRegistered(paths, name);
   // Panel dipasang dari paket rilis, bukan dari GitHub: key deploy untuknya hanya menjadi jalan masuk tambahan.
   if (name === PANEL_NAME && (wasRegistered || opts.rotateKey)) {
     throw new DeployError(`"${PANEL_NAME}" tidak memakai key deploy; pasang atau perbarui dengan: sudo shiplite panel-deploy`);
   }
-  const { origin = {} } = opts;
   const problem = originProblem(origin);
   if (problem !== null) throw new DeployError(problem);
   let privateKey = "";
@@ -131,19 +158,25 @@ export async function registerApp(ctx, name, opts) {
   let created = false;
   /** @param {string} text */
   const change = (text) => {
+    requireSpace(paths, space);
+    const { paths: own } = inSpace(ctx, space);
     const exists = isRegistered(paths, name);
+    const owner = nameOwner(paths, name, space);
+    if (owner !== null && owner !== space) throw nameTaken();
     if (exists && !opts.rotateKey) {
       throw new DeployError(`app "${name}" sudah terdaftar. Buat key deploy baru: sudo shiplite register ${name} --rotate-key`);
     }
     if (!exists) {
       // Dihapus selagi menunggu kunci: jangan hidupkan lagi.
       if (wasRegistered) throw new DeployError(`app "${name}" belum terdaftar`);
+      requireActive(paths, space);
+      checkDiskQuota(ctx, space);
       if (opts.port !== undefined) {
         if (!isPort(opts.port)) throw new DeployError("port: bilangan bulat 1024–65535");
         const claim = portClaims(paths, name).find((c) => c.port === opts.port);
-        if (claim) throw new DeployError(claimText(claim));
+        if (claim) throw new DeployError(claimText(claim, terminal || appsHere(own).includes(claim.app)));
       }
-      if (origin.repo) checkRepoFree(paths, name, origin.repo);
+      if (origin.repo) checkRepoFree(own, name, origin.repo, { terminal });
     }
     // Yang bisa gagal dikerjakan sebelum akun dibuat, supaya tidak tertinggal app tanpa key.
     hostKey = hostKeyValue(fs.readFileSync(paths.hostKey, "utf8"));
@@ -153,7 +186,7 @@ export async function registerApp(ctx, name, opts) {
       privateKey = key.privateKey;
       line = `${authorizedKeyLine(name, key.publicKey, paths.deploySsh)}\n`;
     }
-    if (!exists) created = createAppAccount(ctx, name, { reservedPort: opts.port, origin });
+    if (!exists) created = createAppAccount(ctx, name, { reservedPort: opts.port, origin, space: opts.space });
     return `${withoutAppKey(text, name)}${line}`;
   };
   await updateAuthorizedKeys(ctx, change, {
@@ -175,10 +208,11 @@ export async function registerApp(ctx, name, opts) {
  * @param {RemoveContext} ctx
  * @param {string} name
  * @param {{ purge: boolean }} opts purge: termasuk data dan user sistem
+ * @returns {Promise<{ dnsLeft: boolean }>} dnsLeft: records of the app stay in Cloudflare, or may
  */
 export async function removeApp(ctx, name, opts) {
   if (!isRegistered(ctx.paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
-  await withAppLock(ctx, name, "remove", APP_LOCK_WAIT_MS, () => removeUnlocked(ctx, name, opts));
+  return withAppLock(ctx, name, "remove", APP_LOCK_WAIT_MS, () => removeUnlocked(ctx, name, opts));
 }
 
 /**
@@ -193,6 +227,46 @@ function leaveAdminGroup(sys, user) {
   if (status !== 0 && status !== 3) sys.log(`! ${user} tidak dapat dikeluarkan dari grup platform-admin: ${stderr.trim()}`);
 }
 
+/** Folder yang akan dihapus disingkirkan dulu; awalan "." tidak pernah dianggap app (NAME_RE). @param {PlatformPaths} paths @param {string} name */
+const asideDir = (paths, name) => path.join(paths.apps, `.hapus-${name}-${crypto.randomBytes(4).toString("hex")}`);
+
+/**
+ * Delete a folder set aside while its lock is held. The lock goes last: `periksa` names such a folder unless it is locked.
+ * @param {string} aside
+ * @param {string} lock name of the lock in it
+ */
+function deleteAside(aside, lock) {
+  const options = { recursive: true, force: true, maxRetries: 5 };
+  for (const entry of fs.readdirSync(aside)) if (entry !== lock) fs.rmSync(path.join(aside, entry), options);
+  fs.rmSync(aside, options);
+}
+
+/**
+ * Delete what is left of an app that is not registered any more: the folder of an app that was removed without its data,
+ * or what a purge that stopped halfway did not reach. Does nothing when the name belongs to someone else by now.
+ * @param {Context} ctx
+ * @param {string} name
+ * @param {string} space the owner of what may be deleted
+ */
+export async function purgeLeftover(ctx, name, space) {
+  const { paths, sys } = ctx;
+  const app = appPaths(paths, name);
+  if (!NAME_RE.test(name) || name === PANEL_NAME) throw new DeployError(`nama app tidak valid: ${name}`);
+  // Registering a name happens in this lock too.
+  await withKeysLock(ctx, () => {
+    if (isRegistered(paths, name)) return;
+    const owner = leftoverSpace(paths, name);
+    if (owner !== null && owner !== space) return;
+    if (owner !== null) fs.renameSync(app.dir, asideDir(paths, name));
+    if (sys.run("id", ["-u", app.user]).status === 0) must(sys.run, "userdel", [app.user]);
+  });
+  // A folder set aside is only ever there to be deleted.
+  const own = new RegExp(`^\\.hapus-${name}-[0-9a-f]{8}$`);
+  for (const entry of fs.readdirSync(paths.apps)) {
+    if (own.test(entry)) fs.rmSync(path.join(paths.apps, entry), { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 /**
  * @param {RemoveContext} ctx
  * @param {string} name
@@ -201,7 +275,15 @@ function leaveAdminGroup(sys, user) {
 async function removeUnlocked(ctx, name, opts) {
   const { paths, sys } = ctx;
   const app = appPaths(paths, name);
-  await pruneAppDns(ctx, name, []);
+  // For a purge too: it can stop after app.json is gone and before the folder is.
+  const space = ownerOf(paths, name);
+  keepSpace(paths, name);
+  let dnsLeft = false;
+  if (space === null) sys.log(`! Record DNS ${name} tidak dibersihkan, karena ruang app ini tidak dapat ditentukan; hapus sendiri di Cloudflare`);
+  else {
+    const own = inSpace(ctx, space);
+    dnsLeft = !(await pruneAppDns(own, name, null)) && fs.existsSync(own.paths.dnsConfig);
+  }
 
   for (const worker of installedWorkers(paths, name)) {
     sys.run("systemctl", ["disable", "--now", "--quiet", workerUnit(name, worker)]);
@@ -210,6 +292,8 @@ async function removeUnlocked(ctx, name, opts) {
   sys.run("systemctl", ["disable", "--now", "--quiet", app.unit]);
   // Crontab dari Shiplite sebelum 0.4 (`crontab` di perintah sekali jalan) akan terus berjalan tanpa app-nya.
   fs.rmSync(path.join(paths.cronSpool, app.user), { force: true });
+  // The mask of its user manager goes before userdel, so a later app that reuses the uid does not inherit it.
+  unmaskUserManager(sys, app.user);
   // Begitu juga linger: `systemd --user` milik app, beserta proses di dalamnya, menyala lagi setiap boot.
   const linger = path.join(paths.lingerDir, app.user);
   if (fs.existsSync(linger)) {
@@ -220,17 +304,23 @@ async function removeUnlocked(ctx, name, opts) {
   fs.rmSync(app.dropInDir, { recursive: true, force: true });
   must(sys.run, "systemctl", ["daemon-reload"]);
   fs.rmSync(app.site, { force: true });
-  must(sys.run, "caddy", ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"]);
+  validateCaddy({ paths, sys }, app.site);
   must(sys.run, "systemctl", ["reload", "caddy"]);
-  // Folder yang akan dihapus disingkirkan dulu; awalan "." tidak pernah dianggap app (NAME_RE).
-  const aside = path.join(paths.apps, `.hapus-${name}-${crypto.randomBytes(4).toString("hex")}`);
+  const aside = asideDir(paths, name);
   // Masih di dalam kunci authorized_keys: pendaftaran atau ganti key untuk nama ini menunggu sampai selesai.
   await updateAuthorizedKeys(ctx, (text) => withoutAppKey(text, name), {
     written: () => {
       // Registrasi dulu: yang sedang menunggu kunci app harus melihat app ini sudah tidak terdaftar.
+      const registration = fs.readFileSync(app.registration);
       fs.rmSync(app.registration, { force: true });
       if (opts.purge) {
-        fs.renameSync(app.dir, aside);
+        try {
+          fs.renameSync(app.dir, aside);
+        } catch (error) {
+          // Registered again, so the purge can be repeated.
+          fs.writeFileSync(app.registration, registration);
+          throw error;
+        }
         sys.run("userdel", [app.user]);
       }
     },
@@ -238,17 +328,21 @@ async function removeUnlocked(ctx, name, opts) {
   // Menghapus data bisa lama, jadi dikerjakan sesudah kunci authorized_keys lepas.
   if (opts.purge) {
     try {
-      fs.rmSync(aside, { recursive: true, force: true, maxRetries: 5 });
+      deleteAside(aside, path.basename(app.lock));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       sys.log(`! folder ${aside} tidak dapat dihapus (${reason}); hapus secara manual`);
     }
   }
   sys.log(`App "${name}" dihapus.`);
+  // A new app in this space is refused by the last measurement.
+  if (space !== null) await remeasureDisk(ctx, space);
+  return { dnsLeft };
 }
 
 /**
  * Periksa isian deploy.json dengan parser dan pemeriksa bentrok yang dipakai deploy. Tidak melempar untuk isi yang salah.
+ * The app is, or will be, in the space whose connections ctx.paths has.
  * @param {Context} ctx
  * @param {unknown} raw objek hasil parse JSON
  * @returns {{ problems: string[], port: number | null, runtime: { lang: string, version: string | null, installed: boolean } | null }}
@@ -283,10 +377,18 @@ export function checkManifest(ctx, raw) {
     const problems = error instanceof ManifestError ? error.problems : ["deploy.json tidak dapat diperiksa"];
     return { problems: [...panel, ...problems], port, runtime: null };
   }
-  const reserved = portClaims(paths, manifest.name).filter((c) => c.how === "dipesan" && c.port === port);
+  /** @type {string[]} */
+  let taken;
+  try {
+    const reserved = portClaims(paths, manifest.name).filter((c) => c.how === "dipesan" && c.port === port);
+    taken = [...suffixProblems(manifest.domains), ...manifestConflicts(paths, manifest), ...reserved.map((c) => claimText(c, appsHere(paths).includes(c.app)))];
+  } catch (error) {
+    if (!(error instanceof DeployError)) throw error;
+    taken = ["Bentrok dengan aplikasi lain tidak dapat diperiksa; hubungi pengelola server"];
+  }
   const spec = runtimeOf(manifest);
   return {
-    problems: [...panel, ...conflicts(manifest, activeManifestsOfOthers(paths, manifest.name)), ...reserved.map(claimText)],
+    problems: [...panel, ...taken],
     port,
     runtime: spec === null ? null : { ...spec, installed: installedFull(ctx, spec) !== null },
   };

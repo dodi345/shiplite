@@ -223,3 +223,37 @@ it("zona yang tersimpan selalu dapat dipilih, tanpa pilihan ganda", () => {
     "Europe/Paris",
   ]);
 });
+
+it("RAM: every app has its own colour, which does not depend on its size", () => {
+  const app = (name: string, memoryBytes: number) => ({ name, unit: { memoryBytes } });
+  const slots = (apps: ReturnType<typeof app>[]) =>
+    Object.fromEntries(
+      ramParts({ totalBytes: 10_000, availableBytes: 100 }, apps).map(({ key, slot }) => [
+        key,
+        slot,
+      ]),
+    );
+  const before = slots([app("toko", 300), app("blog", 200), app("kasir", 100)]);
+  expect(before).toEqual({
+    "app:blog": 1,
+    "app:kasir": 2,
+    "app:toko": 3,
+    system: null,
+    free: null,
+  });
+  expect(slots([app("toko", 100), app("blog", 200), app("kasir", 300)])).toEqual(before);
+});
+
+it("RAM: with more than eight apps the smallest ones share the neutral colour", () => {
+  const apps = Array.from({ length: 10 }, (_, i) => ({
+    name: `app${i}`,
+    unit: { memoryBytes: 100 + i },
+  }));
+  const parts = ramParts({ totalBytes: 10_000, availableBytes: 100 }, apps);
+  const inApps = parts.filter(({ kind }) => kind === "app");
+  expect(inApps.filter(({ slot }) => slot === null).map(({ label }) => label)).toEqual([
+    "app1",
+    "app0",
+  ]);
+  expect(new Set(inApps.map(({ slot }) => slot)).size).toBe(9);
+});

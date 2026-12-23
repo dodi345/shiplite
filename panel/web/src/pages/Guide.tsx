@@ -4,7 +4,7 @@ import { TOPICS } from "./guide/topics";
 
 export function GuidePage() {
   return (
-    <div className="wiz">
+    <>
       <PageHead title="Panduan" text="Cara menggunakan panel ini, dari awal sampai pemulihan." />
       <Card>
         <ul className="list">
@@ -20,7 +20,7 @@ export function GuidePage() {
           ))}
         </ul>
       </Card>
-    </div>
+    </>
   );
 }
 
@@ -32,7 +32,7 @@ export function GuideTopicPage() {
   const previous = TOPICS[at - 1];
   const next = TOPICS[at + 1];
   return (
-    <div className="wiz">
+    <>
       <Crumb to="/guide" label="Panduan" current={topic.title} />
       <PageHead title={topic.title} text={topic.text} />
       <Card pad>
@@ -52,6 +52,6 @@ export function GuideTopicPage() {
           </Link>
         )}
       </nav>
-    </div>
+    </>
   );
 }

@@ -343,7 +343,12 @@ describe("mendaftar dan membuka aplikasi", () => {
     panel.state.failures = {};
     const ok = await panel.send("POST", "/api/apps", { name: "baru", code: panel.code() });
     expect(ok).toEqual({ status: 200, body: REGISTERED });
-    expect(panel.state.calls.at(-1)).toEqual({ op: "app-register", name: "baru", actor: "admin" });
+    expect(panel.state.calls.at(-1)).toEqual({
+      op: "app-register",
+      name: "baru",
+      spaces: ["main"],
+      actor: "admin",
+    });
     expect(panel.store.isUnlocked(panel.token, "baru")).toBe(true);
     expect(panel.store.isUnlocked(panel.token, "tools")).toBe(false);
   });
@@ -364,8 +369,8 @@ describe("mendaftar dan membuka aplikasi", () => {
       body: REGISTERED,
     });
     expect(panel.state.calls).toEqual([
-      { op: "domain-mode", ...dns, actor: "admin" },
-      { op: "app-register", name: "baru", actor: "admin" },
+      { op: "domain-mode", ...dns, spaces: ["main"], actor: "admin" },
+      { op: "app-register", name: "baru", spaces: ["main"], actor: "admin" },
     ]);
     expect(panel.audits("domain-mode")[0]).toMatchObject({ target: dns.domain, ok: true });
   });
@@ -390,8 +395,8 @@ describe("mendaftar dan membuka aplikasi", () => {
 
     expect((await panel.send("POST", "/api/apps", { name: "baru", dns, code })).status).toBe(200);
     expect(panel.state.calls).toEqual([
-      ...dns.map((mode) => ({ op: "domain-mode", ...mode, actor: "admin" })),
-      { op: "app-register", name: "baru", actor: "admin" },
+      ...dns.map((mode) => ({ op: "domain-mode", ...mode, spaces: ["main"], actor: "admin" })),
+      { op: "app-register", name: "baru", spaces: ["main"], actor: "admin" },
     ]);
     expect(panel.audits("domain-mode").map(({ target }) => target)).toEqual([
       "toko.example.net",
@@ -416,7 +421,7 @@ describe("mendaftar dan membuka aplikasi", () => {
       body: { ok: true },
     });
     expect(panel.state.calls).toEqual(
-      modes.map((mode) => ({ op: "domain-mode", ...mode, actor: "admin" })),
+      modes.map((mode) => ({ op: "domain-mode", ...mode, spaces: ["main"], actor: "admin" })),
     );
   });
 
@@ -467,8 +472,14 @@ describe("mendaftar dan membuka aplikasi", () => {
 
     panel.state.failures = {};
     expect(await send()).toEqual({ status: 200, body: REGISTERED });
-    const mode = { op: "domain-mode", ...dns, actor: "admin" };
-    const register = { op: "app-register", name: "baru", port: 4500, actor: "admin" };
+    const mode = { op: "domain-mode", ...dns, spaces: ["main"], actor: "admin" };
+    const register = {
+      op: "app-register",
+      name: "baru",
+      port: 4500,
+      spaces: ["main"],
+      actor: "admin",
+    };
     expect(panel.state.calls).toEqual([mode, register, mode, register]);
     expect(panel.audits("app-register").map(({ ok }) => ok)).toEqual([true, false]);
     expect(panel.store.isUnlocked(panel.token, "baru")).toBe(true);
@@ -523,7 +534,9 @@ describe("mendaftar dan membuka aplikasi", () => {
       status: 200,
       body: answer,
     });
-    expect(panel.state.calls).toEqual([{ op: "manifest-check", manifest, actor: "admin" }]);
+    expect(panel.state.calls).toEqual([
+      { op: "manifest-check", manifest, spaces: ["main"], actor: "admin" },
+    ]);
     for (const bad of ["x", null, [], 5])
       expect((await panel.send("POST", "/api/manifest/check", { manifest: bad })).status).toBe(400);
 
@@ -547,6 +560,7 @@ describe("mendaftar dan membuka aplikasi", () => {
         type: "app-remove",
         name: "tools",
         args: { purge: false },
+        spaces: ["main", "panel"],
         actor: "admin",
       },
     ]);
@@ -577,7 +591,7 @@ describe("variabel lingkungan", () => {
     const res = await panel.send("PUT", "/api/apps/tools/env", { values });
     expect(res).toEqual({ status: 200, body: { restart: { ok: true } } });
     expect(panel.state.calls).toEqual([
-      { op: "env-set-many", name: "tools", values, actor: "admin" },
+      { op: "env-set-many", name: "tools", values, spaces: ["main", "panel"], actor: "admin" },
     ]);
     expect(panel.audits()).toMatchObject([
       { action: "env-set", target: "tools", ok: true, detail: "TOKEN, KOSONG_: aplikasi sehat" },
@@ -596,6 +610,7 @@ describe("variabel lingkungan", () => {
       name: "tools",
       key: "A",
       restart: true,
+      spaces: ["main", "panel"],
       actor: "admin",
     });
     expect(panel.audits("env-unset")[0]).toMatchObject({
@@ -695,8 +710,15 @@ describe("log, mulai ulang, dan rollback", () => {
     await panel.send("GET", "/api/apps/tools/logs?worker=antrean&lines=50");
     await panel.send("GET", "/api/apps/tools/logs");
     expect(panel.state.calls).toEqual([
-      { op: "logs", name: "tools", lines: 50, worker: "antrean", actor: "admin" },
-      { op: "logs", name: "tools", lines: 200, actor: "admin" },
+      {
+        op: "logs",
+        name: "tools",
+        lines: 50,
+        worker: "antrean",
+        spaces: ["main", "panel"],
+        actor: "admin",
+      },
+      { op: "logs", name: "tools", lines: 200, spaces: ["main", "panel"], actor: "admin" },
     ]);
     expect((await panel.send("GET", "/api/apps/tools/logs?worker=../x")).status).toBe(400);
   });

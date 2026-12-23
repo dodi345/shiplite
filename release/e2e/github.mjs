@@ -1,6 +1,9 @@
 // Fake GitHub for release/e2e-github.sh: the API that the engine calls, and the parts a person does on github.com.
 //
 //   serve <port> <folder>      API on 127.0.0.1:<port>; control on the Unix socket <folder>/control.sock
+//   serve <port> <folder> <login>...
+//                              several people on the same API, each with their own App, key and repositories; control of
+//                              each on <folder>/<login>/control.sock
 //   <action> <folder>          one control request: JSON on stdin (empty = {}), JSON answer on stdout
 //
 // The API is engine/test/fixtures/github.js, which checks what the real one checks: JWT signature and age, tokens limited
@@ -14,9 +17,9 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "../../engine/test/fixtures/github.js";
 
-const OWNER = { id: 9001, login: "contoh", type: "User" };
+const FIXTURE = "../../engine/test/fixtures/github.js";
+const LOGIN = "contoh";
 const WORKFLOW = ".github/workflows/deploy.yml";
 const SHARED_WORKFLOW = "dodi345/shiplite/.github/workflows/deploy.yml@v0";
 const SHARED_FILE = path.join(import.meta.dirname, "../../.github/workflows/deploy.yml");
@@ -56,9 +59,17 @@ function filesIn(root, dir = "") {
   });
 }
 
-/** @param {string} folder */
-function createServer(folder) {
-  const github = fakeGithub({ owner: OWNER });
+/**
+ * One person on GitHub, with their control socket.
+ * @param {string} folder @param {string} login @param {number} index 0 for the first; ids are unique on all of GitHub
+ * @param {Awaited<ReturnType<typeof createAccount>>[]} others everybody, for a repository they share
+ */
+async function createAccount(folder, login, index, others) {
+  // The key of the App is made when the fixture is loaded, so everybody loads their own copy.
+  const { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } = await import(`${FIXTURE}?${index}`);
+  const owner = { id: 9001 + index, login, type: "User" };
+  const github = fakeGithub({ owner });
+  github.app.id += index;
   const shared = parseYaml(fs.readFileSync(SHARED_FILE, "utf8"));
   /** The App exists only once its owner has created it. */
   github.app.exists = false;
@@ -79,7 +90,7 @@ function createServer(folder) {
       if (line.length >= 16 && !line.startsWith("-----") && !secrets.some((known) => known.value === line)) secrets.push({ name, value: line });
     }
   };
-  const repoOf = (/** @type {string} */ name) => account.find((repo) => repo.full_name === `${OWNER.login}/${name}`) ?? refuse(`no repository "${name}"`);
+  const repoOf = (/** @type {string} */ name) => account.find((repo) => repo.full_name === `${login}/${name}`) ?? refuse(`no repository "${name}"`);
   /** GitHub's times have whole seconds. */
   const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const noteSecrets = () => {
@@ -146,14 +157,22 @@ function createServer(folder) {
       back.search = new URLSearchParams({ code, state }).toString();
       return { location: back.href, code, state, permissions };
     },
-    /** The owner installs the App on these repositories, or changes the choice. */
-    install({ repos }) {
-      github.installations.splice(0, github.installations.length, fakeInstallation(repos.map(repoOf)));
+    /** The owner installs the App on these repositories, or changes the choice. `shared`: "<login>/<name>" of someone else. */
+    install({ repos, shared = [] }) {
+      const guests = shared.map((/** @type {string} */ name) => {
+        const [from = "", repo = ""] = name.split("/");
+        const other = others.find((one) => one.login === from) ?? refuse(`nobody is called "${from}"`);
+        const found = other.repoOf(repo);
+        github.repos.set(found.id, other.github.contents(found.id));
+        return found;
+      });
+      const installation = fakeInstallation([...repos.map(repoOf), ...guests], { id: 501 + index, account: { id: owner.id, login } });
+      github.installations.splice(0, github.installations.length, installation);
       return {};
     },
     /** A new repository with the contents of a folder; without a folder it is empty. */
     repo({ name, folder: source }) {
-      const repo = { ...fakeRepo(100 + account.length, `${OWNER.login}/${name}`), pushed_at: now() };
+      const repo = { ...fakeRepo(100 * (index + 1) + account.length, `${login}/${name}`), pushed_at: now() };
       account.push(repo);
       const contents = github.contents(repo.id);
       if (source !== undefined) {
@@ -190,6 +209,8 @@ function createServer(folder) {
       return {
         faults,
         queue,
+        /** Accounts whose repositories were asked for with the credentials of this one. */
+        asked: [...new Set(github.requests.flatMap(({ path }) => /^\/repos\/([^/]+)\//.exec(path)?.[1] ?? []))].sort(),
         // Tokens the engine asked for: never wider than one repository, except to list repositories.
         tokens: [...github.tokens.values()].map(({ repositoryIds, permissions }) => ({ repositoryIds, permissions })),
         repos: account.map((repo) => {
@@ -240,8 +261,7 @@ function createServer(folder) {
     },
   };
 
-  const api = http.createServer(async (request, response) => {
-    const body = await text(request);
+  const answerApi = async (/** @type {http.IncomingMessage} */ request, /** @type {http.ServerResponse} */ response, /** @type {string} */ body) => {
     // The App signs a new token for each request; it is worth as much as the App's key for ten minutes.
     const jwt = /^Bearer (eyJ[\w-]+\.[\w-]+\.[\w-]+)$/i.exec(request.headers.authorization ?? "")?.[1];
     if (jwt !== undefined) secret("App JWT", jwt);
@@ -259,7 +279,7 @@ function createServer(folder) {
       faults.push(`${request.method} ${request.url?.split("?")[0]?.replace(/conversions.*|[\w-]{20,}/, "…")}: ${error.message.split("\n")[0]}`);
       response.writeHead(500).end();
     }
-  });
+  };
 
   const control = http.createServer(async (request, response) => {
     const body = await text(request);
@@ -272,8 +292,25 @@ function createServer(folder) {
       response.writeHead(400).end(JSON.stringify({ error: error.message }));
     }
   });
-  return { api, control, socket: path.join(folder, "control.sock") };
+  /** Is this request made with something that this account handed out? */
+  const issued = (/** @type {string} */ bearer, /** @type {string} */ code) => {
+    if (github.tokens.has(bearer) || github.codes.has(code)) return true;
+    const claims = bearer.split(".")[1];
+    return claims !== undefined && bearer.startsWith("eyJ") && JSON.parse(Buffer.from(claims, "base64url").toString()).iss === String(github.app.id);
+  };
+  return { login, github, repoOf, issued, answerApi, control, socket: path.join(folder, "control.sock") };
 }
+
+/** The API, for everybody. @param {Awaited<ReturnType<typeof createAccount>>[]} accounts */
+const createApi = (accounts) =>
+  http.createServer(async (request, response) => {
+    const body = await text(request);
+    const bearer = /^Bearer (.+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? "";
+    const code = /^\/app-manifests\/([^/]+)\//.exec(request.url ?? "")?.[1] ?? "";
+    // Credentials that nobody handed out are refused by any of them.
+    const account = accounts.find((one) => one.issued(bearer, code)) ?? accounts[0];
+    await account?.answerApi(request, response, body);
+  });
 
 /**
  * One control request.
@@ -295,12 +332,20 @@ export function control(folder, action, input = "") {
 if (process.argv[1] === import.meta.filename) {
   const [command = "", ...args] = process.argv.slice(2);
   if (command === "serve") {
-    const [port = "", folder = ""] = args;
-    const { api, control: actions, socket } = createServer(folder);
-    fs.rmSync(socket, { force: true });
+    const [port = "", folder = "", ...logins] = args;
     process.umask(0o077);
-    api.listen(Number(port), "127.0.0.1");
-    actions.listen(socket, () => console.log("ready"));
+    /** @type {Awaited<ReturnType<typeof createAccount>>[]} */
+    const accounts = [];
+    for (const [index, login] of (logins.length === 0 ? [LOGIN] : logins).entries()) {
+      const own = logins.length === 0 ? folder : path.join(folder, login);
+      fs.mkdirSync(own, { recursive: true });
+      accounts.push(await createAccount(own, login, index, accounts));
+    }
+    createApi(accounts).listen(Number(port), "127.0.0.1");
+    for (const { control: actions, socket } of accounts) {
+      fs.rmSync(socket, { force: true });
+      actions.listen(socket, () => console.log("ready"));
+    }
   } else {
     try {
       console.log(JSON.stringify(await control(args[0] ?? "", command, fs.readFileSync(0, "utf8"))));

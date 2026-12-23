@@ -20,7 +20,7 @@ import { Field } from "../../ui/controls";
 import { unlessClosed, useConfirm } from "../../ui/dialog";
 import { FieldProblem, FormDialog } from "../../ui/form-dialog";
 import { useJob } from "../../ui/jobs";
-import { dropDraft } from "../new-app/draft";
+import { dropDraft, sameOwner } from "../new-app/draft";
 import { followPanelRollback } from "./panel-rollback";
 import { useLive } from "./use-live";
 
@@ -251,6 +251,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
           throw new FieldProblem("confirm", `Teks harus sama persis: ${name}`);
       }}
       run={async ({ code }) => {
+        const mine = sameOwner();
         await begin(
           removeApp(name, {
             confirm: name,
@@ -259,7 +260,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
             code,
           }),
           (job) => {
-            if (job.status === "ok") dropDraft(name);
+            if (job.status === "ok") mine(() => dropDraft(name));
             // Halaman aplikasi yang sudah tidak ada tidak berguna; halaman lain dibiarkan.
             const here = window.location.pathname.split("/");
             if (job.status === "ok" && here[1] === "apps" && here[2] === name) navigate("/");

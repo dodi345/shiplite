@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseManifest } from "../lib/manifest.js";
 import { renderPanelGlobal, renderPanelSite } from "../lib/panel.js";
-import { renderCaddySite } from "../lib/render.js";
+import { renderCaddySite, renderFrozenSite } from "../lib/render.js";
 import { realRun } from "../lib/system.js";
 import { nodeManifest } from "./helpers.js";
 
@@ -74,6 +74,12 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
       "words.caddy": renderCaddySite(api, "/srv/apps/words/current"),
       "situs.caddy": renderCaddySite(site, "/srv/apps/situs/current"),
     });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  it("the page of a frozen space", () => {
+    const m = parseManifest(nodeManifest("words", { domains: ["words.example.com", "www.words.example.com"], redirect_www: true }));
+    const result = validate({ "words.caddy": String(renderFrozenSite(m)) });
     assert.equal(result.status, 0, result.stderr);
   });
 
