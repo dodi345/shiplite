@@ -111,6 +111,8 @@ export const agentAppSchema = z.looseObject({
       ok: z.boolean().nullable(),
       bytes: z.number().nullable(),
       error: z.string().nullable(),
+      /** How many. Not sent by engines before 0.6.1. */
+      warnings: z.number().default(0),
       lastSuccessAt: z.string().nullable(),
     })
     .nullable()

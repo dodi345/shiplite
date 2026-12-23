@@ -3,11 +3,12 @@ import { Link } from "react-router";
 import { checkManifest, errorText, getDns, getRuntimes, type Inspection } from "../../api";
 import { langLabel } from "../../format";
 import { autoOption, type DomainDns } from "../../lib/dns-words";
-import { memoryWarning, placeWarnings } from "../../lib/inspection";
+import { memoryWarning, placeWarnings, versionUnchosen } from "../../lib/inspection";
 import {
   type AppForm,
   buildManifest,
   cleanDomain,
+  dailyBackup,
   defaultsFor,
   defaultVersion,
   domainProblem,
@@ -201,6 +202,11 @@ export function InfoStep({
           : ABOUT_REPO.includes(code),
       )
     : [];
+  /** No server version fits the repository: the proposal does not count until the user picked a version. */
+  const unchosen = versionUnchosen(placed, {
+    locked,
+    chosen: edits[language]?.version !== undefined,
+  });
   /** Settings that cannot stay folded: empty but required, or with something to do about them. */
   const needed: ReadonlySet<TextKey> = new Set(
     settingsFor(type, language).filter((field) => {
@@ -226,6 +232,7 @@ export function InfoStep({
       others.map((app) => app.name),
     ),
     domain: domainProblem(domain, type),
+    version: unchosen ? "Pilih versi PHP untuk melanjutkan." : null,
     port: type !== "static" && !/^\d*$/.test(port) ? PORT_HINT : null,
   });
   // Mengetik nama langsung ditanggapi; isian lain setelah tombolnya dipilih.
@@ -253,7 +260,8 @@ export function InfoStep({
     release: inputs.release.trim(),
   };
 
-  const lang = needsRuntime(type) ? { lang: type, version: inputs.version } : null;
+  // Nothing is offered to be installed before the version is chosen.
+  const lang = needsRuntime(type) && !unchosen ? { lang: type, version: inputs.version } : null;
   const id = lang ? `${lang.lang} ${lang.version}` : "";
   /** Runtime yang ditolak pemeriksaan server, jika daftar runtime tidak dapat dimuat. */
   const [absent, setAbsent] = useState<string | null>(null);
@@ -315,12 +323,13 @@ export function InfoStep({
   };
 
   const service = type !== "static";
-  const versions = runtimes && lang ? versionsOf(language, runtimes) : [];
+  const versions = runtimes && needsRuntime(type) ? versionsOf(language, runtimes) : [];
 
   const settings = {
     type,
     language,
-    inputs,
+    inputs: unchosen ? { ...inputs, version: "" } : inputs,
+    daily: dailyBackup(typed),
     problems,
     versions,
     reserved,

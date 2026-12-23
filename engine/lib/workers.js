@@ -336,7 +336,7 @@ export function appCommandArgs(paths, name, manifest, workDir, command, opts) {
     "--setenv=NODE_ENV=production",
     ...(manifest !== null && isService(manifest) ? [`--setenv=PORT=${manifest.port}`] : []),
     ...(python !== null ? ["--setenv=PYTHONPATH=vendor", "--setenv=PYTHONDONTWRITEBYTECODE=1"] : []),
-    ...(php !== null ? [`--setenv=PHP_BINARY=${phpBinary(paths, php.php)}`] : []),
+    ...(php !== null ? [`--setenv=PHP_BINARY=${phpBinary(paths, php.php)}`, `--setenv=PHPRC=${workDir}/${paths.platformDir}`] : []),
     ...(php?.php_ini ? [`--setenv=PHP_INI_SCAN_DIR=:${workDir}/${php.php_ini}`] : []),
     "--",
     bin,

@@ -14,7 +14,7 @@ import { writeSetup } from "../lib/runtime.js";
 import { updateSpace } from "../lib/spaces.js";
 import { measureDisk } from "../lib/space-units.js";
 import { realStream } from "../lib/system.js";
-import { fakeCloudflare, createTestEnv, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
+import { fakeApt, fakeCloudflare, createTestEnv, fakeProcesses, fakeSystem, holdLock, nodeManifest, phpManifest } from "./helpers.js";
 
 const SEGMENT = 512 * 1024;
 const CHUNK = 64 * 1024;
@@ -879,6 +879,34 @@ describe("runJob", () => {
     assert.match((await run("runtime-update", { lang: "node", version: "24" })).error ?? "", /belum terpasang/);
     assert.equal((await run("runtime-remove", { lang: "go" })).status, "ok");
     assert.match((await run("runtime-remove", { lang: "go" })).error ?? "", /tidak terpasang/);
+  });
+
+  it("a PHP job logs what apt did, not what dpkg and apt were asked", async () => {
+    writeSetup(env.paths, [{ lang: "php", version: "8.4" }]);
+    const apt = fakeApt({ installed: ["8.4.28"], newest: { "8.4": "8.4.29" } });
+    const source = path.join(env.paths.aptDir, "sources.list.d", "sury.list");
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, "deb https://packages.sury.org/php/ noble main\n");
+    apt.fail = (sub, args) => (sub === "update" && !args.includes("-s") ? { status: 0, stdout: "Reading package lists...\n", stderr: "" } : undefined);
+    const processes = fakeProcesses(env.root);
+    const { ctx } = context({ runHook: (cmd, args) => processes.runHook(cmd, args) ?? apt.runHook(cmd, args) });
+    const run = async (/** @type {any} */ type) => {
+      const { id } = await startJob(ctx, plain(type, null, { lang: "php", version: "8.4" }));
+      await runJob(ctx, id);
+      return readJob(ctx, id, 0).text.split("\n").filter((line) => !line.startsWith("! "));
+    };
+    assert.deepEqual(await run("runtime-update"), ["Reading package lists...", "✓ PHP 8.4: 8.4.28 → 8.4.29", ""]);
+    assert.deepEqual(await run("runtime-update"), ["Reading package lists...", "✓ PHP 8.4 sudah versi terbaru yang tersedia (8.4.29)", ""]);
+    addApp("toko", phpManifest("toko"));
+    const app = appPaths(env.paths, "toko");
+    const ref = { release: "r1", sha: "a1b2c3d", at: "2026-12-01T00:00:00.000Z" };
+    fs.writeFileSync(app.state, JSON.stringify({ name: "toko", current: ref, previous: null, history: [] }));
+    processes.set("app@toko.service", [{ exe: "/usr/sbin/php-fpm8.4 (deleted)" }]);
+    assert.equal((await run("runtime-update")).at(-2), "✓ PHP 8.4 (8.4.29): dimulai ulang karena masih memakai PHP lama: toko");
+    fs.rmSync(app.dir, { recursive: true });
+    const removed = await run("runtime-remove");
+    assert.match(removed.shift() ?? "", /^Sumber paket packages\.sury\.org tidak dihapus, /);
+    assert.deepEqual(removed, ["✓ PHP 8.4 dihapus", ""]);
   });
 
   const EARLY = "dihentikan sebelum selesai (server dimatikan atau layanannya dihentikan)";

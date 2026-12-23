@@ -6,13 +6,16 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
-import { DeployError, deploy, KEEP_RELEASES, releaseName, restartApp, rollback } from "../lib/deploy.js";
+import { DeployError, deploy, KEEP_RELEASES, releaseName, restartApp, rollback, writePhpFiles } from "../lib/deploy.js";
 import { writeDnsConfig } from "../lib/dns.js";
+import { lockHolder } from "../lib/lock.js";
+import { PHP_INI, PHP_SERVE, phpFiles } from "../lib/php.js";
 import { appPaths, createAppAccount, readActiveManifest, readState } from "../lib/registry.js";
 import { createSpace, updateSpace } from "../lib/spaces.js";
 import { realRun } from "../lib/system.js";
 import {
   createTestEnv,
+  fakeApt,
   fakeCloudflare,
   BINARY_FILES,
   binaryManifest,
@@ -121,6 +124,140 @@ describe("register (sudo shiplite register)", () => {
   });
 });
 
+describe("shared folders inside other folders", () => {
+  const NESTED = { shared: ["public/uploads", "data"], package: ["dist", "public"] };
+  /** Everything below a folder; links are not followed. @param {string} dir */
+  const below = (dir) => /** @type {string[]} */ (fs.readdirSync(dir, { recursive: true })).sort();
+
+  it("the data is in shared/<the same path>; what is above it belongs to root, in shared/ and in the release", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    const fake = fakeSystem();
+    await run("words", SHA1, nodeManifest("words", { ...NESTED, shared: ["public/uploads", "web/a/b", "data"] }), fake, { ...NODE_FILES, "public/app.css": "css" });
+    const release = fs.realpathSync(app.current);
+    assert.equal(fs.readlinkSync(path.join(release, "public", "uploads")), "../../../shared/public/uploads");
+    assert.equal(fs.readlinkSync(path.join(release, "web", "a", "b")), "../../../../shared/web/a/b");
+    assert.equal(fs.readlinkSync(path.join(release, "data")), "../../shared/data");
+    assert.equal(fs.readFileSync(path.join(release, "public", "app.css"), "utf8"), "css");
+    for (const parent of ["web", "web/a"]) assert.equal(fs.statSync(path.join(release, parent)).mode & 0o777, 0o755);
+    for (const folder of ["public/uploads", "web/a/b", "data"]) {
+      assert.equal(fs.realpathSync(path.join(release, folder)), path.join(app.shared, folder));
+      assert.ok(fake.calls.includes(`chown app-words:app-words ${path.join(app.shared, folder)}`), folder);
+    }
+    for (const parent of ["public", "web", "web/a"]) {
+      assert.ok(fake.calls.includes(`chown root:app-words ${path.join(app.shared, parent)}`), parent);
+      assert.equal(fs.statSync(path.join(app.shared, parent)).mode & 0o777, 0o750);
+    }
+
+    // The next deployment finds the same data.
+    fs.writeFileSync(path.join(app.current, "public", "uploads", "foto.jpg"), "foto");
+    await run("words", SHA2, nodeManifest("words", NESTED), fakeSystem(), { ...NODE_FILES, "public/app.css": "css" });
+    assert.notEqual(fs.realpathSync(app.current), release);
+    assert.equal(fs.readFileSync(path.join(app.current, "public", "uploads", "foto.jpg"), "utf8"), "foto");
+  });
+
+  it("a folder that only has files to keep or guard it is accepted: its subfolders are made, no file is copied, nothing changes", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    const markers = {
+      "public/uploads/.gitkeep": "", "public/uploads/.htaccess": "Deny from all", "public/uploads/2024/index.html": "<p>403</p>", "public/uploads/2024/01/.gitignore": "*",
+      "public/uploads/avatars/README.md": "x", "public/uploads/avatars/web.config": "<x/>", "public/uploads/avatars/index.htm": "", "public/uploads/avatars/.keep": "", "data/.empty": "",
+    };
+    const manifest = nodeManifest("words", { ...NESTED, package: ["dist", "public", "data"] });
+    await run("words", SHA1, manifest, fakeSystem(), { ...NODE_FILES, ...markers });
+    assert.deepEqual(below(path.join(app.shared, "public")), ["uploads", "uploads/2024", "uploads/2024/01", "uploads/avatars"]);
+    assert.deepEqual(below(path.join(app.shared, "data")), []);
+    assert.ok(fs.lstatSync(path.join(app.current, "public", "uploads")).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(app.current, "data")).isSymbolicLink());
+
+    const uploads = path.join(app.shared, "public", "uploads");
+    fs.writeFileSync(path.join(uploads, "2024", "index.html"), "own");
+    fs.chmodSync(path.join(uploads, "2024"), 0o700);
+    fs.rmdirSync(path.join(uploads, "avatars"));
+    fs.writeFileSync(path.join(uploads, "avatars"), "a file now");
+    const fake = fakeSystem();
+    await run("words", SHA2, manifest, fake, { ...NODE_FILES, ...markers });
+    assert.equal(fs.readFileSync(path.join(uploads, "2024", "index.html"), "utf8"), "own");
+    assert.equal(fs.statSync(path.join(uploads, "2024")).mode & 0o777, 0o700);
+    assert.equal(fs.readFileSync(path.join(uploads, "avatars"), "utf8"), "a file now");
+    assert.deepEqual(fake.logs.filter((l) => l.includes("peringatan")).map((l) => l.split(": ").slice(0, 2).join(": ")), [
+      "[deploy] peringatan: folder public/uploads/avatars tidak dapat dibuat",
+    ]);
+  });
+
+  it("anything else in such a folder is refused, and the message names one file", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    const manifest = nodeManifest("words", { ...NESTED, package: ["dist", "public", "data"] });
+    const deep = `data/${"a/".repeat(11)}.gitkeep`;
+    const many = Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`data/f${i}/.gitkeep`, ""]));
+    /** @type {[Record<string, string>, Record<string, string>, RegExp][]} */
+    const cases = [
+      [{ "public/uploads/2024/foto.jpg": "x", "public/uploads/.gitkeep": "" }, {}, /folder "public\/uploads" ada di paket, padahal itu folder shared \(data\)\. Hapus "public\/uploads\/2024\/foto\.jpg" dari repositori atau hasil build, simpan berkas bawaan aplikasi di folder lain, atau keluarkan "public\/uploads" dari "shared" di deploy\.json jika aplikasi tidak menulis ke sana\. Yang boleh ada di folder shared hanya berkas penanda seperti \.gitkeep$/],
+      [{ "data/.gitkeep/x": "" }, {}, /Hapus "data\/\.gitkeep\/x"/],
+      [{ "data/index.php": "" }, {}, /Hapus "data\/index\.php"/],
+      [{ "data/README.md": "x".repeat(8193) }, {}, /Hapus "data\/README\.md"/],
+      [{}, { "data/.gitkeep": "/etc/passwd" }, /Hapus "data\/\.gitkeep"/],
+      [{}, { data: "/etc" }, /"data" di paket bukan folder biasa/],
+      [{}, { "public/uploads": "../dist" }, /"public\/uploads" di paket bukan folder biasa/],
+      [{ data: "x" }, {}, /"data" di paket bukan folder biasa/],
+      [{ [deep]: "" }, {}, /folder "data" di paket terlalu dalam atau berisi terlalu banyak/],
+      [many, {}, /folder "data" di paket terlalu dalam atau berisi terlalu banyak/],
+    ];
+    for (const [files, links, message] of cases) {
+      const archive = makeArchive(env.root, manifest, { ...NODE_FILES, ...files }, links);
+      await assert.rejects(deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA1, archive, stableMs: 0 }), message);
+      assert.deepEqual(below(app.shared).filter((f) => f !== ".env"), [], "nothing was made yet");
+      assert.deepEqual(fs.readdirSync(app.releases), []);
+    }
+  });
+
+  it("a link or a file of the package in the place of a folder above it is never followed", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    const outside = path.join(env.root, "outside");
+    fs.mkdirSync(path.join(outside, "uploads"), { recursive: true });
+    const manifest = nodeManifest("words", { shared: ["public/a/uploads"], package: ["dist", "public"] });
+    for (const [link, target] of [["public", outside], ["public/a", outside], ["public/a", "../dist"], ["public", "missing"]]) {
+      const archive = makeArchive(env.root, manifest, NODE_FILES, { [link ?? ""]: target ?? "" });
+      await assert.rejects(
+        deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha: SHA1, archive, stableMs: 0 }),
+        new RegExp(`folder shared "public/a/uploads" tidak dapat dipakai: "${link}" di paket bukan folder biasa`),
+      );
+    }
+    await assert.rejects(run("words", SHA1, manifest, fakeSystem(), { ...NODE_FILES, "public/a": "a file" }), /"public\/a" di paket bukan folder biasa/);
+    assert.deepEqual(below(outside), ["uploads"]);
+    assert.deepEqual(below(app.shared), [".env"]);
+  });
+
+  it("a link in shared/ in the place of a nested folder, planted while the app owned the folder above it, is refused", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    const outside = path.join(env.root, "outside");
+    fs.mkdirSync(path.join(outside, "uploads"), { recursive: true });
+    const go = () => run("words", SHA1, nodeManifest("words", NESTED), fakeSystem());
+    fs.symlinkSync(outside, path.join(app.shared, "public"));
+    await assert.rejects(go(), /shared\/public bukan folder biasa/);
+    fs.unlinkSync(path.join(app.shared, "public"));
+    fs.mkdirSync(path.join(app.shared, "public"));
+    fs.symlinkSync(outside, path.join(app.shared, "public", "uploads"));
+    await assert.rejects(go(), /shared\/public\/uploads bukan folder biasa/);
+    assert.deepEqual(below(outside), ["uploads"]);
+  });
+
+  it("a folder inside one that the active version writes to is refused: that version must keep working", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    await run("words", SHA1, nodeManifest("words", { shared: ["data"] }), fakeSystem());
+    const active = fs.readlinkSync(app.current);
+    const fake = fakeSystem();
+    await assert.rejects(run("words", SHA2, nodeManifest("words", { shared: ["data/uploads"] }), fake), /"data\/uploads" berada di dalam "data", folder shared versi yang sedang aktif/);
+    assert.ok(!fake.calls.some((c) => c.startsWith("chown") && c.includes(app.shared)));
+    assert.equal(fs.readlinkSync(app.current), active);
+    assert.deepEqual(below(path.join(app.shared, "data")), []);
+  });
+});
+
 describe("deploy app node", () => {
   it("release baru aktif: current, data shared, systemd, Caddy, state", async () => {
     await register("words");
@@ -173,6 +310,52 @@ describe("deploy app node", () => {
     const state = readState(app, "words");
     assert.equal(state.current?.sha, SHA1);
     assert.equal(state.history.at(-1)?.result, "failed");
+  });
+
+  /** journalctl with the lines of an app. @param {string[]} lines */
+  const journal = (lines) => (/** @type {string} */ cmd, /** @type {string[]} */ args) =>
+    cmd === "journalctl" ? { status: 0, stdout: `${lines.slice(-Number(args[args.indexOf("-n") + 1])).join("\n")}\n`, stderr: "" } : undefined;
+  /** The lines printed from the journal of a unit, and the line after them. @param {string[]} logs @param {string} unit */
+  const excerpt = (logs, unit) => {
+    const at = logs.indexOf(`[deploy] log terakhir ${unit}:`);
+    assert.ok(at >= 0, logs.join("\n"));
+    return { lines: (logs[at + 1] ?? "").split("\n"), next: logs[at + 2] ?? "" };
+  };
+
+  it("the log of a PHP app that fails has its errors, not the lines of their stack traces", async () => {
+    await register("toko");
+    // Laravel with LOG_CHANNEL=stderr: 47 lines for one error.
+    const error = (/** @type {number} */ n) => [
+      `[2026-12-24 01:00:0${n}] production.ERROR: Koneksi ${n} ditolak {"exception":"[object] (PDOException(code: 2002): Koneksi ${n} ditolak at /srv/apps/toko/current/a.php:3)`,
+      "[stacktrace]",
+      ...Array.from({ length: 43 }, (_, i) => `#${i} /srv/apps/toko/current/vendor/laravel/framework/src/Pipeline.php(${i}): handle()`),
+      "#43 {main}",
+      '"} ',
+    ];
+    const kept = (/** @type {number} */ n) => error(n).filter((line) => !line.startsWith("#"));
+    const unit = "app@toko.service";
+    const fail = async (/** @type {string} */ sha, /** @type {string[]} */ lines) => {
+      const fake = fakeSystem({ health: () => 500, runHook: journal(lines) });
+      await assert.rejects(run("toko", sha, phpManifest("toko"), fake, PHP_FILES), /tidak menjawab/);
+      return excerpt(fake.logs, unit);
+    };
+    const { lines, next } = await fail(SHA1, ["NOTICE: ready", ...error(1), ...error(2), "  #1 [internal function]: handle()", "#2 phar:///srv/apps/toko/current/a.phar/b.php(3): run()", "#7 pesanan diproses", "#12 {isi}", "Issue #12 is open", "#hashtag"]);
+    assert.deepEqual(lines, ["NOTICE: ready", ...kept(1), ...kept(2), "#7 pesanan diproses", "#12 {isi}", "Issue #12 is open", "#hashtag"]);
+    assert.equal(next, "[deploy] Baris jejak PHP (#0, #1, dan seterusnya) tidak ditampilkan. Log lengkapnya ada di halaman Log aplikasi ini di panel, atau: sudo shiplite logs toko");
+    // No more than 40, and nothing to tell when nothing was left out.
+    const many = Array.from({ length: 500 }, (_, i) => `baris ${i}`);
+    assert.deepEqual((await fail(SHA2, many)).lines, many.slice(-40));
+    assert.doesNotMatch((await fail(SHA2, many)).next, /tidak ditampilkan/);
+  });
+
+  it("the log of another app that fails keeps every line, also one that looks like a stack trace of PHP", async () => {
+    await register("words");
+    const lines = Array.from({ length: 60 }, (_, i) => `#${i} langkah`);
+    const fake = fakeSystem({ health: () => 500, runHook: journal(lines) });
+    await assert.rejects(run("words", SHA1, nodeManifest("words"), fake), /tidak menjawab/);
+    const found = excerpt(fake.logs, "app@words.service");
+    assert.deepEqual(found.lines, lines.slice(-40));
+    assert.doesNotMatch(found.next, /tidak ditampilkan/);
   });
 
   it("cek sehat gagal dan PORT di shared/.env kosong atau berbeda dari deploy.json: pesannya menyebut PORT itu", async () => {
@@ -450,6 +633,25 @@ describe("rollback", () => {
     assert.equal(readState(app, "words").current?.sha, SHA2);
   });
 
+  it("the shared folders belong to the app again, but only where nobody else can put a link", async () => {
+    await register("words");
+    const app = appPaths(env.paths, "words");
+    await run("words", SHA1, nodeManifest("words", { shared: ["data", "public/uploads"] }), fakeSystem());
+    await run("words", SHA2, nodeManifest("words", { shared: [] }), fakeSystem());
+    const back = async () => {
+      const fake = fakeSystem();
+      await rollback({ paths: env.paths, sys: fake.sys, name: "words", stableMs: 0 });
+      const first = fake.calls.findIndex((c) => c.startsWith("systemctl"));
+      return fake.calls.flatMap((c, i) => (c.startsWith("chown") && c.includes(`${app.shared}/`) ? [`${i < first ? "" : "late: "}${c.replace(`${app.shared}/`, "")}`] : []));
+    };
+    assert.deepEqual(await back(), ["chown app-words:app-words data", "chown app-words:app-words public/uploads"]);
+    assert.deepEqual(await back(), []);
+    fs.chmodSync(path.join(app.shared, "public"), 0o770);
+    fs.rmdirSync(path.join(app.shared, "data"));
+    assert.deepEqual(await back(), [], "a folder that others can write to, and one that is gone");
+    assert.equal(fs.statSync(path.join(app.shared, "public")).mode & 0o777, 0o770);
+  });
+
   it("tanpa release sebelumnya → ditolak", async () => {
     await register("words");
     await run("words", SHA1, nodeManifest("words"), fakeSystem());
@@ -461,20 +663,15 @@ describe("rollback", () => {
 });
 
 describe("deploy app php", () => {
-  it("mode root: config FrankenPHP di release, ExecStart frankenphp run", async () => {
+  it("root mode: the unit runs php-serve from the release", async () => {
     await register("toko");
     const fake = fakeSystem();
     await run("toko", SHA1, phpManifest("toko"), fake, PHP_FILES);
     const app = appPaths(env.paths, "toko");
-    const config = path.join(app.current, ".shiplite", "frankenphp.caddy");
-    assert.ok(fs.existsSync(config));
-    assert.ok(fs.statSync(config).mode & 0o004);
     const dropIn = fs.readFileSync(app.dropIn, "utf8");
-    assert.ok(dropIn.includes(`ExecStart=${env.paths.runtimes}/php/8.4/frankenphp run --config ${app.current}/.shiplite/frankenphp.caddy`));
-    assert.ok(dropIn.includes(`Environment=PHP_BINARY=${env.paths.runtimes}/php/8.4/php\n`), dropIn);
+    assert.ok(dropIn.includes(`ExecStart=/bin/bash ${app.current}/.shiplite/php-serve /usr/sbin/php-fpm8.4 ${app.current}/.shiplite\n`), dropIn);
+    assert.ok(dropIn.includes(`Environment=PHP_BINARY=/usr/bin/php8.4 PHPRC=${app.current}/.shiplite\n`), dropIn);
     assert.ok(fake.calls.includes("systemctl restart app@toko.service"));
-    // Versi PHP dicek lewat pembungkus php yang juga dipakai ExecStart/PHP_BINARY.
-    assert.ok(fake.calls.includes(`${env.paths.runtimes}/php/8.4/php -r echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;`), fake.calls.join("\n"));
   });
 
   const LARAVEL = ["app/public", "framework/cache/data", "framework/sessions", "framework/views", "logs"];
@@ -557,18 +754,257 @@ describe("deploy app php", () => {
     assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
   });
 
-  it("pembungkus php tidak ada/tidak jalan (walau frankenphp ada) → deploy ditolak dengan perintah runtime add", async () => {
-    await register("toko");
-    const fake = fakeSystem({
-      runHook: (cmd) => (cmd.endsWith("/php/8.4/php") ? { status: 127, stdout: "", stderr: `${cmd}: not found` } : undefined),
-    });
-    await assert.rejects(run("toko", SHA1, phpManifest("toko"), fake, PHP_FILES), /server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/);
-    assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
-  });
-
   it("versi PHP beda ditolak", async () => {
     await register("toko");
     await assert.rejects(run("toko", SHA1, phpManifest("toko"), fakeSystem({ phpVersion: "8.3" }), PHP_FILES), /server belum punya PHP 8\.4/);
+  });
+});
+
+describe("PHP: the files in the release", () => {
+  const FILES = ["php-fpm.conf", "php-serve", "php.ini", "web.caddy"];
+  const START = { root: undefined, start: ["php", "artisan", "serve"] };
+  /** @param {string} name @param {ReturnType<typeof fakeSystem>} [fake] */
+  const back = (name, fake = fakeSystem()) => rollback({ paths: env.paths, sys: fake.sys, name, healthTimeoutMs: 5_000, stableMs: 0 });
+  /** Something that happens right before the app is started. @param {ReturnType<typeof fakeSystem>} fake @param {() => void} look */
+  const beforeRestart = (fake, look) => {
+    const { run: real } = fake.sys;
+    fake.sys.run = (cmd, args, opts) => {
+      if (cmd === "systemctl" && args[0] === "restart" && args[1]?.startsWith("app@")) look();
+      return real(cmd, args, opts);
+    };
+  };
+
+  /** The previous release as Shiplite 0.6.0 made it, and its drop-in. @param {Record<string, unknown>} [over] */
+  async function oldPrevious(over = {}) {
+    await register("toko");
+    const app = appPaths(env.paths, "toko");
+    await run("toko", SHA1, phpManifest("toko", over), fakeSystem(), PHP_FILES);
+    const folder = path.join(fs.realpathSync(app.current), ".shiplite");
+    fs.rmSync(folder, { recursive: true });
+    if (over.start === undefined) {
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "frankenphp.caddy"), "# 0.6.0\n");
+    }
+    await run("toko", SHA2, phpManifest("toko", over), fakeSystem(), PHP_FILES);
+    return { app, folder };
+  }
+
+  /** An app that still runs with the FrankenPHP of 0.6.0, and so does its worker. */
+  async function onFranken() {
+    await register("toko");
+    const app = appPaths(env.paths, "toko");
+    const manifest = phpManifest("toko", { php: "8.6", workers: { queue: { start: ["php", "artisan", "queue:work"] } } });
+    await run("toko", SHA1, manifest, fakeSystem({ phpVersion: "8.6" }), PHP_FILES);
+    const program = path.join(env.paths.runtimes, "php", "8.6", "frankenphp");
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.writeFileSync(program, "");
+    const dropIn = `[Service]\nExecStart=${program} run --config ${app.current}/.shiplite/frankenphp.caddy --adapter caddyfile\n`;
+    fs.writeFileSync(app.dropIn, dropIn);
+    const worker = path.join(env.paths.systemdDir, "app-worker@toko:queue.service.d", "10-deploy.conf");
+    fs.writeFileSync(worker, `[Service]\nExecStart=${path.dirname(program)}/php artisan queue:work\n`);
+    const next = (/** @type {Parameters<typeof fakeSystem>[0]} */ options = {}) => {
+      const fake = fakeSystem({ phpVersion: "8.6", ...options });
+      return { fake, done: run("toko", SHA2, manifest, fake, PHP_FILES) };
+    };
+    return { app, program, dropIn, next };
+  }
+
+  it("root mode: php-serve, PHP-FPM, Caddy, and php.ini; no app can change them", async () => {
+    await register("toko");
+    const app = appPaths(env.paths, "toko");
+    const old = process.umask(0o077);
+    try {
+      await run("toko", SHA1, phpManifest("toko"), fakeSystem(), PHP_FILES);
+    } finally {
+      process.umask(old);
+    }
+    const folder = path.join(app.current, ".shiplite");
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o755);
+    assert.deepEqual(fs.readdirSync(folder).sort(), FILES);
+    const manifest = readActiveManifest(env.paths, "toko");
+    if (manifest?.type !== "php") throw new Error("php");
+    for (const { name, content, mode } of phpFiles(manifest, app.current, { open: [], closed: [] })) {
+      assert.equal(fs.readFileSync(path.join(folder, name), "utf8"), content, name);
+      assert.equal(fs.statSync(path.join(folder, name)).mode & 0o777, mode, name);
+    }
+  });
+
+  it("start mode: only php.ini", async () => {
+    await register("toko");
+    await run("toko", SHA1, phpManifest("toko", START), fakeSystem(), PHP_FILES);
+    assert.deepEqual(fs.readdirSync(path.join(appPaths(env.paths, "toko").current, ".shiplite")), ["php.ini"]);
+  });
+
+  it("PHP that is only half installed (CLI there, FPM or an extension missing) is refused like no PHP, in both modes", async () => {
+    await register("toko");
+    for (const [missing, over] of /** @type {[string, Record<string, unknown>][]} */ ([["php8.4-fpm", {}], ["php8.4-fpm", START], ["php8.4-mbstring", {}], ["php8.4-mbstring", START]])) {
+      const apt = fakeApt({ installed: ["8.4.29"] });
+      apt.packages.delete(missing);
+      const cli = { status: 0, stdout: "8.4", stderr: "" };
+      const fake = fakeSystem({ runHook: (cmd, args) => (cmd === "/usr/bin/php8.4" ? cli : apt.runHook(cmd, args)) });
+      await assert.rejects(run("toko", SHA1, phpManifest("toko", over), fake, PHP_FILES), /server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/, missing);
+      assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
+    }
+  });
+
+  it("the release command reads the php.ini of the new release", async () => {
+    await register("toko");
+    const fake = fakeSystem();
+    const { run: real } = fake.sys;
+    /** @type {string[]} */
+    const settings = [];
+    fake.sys.run = (cmd, args, opts) => {
+      const dir = args.find((arg) => arg.startsWith("--setenv=PHPRC="))?.slice("--setenv=PHPRC=".length);
+      if (cmd === "systemd-run" && dir !== undefined) settings.push(dir, fs.readFileSync(path.join(dir, "php.ini"), "utf8"));
+      return real(cmd, args, opts);
+    };
+    await run("toko", SHA1, phpManifest("toko", { ...START, release: ["php", "artisan", "migrate"] }), fake, PHP_FILES);
+    assert.deepEqual(settings, [path.join(fs.realpathSync(appPaths(env.paths, "toko").current), ".shiplite"), PHP_INI]);
+  });
+
+  it("rollback to a release of 0.6.0: the files are there before the app starts, and frankenphp.caddy stays", async () => {
+    const { app, folder } = await oldPrevious();
+    const fake = fakeSystem();
+    /** @type {string[][]} */
+    const seen = [];
+    beforeRestart(fake, () => seen.push(fs.readdirSync(path.join(app.current, ".shiplite")).sort()));
+    await back("toko", fake);
+    assert.deepEqual(seen, [["frankenphp.caddy", ...FILES]]);
+    assert.equal(fs.realpathSync(path.join(app.current, ".shiplite")), folder);
+    assert.ok(fs.readFileSync(app.dropIn, "utf8").includes(`ExecStart=/bin/bash ${app.current}/.shiplite/php-serve /usr/sbin/php-fpm8.4 ${app.current}/.shiplite\n`));
+  });
+
+  it("rollback to a release of 0.6.0 in start mode: it gets its php.ini", async () => {
+    const { folder } = await oldPrevious(START);
+    await back("toko");
+    assert.deepEqual(fs.readdirSync(folder), ["php.ini"]);
+  });
+
+  /**
+   * The rollback is refused before anything of the running version is touched.
+   * @param {ReturnType<typeof appPaths>} app
+   * @param {RegExp} message
+   * @param {ReturnType<typeof fakeSystem>} [fake]
+   */
+  async function refused(app, message, fake = fakeSystem()) {
+    const state = () => [fs.readlinkSync(app.current), fs.readFileSync(app.dropIn, "utf8"), fs.readFileSync(app.state, "utf8")];
+    const before = state();
+    await assert.rejects(back("toko", fake), (error) => error instanceof DeployError && message.test(error.message));
+    assert.deepEqual(state(), before);
+    assert.deepEqual(fake.calls.filter((call) => call.startsWith("systemctl ")), []);
+  }
+
+  it("rollback: a link in the place of the folder is refused, and the running version is not restarted", async () => {
+    const { app, folder } = await oldPrevious();
+    const outside = path.join(env.root, "outside");
+    fs.mkdirSync(outside);
+    fs.rmSync(folder, { recursive: true });
+    fs.symlinkSync(outside, folder);
+    await refused(app, /"\.shiplite" di release .* bukan folder/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+  });
+
+  it("rollback: files that cannot be written are an error, and the running version is not restarted", async () => {
+    const { app, folder } = await oldPrevious();
+    fs.mkdirSync(path.join(folder, "php-serve"));
+    await refused(app, /php-serve/);
+  });
+
+  for (const [what, installed, missing] of /** @type {[string, string[], string][]} */ ([
+    ["no PHP on the server", [], ""],
+    ["one extension missing", ["8.4.29"], "php8.4-mbstring"],
+  ])) {
+    it(`rollback with ${what}: refused with what to do, and the running version is not restarted`, async () => {
+      const { app, folder } = await oldPrevious();
+      const apt = fakeApt({ installed });
+      apt.packages.delete(missing);
+      await refused(app, /^server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4$/, fakeSystem({ runHook: apt.runHook }));
+      assert.deepEqual(fs.readdirSync(folder), ["frankenphp.caddy"]);
+    });
+  }
+
+  it("rollback of an app that is not PHP does not look at its runtime, as before", async () => {
+    await register("words");
+    await run("words", SHA1, nodeManifest("words"), fakeSystem());
+    await run("words", SHA2, nodeManifest("words"), fakeSystem());
+    const fake = fakeSystem({ nodeVersion: null });
+    await back("words", fake);
+    assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA1);
+    assert.ok(!fake.calls.some((call) => call.includes("--version")));
+  });
+
+  it("rollback: links in the folder are replaced, not followed", async () => {
+    const { folder } = await oldPrevious();
+    const outside = path.join(env.root, "outside");
+    fs.writeFileSync(outside, "mine");
+    for (const name of ["php.ini", "php.ini.tmp", "php-serve.tmp"]) fs.symlinkSync(outside, path.join(folder, name));
+    await back("toko");
+    assert.equal(fs.readFileSync(outside, "utf8"), "mine");
+    assert.deepEqual(fs.readdirSync(folder).sort(), ["frankenphp.caddy", ...FILES]);
+    for (const name of FILES) assert.ok(fs.lstatSync(path.join(folder, name)).isFile(), name);
+  });
+
+  it("a program that reads the old files keeps them: they are replaced, not written over", async () => {
+    await register("toko");
+    await run("toko", SHA1, phpManifest("toko"), fakeSystem(), PHP_FILES);
+    const release = fs.realpathSync(appPaths(env.paths, "toko").current);
+    const file = path.join(release, ".shiplite", "php-serve");
+    fs.writeFileSync(file, "# of an older version\n");
+    const fd = fs.openSync(file, "r");
+    try {
+      const manifest = readActiveManifest(env.paths, "toko");
+      if (manifest === null) throw new Error("manifest");
+      writePhpFiles({ paths: env.paths, sys: fakeSystem().sys }, release, manifest);
+      assert.equal(fs.readFileSync(fd, "utf8"), "# of an older version\n");
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(fs.readFileSync(file, "utf8"), PHP_SERVE);
+  });
+
+  it("an update of Shiplite and a restart leave an app with FrankenPHP as it is", async () => {
+    const { app, program, dropIn } = await onFranken();
+    const folder = path.join(fs.realpathSync(app.current), ".shiplite");
+    fs.rmSync(folder, { recursive: true });
+    const fake = fakeSystem();
+    // What install.sh runs, and what the owner may do afterwards.
+    for (const command of [["space", "sync"], ["runtime", "ensure", "--runtime", "none"], ["restart", "toko"]]) {
+      assert.equal(await main(command, { paths: env.paths, sys: fake.sys }), 0, `${command.join(" ")}\n${fake.logs.join("\n")}`);
+    }
+    assert.equal(fs.readFileSync(app.dropIn, "utf8"), dropIn);
+    assert.equal(fs.existsSync(folder), false);
+    assert.ok(fs.existsSync(program));
+  });
+
+  it("the deployment that moves the last app away from FrankenPHP deletes it, after the health check", async () => {
+    const { app, program, next } = await onFranken();
+    const { fake, done } = next({
+      health: () => {
+        assert.ok(fs.existsSync(program), "still there during the health check");
+        assert.equal(lockHolder(app.lock), "deploy", "the lock that must not stop the cleanup of its own deployment");
+        return 200;
+      },
+    });
+    await done;
+    assert.equal(fs.existsSync(path.join(env.paths.runtimes, "php")), false);
+    assert.ok(fake.logs.includes("FrankenPHP dihapus: tidak ada lagi aplikasi yang memakainya."));
+  });
+
+  it("a failed deployment goes back to the drop-in with FrankenPHP, which is still there", async () => {
+    const { app, program, dropIn, next } = await onFranken();
+    await assert.rejects(next({ health: () => 500 }).done, /tidak menjawab/);
+    assert.equal(fs.readFileSync(app.dropIn, "utf8"), dropIn);
+    assert.ok(fs.existsSync(program));
+  });
+
+  it("FrankenPHP that cannot be deleted is a line in the log, not a failed deployment", async () => {
+    const { app, program, next } = await onFranken();
+    fs.mkdirSync(path.join(env.paths.systemdDir, "app@lain.service.d", "10-deploy.conf"), { recursive: true });
+    const { fake, done } = next();
+    await done;
+    assert.ok(fs.existsSync(program));
+    assert.match(fake.logs.join("\n"), /^! FrankenPHP belum dapat dihapus/m);
+    assert.equal(readState(app, "toko").history.at(-1)?.result, "ok");
   });
 });
 
@@ -648,7 +1084,7 @@ describe("deploy app binary", () => {
     const archive = makeArchive(env.root, manifest(), BINARY_FILES, {}, { api: 0o755 });
     const fake = fakeSystem();
     await deploy({ paths: env.paths, sys: fake.sys, name: "api", sha: SHA1, archive, healthTimeoutMs: 5_000, stableMs: 0 });
-    assert.ok(!fake.calls.some((c) => c.includes("--version") || c.includes("php-cli")));
+    assert.ok(!fake.calls.some((c) => c.includes("--version") || c.includes("/usr/bin/php")));
   });
 });
 
@@ -1246,8 +1682,8 @@ describe("workers dan release", () => {
     assert.ok(dropIn.includes("User=app-toko"));
     const own = appPaths(env.paths, "toko").dir;
     assert.ok(dropIn.includes(`ProtectProc=invisible\nTemporaryFileSystem=${env.paths.apps}:ro\nBindReadOnlyPaths=${own}\n`), dropIn);
-    assert.ok(dropIn.includes(`ExecStart=${env.paths.runtimes}/php/8.4/php artisan queue:work --max-time=3600\n`), dropIn);
-    assert.ok(dropIn.includes(`Environment=PHP_BINARY=${env.paths.runtimes}/php/8.4/php\n`), dropIn);
+    assert.ok(dropIn.includes(`ExecStart=/usr/bin/php8.4 artisan queue:work --max-time=3600\n`), dropIn);
+    assert.ok(dropIn.includes(`Environment=PHP_BINARY=/usr/bin/php8.4 PHPRC=${appPaths(env.paths, "toko").current}/.shiplite\n`), dropIn);
     assert.ok(fake.calls.includes("systemctl enable --quiet app-worker@toko:queue.service"));
     assert.ok(fake.calls.includes("systemctl restart app-worker@toko:queue.service"));
   });
@@ -1278,11 +1714,18 @@ describe("workers dan release", () => {
     const app = appPaths(env.paths, "toko");
     const oldDropIn = fs.readFileSync(workerDropIn("queue"), "utf8");
     const oldCurrent = fs.readlinkSync(app.current);
-    const fake = fakeSystem({ restarts: (u) => (u.startsWith("app-worker@") ? 1 : 0) });
+    const trace = Array.from({ length: 50 }, (_, i) => `#${i} /srv/apps/toko/current/a.php(${i}): run()`);
+    const fake = fakeSystem({
+      restarts: (u) => (u.startsWith("app-worker@") ? 1 : 0),
+      runHook: (cmd, args) => (cmd === "journalctl" ? { status: 0, stdout: ["PHP Fatal error: antrean", ...(args.includes("400") ? trace : trace.slice(-39)), ""].join("\n"), stderr: "" } : undefined),
+    });
     await assert.rejects(
       run("toko", SHA2, phpManifest("toko", { workers: { queue: { start: ["php", "artisan", "queue:work"], memory: "200M" } } }), fake, PHP_FILES),
       /worker queue berhenti setelah start \(sudo shiplite logs toko --worker queue\)/,
     );
+    const at = fake.logs.indexOf("[deploy] log terakhir app-worker@toko:queue.service:");
+    assert.equal(fake.logs[at + 1], "PHP Fatal error: antrean");
+    assert.match(fake.logs[at + 2] ?? "", /tidak ditampilkan\. .*: sudo shiplite logs toko --worker queue$/);
     assert.equal(fs.readlinkSync(app.current), oldCurrent);
     assert.equal(fs.readFileSync(workerDropIn("queue"), "utf8"), oldDropIn);
     assert.equal(readState(app, "toko").history.at(-1)?.result, "failed");
@@ -1301,8 +1744,8 @@ describe("workers dan release", () => {
     assert.ok(call.includes("RuntimeMaxSec=600"), call);
     assert.ok(call.includes("--uid=app-toko"), call);
     assert.ok(call.includes(` --property TemporaryFileSystem=${env.paths.apps}:ro --property BindPaths=${app.dir} `), call);
-    assert.ok(call.includes(` --setenv=PHP_BINARY=${env.paths.runtimes}/php/8.4/php `), call);
-    assert.ok(call.endsWith(` -- ${env.paths.runtimes}/php/8.4/php artisan migrate --force`), call);
+    assert.ok(call.includes(` --setenv=PHP_BINARY=/usr/bin/php8.4 `), call);
+    assert.ok(call.endsWith(` -- /usr/bin/php8.4 artisan migrate --force`), call);
     assert.ok(fake.logs.some((l) => l.startsWith("[release] $ php artisan migrate --force")));
   });
 

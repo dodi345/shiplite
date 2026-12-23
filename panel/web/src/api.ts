@@ -588,6 +588,8 @@ export type BackupStatus =
         planned: boolean;
         reason: "static" | "no-backup" | null;
         last: BackupResult | null;
+        /** Shared folders with data that are not in the backup; absent in older engines. */
+        unlisted?: string[];
       }[];
     };
 export type BackupFile = { key: string; file: string; at: string; bytes: number };

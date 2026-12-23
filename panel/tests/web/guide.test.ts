@@ -100,6 +100,114 @@ describe("the reader's role", () => {
   });
 });
 
+describe("PHP and folders with data", async () => {
+  // The engine has no type declarations.
+  const { isForVisitors, isNeverServed, NEVER_PUBLIC } = await import(
+    new URL("../../../engine/lib/php-stored.js", import.meta.url).href
+  );
+
+  it("explains the warnings in the words the panel shows", () => {
+    const text = words("php");
+    for (const part of [
+      "Perlu Anda perhatikan",
+      "Tidak ada versi PHP di server",
+      "fungsi yang sudah dihapus dari PHP",
+      "ditutup dengan .htaccess",
+      "dapat dibuka dari internet",
+      "ekstensi PHP yang tidak tersedia",
+      "aturan yang tidak dibaca di server",
+      "berisi berkas dari repositori",
+    ])
+      expect(text, part).toContain(part);
+  });
+
+  it("says which folders with data visitors can open by the kind of project, as the engine decides", () => {
+    const text = words("php");
+    const rule = text.slice(text.indexOf("Folder data yang dapat dibuka pengunjung"));
+    expect(rule).toMatch(
+      /folder publik sendiri \( public , web , atau webroot \): [^.]* dapat dibuka pengunjung, kecuali [^.]* misalnya backup atau private \./,
+    );
+    expect(rule).toMatch(
+      /adalah folder utama , atau folder lain seperti htdocs : [^.]* tertutup, kecuali [^.]* misalnya uploads atau foto \. Contohnya, data dijawab 404/,
+    );
+    // A folder of its own for visitors, then the main folder or another one.
+    for (const folder of ["public/data", "web/data", "webroot/data", "uploads", "htdocs/foto"])
+      expect(isForVisitors(folder), folder).toBe(true);
+    for (const folder of ["public/backup", "webroot/private", "data", "htdocs/data"])
+      expect(isForVisitors(folder), folder).toBe(false);
+  });
+
+  it("index.php in the main folder: says what of the package can be opened, as the engine decides", () => {
+    expect(words("php")).toMatch(
+      /index\.php berada di folder utama, berkas lain yang dikirim ke server juga dapat dibuka pengunjung, misalnya \.txt dan \.csv \. Kode PHP, berkas tersembunyi, basis data SQLite, dan berkas \.sql tidak disajikan/,
+    );
+    const never = new RegExp(NEVER_PUBLIC, "is");
+    for (const file of ["/a.txt", "/data/a.csv"]) expect(never.test(file), file).toBe(false);
+    for (const file of ["/index.php.bak", "/a.inc", "/toko.sqlite", "/toko.sql", "/deploy.json"])
+      expect(never.test(file), file).toBe(true);
+  });
+
+  it("a linked folder is judged by its own name", () => {
+    expect(words("php")).toMatch(/ditautkan .*dinilai dari nama aslinya/);
+  });
+
+  it("databases are never handed out, and still do not belong there", () => {
+    expect(words("php")).toMatch(
+      /SQLite .*\.sqlite atau \.db .*tetap simpan di luar folder publik/,
+    );
+    for (const file of ["toko.sqlite", "toko.db", "toko.db-wal"])
+      expect(isNeverServed(file), file).toBe(true);
+  });
+
+  it("says what is supported before anything else, and explains the public folder", () => {
+    const text = words("php");
+    expect(text).toMatch(/dengan atau tanpa framework/);
+    const limits = text.slice(0, text.indexOf("Arti peringatan"));
+    for (const part of ["WordPress", "PHP 8.2", "mail()"]) expect(limits, part).toContain(part);
+    expect(text).toMatch(/folder publik, yaitu folder yang berisi index\.php/);
+  });
+
+  it("development mode must be off, in the way of each framework, and present keys are kept", () => {
+    const text = words("php");
+    const passage = text.slice(
+      text.indexOf("Mode pengembangan harus mati"),
+      text.indexOf("Arti peringatan"),
+    );
+    for (const part of ["DEBUG=false", "CI_ENV=production", "dua baris di web/index.php"])
+      expect(passage, part).toContain(part);
+    expect(passage).toMatch(/sudah memiliki data, .*APP_KEY .*SECURITY_SALT .*dipakai sekarang/);
+    expect(html("php")).toContain('href="/guide/variables"');
+  });
+
+  it("says where errors are found, also for frameworks that write them to a file", () => {
+    const text = words("php");
+    for (const part of [
+      "tab Log",
+      "storage/logs",
+      "LOG_CHANNEL=stderr",
+      "writable/logs",
+      "runtime/logs",
+    ])
+      expect(text, part).toContain(part);
+  });
+
+  it("says which version is proposed, with and without composer.lock", () => {
+    expect(words("php")).toMatch(
+      /versi terbaru yang cocok .* Tanpa composer\.lock , .*versi kedua terbaru/,
+    );
+  });
+
+  it("a version that is missing: a manager is led to the page, a member is told whom to ask", () => {
+    expect(html("php", MANAGER)).toContain('href="/runtimes"');
+    expect(html("php", MEMBER)).not.toContain('href="/runtimes"');
+    expect(words("php", MEMBER)).toMatch(/pengelola .*Runtime/);
+  });
+
+  it("the page about adding an app leads there", () => {
+    expect(html("add-app")).toContain('href="/guide/php"');
+  });
+});
+
 describe("sharing the server", () => {
   it("covers starting, members, quotas, leaving, and the limits of trust", () => {
     const text = words("sharing", MANAGER);
@@ -123,4 +231,15 @@ describe("sharing the server", () => {
   it("no topic says that every user has the same power without saying when", () => {
     expect(words("access", MEMBER)).not.toMatch(/setiap pengguna memiliki kuasa yang sama/i);
   });
+});
+
+it("says what is in a backup, and its limit, as the engine has it", () => {
+  const text = words("backups");
+  expect(text).toMatch(/cache, log, dan berkas sementara tidak ikut/);
+  expect(text).toMatch(/halaman Cadangan menyebut folder data yang belum tercantum/i);
+  expect(text).toMatch(/basis data SQLite di dalam folder yang tercantum disalin dengan aman/i);
+  expect(text).toMatch(/Yang berada di luarnya tidak ikut/);
+  const engine = readFileSync(new URL("../../../engine/lib/backup.js", import.meta.url), "utf8");
+  expect(engine).toContain("const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;");
+  expect(text).toMatch(/paling besar 256 MB setelah dikompresi/);
 });

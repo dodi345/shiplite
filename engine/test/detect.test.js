@@ -3,477 +3,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { detect, filesToRead } from "../lib/detect.js";
 import { parseManifest } from "../lib/manifest.js";
-
-/** @typedef {ReturnType<typeof detect>} Detection */
-
-const CATALOG = { node: ["22", "24"], php: ["8.6"], python: ["3.12", "3.13"], go: [] };
-
-/**
- * Fake repository: a string value is the file content, a number a file of that size whose content does not matter. Only
- * files requested by filesToRead are passed on, as the engine does.
- * @param {Record<string, string | number>} repo
- * @param {typeof CATALOG} [catalog]
- */
-function run(repo, catalog = CATALOG) {
-  const tree = Object.entries(repo).map(([path, v]) => ({ path, size: typeof v === "number" ? v : Buffer.byteLength(v) }));
-  /** @type {Record<string, string>} */
-  const files = {};
-  for (const path of filesToRead(tree)) if (typeof repo[path] === "string") files[path] = /** @type {string} */ (repo[path]);
-  return detect({ tree, files, catalog });
-}
-
-/** @param {object} value */
-const json = (value) => JSON.stringify(value, null, 2);
-/** @param {Detection} r */
-const codes = (r) => r.warnings.map((w) => w.code);
-/** @param {Detection} r @param {string} code */
-const text = (r, code) => r.warnings.find((w) => w.code === code)?.text ?? "";
-
-/**
- * Fills in name, domains and port like the panel, then runs the same check as a deployment.
- * @param {Detection} r
- * @param {string[]} [start] filled in by the user when start is needed
- */
-function parsed(r, start) {
-  const service = r.manifest.type !== "static";
-  const raw = JSON.parse(JSON.stringify(r.manifest).replaceAll("{port}", "4900"));
-  for (const key of ["name", "domains", "port"]) assert.equal(key in raw, false, `${key} must not be in the proposal`);
-  return parseManifest({ ...raw, ...(start ? { start } : {}), name: "example", domains: ["app.example.com"], ...(service ? { port: 4900 } : {}) });
-}
-
-const NODE_SERVER = "const port = process.env.PORT || 3000;\napp.listen(port, '127.0.0.1');\n";
-const LISTEN = "listen.env";
-
-/** @type {Record<string, { repo: Record<string, string | number>, language: string, framework: string | null, reason: string, manifest: object }>} */
-const STARTERS = {
-  "Next.js (create-next-app, standalone)": {
-    repo: {
-      "package.json": json({ scripts: { build: "next build", start: "next start" }, dependencies: { next: "16.5.3", react: "19.3.1" } }),
-      "package-lock.json": 10,
-      "next.config.ts": 'const nextConfig: NextConfig = {\n  output: "standalone",\n};\nexport default nextConfig;\n',
-      "app/page.tsx": 10,
-      "public/next.svg": 10,
-    },
-    language: "node",
-    framework: "next",
-    reason: "Next.js, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: `npm ci && npm run build && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/ && echo HOSTNAME=127.0.0.1 > .next/standalone/${LISTEN}`,
-      package: [".next/standalone"],
-      start: ["node", `--env-file=.next/standalone/${LISTEN}`, ".next/standalone/server.js"],
-      health: "/",
-      memory: "400M",
-    },
-  },
-  "Astro static (npm create astro)": {
-    repo: {
-      "package.json": json({ scripts: { build: "astro build" }, dependencies: { astro: "^7.5.2" } }),
-      "package-lock.json": 10,
-      "astro.config.mjs": "export default defineConfig({});\n",
-      "src/pages/index.astro": 10,
-      "src/pages/404.astro": 10,
-    },
-    language: "static",
-    framework: "astro",
-    reason: "Astro, dari package.json",
-    manifest: {
-      type: "static",
-      node: "24",
-      build: "npm ci && npm run build",
-      package: ["dist"],
-      root: "dist",
-      clean_urls: true,
-      not_found: "404.html",
-      immutable: ["/_astro/*"],
-    },
-  },
-  "Astro with @astrojs/node": {
-    repo: {
-      "package.json": json({ scripts: { build: "astro build" }, dependencies: { astro: "^7.5.2", "@astrojs/node": "^11.0.0" } }),
-      "package-lock.json": 10,
-      "astro.config.mjs": 'import node from "@astrojs/node";\nexport default defineConfig({\n  adapter: node({ mode: "standalone" }),\n});\n',
-    },
-    language: "node",
-    framework: "astro",
-    reason: "Astro, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: `npm ci && npm run build && npm prune --omit=dev && echo HOST=127.0.0.1 > dist/${LISTEN}`,
-      package: ["dist", "package.json", "node_modules"],
-      start: ["node", `--env-file=dist/${LISTEN}`, "dist/server/entry.mjs"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Nuxt (nuxi init)": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "nuxt build" }, dependencies: { nuxt: "^4.7.1", vue: "^3.5.46" } }),
-      "package-lock.json": 10,
-      "nuxt.config.ts": "export default defineNuxtConfig({\n  devtools: { enabled: true }\n})\n",
-    },
-    language: "node",
-    framework: "nuxt",
-    reason: "Nuxt, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: `npm ci && npm run build && echo HOST=127.0.0.1 > .output/${LISTEN}`,
-      package: [".output"],
-      start: ["node", `--env-file=.output/${LISTEN}`, ".output/server/index.mjs"],
-      health: "/",
-      memory: "400M",
-    },
-  },
-  "SvelteKit with the Node adapter": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "vite build" }, devDependencies: { "@sveltejs/kit": "^3.2.0", "@sveltejs/adapter-node": "^6.0.0", vite: "^8.0.0" } }),
-      "package-lock.json": 10,
-      "svelte.config.js": "import adapter from '@sveltejs/adapter-node';\n",
-    },
-    language: "node",
-    framework: "svelte",
-    reason: "SvelteKit, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: `npm ci && npm run build && printf 'HOST=127.0.0.1\\nPROTOCOL_HEADER=x-forwarded-proto\\nHOST_HEADER=x-forwarded-host\\n' > build/${LISTEN}`,
-      package: ["build", "package.json"],
-      start: ["node", `--env-file=build/${LISTEN}`, "build/index.js"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "SvelteKit static": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "vite build" }, devDependencies: { "@sveltejs/kit": "^3.2.0", "@sveltejs/adapter-static": "^4.0.0", vite: "^8.0.0" } }),
-      "package-lock.json": 10,
-      "vite.config.ts": "import adapter from '@sveltejs/adapter-static';\n  adapter: adapter({ fallback: '200.html' })\n",
-    },
-    language: "static",
-    framework: "svelte",
-    reason: "SvelteKit, dari package.json",
-    manifest: { type: "static", node: "24", build: "npm ci && npm run build", package: ["build"], root: "build", clean_urls: true, not_found: "200.html", immutable: ["/_app/immutable/*"] },
-  },
-  "Vite + React (npm create vite)": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "tsc -b && vite build" }, dependencies: { react: "^19.3.1" }, devDependencies: { vite: "^8.4.5" } }),
-      "package-lock.json": 10,
-      "vite.config.ts": "export default defineConfig({\n  plugins: [react()],\n})\n",
-      "index.html": 10,
-    },
-    language: "static",
-    framework: "react",
-    reason: "React dengan Vite, dari package.json",
-    manifest: { type: "static", node: "24", build: "npm ci && npm run build", package: ["dist"], root: "dist", spa: true, immutable: ["/assets/*"] },
-  },
-  "Vite + Vue, custom outDir": {
-    repo: {
-      "package.json": json({ scripts: { build: "vite build" }, dependencies: { vue: "^3.5.48" }, devDependencies: { vite: "^8.4.5" } }),
-      "package-lock.json": 10,
-      "vite.config.ts": "export default defineConfig({\n  build: { outDir: './output' },\n})\n",
-      "index.html": 10,
-    },
-    language: "static",
-    framework: "vue",
-    reason: "Vue dengan Vite, dari package.json",
-    manifest: { type: "static", node: "24", build: "npm ci && npm run build", package: ["output"], root: "output", spa: true, immutable: ["/assets/*"] },
-  },
-  "Express (express-generator)": {
-    repo: {
-      "package.json": json({ scripts: { start: "node ./bin/www" }, dependencies: { express: "~5.3.0" } }),
-      "package-lock.json": 10,
-      "app.js": 10,
-      "bin/www": NODE_SERVER,
-      "public/index.html": 10,
-      "routes/index.js": 10,
-      "test/app.test.js": 10,
-      ".gitignore": 10,
-      "README.md": 10,
-    },
-    language: "node",
-    framework: "express",
-    reason: "Express, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: "npm ci && npm prune --omit=dev",
-      package: ["package.json", "node_modules", "bin", "public", "routes", "app.js"],
-      start: ["node", "bin/www"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Fastify with TypeScript": {
-    repo: {
-      "package.json": json({ scripts: { build: "tsc", start: "NODE_ENV=production node --enable-source-maps dist/server.js" }, dependencies: { fastify: "^5.0.0" }, devDependencies: { typescript: "^6.0.0" } }),
-      "package-lock.json": 10,
-      "src/server.ts": 'app.get("/healthz", async () => "ok");\napp.listen({ port: Number(process.env.PORT) });\n',
-      "public/logo.svg": 10,
-    },
-    language: "node",
-    framework: "fastify",
-    reason: "Fastify, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: "npm ci && npm run build && npm prune --omit=dev",
-      package: ["dist", "package.json", "node_modules", "public"],
-      start: ["node", "--enable-source-maps", "dist/server.js"],
-      health: "/healthz",
-      memory: "300M",
-    },
-  },
-  "NestJS (nest new)": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "nest build", start: "nest start", "start:prod": "node dist/main" }, dependencies: { "@nestjs/core": "^12.0.1", "@nestjs/platform-express": "^12.0.1" } }),
-      "package-lock.json": 10,
-      "src/main.ts": "await app.listen(process.env.PORT ?? 3000);\n",
-    },
-    language: "node",
-    framework: "nestjs",
-    reason: "NestJS, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: "npm ci && npm run build && npm prune --omit=dev",
-      package: ["dist", "package.json", "node_modules"],
-      start: ["node", "dist/main.js"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Hono on Node (create-hono)": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { build: "tsc", start: "node dist/index.js" }, dependencies: { "@hono/node-server": "^2.1.4", hono: "^5.0.0" } }),
-      "package-lock.json": 10,
-      "pnpm-workspace.yaml": 10,
-      "src/index.ts": "serve({\n  fetch: app.fetch,\n  port: 3000\n}, (info) => {\n  console.log(`http://localhost:${info.port}`)\n})\n",
-    },
-    language: "node",
-    framework: "hono",
-    reason: "Hono, dari package.json",
-    manifest: {
-      type: "node",
-      node: "24",
-      build: "npm ci && npm run build && npm prune --omit=dev",
-      package: ["dist", "package.json", "node_modules"],
-      start: ["node", "dist/index.js"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Hono on Bun (create-hono)": {
-    repo: {
-      "package.json": json({ scripts: { dev: "bun run --hot src/index.ts" }, dependencies: { hono: "^5.0.0" }, devDependencies: { "@types/bun": "latest" } }),
-      "bun.lock": 10,
-      "src/index.ts": "export default app\n",
-    },
-    language: "bun",
-    framework: "hono",
-    reason: "Hono dengan Bun, dari package.json",
-    manifest: {
-      type: "binary",
-      bun: "1.5",
-      build: "bun install --frozen-lockfile && bun build --compile --minify-whitespace --minify-syntax --target=bun-linux-x64-baseline --outfile server src/index.ts",
-      package: ["server"],
-      start: ["./server"],
-      health: "/",
-      memory: "256M",
-    },
-  },
-  "Elysia (bun create elysia)": {
-    repo: {
-      "package.json": json({ type: "module", scripts: { start: "bun run main.ts" }, dependencies: { elysia: "1" }, devDependencies: { "@types/bun": "1" } }),
-      "bun.lock": 10,
-      "main.ts": "const app = new Elysia().get('/', () => 'ok').listen(8080);\n",
-      "server/routes.ts": 10,
-    },
-    language: "bun",
-    framework: "elysia",
-    reason: "Elysia, dari package.json",
-    manifest: {
-      type: "binary",
-      bun: "1.5",
-      build: "bun install --frozen-lockfile && bun build --compile --minify-whitespace --minify-syntax --target=bun-linux-x64-baseline --outfile server-app main.ts",
-      package: ["server-app"],
-      start: ["./server-app"],
-      health: "/",
-      memory: "256M",
-    },
-  },
-  "Laravel (laravel new)": {
-    repo: {
-      "composer.json": json({ require: { php: "^8.3", "laravel/framework": "^13.17" } }),
-      "package.json": json({ type: "module", scripts: { build: "vite build" }, devDependencies: { vite: "^8.0.0", "laravel-vite-plugin": "^3.1" } }),
-      "app/Models/User.php": 10,
-      artisan: 10,
-      "bootstrap/app.php": 10,
-      "config/app.php": 10,
-      "database/migrations/0001_01_01_000000_create_users_table.php": 10,
-      "public/index.php": 10,
-      "resources/views/welcome.blade.php": 10,
-      "routes/web.php": 10,
-      "storage/logs/.gitignore": 10,
-      "tests/TestCase.php": 10,
-      "phpunit.xml": 10,
-      "vite.config.js": 10,
-      ".env.example": "APP_NAME=Laravel\nAPP_KEY=\nVITE_APP_NAME=\"${APP_NAME}\"\n",
-    },
-    language: "php",
-    framework: "laravel",
-    reason: "Laravel, dari composer.json",
-    manifest: {
-      type: "php",
-      php: "8.6",
-      node: "24",
-      build: "composer install --no-dev --optimize-autoloader --no-interaction && npm install && npm run build",
-      package: ["app", "bootstrap", "config", "database", "public", "resources", "routes", "artisan", "composer.json", "vendor"],
-      root: "public",
-      health: "/up",
-      shared: ["storage"],
-      memory: "300M",
-      required_env: ["APP_KEY"],
-    },
-  },
-  "PHP with Composer (Slim)": {
-    repo: {
-      "composer.json": json({ require: { php: "^8.1", "slim/slim": "^4.0" } }),
-      "public/index.php": 10,
-      "src/App.php": 10,
-    },
-    language: "php",
-    framework: null,
-    reason: "PHP, dari composer.json",
-    manifest: {
-      type: "php",
-      php: "8.6",
-      build: "composer install --no-dev --optimize-autoloader --no-interaction",
-      package: ["composer.json", "vendor", "public", "src"],
-      root: "public",
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Plain PHP": {
-    repo: { "index.php": 10, "team.php": 10, "assets/style.css": 10, "README.md": 10 },
-    language: "php",
-    framework: null,
-    reason: "PHP, dari index.php",
-    manifest: { type: "php", php: "8.6", package: ["assets", "index.php", "team.php"], root: ".", health: "/", memory: "300M" },
-  },
-  "Django (django-admin startproject)": {
-    repo: {
-      "manage.py": "    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mysite.settings')\n",
-      "mysite/__init__.py": 0,
-      "mysite/settings.py": "ALLOWED_HOSTS = []\nDATABASES = {\n        'ENGINE': 'django.db.backends.sqlite3',\n        'NAME': BASE_DIR / 'db.sqlite3',\n}\n",
-      "mysite/wsgi.py": "application = get_wsgi_application()\n",
-      "requirements.txt": "Django==6.1.4\n",
-    },
-    language: "python",
-    framework: "django",
-    reason: "Django, dari manage.py",
-    manifest: {
-      type: "python",
-      python: "3.12",
-      build: "python -m pip install --no-cache-dir --target vendor -r requirements.txt && python -m pip install --no-cache-dir --target vendor gunicorn",
-      package: ["vendor", "mysite", "manage.py"],
-      start: ["python", "-m", "gunicorn", "--workers", "2", "--bind", "127.0.0.1:{port}", "mysite.wsgi:application"],
-      health: "/",
-      shared: ["data"],
-      memory: "300M",
-    },
-  },
-  "Flask (app.py)": {
-    repo: {
-      "app.py": 'from flask import Flask\napp = Flask(__name__)\n\n@app.route("/")\ndef hello():\n    return "ok"\n',
-      "requirements.txt": "flask>=3\ngunicorn==27.0.1\n",
-      "templates/index.html": 10,
-    },
-    language: "python",
-    framework: "flask",
-    reason: "Flask, dari requirements.txt",
-    manifest: {
-      type: "python",
-      python: "3.12",
-      build: "python -m pip install --no-cache-dir --target vendor -r requirements.txt",
-      package: ["vendor", "templates", "app.py"],
-      start: ["python", "-m", "gunicorn", "--workers", "2", "--bind", "127.0.0.1:{port}", "app:app"],
-      health: "/",
-      memory: "300M",
-    },
-  },
-  "Flask with create_app (flaskr tutorial)": {
-    repo: {
-      "flaskr/__init__.py": "def create_app(test_config=None):\n    app = Flask(__name__, instance_relative_config=True)\n    @app.route('/hello')\n",
-      "flaskr/db.py": 10,
-      "pyproject.toml": '[project]\nname = "flaskr"\nversion = "1.0.0"\ndependencies = [\n    "flask",\n]\n\n[build-system]\nrequires = ["flit_core<4"]\n',
-      "tests/conftest.py": 10,
-    },
-    language: "python",
-    framework: "flask",
-    reason: "Flask, dari pyproject.toml",
-    manifest: {
-      type: "python",
-      python: "3.12",
-      build: "python -m pip install uv && uv pip install --target vendor -r pyproject.toml waitress",
-      package: ["vendor", "flaskr"],
-      start: ["python", "-m", "waitress", "--listen=127.0.0.1:{port}", "--call", "flaskr:create_app"],
-      health: "/",
-      shared: ["instance"],
-      memory: "300M",
-    },
-  },
-  "FastAPI (app/main.py)": {
-    repo: {
-      "app/__init__.py": 0,
-      "app/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n\n@app.get('/items')\n",
-      "requirements.txt": "fastapi[standard]>=0.113.0,<0.200.0\n",
-    },
-    language: "python",
-    framework: "fastapi",
-    reason: "FastAPI, dari requirements.txt",
-    manifest: {
-      type: "python",
-      python: "3.12",
-      build: "python -m pip install --no-cache-dir --target vendor -r requirements.txt && python -m pip install --no-cache-dir --target vendor uvicorn",
-      package: ["vendor", "app"],
-      start: ["python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}"],
-      health: "/docs",
-      memory: "300M",
-    },
-  },
-  "Go (main.go in the root)": {
-    repo: { "go.mod": "module example.com/acme/shop\n\ngo 1.27.1\n", "main.go": 'http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil)\n', "templates/index.html": 10 },
-    language: "go",
-    framework: null,
-    reason: "Go, dari go.mod",
-    manifest: { type: "binary", go: "1.27", build: "CGO_ENABLED=0 go build -o shop .", package: ["shop", "templates"], start: ["./shop"], health: "/", memory: "128M" },
-  },
-  "Go (cmd/<name>)": {
-    repo: { "go.mod": "module shop\n\ngo 1.26\n", "cmd/api/main.go": 'mux.HandleFunc("GET /healthz", ok)\naddr := "127.0.0.1:" + os.Getenv("PORT")\n', "api/handler.go": 10 },
-    language: "go",
-    framework: null,
-    reason: "Go, dari go.mod",
-    manifest: { type: "binary", go: "1.26", build: "CGO_ENABLED=0 go build -o api-app ./cmd/api", package: ["api-app"], start: ["./api-app"], health: "/healthz", memory: "128M" },
-  },
-  "Rust (cargo new)": {
-    repo: { "Cargo.toml": '[package]\nname = "shop-api"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\naxum = "0.8"\n', "Cargo.lock": 10, "src/main.rs": 'let port = std::env::var("PORT");\nTcpListener::bind(("127.0.0.1", port))\n' },
-    language: "rust",
-    framework: null,
-    reason: "Rust, dari Cargo.toml",
-    manifest: { type: "binary", rust: "1.100", build: "cargo build --release --locked && cp target/release/shop-api shop-api", package: ["shop-api"], start: ["./shop-api"], health: "/", memory: "128M" },
-  },
-  "Plain HTML": {
-    repo: { "index.html": 10, "css/style.css": 10, "README.md": 10, ".gitignore": 10 },
-    language: "static",
-    framework: null,
-    reason: "HTML, dari index.html",
-    manifest: { type: "static", package: ["css", "index.html"], root: ".", clean_urls: true },
-  },
-};
+import { CATALOG, codes, json, NODE_SERVER, parsed, php, PHP_CATALOG, run, text } from "./detect-helpers.js";
+import { STARTERS } from "./detect-starters.js";
 
 describe("detect: starter project of every framework", () => {
   for (const [name, c] of Object.entries(STARTERS)) {
@@ -621,16 +152,29 @@ describe("detect: framework warnings", () => {
     assert.equal("release" in r.manifest, false);
     assert.equal("workers" in r.manifest, false);
     assert.match(text(r, "laravel-migration"), /php artisan migrate --force/);
-    assert.match(text(r, "laravel-key"), /APP_KEY/);
+    assert.match(text(r, "laravel-key"), /sudah memiliki data.*APP_KEY yang dipakai sekarang.*aplikasi baru.*key:generate --show/);
   });
 
-  it("Laravel: trustProxies line is given unless bootstrap/app.php already has it", () => {
-    const base = STARTERS["Laravel (laravel new)"].repo;
-    const open = run({ ...base, "bootstrap/app.php": "    ->withMiddleware(function (Middleware $middleware): void {\n        //\n    })\n" });
-    assert.ok(text(open, "laravel-proxy").includes("$middleware->trustProxies(at: '127.0.0.1');"));
-    assert.match(text(open, "laravel-proxy"), /bootstrap\/app\.php/);
-    const ready = run({ ...base, "bootstrap/app.php": "        $middleware->trustProxies(at: '*');\n" });
-    assert.equal(codes(ready).includes("laravel-proxy"), false);
+  it("Laravel: errors go to a file, so the log page of the panel stays empty", () => {
+    const laravel = (/** @type {string | null} */ example, name = ".env.example") => {
+      const { ".env.example": _, ...repo } = STARTERS["Laravel (laravel new)"].repo;
+      return run(example === null ? repo : { ...repo, [name]: example });
+    };
+    for (const example of [null, "APP_KEY=\n", "LOG_CHANNEL=stack\nLOG_STACK=single\n", "LOG_CHANNEL=daily\n", 'LOG_CHANNEL="stack"\nLOG_STACK="single,daily"\n', "LOG_CHANNEL=\n", "# LOG_CHANNEL=stderr\n", "MY_LOG_CHANNEL=stderr\n", "LOG_CHANNEL=single\nLOG_STACK=stderr\n"]) {
+      const r = laravel(example);
+      assert.match(text(r, "laravel-log"), /storage\/logs\/laravel\.log.*LOG_CHANNEL=stderr/, String(example));
+    }
+    for (const example of ["LOG_CHANNEL=stderr\n", " export LOG_CHANNEL = 'errorlog'\n", "LOG_CHANNEL=stack\nLOG_STACK=single,stderr\n", "LOG_STACK=stderr\n", "LOG_CHANNEL=syslog\n"]) {
+      assert.equal(codes(laravel(example)).includes("laravel-log"), false, example);
+    }
+    assert.equal(codes(laravel("LOG_CHANNEL=stderr\n", ".env.sample")).includes("laravel-log"), false);
+    assert.equal(codes(run(STARTERS["PHP with Composer (Slim)"].repo)).includes("laravel-log"), false);
+  });
+
+  it("Laravel: no proxy setting is asked for, PHP already receives https and the visitor address", () => {
+    const r = run({ ...STARTERS["Laravel (laravel new)"].repo, "bootstrap/app.php": "    ->withMiddleware(function (Middleware $middleware): void {\n    })\n" });
+    assert.equal(codes(r).includes("laravel-proxy"), false);
+    assert.doesNotMatch(JSON.stringify(r.warnings), /trustProxies/);
   });
 
   it("Laravel with a committed vendor folder ships it once", () => {
@@ -653,18 +197,24 @@ describe("detect: framework warnings", () => {
     assert.deepEqual(r.manifest, {
       type: "php",
       php: "8.6",
-      build: "export APP_ENV=prod && composer install --no-dev --optimize-autoloader --no-interaction && composer dump-env prod && php bin/console cache:warmup",
-      package: ["composer.json", "vendor", "var/cache", ".env.local.php", "bin", "config", "public", "src"],
+      build: "export APP_ENV=prod && composer install --no-dev --optimize-autoloader --no-interaction && composer dump-env prod && php bin/console cache:warmup && rm -rf var/log var/share",
+      package: ["composer.json", "vendor", "var", ".env.local.php", "bin", "config", "public", "src"],
       root: "public",
       health: "/",
       memory: "300M",
     });
-    assert.match(text(r, "symfony-env"), /APP_SECRET.*SYMFONY_TRUSTED_PROXIES/);
+    assert.match(text(r, "symfony-env"), /APP_SECRET/);
+    assert.doesNotMatch(text(r, "symfony-env"), /TRUSTED_PROXIES|http/);
     assert.match(text(r, "symfony-var"), /var/);
     assert.doesNotMatch(JSON.stringify(r), /SECRETVALUE/);
     parsed(r);
     const mapped = run({ ...repo, "composer.json": json({ require: { "symfony/framework-bundle": "8.0.*", "symfony/flex": "^2", "symfony/asset-mapper": "8.0.*" } }) });
-    assert.match(mapped.manifest.build, /&& php bin\/console asset-map:compile && php bin\/console cache:warmup$/);
+    assert.match(mapped.manifest.build, /&& php bin\/console asset-map:compile && php bin\/console cache:warmup && rm -rf var\/log var\/share && find var -type f -perm \/111 -delete$/);
+    parsed(mapped);
+    // Sass and TypeScript build themselves when the assets are compiled; Tailwind does not, and the build fails.
+    const tailwind = run({ ...repo, "composer.json": json({ require: { "symfony/framework-bundle": "8.0.*", "symfony/asset-mapper": "8.0.*", "symfonycasts/tailwind-bundle": "^1.0" } }) });
+    assert.match(tailwind.manifest.build, /&& php bin\/console tailwind:build --minify && php bin\/console asset-map:compile &&/);
+    assert.doesNotMatch(mapped.manifest.build, /tailwind/);
     const plain = run({ ...repo, "composer.json": json({ require: { "symfony/framework-bundle": "8.0.*" } }) });
     assert.doesNotMatch(plain.manifest.build, /dump-env/);
     assert.match(text(plain, "symfony-env"), /APP_ENV=prod/);
@@ -749,7 +299,14 @@ describe("detect: framework warnings", () => {
   });
 
   it("WordPress is reported as unsupported", () => {
-    assert.ok(codes(run({ "index.php": 1, "wp-config-sample.php": 1, "wp-includes/a.php": 1 })).includes("wordpress"));
+    const wordpress = { "index.php": 1, "wp-config-sample.php": 1, "wp-includes/a.php": 1 };
+    // It does not run here with any version of PHP, so advice about the version is only noise.
+    assert.deepEqual(codes(php(wordpress)), ["wordpress"]);
+    const composer = { "composer.json": json({ require: { php: "<8.6", "example/lib": "*" } }) };
+    assert.deepEqual(codes(php({ ...wordpress, ...composer })), ["wordpress"]);
+    // Any other project keeps it.
+    assert.deepEqual(codes(php({ "index.php": 1, ...composer })), ["php-public-root", "php-limited", "composer-lock"]);
+    assert.ok(codes(php({ "index.php": 1 })).includes("php-version-unknown"));
   });
 });
 
@@ -789,8 +346,13 @@ describe("detect: package managers and versions", () => {
     assert.equal(build({ "package-lock.json": 1, ".nvmrc": "lts/jod\n" }).manifest.node, "22");
     const php = run({ "composer.json": json({ require: { php: "~8.1.0" } }), "index.php": 1 });
     assert.equal(php.manifest.php, "8.6");
-    assert.ok(codes(php).includes("version-unsupported"));
+    assert.ok(codes(php).includes("php-none"));
+    // Only Composer ranges may be longer than 100 characters; these files are cut to 101.
+    const long = build({ "package-lock.json": 1, ".nvmrc": `${"18 || ".repeat(20)}24` });
+    assert.deepEqual([long.manifest.node, codes(long).includes("version-unsupported")], ["24", false]);
     const py = (/** @type {string} */ v) => run({ "requirements.txt": "flask\ngunicorn", "app.py": "app = Flask(__name__)", ".python-version": v });
+    const longPy = py(`${"3.9 | ".repeat(20)}3.13`);
+    assert.deepEqual([longPy.manifest.python, codes(longPy)], ["3.12", []]);
     assert.deepEqual([py("3.13.1").manifest.python, codes(py("3.13.1"))], ["3.13", []]);
     assert.deepEqual([py("3.9").manifest.python, codes(py("3.9"))], ["3.12", ["version-unsupported"]]);
   });
@@ -1051,6 +613,24 @@ describe("filesToRead", () => {
     assert.deepEqual(depth, [...depth].sort());
   });
 
+  it("the database settings of CodeIgniter 4 come last, after every other file", () => {
+    const tree = (/** @type {string[]} */ paths) => paths.map((path) => ({ path, size: 1 }));
+    const settings = ["app/Config/Database.php", "env"];
+    const ci4 = ["composer.json", "public/index.php", "public/.htaccess", "public/a/.htaccess", ...settings];
+    assert.deepEqual(filesToRead(tree(ci4)).sort(), [...ci4].sort());
+    // Elsewhere a file called env can be anything.
+    assert.equal(filesToRead(tree(["composer.json", "public/index.php", "env"])).includes("env"), false);
+    const folders = Array.from({ length: 30 }, (_, i) => `public/f${i}/.htaccess`);
+    const full = filesToRead(tree([...ci4, ...folders]));
+    assert.deepEqual([full.length, full.filter((path) => settings.includes(path))], [20, []]);
+    const one = filesToRead(tree([...ci4, ...folders.slice(0, 15)]));
+    assert.deepEqual([one.length, one.filter((path) => settings.includes(path))], [20, [settings[0]]]);
+    // Without composer.json, index.php can name up to three more files.
+    const bare = filesToRead(tree([...ci4.slice(1), ...folders.slice(0, 14)]));
+    assert.deepEqual([bare.length, bare.filter((path) => settings.includes(path))], [17, []]);
+    assert.deepEqual(filesToRead([...tree(ci4.slice(0, 2)), ...settings.map((path) => ({ path, size: 65 * 1024 }))]), ["composer.json", "public/index.php"]);
+  });
+
   it("real secret files are never requested", () => {
     assert.deepEqual(filesToRead([".env", ".env.production", "id_rsa", "node_modules/a/package.json"].map((path) => ({ path, size: 1 }))), []);
   });
@@ -1058,5 +638,59 @@ describe("filesToRead", () => {
   it("malformed file list entries are skipped", () => {
     const tree = /** @type {any} */ ([null, {}, { path: 1, size: 1 }, { path: "go.mod" }, { path: "go.mod", size: 5 }]);
     assert.deepEqual(filesToRead(tree), ["go.mod"]);
+  });
+});
+
+describe("app in a subfolder", () => {
+  it("names the folder of an app, not one of its views or a tool", () => {
+    const folder = (/** @type {string[]} */ ...paths) => /folder (\S+),/.exec(text(run(Object.fromEntries(paths.map((path) => [path, 1]))), "monorepo"))?.[1];
+    assert.equal(folder("backend/views/site/index.php", "composer.json", "environments/index.php"), "backend");
+    assert.equal(folder("composer.json", "tools/docs/composer.json", "upload/index.php"), "upload");
+    assert.equal(folder("backend/public/index.php"), "backend");
+    assert.equal(folder("apps/web/package.json"), "apps/web");
+  });
+});
+
+describe("new scans on hostile input", () => {
+  /** A busy machine gets two more tries; something quadratic fails them all. @param {string} label @param {() => unknown} fn */
+  const fast = (label, fn) => {
+    let ms = Infinity;
+    for (let tries = 0; tries < 3 && ms >= 2000; tries++) {
+      const start = performance.now();
+      fn();
+      ms = performance.now() - start;
+    }
+    assert.ok(ms < 2000, `${label}: ${Math.round(ms)} ms`);
+  };
+
+  it("100,000 folders, databases, .htaccess files and views finish quickly", () => {
+    for (const name of [
+      (/** @type {number} */ i) => `uploads-${i}/.gitkeep`, (/** @type {number} */ i) => `a${i}/uploads/logs/tmp/.gitignore`, (/** @type {number} */ i) => `uploads/logs/tmp/x${i}/.gitkeep`,
+      (/** @type {number} */ i) => `public/x${i}/uploads/a.png`, (/** @type {number} */ i) => `x${i}/.gitignore`, (/** @type {number} */ i) => `db${i}/app.sqlite`,
+      (/** @type {number} */ i) => `x${i}/.htaccess`, (/** @type {number} */ i) => `x${i % 9}/${"y/".repeat(9)}${i}/.htaccess`, (/** @type {number} */ i) => `x${i}/views/index.php`, (/** @type {number} */ i) => `${"uploads/".repeat(100)}${i}.db`,
+      (/** @type {number} */ i) => `writable/x${i}/.gitkeep`, (/** @type {number} */ i) => `a/${"secret".repeat(25)}${i}.csv`,
+      (/** @type {number} */ i) => `${"downloads".repeat(18)}/x${i}.zip`,
+    ]) {
+      const tree = Array.from({ length: 100_000 }, (_, i) => ({ path: name(i), size: 10 }));
+      for (const extra of [["index.php"], ["go.mod", "main.go"]]) {
+        const all = [...tree, ...extra.map((path) => ({ path, size: 10 }))];
+        fast(`${name(1).slice(0, 40)} ${extra[0]}`, () => {
+          assert.ok(filesToRead(all).length <= 20);
+          return detect({ tree: all, files: { "go.mod": "module a\n" }, catalog: PHP_CATALOG });
+        });
+      }
+    }
+  });
+
+  it("256 KB of PHP or Apache rules made to slow patterns down finish quickly", () => {
+    const N = 256 * 1024;
+    for (const fill of ["'", '"', "\\", "/*", "//", "#", "<?php ", "?>", "<<<A\n", "<<<A ", "\n ", "split ", "split(", "function ", "function_exists(", "include ", "include 'a", " ", "$a->", "RewriteRule ", "RewriteCond ", "RewriteCond %{REQUEST_FILENAME} !-f\n", "RewriteRule ^(.*)$ index.php?a=$1\n", 'RewriteRule "a" ', "RewriteRule a b [", "<Files ", "Redirect a ", "SetEnv A b\n", "RewriteRule ^a$ index.php?a=$1&b=c\n", "RewriteCond %{REQUEST_FILENAME} -f [OR]\n", "RewriteRule ^ - [L]\n", "RewriteRule ^a /a/b/c/d/e/f/index.php\n", "RewriteBase /a/b/\n", "&a=", "a/index.php?","AddHandler php .a.b.c\n", "SetHandler php\n", "#[", "#[a]", "use function ", "-> ", "(a|", "Require ", "$default = ", "$defaultGroup = 'a", "$defaultGroup = ", "'DBDriver' => ", "public ", "database.default.DBDriver = "]) {
+      for (const head of ["<?php ", "<?php\nRewriteRule ", ""]) {
+        const content = (head + fill.repeat(Math.ceil(N / fill.length))).slice(0, N);
+        const files = { "index.php": content, ".htaccess": content, "a/.htaccess": content, "app/Config/Database.php": content, env: content };
+        const tree = [...[...Object.keys(files), "a.php"].map((path) => ({ path, size: N })), { path: "writable/uploads/.gitkeep", size: 0 }];
+        fast(JSON.stringify(head + fill), () => [detect({ tree, files, catalog: PHP_CATALOG }), filesToRead(tree, files)]);
+      }
+    }
   });
 });

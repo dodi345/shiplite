@@ -24,10 +24,10 @@ import { disconnectGithub, finishGithub, githubStatus, listRepos, startGithub } 
 import { inspectRepo, repoForNewApp, repoProgress, rotateRepoKey } from "./github-setup.js";
 import { isSpaceJob, jobScope, listJobs, pruneJobs, readJob, startJob, stopJob, whileIdle } from "./jobs.js";
 import { detectIp, PANEL_NAME } from "./panel.js";
+import { candidatePhp } from "./php-packages.js";
 import { isRegistered, listAppNames } from "./registry.js";
 import { readCatalog } from "./runtime.js";
 import { latestNodeVersions, listRuntimes } from "./runtime-install.js";
-import { PHP_BUILDS } from "./runtime-sources.js";
 import { planMove } from "./space-admin.js";
 import { allowDomain, disallowDomain } from "./space-domains.js";
 import { oldestBackup, readSpaceUsage, serverTotals, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
@@ -324,7 +324,7 @@ const HANDLERS = {
     const latest = ({ lang, version }) => {
       if (version === null) return null;
       if (lang === "node") return node[version] ?? null;
-      return lang === "php" ? (PHP_BUILDS[version]?.full ?? null) : null;
+      return lang === "php" ? candidatePhp(ctx, version) : null;
     };
     return {
       installed: runtimes.map(({ spec, full, apps }) => ({ lang: spec.lang, version: spec.version, full, apps, latest: latest(spec) })),

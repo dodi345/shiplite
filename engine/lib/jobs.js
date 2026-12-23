@@ -342,8 +342,11 @@ const KINDS = {
     changesRuntime: true,
     run: async ({ ctx, job }) => {
       const { from, to, restarted } = await updateRuntime(ctx, job.args);
-      if (from === to) ctx.sys.log(`✓ ${runtimeLabel(job.args)} sudah versi terbaru yang tersedia (${to})`);
-      else ctx.sys.log(`✓ ${runtimeLabel(job.args)}: ${from} → ${to}${restarted.length > 0 ? `; dimulai ulang: ${restarted.join(", ")}` : ""}`);
+      const names = restarted.join(", ");
+      if (from !== to) ctx.sys.log(`✓ ${runtimeLabel(job.args)}: ${from} → ${to}${names === "" ? "" : `; dimulai ulang: ${names}`}`);
+      else if (names === "") ctx.sys.log(`✓ ${runtimeLabel(job.args)} sudah versi terbaru yang tersedia (${to})`);
+      // Only an extension was newer, or an earlier update did not reach these apps.
+      else ctx.sys.log(`✓ ${runtimeLabel(job.args)} (${to}): dimulai ulang karena masih memakai PHP lama: ${names}`);
     },
   },
   "runtime-remove": {
@@ -406,9 +409,10 @@ async function runOrigin(ctx, force) {
 
 /** @param {Work} work */
 async function runVerify({ ctx, app, job, secret }) {
-  const { key, manifest, problems } = await verifyBackup(ctx, openStorage(ctx), app, job.args.key, secret);
+  const { key, manifest, databases, problems } = await verifyBackup(ctx, openStorage(ctx), app, job.args.key, secret);
   ctx.sys.log(`${path.basename(key)}: dibuat ${manifest.createdAt}`);
   for (const file of manifest.files) ctx.sys.log(`  ${file.path}${file.sqlite ? " (SQLite)" : ""}`);
+  for (const file of databases) ctx.sys.log(`  ${file} (SQLite)`);
   if (manifest.env) ctx.sys.log("  .env");
   if (problems.length > 0) throw new DeployError(`cadangan bermasalah:\n  - ${problems.join("\n  - ")}`);
   ctx.sys.log("✓ Cadangan dapat dibuka dan isinya utuh.");
@@ -1075,15 +1079,19 @@ export function stopJob(ctx, id) {
 
 /**
  * Commands that only ask: their answer ("active", "998", "v24.11.1") means nothing in the log. nice: disk measurement.
+ * apt-get -s: what it would do.
  * caddy validate: its answer is about the sites of all apps; the error says what this log may have (validateCaddy).
  */
 const isQuery = (/** @type {string} */ cmd, /** @type {string[]} */ [first = ""]) =>
   cmd === "id" ||
   cmd === "nice" ||
+  cmd === "dpkg-query" ||
+  cmd === "apt-cache" ||
+  (cmd === "apt-get" && first === "-s") ||
   (cmd === "caddy" && first === "validate") ||
   (cmd === "systemctl" && ["is-active", "show"].includes(first)) ||
   first === "--version" ||
-  (cmd.endsWith("/php") && first === "-r");
+  (/\/php8\.\d$/.test(cmd) && first === "-r");
 
 /**
  * Baca lalu hapus rahasia pekerjaan.

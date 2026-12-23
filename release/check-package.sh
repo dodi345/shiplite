@@ -19,6 +19,7 @@ REQUIRED=(
   engine/bin/shiplite-agent
   engine/bin/shiplite-job
   engine/lib
+  engine/lib/php-repository.asc
   engine/vendor/README.md
   engine/vendor/tweetnacl/nacl-fast.js
   engine/vendor/tweetnacl/package.json

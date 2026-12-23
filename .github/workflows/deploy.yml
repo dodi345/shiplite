@@ -79,7 +79,7 @@ jobs:
         with:
           python-version: ${{ steps.manifest.outputs.python }}
 
-      # App php: versi dari deploy.json (untuk `composer install`); samakan dengan PHP FrankenPHP di server.
+      # App php: versi dari deploy.json (untuk `composer install`); samakan dengan versi PHP di server.
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         if: steps.manifest.outputs.php != ''
         with:

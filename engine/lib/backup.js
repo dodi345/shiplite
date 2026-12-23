@@ -8,11 +8,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { asAppUser, CHILD_ENV, operations } from "./app-files.js";
+import { asAppUser, CHILD_ENV, MAX_NAMED, operations } from "./app-files.js";
 import { checkFileKey, decryptFile, decryptFileWithKey, encryptFile, parsePrivateKey, parsePublic } from "./backup-crypto.js";
 import { withLock } from "./lock.js";
 import { isService, NAME_RE } from "./manifest.js";
-import { appPaths, readActiveManifest, readState } from "./registry.js";
+import { appPaths, makeSharedParents, readActiveManifest, readState } from "./registry.js";
 import { DEFAULT_RETENTION, backupTime, planRetention } from "./retention.js";
 import { createS3 } from "./s3.js";
 import { appsHere, connectionSpace, inFrozenSpace, inSpaceOf, knownFrozen, MAIN_SPACE, STOPPED_BY_FREEZE } from "./spaces.js";
@@ -27,8 +27,18 @@ export class BackupError extends Error {}
 
 /** Batas satu arsip (diunggah sekaligus; RAM server 1 GB). */
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MB = 1024 * 1024;
+/** Disk space that stays free for the apps while a large backup is made. */
+const RESERVE_BYTES = 200 * MB;
+/** For looking through the shared folders of one app. */
+const SURVEY_MS = 60_000;
+/** Databases found in folders that get a snapshot, and the time for all of them: each takes a process of its own. */
+const MAX_DATABASES = 100;
+const DATABASES_MS = 5 * 60_000;
 /** Umur sisa folder kerja sebelum dibuang: backup-verify tidak memegang kunci, foldernya tidak boleh ikut hilang. */
 const LEFTOVER_MS = 24 * 3_600_000;
+/** A database is one file with, next to it, those of SQLite itself. */
+const DATABASE_FILES = ["", "-wal", "-shm", "-journal"];
 const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.meta.url));
 
 /**
@@ -67,7 +77,8 @@ const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.met
  * @property {PlatformPaths} paths
  * @property {System} sys
  * @property {(config: BackupConfig) => S3Client} [s3]
- * @property {(source: string, target: string, user: string) => SnapshotResult} [snapshot]
+ * @property {(source: string, target: string, user: string, timeoutMs?: number) => SnapshotResult} [snapshot]
+ * @property {number} [maxArchiveBytes] another limit, for tests
  */
 
 /** @typedef {{ ok: boolean, integrity?: string, bytes?: number, error?: string }} SnapshotResult */
@@ -230,10 +241,10 @@ export function normalizeEndpoint(/** @type {string} */ input) {
  */
 export function backupPlan(paths, name, config) {
   const manifest = readActiveManifest(paths, name);
-  const files = isService(manifest) ? manifest.backup : [];
+  const [files, shared] = isService(manifest) ? [manifest.backup, manifest.shared] : [[], []];
   const env = config.includeEnv && isService(manifest) && fs.existsSync(appPaths(paths, name).env);
   if (files.length === 0 && !env) return null;
-  return { files, env };
+  return { files, shared, env };
 }
 
 /** apps/<app>/2026-11-25T20-00-03Z.tar.gz.spb, in the folder of the space (storageClient) */
@@ -268,11 +279,12 @@ function sha256File(file) {
 /**
  * Snapshot SQLite di proses terpisah, sebagai user app kalau dijalankan root.
  * @param {import("./app-files.js").AppUser} user its view must include the folder of the target
- * @returns {(source: string, target: string) => SnapshotResult}
+ * @returns {NonNullable<BackupContext["snapshot"]>}
  */
 function realSnapshot(user) {
-  return (source, target) => {
-    const result = user.run(process.execPath, ["--disable-warning=ExperimentalWarning", SNAPSHOT_SCRIPT, source, target]);
+  return (source, target, _user, timeoutMs) => {
+    const result = user.run(process.execPath, ["--disable-warning=ExperimentalWarning", SNAPSHOT_SCRIPT, source, target], { timeoutMs });
+    if (result.isLate) return { ok: false, error: "tidak selesai dalam batas waktu" };
     try {
       return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
     } catch {
@@ -347,12 +359,12 @@ const isWorkDir = (name) => NAME_RE.test(/^(?:restore-)?(.+)-[A-Za-z0-9]{6}$/.ex
  * Hapus satu folder kerja. Di dalamnya ada folder snapshot milik user app, jadi memakai rm dari coreutils: ia turun
  * lewat openat(O_NOFOLLOW), folder yang ditukar symlink di tengah jalan tidak diikuti. Kegagalan hanya dicatat.
  * @param {System} sys
- * @param {string} dir
+ * @param {...string} dirs
  */
-export function removeWork(sys, dir) {
-  const result = spawnSync("rm", ["-rf", "--", dir], { encoding: "utf8", cwd: "/", env: CHILD_ENV });
+export function removeWork(sys, ...dirs) {
+  const result = spawnSync("rm", ["-rf", "--", ...dirs], { encoding: "utf8", cwd: "/", env: CHILD_ENV });
   if (result.status === 0) return;
-  sys.log(`! folder ${dir} tidak dapat dihapus (${(result.stderr || result.error?.message || "rm gagal").trim().split("\n")[0]}); hapus secara manual`);
+  sys.log(`! folder ${dirs[0]} tidak dapat dihapus (${(result.stderr || result.error?.message || "rm gagal").trim().split("\n")[0]}); hapus secara manual`);
 }
 
 /**
@@ -372,7 +384,7 @@ function removeLeftovers(ctx) {
 }
 
 /** Folder milik root yang hanya bisa ditulis root: isinya langsung (bukan isi subfolder) tidak bisa ditukar app. @param {string} dir */
-const isRootOnly = (dir) => isTrustedDir(dir) && (fs.lstatSync(dir).mode & 0o022) === 0;
+export const isRootOnly = (dir) => isTrustedDir(dir) && (fs.lstatSync(dir).mode & 0o022) === 0;
 
 // ---- Arsip tar --------------------------------------------------------------------------------
 // Isi arsip tidak dipercaya, baik dari penyimpanan (siapa pun yang tahu kunci publik bisa membuatnya) maupun dari user
@@ -507,6 +519,14 @@ function kindBelow(base, rel) {
 }
 
 /**
+ * For a tar of parts of the app, to stdout.
+ * @param {string} base
+ * @param {string[]} rels
+ * @param {string[]} without files that are left out; nothing in their names is a pattern
+ */
+const tarArguments = (base, rels, without) => ["--hard-dereference", "--ignore-failed-read", "--anchored", "--no-wildcards", ...without.map((file) => `--exclude=./${file}`), "-cf", "-", "-C", base, "--", ...rels.map((rel) => `./${rel}`)];
+
+/**
  * Salinan milik root dari satu berkas/folder app. tar membacanya dengan hak user app (yang tidak bisa dibaca app tidak
  * ikut), dan hasilnya dibuka lagi seperti arsip asing.
  * @param {System} sys
@@ -514,15 +534,16 @@ function kindBelow(base, rel) {
  * @param {string} work
  * @param {string} base
  * @param {string} rel sudah dinormalkan
+ * @param {string[]} [without] files in it that are not copied
  */
-function fetchCopy(sys, user, work, base, rel) {
+function fetchCopy(sys, user, work, base, rel, without = []) {
   const dir = fs.mkdtempSync(path.join(work, "salin-"));
   const stream = `${dir}.keluaran`;
   const fd = fs.openSync(stream, "wx", 0o600);
   let result;
   try {
     // --hard-dereference: hard link antarberkas app disimpan sebagai berkas biasa.
-    result = user.run("tar", ["--hard-dereference", "--ignore-failed-read", "-cf", "-", "-C", base, "--", `./${rel}`], { stdout: fd });
+    result = user.run("tar", tarArguments(base, [rel], without), { stdout: fd });
   } finally {
     fs.closeSync(fd);
   }
@@ -557,11 +578,97 @@ function place(stage, { rel, inside, file, sqlite }) {
   }
   const target = path.join(dir, /** @type {string} */ (parts.at(-1)));
   // -wal/-journal dari salinan foldernya bukan pasangan snapshot ini. rm tidak mengikuti symlink.
-  for (const suffix of sqlite ? ["", "-wal", "-shm", "-journal"] : [""]) fs.rmSync(target + suffix, { recursive: true, force: true });
+  for (const suffix of sqlite ? DATABASE_FILES : [""]) fs.rmSync(target + suffix, { recursive: true, force: true });
   fs.renameSync(file, target);
 }
 
 // ---- Backup -------------------------------------------------------------------------------
+
+/** @param {string} inside @param {string} folder */
+const isWithin = (inside, folder) => `${inside}/`.startsWith(`${folder}/`);
+
+/** A name or an error that comes from the app, for one line in a log or a page. @param {string} text */
+const oneLine = (text) => text.replace(/\s+/g, " ").replace(/\p{C}/gu, "?").slice(0, 200);
+
+/** @param {string[]} names @param {number} more */
+const listed = (names, more) => [...names.map(oneLine), ...(more > 0 ? [`dan ${more} lainnya`] : [])].join(", ");
+
+/** @param {number} bytes */
+const size = (bytes) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1).replace(".", ",")} GB` : `${Math.ceil(bytes / MB)} MB`);
+
+/**
+ * What is about to be copied, looked at with the rights of the app. Its answer can be anything, and only decides about
+ * the backup of the app itself.
+ * @param {import("./app-files.js").AppUser} user
+ * @param {string} base
+ * @param {string[]} files normalized
+ * @param {string[]} folders
+ */
+function survey(user, base, files, folders) {
+  const parts = files.filter((file, i) => files.indexOf(file) === i && !files.some((other) => other !== file && isWithin(file, other)));
+  const number = (/** @type {unknown} */ value) => (typeof value === "number" && value >= 0 ? value : 0);
+  const names = (/** @type {unknown} */ value) => (Array.isArray(value) ? value.filter((name) => typeof name === "string" && path.posix.normalize(name) === name) : []);
+  /** @type {Partial<import("./app-files.js").Survey> | null} */
+  let answer = null;
+  /** @type {string[]} */
+  const warnings = [];
+  try {
+    answer = user.call("survey", { base, parts, folders, maxDatabases: MAX_DATABASES, ms: SURVEY_MS });
+    if (answer?.stopped === true) warnings.push(`pemeriksaan isi folder data dihentikan sesudah ${SURVEY_MS / 1000} detik, sehingga basis data SQLite di dalamnya mungkin disalin sebagai berkas biasa`);
+  } catch (error) {
+    warnings.push(`isi folder data tidak dapat diperiksa: ${oneLine(reasonOf(error))}`);
+  }
+  const beside = names(answer?.beside).slice(0, MAX_NAMED);
+  if (beside.length > 0) warnings.push(`${listed(beside, number(answer?.moreBeside))}: basis data tidak ikut dicadangkan; tambahkan ke "backup" di deploy.json`);
+  return {
+    parts: parts.map((part, i) => ({ path: part, bytes: number(answer?.bytes?.[i]) })),
+    largestDatabase: number(answer?.largestDatabase),
+    databases: names(answer?.databases).filter((name) => !files.includes(name) && parts.some((part) => isWithin(name, part))).slice(0, MAX_DATABASES),
+    moreDatabases: number(answer?.moreDatabases),
+    isComplete: answer !== null && answer.stopped !== true,
+    warnings,
+  };
+}
+
+/** @param {{ path: string, bytes: number }[]} parts */
+const largestOf = (parts) => {
+  const [{ path: name, bytes } = { path: "?", bytes: 0 }] = parts.toSorted((a, b) => b.bytes - a.bytes);
+  return `Bagian terbesar: ${name} (${size(bytes)})`;
+};
+
+/** @param {number} limit @param {{ path: string, bytes: number }[]} parts */
+const tooLarge = (limit, parts) =>
+  new BackupError(
+    `isinya melebihi batas ${size(limit)} setelah dikompresi. ${largestOf(parts)}. Keluarkan bagian itu dari "backup" di deploy.json, atau simpan berkas seperti itu di penyimpanan objek, misalnya Cloudflare R2`,
+  );
+
+/**
+ * Before anything is copied: a backup that cannot succeed must not fill the disk of the server first, every night.
+ * @param {string} dir where the copies go
+ * @param {import("./app-files.js").AppUser} user
+ * @param {string} base
+ * @param {ReturnType<typeof survey>} found
+ * @param {number} limit of the archive
+ */
+function requireRoom(dir, user, base, { parts, largestDatabase, databases, isComplete }, limit) {
+  const total = parts.reduce((sum, { bytes }) => sum + bytes, 0);
+  // Pictures hardly shrink and text does, so only compressing it tells. That goes nowhere, and ends at the limit; a
+  // little more, because the archive is not made of exactly the same.
+  if (parts.length > 0 && (total > limit || !isComplete)) {
+    const most = Math.ceil(limit * 1.02);
+    const logs = databases.flatMap((name) => DATABASE_FILES.slice(1).map((suffix) => name + suffix));
+    const script = 'most=$1; shift; tar "$@" 2>/dev/null | gzip -c 2>/dev/null | head -c "$most" | wc -c';
+    const packed = user.run("/bin/sh", ["-c", script, "sh", String(most), ...tarArguments(base, parts.map((part) => part.path), logs)]);
+    if (Number(packed.stdout) >= most) throw tooLarge(limit, parts);
+  }
+  // Every part is there twice while it is unpacked, and a database three times. Then the archive, which is smaller.
+  const need = total + Math.max(total, 2 * largestDatabase);
+  // A small backup also goes on when the disk is almost full: then it matters most.
+  const wanted = need + Math.min(need, RESERVE_BYTES);
+  const { bavail, bsize } = fs.statfsSync(dir);
+  if (wanted <= bavail * bsize) return;
+  throw new BackupError(`ruang disk tidak cukup untuk membuat cadangan: perlu ${size(wanted)}, tersedia ${size(bavail * bsize)}. ${largestOf(parts)}. Kosongkan disk server, atau keluarkan bagian itu dari "backup" di deploy.json`);
+}
 
 /**
  * Backup satu app ke R2. Tidak melempar error: hasilnya dikembalikan (dan dicatat ke state).
@@ -569,13 +676,14 @@ function place(stage, { rel, inside, file, sqlite }) {
  * @param {BackupConfig} config
  * @param {S3Client} s3
  * @param {string} name
- * @param {{ files: string[], env: boolean }} plan
+ * @param {{ files: string[], shared: string[], env: boolean }} plan
  * @returns {Promise<Omit<AppBackupResult, "lastSuccessAt"> & { captured: Captured }>}
  */
 async function backupApp(ctx, config, s3, name, plan) {
   const { paths, sys } = ctx;
   const app = appPaths(paths, name);
   const at = sys.now();
+  const limit = ctx.maxArchiveBytes ?? MAX_ARCHIVE_BYTES;
   /** @type {string[]} */
   const warnings = [];
   let whole = true;
@@ -593,8 +701,54 @@ async function backupApp(ctx, config, s3, name, plan) {
     const user = asAppUser(sys, { ...app, work });
     const snapshot = ctx.snapshot ?? realSnapshot(user);
 
-    /** @type {{ rel: string, inside: string, file: string, folder: boolean, sqlite: boolean }[]} */
+    const found = survey(user, app.shared, plan.files.map((rel) => path.posix.normalize(rel)), plan.shared);
+    warnings.push(...found.warnings);
+    requireRoom(work, user, app.shared, found, limit);
+
+    /** @param {string} inside @param {string} file @param {number} [timeoutMs] */
+    const databaseCopy = (inside, file, timeoutMs) => {
+      const target = path.join(snapDir, file);
+      try {
+        const result = snapshot(path.join(app.shared, inside), target, app.user, timeoutMs);
+        if (!result.ok) throw new BackupError(`snapshot SQLite gagal (${oneLine(result.error ?? result.integrity ?? "?")})`);
+        const copy = fetchCopy(sys, user, copies, snapDir, file);
+        if (copy.kind !== "file") throw new BackupError("tidak dapat dibaca atau berubah selama dicadangkan");
+        return copy;
+      } finally {
+        // Also half of one: the plain copy that follows needs the room.
+        removeWork(sys, ...DATABASE_FILES.map((suffix) => target + suffix));
+      }
+    };
+
+    /** found: in a listed folder, not listed itself. @type {{ rel: string, inside: string, file: string, folder: boolean, sqlite: boolean, found: boolean }[]} */
     const captured = [];
+    // Before the folders, which are then copied without them. A plain copy of a database that is written to meanwhile can
+    // be half old and half new, and nobody would notice before it is needed.
+    const end = performance.now() + DATABASES_MS;
+    let failed = 0;
+    let rest = found.moreDatabases;
+    for (const [index, inside] of found.databases.entries()) {
+      const timeoutMs = end - performance.now();
+      if (timeoutMs <= 0) {
+        rest += found.databases.length - index;
+        break;
+      }
+      try {
+        // It would be in the list of the manifest, where databasesIn does not accept it.
+        if (/\p{Cc}/u.test(inside)) throw new BackupError("namanya memuat karakter kontrol");
+        const { file } = databaseCopy(inside, `folder-${index}.db`, timeoutMs);
+        captured.push({ rel: oneLine(inside), inside, file, folder: false, sqlite: true, found: true });
+      } catch (error) {
+        failed += 1;
+        if (failed <= MAX_NAMED) warnings.push(`${oneLine(inside)}: ${reasonOf(error)}; disalin sebagai berkas biasa, sehingga isinya mungkin tidak utuh jika aplikasi sedang menulis`);
+      }
+    }
+    if (failed > MAX_NAMED) warnings.push(`${failed - MAX_NAMED} basis data SQLite lain: snapshot SQLite gagal; disalin sebagai berkas biasa`);
+    if (rest > 0) {
+      warnings.push(`${rest} basis data SQLite lain disalin sebagai berkas biasa, karena batasnya ${MAX_DATABASES} basis data dan ${DATABASES_MS / 60_000} menit per aplikasi. Cantumkan yang penting di "backup" dengan jalurnya sendiri`);
+    }
+    const inFolder = (/** @type {string} */ folder) => captured.filter((copy) => copy.found && isWithin(copy.inside, folder)).flatMap((copy) => DATABASE_FILES.map((suffix) => copy.inside + suffix));
+
     plan.files.forEach((rel, index) => {
       const inside = path.posix.normalize(rel);
       let seen;
@@ -615,24 +769,32 @@ async function backupApp(ctx, config, s3, name, plan) {
       }
       if (seen.kind !== "file" && seen.kind !== "folder") throw new BackupError(`${rel}: bukan berkas atau folder biasa`);
       let copy;
-      if (seen.sqlite) {
-        const result = snapshot(path.join(app.shared, inside), path.join(snapDir, `${index}.db`), app.user);
-        if (!result.ok) throw new BackupError(`${rel}: snapshot SQLite gagal (${result.error ?? result.integrity ?? "?"})`);
-        copy = fetchCopy(sys, user, copies, snapDir, `${index}.db`);
-      } else {
-        copy = fetchCopy(sys, user, copies, app.shared, inside);
+      try {
+        copy = seen.sqlite ? databaseCopy(inside, `${index}.db`) : fetchCopy(sys, user, copies, app.shared, inside, inFolder(inside));
+      } catch (error) {
+        throw new BackupError(`${rel}: ${reasonOf(error)}`);
       }
       if (copy.kind !== seen.kind) throw new BackupError(`${rel}: tidak dapat dibaca atau berubah selama dicadangkan`);
       if (copy.unreadable > 0) whole = false;
       if (copy.unreadable > 0) warnings.push(`${rel}: ${copy.unreadable} berkas atau folder tidak dapat dibaca user app, dilewati`);
-      captured.push({ rel, inside, file: copy.file, folder: copy.kind === "folder", sqlite: seen.sqlite });
+      captured.push({ rel, inside, file: copy.file, folder: copy.kind === "folder", sqlite: seen.sqlite, found: false });
     });
 
     // Path boleh bersarang ("data" dan "data/app.db"): induknya dulu, lalu yang di dalam menggantikan bagiannya.
     const staged = path.join(stage, "files");
     const depth = (/** @type {{ inside: string }} */ copy) => copy.inside.split("/").length;
     // Snapshot sebelum yang lain, karena ia membuang -wal di sampingnya: -wal yang terdaftar sendiri dipasang sesudahnya.
-    for (const copy of captured.toSorted((a, b) => depth(a) - depth(b) || Number(b.sqlite) - Number(a.sqlite))) place(staged, copy);
+    for (const copy of captured.toSorted((a, b) => depth(a) - depth(b) || Number(b.sqlite) - Number(a.sqlite))) {
+      try {
+        place(staged, copy);
+      } catch (error) {
+        if (!copy.found) throw error;
+        // The app put something else in the place of its folder.
+        copy.file = "";
+        whole = false;
+        warnings.push(`${reasonOf(error)}; basis data ini tidak ikut dicadangkan`);
+      }
+    }
     // Symlink dinilai sesudah semuanya terpasang, seperti yang nanti dilihat restore. Diulang sampai bersih, karena
     // menghapus satu symlink bisa mengubah tujuan yang lain.
     const folders = captured.filter((copy) => copy.folder);
@@ -651,7 +813,7 @@ async function backupApp(ctx, config, s3, name, plan) {
     }
     if (skipped.size > 0) whole = false;
     for (const [rel, count] of skipped) warnings.push(`${rel}: ${count} symlink keluar folder dilewati`);
-    const files = captured.map(({ rel, inside, folder }) => {
+    const files = captured.filter((copy) => !copy.found).map(({ rel, inside, folder }) => {
       const target = path.join(staged, inside);
       if (folder) return { path: `${rel}/`, bytes: 0, sha256: "", sqlite: false };
       return { path: rel, bytes: fs.lstatSync(target).size, sha256: sha256File(target), sqlite: operations.inspect({ file: target }).sqlite };
@@ -665,18 +827,21 @@ async function backupApp(ctx, config, s3, name, plan) {
       fs.chmodSync(path.join(stage, "env", ".env"), 0o600);
     }
     const state = readState(app, name);
+    // Apart from `files`, which 0.6.0 restores one by one and where it refuses names that deploy.json could not have.
+    const databases = captured.filter((copy) => copy.found && copy.file !== "").map((copy) => copy.inside);
     fs.writeFileSync(
       path.join(stage, "manifest.json"),
-      `${JSON.stringify({ format: 1, app: name, createdAt: at.toISOString(), release: state.current, files, env: plan.env, warnings }, null, 2)}\n`,
+      `${JSON.stringify({ format: 1, app: name, createdAt: at.toISOString(), release: state.current, files, databases, env: plan.env, warnings }, null, 2)}\n`,
     );
 
     // Folder 700: arsip ini belum terenkripsi, dan path-nya terlihat di daftar proses selama tar jalan.
     const archive = path.join(fs.mkdtempSync(path.join(work, "arsip-")), "backup.tar.gz");
     must(sys.run, "tar", ["-czf", archive, "-C", stage, "."]);
+    fs.rmSync(stage, { recursive: true });
     const encrypted = `${archive}.spb`;
     await encryptFile(archive, encrypted, config.publicKey);
     const bytes = fs.statSync(encrypted).size;
-    if (bytes > MAX_ARCHIVE_BYTES) throw new BackupError(`arsip ${Math.round(bytes / 1e6)} MB melebihi batas ${MAX_ARCHIVE_BYTES / 1e6} MB`);
+    if (bytes > limit) throw tooLarge(limit, found.parts);
     const key = objectKey(name, at);
     await s3.putObject(key, fs.readFileSync(encrypted));
 
@@ -692,7 +857,7 @@ async function backupApp(ctx, config, s3, name, plan) {
         break;
       }
     }
-    const inside = captured.flatMap((copy) => (copy.sqlite ? ["", "-wal", "-shm", "-journal"] : [""]).map((suffix) => copy.inside + suffix));
+    const inside = captured.filter((copy) => !copy.found).flatMap((copy) => (copy.sqlite ? DATABASE_FILES : [""]).map((suffix) => copy.inside + suffix));
     return { at: at.toISOString(), ok: true, key, bytes, warnings, error: null, captured: { files: inside, env: plan.env, whole } };
   } catch (error) {
     return { at: at.toISOString(), ok: false, key: null, bytes: null, warnings, error: reasonOf(error), captured: { files: [], env: false, whole: false } };
@@ -795,10 +960,11 @@ export async function listBackups(s3, app) {
  * @property {{ sha: string } | null} release
  * @property {boolean} env
  * @property {{ path: string, bytes: number, sha256: string, sqlite: boolean }[]} files
+ * @property {unknown} [databases] read by databasesIn; missing in a backup of 0.6.0
  */
 
 /** Path yang bisa dihasilkan field "backup" di deploy.json: di dalam satu folder shared (lib/manifest.js SHARED_RE). */
-const LISTED_PATH_RE = /^[a-z][a-z0-9_-]{0,30}(?:\/[A-Za-z0-9._/@+-]*)?$/;
+const LISTED_PATH_RE = /^[A-Za-z][A-Za-z0-9_-]{0,30}(?:\/[A-Za-z0-9._/@+-]*)?$/;
 
 /** Path yang sudah dinormalkan, tanpa "/" di ujung. @param {{ path: string }} file */
 const relOf = (file) => path.posix.normalize(file.path).replace(/\/$/, "");
@@ -848,6 +1014,18 @@ function sourceProblems(out, file) {
   if (kind === "file") return sha256File(path.join(files, rel)) === file.sha256 ? [] : [`${file.path}: checksum tidak cocok`];
   const outside = inspectTree(path.join(files, rel), rel);
   return outside.length === 0 ? [] : [`${file.path}: ${outside.length} symlink keluar folder`];
+}
+
+/**
+ * The databases in listed folders of which the backup has a snapshot. Only checked where it is used, so that a list from
+ * another version of Shiplite never keeps anyone from restoring.
+ * @param {BackupManifest} manifest
+ * @returns {string[] | null} null = it makes no sense
+ */
+function databasesIn({ files, databases = [] }) {
+  const folders = files.filter((file) => file.path.endsWith("/")).map(relOf);
+  const isSound = (/** @type {unknown} */ name) => typeof name === "string" && !/\p{Cc}/u.test(name) && path.posix.normalize(name) === name && folders.some((folder) => name.startsWith(`${folder}/`));
+  return Array.isArray(databases) && databases.every(isSound) ? databases : null;
 }
 
 /** Kunci privat (teks), atau kunci satu file kalau kunci privatnya tidak boleh sampai ke server. */
@@ -909,22 +1087,27 @@ export async function verifyBackup(ctx, s3, app, which, secret) {
     const problems = [...opened.problems];
     const target = appPaths(ctx.paths, app);
     const files = path.join(opened.dir, "files");
-    for (const [index, file] of opened.manifest.files.entries()) {
-      if (!file.sqlite || kindBelow(files, relOf(file)) !== "file") continue;
+    const databases = databasesIn(opened.manifest);
+    if (databases === null) problems.push("daftar basis data di cadangan rusak");
+    const isThere = (/** @type {string} */ rel) => kindBelow(files, rel) === "file";
+    for (const name of databases ?? []) if (!isThere(name)) problems.push(`${name}: tidak ada di arsip`);
+    for (const [index, rel] of [...opened.manifest.files.filter((file) => file.sqlite).map(relOf), ...(databases ?? [])].entries()) {
+      if (!isThere(rel)) continue;
       // Isi database juga tidak dipercaya: dibuka dengan hak user app, di folder tanpa berkas -wal/-journal dari arsip
       // (SQLite mengikuti dan bisa menghapus berkas yang disebut di dalamnya).
       const user = asAppUser(ctx.sys, { ...target, work: opened.work });
       const { ids } = user;
       const dir = fs.mkdtempSync(path.join(opened.work, "cek-"));
       const copy = path.join(dir, `${index}.db`);
-      fs.copyFileSync(path.join(files, relOf(file)), copy);
+      fs.copyFileSync(path.join(files, rel), copy);
       fs.chmodSync(copy, 0o600);
       // Foldernya diserahkan terakhir, jadi berkasnya tidak bisa ditukar sebelum itu.
       if (ids !== null) for (const target of [copy, dir]) fs.lchownSync(target, ids.uid, ids.gid);
       const result = (ctx.snapshot ?? realSnapshot(user))(copy, path.join(dir, "salinan.db"), target.user);
-      if (!result.ok) problems.push(`${file.path}: ${result.error ?? `integrity_check: ${result.integrity}`}`);
+      if (!result.ok) problems.push(`${rel}: ${result.error ?? `integrity_check: ${result.integrity}`}`);
+      removeWork(ctx.sys, dir);
     }
-    return { key: opened.key, manifest: opened.manifest, problems };
+    return { key: opened.key, manifest: opened.manifest, databases: databases ?? [], problems };
   } finally {
     removeWork(ctx.sys, opened.work);
   }
@@ -936,15 +1119,38 @@ export async function verifyBackup(ctx, s3, app, which, secret) {
  * Perubahan di shared/ satu app. shared/ sendiri milik root dan tidak bisa ditulis app, jadi entri langsung di dalamnya
  * (folder data, .env) dipindah root tanpa bisa ditukar. Semua yang lebih dalam milik user app dan dikerjakan dengan
  * haknya, supaya folder yang ditukar symlink paling jauh mengenai yang memang bisa diubah app itu sendiri.
+ * The folders above a nested shared folder (public of public/uploads) are like shared/ itself.
  * @param {BackupContext} ctx
  * @param {import("./registry.js").AppPaths} app
+ * @param {string[]} folders the shared folders of the active version; [] = there is none
  */
-function sharedFiles(ctx, app) {
+function sharedFiles(ctx, app, folders) {
   const { shared } = app;
   if (!isRootOnly(app.dir) || !isRootOnly(shared)) throw new BackupError(`${shared} harus folder milik root yang tidak dapat ditulis app`);
   const user = asAppUser(ctx.sys, app);
-  const atTop = (/** @type {string} */ file) => path.dirname(file) === shared;
+  /** Is this folder only there because a shared folder is in it? @param {string} rel */
+  const isAbove = (rel) => folders.some((folder) => folder.startsWith(`${rel}/`));
+  /** The first folder on the way to `rel` that is not. @param {string} rel */
+  const ownFolder = (rel) => {
+    const parts = rel.split("/");
+    let length = 1;
+    while (length < parts.length && isAbove(parts.slice(0, length).join("/"))) length += 1;
+    return parts.slice(0, length).join("/");
+  };
+  /** Can only root change the entry `file`? Asked of the disk too: a folder can still belong to the app from before. @param {string} file */
+  const atTop = (file) => {
+    for (let dir = path.dirname(file); dir !== shared; dir = path.dirname(dir)) if (!isAbove(path.relative(shared, dir)) || !isRootOnly(dir)) return false;
+    return true;
+  };
   return {
+    /** What has no place in the folders of the active version. @param {BackupManifest["files"]} files @returns {string[]} */
+    misplaced(files) {
+      return files.flatMap((file) => {
+        const rel = relOf(file);
+        return isAbove(rel) || (ownFolder(rel) === rel && !file.path.endsWith("/")) ? [`${file.path}: tidak berada di folder shared versi yang aktif (${folders.join(", ")})`] : [];
+      });
+    },
+
     /** @param {string[]} rels @returns {string[]} */
     symlinksAbove(rels) {
       const depths = user.call("linksAbove", { base: shared, rels });
@@ -953,6 +1159,8 @@ function sharedFiles(ctx, app) {
 
     /** @param {string} dest @param {string[]} suffixes @param {string} stamp */
     setAside(dest, suffixes, stamp) {
+      // Here and not in install(): who changes this entry must not differ between setAside and putBack.
+      makeSharedParents(ctx.sys, app, ownFolder(path.relative(shared, dest)));
       if (atTop(dest)) return operations.setAside({ dest, suffixes, stamp });
       const { ours, moved, error } = user.call("setAside", { dest, suffixes, stamp });
       // `dest` dari sini, bukan dari jawaban: itu yang menentukan apakah root atau user app yang mengembalikan `moved`.
@@ -980,14 +1188,13 @@ function sharedFiles(ctx, app) {
      * @param {string} work
      */
     install(source, dest, work) {
-      const [name] = /** @type {[string]} */ (path.relative(shared, dest).split(path.sep));
-      const top = path.join(shared, name);
+      const top = path.join(shared, ownFolder(path.relative(shared, dest)));
       const stat = fs.lstatSync(top, { throwIfNoEntry: false });
       if (stat === undefined) fs.mkdirSync(top, { mode: 0o750 });
       // Masih milik root: baru dibuat, atau dibuat restore versi lama sebelum deploy pertama.
       if (user.ids !== null && (stat === undefined || (stat.isDirectory() && stat.uid === 0))) fs.lchownSync(top, user.ids.uid, user.ids.gid);
       const parent = path.dirname(dest);
-      if (!atTop(dest)) user.call("mkdir", { dir: parent });
+      if (dest !== top) user.call("mkdir", { dir: parent });
 
       // Folder 700: `work` bisa dilewati user lain, dan path arsipnya terlihat di daftar proses.
       const archive = path.join(fs.mkdtempSync(path.join(work, "pasang-")), "isi.tar");
@@ -1069,7 +1276,15 @@ export async function restoreBackup(ctx, s3, app, which, secret, opts) {
     const stamp = sys.now().toISOString().replace(/[:.]/g, "-");
     const manifestNow = readActiveManifest(paths, app);
     const service = isService(manifestNow);
-    const files = sharedFiles(ctx, target);
+    const files = sharedFiles(ctx, target, isService(manifestNow) ? manifestNow.shared : []);
+    const misplaced = files.misplaced(opened.manifest.files);
+    if (misplaced.length > 0) {
+      throw new BackupError(
+        `pemulihan ditolak, data tidak diubah:\n  - ${misplaced.join("\n  - ")}\n` +
+          `Cadangan ini dibuat saat folder shared aplikasi masih berbeda. Kembalikan aplikasi ke versi dari waktu itu (sudo shiplite rollback ${app}, atau deploy ulang commit lama), ` +
+          `pulihkan cadangan ini, lalu jalankan sudo shiplite rollback ${app} untuk memakai versi yang sekarang lagi.`,
+      );
+    }
     const linked = files.symlinksAbove(opened.manifest.files.map(relOf));
     if (linked.length > 0) throw new BackupError(`pemulihan ditolak, data tidak diubah:\n  - ${linked.join("\n  - ")}`);
     /** Yang sudah diubah, untuk dikembalikan kalau restore gagal di tengah. @type {RestoreTouched[]} */

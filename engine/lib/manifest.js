@@ -51,7 +51,11 @@ export const suffixProblems = (domains) =>
 const ARG_RE = /^[A-Za-z0-9._/:=@+,-]+$/;
 /** Path relatif di dalam release: tanpa / di depan dan tanpa segmen "..". */
 const REL_PATH_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/@+-]+$/;
-const SHARED_RE = /^[a-z][a-z0-9_-]{0,30}$/;
+/**
+ * A folder that survives deployments: one to three names, without a dot, so it can be neither hidden (.shiplite, .env) nor
+ * a way out. These names go into config files as they are.
+ */
+const SHARED_RE = /^[A-Za-z][A-Za-z0-9_-]{0,30}(?:\/[A-Za-z][A-Za-z0-9_-]{0,30}){0,2}$/;
 const MEMORY_RE = /^(?:[1-9]\d{1,4}M|[1-9](?:\.\d)?G)$/;
 const HEALTH_RE = /^\/[A-Za-z0-9._/~-]*$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -60,6 +64,8 @@ const NODE_MAJOR_RE = /^\d{2}$/;
 const PYTHON_VERSION_RE = /^3\.\d{1,2}$/;
 /** Versi PHP mayor.minor, mis. "8.6". */
 const PHP_VERSION_RE = /^8\.\d$/;
+/** It becomes part of a config file and of a query string as it is. */
+const PATH_PARAM_RE = /^[A-Za-z_][A-Za-z0-9_]{0,30}$/;
 /** Versi Go untuk build, mis. "1.27" atau "1.27.1". */
 const GO_VERSION_RE = /^1\.\d{1,2}(?:\.\d+)?$/;
 /** Versi Rust dan Bun untuk build, mis. "1.90" atau "1.100.1". */
@@ -149,8 +155,8 @@ const MANAGED_HEADERS = ["cache-control"];
  */
 
 /**
- * App PHP: mode "root" (FrankenPHP melayani folder itu) atau mode "start" (["php", ...] dijalankan
- * dengan PHP CLI; app membuka port sendiri). Tepat satu dari keduanya.
+ * PHP app: mode "root" (PHP-FPM and a small Caddy serve that folder, see php.js) or mode "start" (["php", ...] runs with
+ * the PHP CLI, and the app opens its port itself). Exactly one of the two.
  * @typedef {object} PhpManifest
  * @property {string} name
  * @property {"php"} type
@@ -160,6 +166,7 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string} php versi mayor.minor, mis. "8.6"
  * @property {string | null} root folder di paket yang dilayani (mode root)
  * @property {string[] | null} start ["php", "<file>", ...argumen] (mode start)
+ * @property {string | null} path_param mode root: query parameter in which index.php gets the path (php.js)
  * @property {string | null} php_ini folder di paket berisi *.ini tambahan
  * @property {string | null} node Node opsional untuk langkah build
  * @property {string[]} package
@@ -330,7 +337,7 @@ export function parseManifest(value) {
     ...COMMON_KEYS,
     ...(service ? SERVICE_KEYS : STATIC_KEYS),
     ...(type === "python" ? ["python"] : []),
-    ...(type === "php" ? ["php", "root", "php_ini"] : []),
+    ...(type === "php" ? ["php", "root", "path_param", "php_ini"] : []),
     ...(type === "binary" ? BINARY_TOOLS : []),
   ];
   for (const key of Object.keys(raw)) {
@@ -434,6 +441,10 @@ export function parseManifest(value) {
           problems.push('root: folder relatif di paket yang dilayani, mis. "public"');
         }
       } else problems.push(...startProblems(type, start, "start"));
+      const pathParam = raw.path_param ?? null;
+      if (pathParam !== null && (typeof pathParam !== "string" || !PATH_PARAM_RE.test(pathParam))) {
+        problems.push('path_param: nama parameter, mis. "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)');
+      } else if (pathParam !== null && !hasRoot) problems.push('path_param: hanya untuk PHP dengan "root"');
       const phpIni = raw.php_ini ?? null;
       if (phpIni !== null && (typeof phpIni !== "string" || !REL_PATH_RE.test(phpIni))) {
         problems.push('php_ini: folder relatif di paket berisi *.ini, mis. "config/php"');
@@ -473,11 +484,14 @@ export function parseManifest(value) {
     if (!Array.isArray(shared) || shared.length > 10) problems.push("shared: daftar maks 10 folder");
     else {
       shared.forEach((s, i) => {
-        if (typeof s !== "string" || !SHARED_RE.test(s)) problems.push(`shared[${i}]: nama folder sederhana, mis. "data"`);
+        if (typeof s !== "string" || !SHARED_RE.test(s)) problems.push(`shared[${i}]: folder relatif, paling dalam tiga tingkat dan tanpa titik, mis. "data" atau "public/uploads"`);
       });
       if (new Set(shared).size !== shared.length) problems.push("shared: ada folder ganda");
       for (const s of shared) {
-        if (pkg.some((p) => p === s || p.startsWith(`${s}/`))) {
+        const inner = shared.find((other) => typeof other === "string" && other.startsWith(`${s}/`));
+        if (inner !== undefined) problems.push(`shared: "${s}" memuat "${inner}"; tulis salah satunya saja`);
+        // The folder itself may be in the package: only the deployment sees whether it is empty (deploy.js).
+        if (pkg.some((p) => p.startsWith(`${s}/`))) {
           problems.push(`shared: "${s}" juga ada di package (data tidak boleh ikut paket)`);
         }
       }
@@ -569,6 +583,7 @@ export function parseManifest(value) {
         php: /** @type {string} */ (phpVersion),
         root: /** @type {string | null} */ (raw.root ?? null),
         start: raw.start ? start : null,
+        path_param: /** @type {string | null} */ (raw.path_param ?? null),
         php_ini: /** @type {string | null} */ (raw.php_ini ?? null),
         node: /** @type {string | null} */ (nodeVersion),
       };

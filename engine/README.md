@@ -30,7 +30,7 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/etc/systemd/system/app@.service` | template service semua app yang jalan sebagai service (node, python, php, binary) |
 | `/etc/systemd/system/app-worker@.service` | template proses pendamping (`workers`) |
 | `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk pintu tunnel panel; jalan hanya kalau pintunya terbuka. Port loopback-nya (461 situs Caddy, 462 metrics) di bawah 1024, jadi tidak bisa direbut app |
-| `/opt/runtimes/<bahasa>/<versi>/` | runtime app per versi (Node, PHP); versi mayor = symlink ke versi lengkap |
+| `/opt/runtimes/node/<versi>/` | Node untuk app; versi mayor = symlink ke versi lengkap. PHP dan Python dipasang dari apt (bagian 11) |
 | `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent`, `shiplite-job` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
 | `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `vendor/` (pustaka yang disalin, lihat [vendor/README.md](vendor/README.md)), `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
 | `/var/lib/shiplite/src/<versi>/` | paket rilis yang dibuka installer (sumber `install.sh`) |
@@ -221,7 +221,7 @@ Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
 | `redirect_www` | semua | | `true` = `www.x` dialihkan ke `x` (keduanya harus ada di `domains`) |
 | `node` | semua | node: ✓ | versi mayor Node untuk build di GitHub dan menjalankan app node (`/opt/runtimes/node/<mayor>/bin/node`), mis. `"24"`. Harus terpasang (`shiplite runtime`, bagian 11) |
 | `python` | python | ✓ | versi Python **sama dengan di server**, mis. `"3.12"`. Dipakai untuk build di GitHub dan menjalankan app (`/usr/bin/python3.12`) |
-| `php` | php | ✓ | versi PHP, mis. `"8.6"` (satu versi per server, bagian 11). Dipakai untuk `composer install` di GitHub dan menjalankan app |
+| `php` | php | ✓ | versi PHP: `"8.3"`, `"8.4"`, `"8.5"`, atau `"8.6"`. Dipakai untuk `composer install` di GitHub dan menjalankan app. Harus terpasang (bagian 11) |
 | `go` | binary | | versi Go untuk build di GitHub saja (`setup-go`), mis. `"1.27"`. Tidak ada runtime di server |
 | `rust` | binary | | versi Rust untuk build di GitHub saja (`rustup`), mis. `"1.100"` |
 | `bun` | binary | | versi Bun untuk build di GitHub saja, mis. `"1.5"`. Paling banyak satu dari `go`, `rust`, `bun` |
@@ -229,15 +229,16 @@ Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
 | `package` | semua | ✓ | path hasil build yang dikirim ke server (`deploy.json` selalu ikut) |
 | `port` | service | ✓ | port app di `127.0.0.1` (unik per server, 1024–65535) |
 | `start` | service | ✓ (php: lihat `root`) | node: `["node", "<file>", ...]`; python: `["python", "-m", "<modul>", ...]` atau `["python", "<file>.py", ...]`; php mode start: `["php", "<file>", ...]`; binary: `["./<program>", ...]`. Relatif ke folder release |
-| `root` | php | tepat satu dari `root`/`start` | folder yang dilayani FrankenPHP, mis. `"public"` (mode root) |
+| `root` | php | tepat satu dari `root`/`start` | folder publik, yaitu folder berisi `index.php`: mis. `"public"`, atau `"."` untuk folder utama (mode root) |
+| `path_param` | php | | hanya dengan `root`: nama parameter yang berisi alamat yang dikunjungi, mis. `"url"` (lihat **App PHP**) |
 | `php_ini` | php | | **folder** di paket berisi `*.ini` tambahan, mis. `"config/php"` |
 | `workers` | service | | proses pendamping (antrian, jadwal), maks 5: `{ "queue": { "start": [...], "memory": "128M" } }` |
 | `release` | service | | perintah sekali per deploy sebelum versi baru aktif, mis. migrasi (batas 10 menit) |
 | `health` | service | | path health check (default `/`); harus 2xx/3xx dalam 60 detik |
-| `shared` | service | | folder data yang bertahan antar deploy, mis. `["data"]` (tidak boleh ikut `package`) |
+| `shared` | service | | folder data yang bertahan antar deploy, mis. `["data"]` atau `["public/uploads"]` (lihat **Folder data**) |
 | `memory` | service | | batas RAM systemd, default `"300M"` |
 | `required_env` | service | | variabel `.env` yang wajib terisi; kosong = deploy ditolak sebelum restart |
-| `backup` | service | | file/folder di dalam `shared` yang ikut backup off-site, mis. `["data/app.db"]`. File SQLite disnapshot dengan aman walau app sedang menulis |
+| `backup` | service | | file/folder di dalam `shared` yang ikut backup off-site, mis. `["data/app.db"]`. File SQLite, juga yang ada di dalam folder itu, disnapshot dengan aman walau app sedang menulis |
 | `root` | static | | folder berisi `index.html` (default `.`) |
 | `spa` | static | | `true` = path tak dikenal → `index.html` |
 | `clean_urls` | static | | `true` = `/card` menyajikan `card.html` (atau `card/index.html`) |
@@ -298,6 +299,17 @@ aplikasi tidak dihitung. Jatah paling kecil 128 MB RAM dan 100 MB disk, dan pali
 nilai dari `deploy.json`, termasuk `PORT=` kosong; kalau health check lalu gagal, pesannya menyebut itu. App yang
 sudah jalan sejak sebelum 0.5 mendapat `PORT` di deploy berikutnya; `shiplite exec` langsung sesudah pembaruan.
 
+**Folder data (`shared`).** Kode app di server hanya dapat dibaca. Semua yang ditulis app saat berjalan, seperti unggahan
+dan berkas SQLite, harus berada di folder `shared`.
+
+- Paling banyak 10 folder, masing-masing paling dalam tiga tingkat: `"data"`, `"public/uploads"`. Namanya tanpa titik, dan
+  satu folder tidak boleh memuat folder lain di daftar yang sama.
+- Folder itu boleh juga ada di `package`, asalkan kosong. Subfolder dan berkas penanda kecil seperti `.gitkeep`,
+  `.gitignore`, `.htaccess`, atau `index.html` boleh ada di dalamnya; subfoldernya ikut dibuat di server. Jika ada berkas
+  lain, deploy ditolak dan pesannya menyebut berkas itu.
+- Folder baru di dalam folder `shared` versi yang sedang aktif ditolak, mis. `data` diganti menjadi `data/uploads`. Pakai
+  tetap folder luarnya.
+
 **App Python.** Server tidak menjalankan pip atau venv. Dependency dipasang saat build di GitHub ke
 folder `vendor/` di paket, dengan Python versi yang sama dengan server:
 
@@ -324,7 +336,9 @@ controller (mode `root`) atau server HTTP sendiri (mode `start`), dan bahasa yan
 Zig, Deno `compile`, Bun `--compile`) lewat tipe `binary`. Bahasa di luar daftar (Ruby, Java, dll.) belum
 didukung.
 
-**App PHP.** Dijalankan dengan FrankenPHP; Caddy di depan tetap memegang domain dan sertifikat.
+**App PHP.** Proyek PHP apa pun, dengan atau tanpa framework. Setiap app memiliki PHP-FPM (program yang menjalankan kode
+PHP) dan Caddy kecil sendiri; Caddy utama tetap memegang domain dan sertifikat. App yang belum di-deploy lagi sejak 0.6.0
+masih berjalan dengan FrankenPHP sampai deploy atau rollback berikutnya. Contoh untuk Laravel:
 
 ```json
 {
@@ -335,23 +349,81 @@ didukung.
 }
 ```
 
-- Tepat satu dari dua mode: `root` (FrankenPHP melayani folder itu di `127.0.0.1:<port>`, perintah start dibuat
-  platform; semua path yang tidak ada jatuh ke `index.php`) atau `start` (`["php", "server.php"]`: server HTTP
-  sendiri seperti ReactPHP/Swoole, dijalankan dengan PHP CLI versi itu).
-- Folder yang harus bisa ditulis (Laravel: `storage`) lewat `shared`. `bootstrap/cache` **tidak** di-share: ia
-  dibuat `composer install` saat build dan ikut rilis, jadi rollback membawa cache yang cocok.
-- Subfolder `storage` yang dibutuhkan Laravel dan belum ada dibuat saat deploy sebagai user app, hanya kalau `artisan`
-  ada di rilis dan `storage` ada di `shared`.
-- Di `build` boleh `route:cache` dan `view:cache`; **jangan** `config:cache` (env ada di server).
-- `php_ini` adalah **folder** di paket; semua `*.ini` di dalamnya dimuat lewat `PHP_INI_SCAN_DIR`.
-- **Ekstensi PHP** (binary statis FrankenPHP, tidak bisa ditambah; kebutuhan lain butuh build FrankenPHP sendiri):
-  amqp apcu ast bcmath brotli bz2 calendar ctype curl dba deepclone dom exif fileinfo filter ftp gd gettext gmp
-  iconv igbinary imagick intl ldap lexbor libxml lz4 mbstring memcached msgpack mysqli mysqlnd openssl parallel
-  pcntl pdo pdo_mysql pdo_pgsql pdo_sqlite pgsql phar posix readline redis session shmop simplexml soap sockets
-  sodium sqlite3 ssh2 sysvmsg sysvsem sysvshm tidy tokenizer uri xlswriter xml xmlreader xmlwriter xsl xz yaml
-  opcache zip zlib zstd (ditambah inti PHP).
-- Database (MySQL, PostgreSQL, Redis) tidak dipasang atau dibackup platform. WordPress dan app yang menulis ke
-  folder kodenya sendiri tidak didukung (kode tidak berubah setelah deploy).
+- **`root` atau `start`, tepat satu.** Dengan `root`, berkas PHP di folder publik dijalankan, berkas lain dikirim apa
+  adanya, dan alamat lain dijawab `index.php`. Dengan `start`, mis. `["php", "server.php"]`, app adalah server HTTP
+  sendiri (seperti ReactPHP).
+- **`"root": "."`** membuat berkas di `package` dapat dibuka pengunjung, kecuali jenis yang selalu dijawab 404 (di bawah).
+  Lebih aman jika `index.php` berada di folder `public`.
+- **`.htaccess` dan `.user.ini` tidak dibaca.** Mengirim semua alamat ke `index.php` sudah menjadi bawaan. Pindahkan aturan
+  lain, misalnya pengalihan atau kata sandi, ke kode app. Folder kode yang di hosting lama ditutup dengan `.htaccess` dapat
+  dibuka pengunjung di sini; pindahkan ke luar folder publik. Pengecualiannya hanya folder `shared`: jika `.htaccess`
+  menolak semua orang di sana, folder itu tetap ditutup. Alamat yang bagiannya diawali titik dijawab 404, kecuali di bawah
+  `/.well-known/`.
+- **`path_param`** untuk app yang aturan Apache-nya berbunyi `RewriteRule ^(.*)$ index.php?url=$1 [QSA]`: isi
+  `"path_param": "url"`, lalu `index.php` menerima alamatnya di `$_GET["url"]`. `REQUEST_URI` tidak berubah.
+- **Pengaturan bawaan:** galat tidak tampil ke pengunjung, tetapi masuk ke log app. Unggahan paling besar 20 MB per berkas
+  dan 25 MB per permintaan. Ubah lewat `php_ini`, yaitu **folder** di paket; semua `*.ini` di dalamnya dibaca sesudah
+  pengaturan bawaan.
+- **Sesi** yang disimpan PHP di berkas hilang saat app dimulai ulang, juga pada setiap deploy. Supaya pengunjung tetap
+  masuk, simpan sesi di database, Redis, atau folder `shared`.
+- **Permintaan bersamaan** mengikuti `memory`: 6 dengan `300M`, 20 dengan `1G`. Selebihnya menunggu giliran.
+- **`mail()` gagal**, karena server tidak memiliki program pengirim surat. Kirim surat lewat SMTP dengan pustaka seperti
+  PHPMailer atau bawaan framework.
+- **Laravel:** `storage` masuk ke `shared`, dan subfoldernya dibuat saat deploy. `bootstrap/cache` **tidak**: ia dibuat
+  `composer install` saat build dan ikut rilis. Di `build` boleh `route:cache` dan `view:cache`; **jangan** `config:cache`,
+  karena variabelnya ada di server.
+- **Ekstensi** yang selalu ada: bcmath, bz2, curl, gd, gmp, intl, mbstring, mysqli, pdo_mysql, pgsql, pdo_pgsql, sqlite3,
+  pdo_sqlite, redis, igbinary, apcu, opcache, readline, soap, zip, serta dom, simplexml, xmlreader, xmlwriter, dan xsl. Yang
+  sudah menjadi bagian PHP, seperti exif, fileinfo, pcntl, sockets, dan sodium, juga ada. Ekstensi lain, misalnya imagick,
+  ldap, memcached, mongodb, dan ionCube, tidak disediakan.
+- Database (MySQL, PostgreSQL, Redis) tidak dipasang atau dibackup platform. WordPress dan app lain yang mengubah kodenya
+  sendiri belum didukung.
+
+Berkas yang dibuat Shiplite untuk app itu ada di folder `.shiplite` di setiap rilis: `php-serve` (menjalankan PHP-FPM dan
+Caddy), `php-fpm.conf`, `web.caddy`, dan `php.ini`; dalam mode `start` hanya `php.ini`. Isinya dibuat ulang dari
+`deploy.json`, jadi jangan diubah.
+
+**Folder data yang dapat dibuka pengunjung (PHP).** Ini bergantung pada letak folder publiknya (`root`):
+
+- **Proyek dengan folder publik sendiri** (`public`, `web`, atau `webroot`): folder data di dalamnya dapat dibuka pengunjung,
+  kecuali namanya menunjukkan data pribadi, misalnya `backup` atau `private`.
+- **Proyek yang folder publiknya adalah folder utama**, atau folder lain seperti `src` atau `htdocs`: folder data tertutup,
+  kecuali namanya menunjukkan isi untuk pengunjung, misalnya `uploads` atau `foto`. Contohnya, `data` dijawab 404.
+
+Folder data yang ditautkan dari folder publik dinilai dari nama aslinya, bukan nama tautannya. Karena itu `public/storage` di
+Laravel, yang menunjuk ke `storage/app/public`, dibuka.
+
+Persisnya, kata-kata di seluruh jalur folder data diperiksa berurutan, mis. `public/foto_siswa`:
+
+1. **Ditutup** jika salah satu katanya `private`, `protected`, `secret`, `rahasia`, `backup`, `session`, `database`, `db`,
+   `log`, atau `storage`, juga dengan akhiran `s` seperti `backups`. Pengecualian: `storage` yang diikuti `public`.
+2. **Dibuka** jika salah satu katanya `public`, `web`, `webroot`, `static`, `img`, `file`, `files`, atau `berkas`, atau jika
+   jalurnya memuat `upload`, `unggah`, `image`, `gambar`, `photo`, `foto`, `picture`, `avatar`, `thumb`, `galeri`, `gallery`,
+   `banner`, `video`, `media`, `asset`, `attachment`, `lampiran`, atau `userfiles`.
+3. **Ditutup** jika tidak ada yang cocok.
+
+Folder data juga ditutup jika `.htaccess` di paket menolak semua orang (`Require all denied` atau `Deny from all`), baik di
+folder itu sendiri maupun di folder di atasnya, sampai folder publik. Yang terdekat menentukan. Jika di dalamnya ada bagian
+yang membuka sebagian berkas untuk semua orang, misalnya gambar, `.htaccess` itu tidak menutup folder, dan namanya yang
+menentukan.
+
+Log deploy menyebut kedua daftar: `Folder data yang dapat dibuka pengunjung: … Ditutup untuk pengunjung: …`. Berkas di folder
+yang ditutup dijawab 404; app tetap dapat membacanya dan mengirimkannya sendiri sesudah memeriksa penggunanya.
+
+Batas untuk symlink di paket: folder publik yang menunjuk ke luar paket ditolak saat deploy, sedangkan rollback ke versi
+seperti itu tetap berjalan dengan peringatan di log. Lebih dari 200 jalan ke folder data lewat symlink juga ditolak, begitu
+pula symlink yang menuju ratusan ribu berkas.
+
+**Berkas yang selalu dijawab 404 (PHP):**
+
+- **Di seluruh folder publik:** basis data SQLite (`.sqlite`, `.sqlite3`, `.db`, `.db3`, beserta `-wal`, `-shm`, dan
+  `-journal`-nya) dan cadangan SQL (`.sql`), juga yang dikompres, kode PHP yang akan terkirim sebagai teks (`.inc`, `.phps`,
+  `.phtml`), salinan semua itu (seperti `config.php.bak`, `config.php~`, `config.php.1`, atau `app.sqlite.old`), serta
+  `deploy.json`. Jika berkasnya tidak ada, alamat itu dijawab app.
+- **Di folder data**, juga yang dibuka: berkas PHP, yang tidak pernah dijalankan lewat alamatnya. Di sana alamat berkas PHP,
+  basis data, dan cadangan SQL dijawab 404 juga jika berkasnya tidak ada.
+
+Meski begitu, simpan basis data dan cadangannya di luar folder publik.
 
 **App binary.** Go, Rust, Zig, atau program apa pun yang dibangun di GitHub (`templates/deploy.binary.json`):
 
@@ -405,10 +477,11 @@ lockfile, workflow memberi peringatan dan build tetap dijalankan.
   sebelumnya. Worker yang dihapus dari `deploy.json` dihentikan saat deploy.
 - `rollback`, `restart`, `status`, dan `remove` ikut mengurus worker. Log worker: `sudo shiplite logs <app> --worker <w>`.
   `sudo shiplite exec <app> php ...` memakai PHP CLI versi app.
-- **PHP CLI** (`"php"` di `start`, worker, `release`, `exec`) = `/opt/runtimes/php/<versi>/php`, pembungkus
-  `frankenphp php-cli`. `PHP_BINARY` diisi path yang sama, karena Laravel/Symfony menjalankan proses anak PHP
-  (`schedule:work`, `Schedule::command()`, `queue:listen`) lewat `PHP_BINARY`; binary `frankenphp` sendiri menolak
-  `<file>.php` sebagai argumen.
+- **PHP CLI** (`"php"` di `start`, worker, `release`, `exec`) = `/usr/bin/php<versi>`, mis. `/usr/bin/php8.4`. `PHP_BINARY`
+  berisi path yang sama, karena Laravel dan Symfony menjalankan proses anak lewat `PHP_BINARY`.
+- **Baris cron buatan sendiri** yang memakai `/opt/runtimes/php/<versi>/php` (path sampai 0.6.0) berhenti bekerja sesudah
+  FrankenPHP dihapus. Ganti dengan `/usr/bin/php<versi>`, atau lebih baik jadikan `workers`: worker memakai pengguna,
+  variabel, dan versi app itu.
 - Entry file `start`, `workers.<n>`, dan `release` dicek ada di paket sebelum apa pun berjalan.
 
 ## 4. Perintah `shiplite` (di server; `app` tetap jalan sebagai alias)
@@ -440,7 +513,8 @@ sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali paka
 sudo shiplite panel-user add <nama> [manager | member <ruang>]   kode setup untuk pengguna panel baru
 sudo shiplite panel-user reset <nama>        kode untuk mengatur ulang password + 2FA pengguna itu
 sudo shiplite periksa                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
-                                     IP publik, disk, RAM); hanya membaca, kode keluar 1 kalau ada ✗
+                                     IP publik, disk, RAM, pembaruan otomatis); hanya membaca, kode keluar 1
+                                     kalau ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
 sudo shiplite register <nama> --rotate-key   key deploy baru (key lama langsung tidak berlaku)
 sudo shiplite remove <nama> [--purge]        cabut app (--purge: termasuk data)
@@ -571,6 +645,14 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   begitu juga file yang tidak dapat dibaca user app; keduanya dicatat sebagai peringatan. Path di `backup` yang melewati
   symlink yang **keluar** dari folder `shared` ditolak, juga saat pemulihan; sebutkan folder aslinya. Symlink yang tetap di
   dalam `shared` diikuti seperti pada 0.5.
+- **SQLite di dalam folder yang tercantum** (`.sqlite`, `.sqlite3`, `.db`, `.db3`) dicari sendiri dan disnapshot dengan cara
+  yang sama, paling banyak 100 basis data dan 5 menit per app. Jika snapshot-nya gagal, berkasnya disalin biasa dan dicatat
+  sebagai peringatan; basis data yang tercantum dengan jalurnya sendiri membuat backup gagal. Tanpa WAL, app menunggu untuk
+  menulis selama basis datanya disalin. Basis data di folder `shared` yang tidak tercantum disebut di peringatan, kecuali yang
+  ada di folder cache, log, dan sesi. Peringatan tampil di halaman Cadangan, dan ringkasan harian menyebut app-nya.
+- **Batas:** satu arsip paling besar 256 MB sesudah dikompresi. Backup yang akan melewatinya, atau yang salinannya tidak muat
+  di disk server, ditolak sebelum ada yang disalin. Salinan sementaranya memakai dua kali ukuran data (basis data tiga kali)
+  di `/var/tmp`.
 - **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**; isi backup di R2 tidak bisa
   dibaca dari server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan sekali saat
   setup dan hanya dipakai untuk restore/verify; simpan di password manager. Dari panel, kunci privat dibuat dan tetap
@@ -619,6 +701,9 @@ Kunci privat diketik (tidak tampil) atau `--key-file <path>`.
 Restore memegang kunci backup selama data diganti: kalau backup sedang jalan, ia menunggu paling lama 60 detik lalu gagal
 tanpa mengubah apa pun. Backup lama yang memuat symlink keluar dari foldernya (atau hard link, FIFO, dan file perangkat)
 ditolak sebelum app dihentikan. Pemilik dan izin file kembali seperti saat dibackup.
+Backup dari waktu folder `shared` masih berbeda juga ditolak tanpa mengubah data, jika isinya tidak memiliki tempat di versi
+yang aktif. Pesannya menyebut berkasnya dan urutan perintah untuk memulihkannya.
+
 **VM hilang total:** install platform → `sudo shiplite register <nama>` → `sudo shiplite backup-setup --public-key …`
 → `sudo shiplite backup-restore <nama> --with-env` → deploy ulang (Re-run job di GitHub).
 
@@ -649,6 +734,40 @@ halaman app-nya di panel. App dan worker yang sudah berjalan baru mendapat isola
 **Pemakaian** menampilkannya beserta tombolnya. Saat server menyala, app dan worker kini dimulai sesudah database di server
 yang sama (PostgreSQL, MySQL, MariaDB, atau Redis dari paket Ubuntu), kalau ada.
 
+**Sesudah memperbarui dari 0.6.0** tidak ada app yang di-restart, dan `deploy.json` tidak perlu diubah. Yang perlu diketahui:
+
+- **App PHP pindah ke PHP-FPM pada deploy atau rollback berikutnya.** Sesudah app terakhir pindah, FrankenPHP di
+  `/opt/runtimes/php` dihapus. Periksa dahulu ekstensi yang dipakai app dan baris cron buatan sendiri (bagian 3).
+- **Langkah terakhir installer memasang paket PHP 8.6** jika server memakainya. Jika gagal, misalnya karena
+  packages.sury.org tidak dapat dihubungi, installer keluar dengan galat, tetapi Shiplite sudah terpasang dan app tetap
+  berjalan. Ulangi dengan `sudo shiplite runtime ensure`; sampai berhasil, deploy app PHP ditolak.
+- **Jika pembaruan otomatis menyala, isinya bertambah:** pembaruan keamanan Ubuntu dan paket PHP (bagian 11).
+- **Sejak pindah, galat PHP tidak lagi tampil di halaman.** Halaman yang gagal menjawab 500, jadi deploy yang dahulu lolos
+  dapat ditolak. Penyebabnya ada di `sudo shiplite logs <nama>`.
+
+**Kembali dari 0.6.1 ke 0.6.0:**
+
+```bash
+# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun.
+systemctl list-units --no-legend 'shiplite-job-*'
+# 2. Pasang 0.6.0 dengan menyebut versinya.
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.6.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.6.0-rc.1 install
+# 3. Periksa.
+sudo shiplite version
+sudo shiplite periksa
+```
+
+App yang sudah memakai PHP-FPM tetap berjalan, juga sesudah dimulai ulang. Jalur 0.6.0 → 0.6.1 → 0.6.0 diuji oleh
+`release/e2e-upgrade.sh`. Selama memakai 0.6.0:
+
+- **App yang memakai `path_param`, atau folder `shared` yang bertingkat, berhuruf besar, atau juga ada di `package`, tidak
+  ikut backup malam, tanpa peringatan.** 0.6.0 tidak dapat membaca `deploy.json`-nya. Deploy dan `restart` app itu juga
+  ditolak.
+- Deploy app dengan PHP 8.3, 8.4, atau 8.5 ditolak, karena 0.6.0 hanya mengenal PHP 8.6.
+- App PHP 8.6 yang di-deploy kembali memakai FrankenPHP. Aturan folder data di bagian 3 tidak berlaku: berkas data di folder
+  publik dapat dibuka siapa saja, dan berkas PHP yang diunggah ke sana dijalankan.
+
 **Kembali dari 0.6 ke 0.5:**
 
 Di setiap server, juga dengan satu ruang, jalankan ini sesudah memasang 0.5:
@@ -660,6 +779,8 @@ sudo chmod 755 /srv/apps/*/releases
 0.6 menutup folder `releases/` milik service dan app yang belum pernah di-deploy, dan 0.5 tidak membukanya lagi. Tanpa
 perintah itu, app tersebut menjawab 403 jika di-deploy sebagai situs statis di 0.5. Situs statis yang sudah berjalan tidak
 terpengaruh. Memasang 0.6 lagi menutup folder service kembali.
+
+Batas untuk app PHP dan folder `shared` di atas juga berlaku di 0.5.
 
 Dengan satu ruang, hanya itu yang perlu dilakukan. Jika ada ruang lain, 0.5 tidak mengenalnya, dan setiap akun panel memiliki
 kuasa penuh atas semua app. Yang paling aman: minta anggotanya menyalin datanya, lalu hapus ruang itu sebelum kembali
@@ -772,7 +893,7 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 
 - App node lama tetap memakai `/usr/bin/node` sampai deploy berikutnya; deploy itu memindahkannya ke
   `/opt/runtimes/node/<mayor>/bin/node`. App python dan static tidak berubah.
-- Patch keamanan PHP/FrankenPHP datang **lewat update platform** (bagian 11), lalu `sudo shiplite runtime update php 8.6`.
+- Pembaruan PHP datang dari apt, tidak lagi bersama Shiplite (bagian 11).
 
 ## 9. Troubleshooting
 
@@ -796,6 +917,11 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 | Job deploy: `backup: field tidak dikenal` | Platform di server masih versi lama; perbarui platform dulu (bagian 8) |
 | Job deploy: `type: harus "node", "python", "php", "binary", atau "static"` | Server memakai platform sebelum Shiplite (belum mengenal tipe itu); perbarui platform dulu (bagian 8) |
 | Job deploy: `server belum punya <Bahasa> <versi>. Jalankan: sudo shiplite runtime add …` | Jalankan perintah itu di server, lalu Re-run job. Deploy tidak memasang runtime sendiri |
+| Job deploy: `folder "<x>" ada di paket, padahal itu folder shared (data)` | Repositori atau hasil build berisi berkas di folder data. Hapus berkas yang disebut dari repositori, atau keluarkan foldernya dari `shared` jika app tidak menulis ke sana |
+| Gambar atau berkas unggahan menjawab 404 (PHP) | Foldernya ditutup karena namanya tidak menunjukkan isinya untuk pengunjung; log deploy menyebutnya. Tampilkan berkasnya lewat kode app, atau ganti nama foldernya, mis. menjadi `uploads`, lalu pindahkan sendiri isi folder lama (bagian 3) |
+| Alamat dengan folder yang namanya mengandung `.php` tidak berfungsi (PHP) | Batas yang diketahui: ganti nama folder itu |
+| Unggahan dijawab 411 (PHP) | Pengirimnya tidak menyebut ukuran kiriman, dan isinya lebih dari 1 MB. Kirim dengan header `Content-Length` |
+| Halaman PHP menjawab 500 | Galatnya tidak ditampilkan ke pengunjung. Lihat `sudo shiplite logs <nama>` |
 | Job deploy: `paket hanya boleh berisi berkas biasa, folder, dan symlink` | Ada node perangkat, FIFO, socket, atau nama berkas yang bukan UTF-8 di folder yang disebut `package`; hapus atau ganti namanya di langkah build |
 | Job deploy: `deploy.json di paket harus berkas biasa …` | `deploy.json` di repo berupa symlink atau lebih dari 1 MB; ganti dengan berkas biasa |
 | Job deploy: `file start/workers.<n>/release "<file>" tidak ada di paket` | File itu tidak ikut `package` di `deploy.json`; tambahkan lalu push |
@@ -858,8 +984,8 @@ yang baru dibuang dan saat app dihapus. Mode tetap tersimpan setelah app dihapus
 
 ## 11. Runtime bahasa
 
-Runtime app ada di `/opt/runtimes/<bahasa>/<versi>/`, jadi satu server bisa menjalankan app berbagai bahasa
-**dan versi** sekaligus (mis. Node 22 dan 24 berdampingan). Pilihan pemilik tercatat di
+Satu server bisa menjalankan app berbagai bahasa **dan versi** sekaligus, mis. PHP 8.3 dan 8.6 berdampingan. Node ada di
+`/opt/runtimes/node/<versi>/`; PHP dan Python dipasang sebagai paket apt. Pilihan pemilik tercatat di
 `/etc/shiplite/setup.json`; `list` menunjukkan mana yang benar-benar terpasang.
 
 ```
@@ -873,14 +999,14 @@ sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release akti
 |---|---|---|
 | Node | 22, 24 | tarball resmi nodejs.org, dicek dengan `SHASUMS256.txt` |
 | Python | 3.12, 3.13 | 3.12 dari Ubuntu; 3.13 dari PPA resmi Canonical `ppa:canonical-python-maintainers/python-backports` |
-| PHP | 8.6 | FrankenPHP v1.14.0 (binary statis), dicek sha256 |
+| PHP | 8.3, 8.4, 8.5, 8.6 | paket apt dari [packages.sury.org](https://packages.sury.org/php/), dari pemelihara paket PHP di Debian |
 | Go | | tidak ada runtime; hanya dicatat, program dibangun di GitHub |
 
-- Semua unduhan dicek sha256 sebelum dipakai; gagal cek = tidak ada file tersisa dan `setup.json` tidak berubah.
-- Node/PHP disimpan di folder versi lengkap (`node/24.24.0/`) dengan symlink mayor (`node/24`), jadi update dan
+- Unduhan Node dicek sha256 sebelum dipakai; gagal cek = tidak ada file tersisa dan `setup.json` tidak berubah.
+- Node disimpan di folder versi lengkap (`node/24.24.0/`) dengan symlink mayor (`node/24`), jadi update dan
   kembali ke versi lama hanya mengganti symlink. `update` yang gagal (app tidak sehat) mengembalikan symlink dan
   me-restart ulang app yang sudah terlanjur dipindah, lalu keluar dengan error.
-- **Kembali ke versi sebelumnya setelah `update` berhasil:** `update` menyimpan satu folder versi sebelumnya.
+- **Kembali ke versi Node sebelumnya setelah `update` berhasil:** `update` menyimpan satu folder versi sebelumnya.
   Arahkan symlink ke folder itu (nama relatif, seperti yang dibuat platform), lalu restart tiap app pemakainya
   (`sudo shiplite runtime list`):
 
@@ -890,19 +1016,39 @@ sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release akti
   sudo shiplite restart <nama>                    # health check; worker ikut di-restart
   ```
 
-  PHP sama: `sudo ln -sfn <folder lama, mis. 8.6.0-frankenphp1.14.0> /opt/runtimes/php/8.6`. `install.sh` tidak
-  memindah symlink; `runtime update` berikutnya memindahkannya lagi ke patch terbaru.
+  `install.sh` tidak memindah symlink; `runtime update` berikutnya memindahkannya lagi ke patch terbaru.
 - Deploy **tidak memasang runtime sendiri**; kalau belum ada, pesannya memberi perintah `shiplite runtime add`.
 - `setup.json` mencatat pilihan pemilik. Entri yang tercatat tapi sudah tidak didukung dilewati dengan
   peringatan `!` beserta cara menghapusnya (`sudo shiplite runtime remove …`); `install.sh` tidak ikut gagal.
-- **Satu versi PHP per server (8.6).** FrankenPHP hanya merilis satu versi PHP per rilis, dan paket apt-nya tidak
-  bisa dipasang berdampingan, jadi beberapa versi PHP sekaligus tidak didukung.
-- **Patch keamanan PHP/FrankenPHP lewat update platform.** Platform mengunci FrankenPHP v1.14.0 dengan sha256,
-  karena aset rilis terbaru dibangun ulang setiap hari (hash tidak stabil). Urutannya:
-  1. Perbarui Shiplite: `sudo bash shiplite-install.sh install` (bagian 8)
-  2. `sudo shiplite runtime update php 8.6`
+- **Memasang PHP:** `sudo shiplite runtime add php 8.4` memasang PHP-FPM, perintah `php8.4`, dan semua ekstensi di bagian 3.
+  Shiplite menambahkan sumber paketnya beserta kuncinya, dan membatasinya: hanya paket PHP dan pustaka `libpcre2-8-0` yang
+  menggantikan paket Ubuntu. needrestart ikut dipasang; ia memulai ulang app dan layanan lain setelah pembaruan otomatis.
+- **Memperbarui PHP sekarang juga:** `sudo shiplite runtime update php 8.4`. App yang masih memakai PHP lama dimulai ulang
+  satu per satu dengan health check, dan yang gagal disebut di akhir. Paket PHP tidak dapat dikembalikan ke versi sebelumnya.
+- **Menghapus PHP:** `sudo shiplite runtime remove php 8.4` hanya menghapus paket versi itu. Sesudah versi PHP yang terakhir
+  dihapus, sumber paketnya tetap ada selama masih ada paket dari sana, dan perintah itu menyebutkannya. `libpcre2-8-0` tidak
+  dikembalikan ke versi Ubuntu, jadi pembaruan keamanannya tetap datang dari sumber itu.
+- **PHP yang Anda pasang sendiri di server** (`php8.*`) diperbarui dari sumber yang sama. `libapache2-mod-php` dapat terhapus
+  oleh pembaruan itu.
+- **Pembaruan keamanan otomatis** memakai unattended-upgrades dari Ubuntu. Jika sudah menyala, installer memastikan dua hal
+  termasuk di dalamnya: pembaruan keamanan Ubuntu, yang tidak disertakan image sebagian penyedia VPS, dan paket PHP. Isinya
+  ada di `/etc/apt/apt.conf.d/52shiplite-upgrades`; berkas milik Ubuntu tidak diubah. Di server itu, paket dapat mulai
+  terpasang sendiri sesudah Shiplite diperbarui.
+  - **Memeriksa:** `sudo shiplite periksa`. Jika tertulis `Pembaruan keamanan otomatis mati`, atau pembaruan keamanan tidak
+    termasuk, jalankan perintah di baris `perbaiki:`. Untuk `App <nama> masih memakai PHP lama`:
+    `sudo shiplite restart <nama>`.
+  - **Mematikan:** jalankan perintah ini. Installer tidak menyalakannya lagi. Pembaruan keamanan lalu menjadi tugas Anda.
 
-  `sudo shiplite runtime update php 8.6` menjelaskan hal yang sama di layar.
+    ```bash
+    echo 'APT::Periodic::Unattended-Upgrade "0";' | sudo tee /etc/apt/apt.conf.d/99tanpa-pembaruan-otomatis
+    ```
+
+    Untuk menyalakannya lagi, hapus berkas itu lebih dahulu. Selama berkas itu ada, perintah di baris `perbaiki:` tidak
+    berpengaruh.
+
+    ```bash
+    sudo rm /etc/apt/apt.conf.d/99tanpa-pembaruan-otomatis
+    ```
 - **Python 3.13 dari PPA Canonical:** hapus PPA itu sebelum upgrade rilis Ubuntu (saran Canonical).
 - Node milik platform (NodeSource, `/usr/bin/node`) terpisah dari runtime app dan selalu terpasang.
 
@@ -954,9 +1100,9 @@ ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
   - **Backup terakhir** harus memuat semua berkas di `shared/` dan variabel setiap app. Jika backup gagal atau ada yang tidak
     termasuk, tidak ada yang dihapus dan ruang itu tetap beku. Yang sering tidak termasuk: folder yang tidak disebut di
     `backup`, salinan `*.sebelum-restore-*` dari pemulihan, dan variabel jika backup `.env` dimatikan. Lengkapi `backup` atau
-    hapus salinan itu, atau pakai `--without-backup`. Yang dibuat ulang sendiri tidak dihitung: `.frankenphp` pada app PHP,
-    serta cache, sesi, dan log di `storage/` jika versi yang aktif memiliki berkas `artisan` (Laravel). Database SQLite di
-    folder itu tetap dihitung sebagai data. App tanpa versi aktif tidak mendapat pengecualian.
+    hapus salinan itu, atau pakai `--without-backup`. Yang dibuat ulang sendiri tidak dihitung: `.frankenphp` dari app PHP
+    sebelum 0.6.1, serta cache, sesi, dan log di `storage/` jika versi yang aktif memiliki berkas `artisan` (Laravel).
+    Database SQLite di folder itu tetap dihitung sebagai data. App tanpa versi aktif tidak mendapat pengecualian.
   - **Variabel** tidak dapat diubah selama penghapusan berjalan, supaya backup terakhir tetap lengkap.
   - **Record DNS** yang tidak dapat dihapus, atau yang dibiarkan karena zone-nya mengarah ke server lain, disebut per app di
     log. Hapus sendiri di Cloudflare jika tidak dipakai server lain.

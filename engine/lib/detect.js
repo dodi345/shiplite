@@ -1,86 +1,50 @@
 // @ts-check
 // Proposes language, framework and deploy.json from a repository's file list and a few small files. Pure: no network,
-// process or eval. The repository is written by others, so only names that pass SAFE_RE reach build, start or package;
-// text is read line by line with a length limit; values from .env.example never leave this module.
+// process or eval. The repository is written by others, so only names that pass SAFE_RE (detect-repo.js) reach build,
+// start or package; text is read line by line with a length limit; values from .env.example never leave this module.
+// PHP and the folders an app writes to have files of their own: detect-php*.js and detect-folders.js.
+import { CI_DATABASE, CI_ENV, withWritable } from "./detect-folders.js";
+import { folderRules, HTACCESS, htaccessRules } from "./detect-php-htaccess.js";
+import { withOpenFolders } from "./detect-php-public.js";
+import { includedFiles } from "./detect-php-version.js";
+import { CAKE_BOOTSTRAP, CAKE_CONFIG, CAKE_HOME, CAKE_HOSTS, CAKE_LOCAL, LARAVEL_BOOTSTRAP, phpApp, YII_CONFIG } from "./detect-php.js";
+import {
+  baseOf, configNames, configOf, depthOf, dirOf, ENV_EXAMPLES, envExample, find, folder, isCandidate, isSafe, join,
+  matching, MAX_LINES, MAX_PACKAGE, maxBytes, oneLine, own, parseObject, phpRoot, readRepo, shipped, SIDE_DIR_RE, warn,
+} from "./detect-repo.js";
+import { hasRuntimeDeps, jsBuild, namedOutputs, nodeVersion, packageManager, pickVersion } from "./detect-versions.js";
 import { ManifestError, parseManifest } from "./manifest.js";
 
 /** @typedef {import("./registry.js").Language} Language */
 /** @typedef {import("./registry.js").Framework} Framework */
-/** @typedef {ReturnType<typeof import("./runtime.js").readCatalog>} Catalog */
-/** @typedef {{ path: string, size: number }} RepoFile */
-/** @typedef {{ code: string, text: string }} Warning */
-/** @typedef {{ language: Language, framework: Framework | null, reason: string, manifest: Record<string, any>, warnings: Warning[] }} Guess */
+/** @typedef {import("./detect-repo.js").Catalog} Catalog */
+/** @typedef {import("./detect-repo.js").Guess} Guess */
+/** @typedef {import("./detect-repo.js").Proposal} Proposal */
+/** @typedef {import("./detect-repo.js").Repo} Repo */
+/** @typedef {import("./detect-repo.js").RepoFile} RepoFile */
+/** @typedef {import("./detect-repo.js").Warning} Warning */
 /** @typedef {{ name: string, buildTime: boolean }} EnvName */
 /**
- * @typedef {Guess & { envNames: EnvName[],
+ * @typedef {Proposal & { envNames: EnvName[],
  *   existing: { deployJson: Record<string, any> | null, deployJsonProblems: string[], workflow: boolean } }} Detection
  */
 
 const MAX_FILES = 20;
-const MAX_BYTES = 256 * 1024;
-/** Limit of "package" in deploy.json. */
-const MAX_PACKAGE = 30;
 /** Deeper JSON breaks JSON.stringify further on; deploy.json needs four levels. */
 const MAX_DEPTH = 50;
 const WORKFLOW = ".github/workflows/deploy.yml";
-const LARAVEL_BOOTSTRAP = "bootstrap/app.php";
 /** Listen address for servers that only read it from a variable; loaded with node --env-file. */
 const LISTEN_FILE = "listen.env";
 /** Toolchain versions when the repository names none; the same as in engine/templates. */
 const TOOL_VERSIONS = { go: "1.27", rust: "1.100", bun: "1.5" };
-
-/** Paths safe to use in a build command: no spaces, quotes, shell characters or leading "-". */
-const SAFE_RE = /^[A-Za-z0-9._@][A-Za-z0-9._@+/-]*$/;
 /** Start arguments: the same set manifest.js accepts. */
 const ARG_RE = /^[A-Za-z0-9._/:=@+,-]+$/;
 
-/** @param {unknown} value @returns {value is string} */
-const isSafe = (value) =>
-  typeof value === "string" && value.length <= 200 && SAFE_RE.test(value) && !value.includes("//") && !(value.includes("..") && value.split("/").includes(".."));
-
-/** @param {string} path */
-const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
-/** @param {string} path "" = root */
-const dirOf = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-/** @param {string} dir @param {string} name */
-const join = (dir, name) => (dir ? `${dir}/${name}` : name);
-/** @param {string} path */
-function depthOf(path) {
-  let depth = 0;
-  for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) depth++;
-  return depth;
-}
-
-/** Nothing of interest lies deeper than three folders; the rest is skipped before any other check. @param {string} path */
-function isCandidate(path) {
-  let slash = -1;
-  for (let i = 0; i < 4; i++) {
-    slash = path.indexOf("/", slash + 1);
-    if (slash === -1) return isSafe(path) && !path.includes("node_modules/");
-  }
-  return false;
-}
-
-/** First matches only: a repository with 100,000 similar files must not slow detection down. */
-const MAX_MATCHES = 500;
-/** @param {string[]} paths @param {(path: string) => boolean} test */
-function matching(paths, test) {
-  const out = [];
-  for (const path of paths) {
-    if (test(path) && out.push(path) === MAX_MATCHES) break;
-  }
-  return out;
-}
-
-// ── Files to read ───────────────────────────────────────────────────────────────────────────────────────────────
-
-const CONFIG_EXT = ["ts", "mts", "js", "mjs", "cjs"];
-const configNames = (/** @type {string} */ base) => CONFIG_EXT.map((ext) => `${base}.config.${ext}`);
-const ENV_EXAMPLES = [".env.example", ".env.sample", ".env.template", ".env.dist"];
+// ── Files to read ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Root files, most decisive first. */
 const ROOT_FILES = [
-  "deploy.json", "package.json", "composer.json", "go.mod", "Cargo.toml", "pyproject.toml", "requirements.txt",
+  "deploy.json", "package.json", "composer.json", "composer.lock", "go.mod", "Cargo.toml", "pyproject.toml", "requirements.txt",
   ...configNames("next"), ...configNames("astro"), ...configNames("nuxt"), ...configNames("svelte"), ...configNames("vite"),
   ...ENV_EXAMPLES, ".nvmrc", ".node-version", ".python-version",
 ];
@@ -89,10 +53,10 @@ const JS_ENTRIES = ["server", "index", "main", "app"].flatMap((name) =>
   ["src/", ""].flatMap((dir) => ["ts", "js", "mjs"].map((ext) => `${dir}${name}.${ext}`)),
 );
 const PY_ENTRY_NAMES = ["wsgi.py", "main.py", "app.py", "server.py", "run.py", "application.py", "hello.py", "__init__.py"];
-/** Test code: never part of the running app. */
-const TEST_DIRS = ["test", "tests", "__tests__", "spec", "e2e", "coverage"];
-/** Not searched for entry files or projects; most of these are still shipped. */
-const SIDE_DIR_RE = new RegExp(`(?:^|/)(?:${[...TEST_DIRS, "node_modules", "vendor", "docs", "doc", "examples"].join("|")})/`);
+/** Extra files are only read when they are small. */
+const MAX_RULES_BYTES = 16 * 1024;
+const MAX_INCLUDE_BYTES = 64 * 1024;
+const MAX_EXTRA = 3;
 
 /** Possible Python entry files, closest to the root first. @param {string[]} paths */
 function pythonEntries(paths) {
@@ -106,16 +70,30 @@ const named = (paths, name, depth) =>
   matching(paths, (p) => p.endsWith(name) && baseOf(p) === name && depthOf(p) <= depth && !SIDE_DIR_RE.test(p)).sort((a, b) => depthOf(a) - depthOf(b));
 
 /**
- * Files worth reading: at most 20, each ≤ 256 KB, root files first.
+ * Files worth reading: at most 20, each ≤ 256 KB (composer.lock ≤ 2 MB), root files first. Call it again with what was
+ * read: it then names the few files that only their content leads to, still within the 20.
  * @param {RepoFile[]} tree
+ * @param {Record<string, string>} [read] path → content of the first round
  * @returns {string[]}
  */
-export function filesToRead(tree) {
+export function filesToRead(tree, read) {
   const paths = [];
   for (const file of tree) {
-    if (Number.isFinite(file?.size) && file.size <= MAX_BYTES && typeof file.path === "string" && isCandidate(file.path)) paths.push(file.path);
+    if (Number.isFinite(file?.size) && file.size <= maxBytes(file.path) && typeof file.path === "string" && isCandidate(file.path)) paths.push(file.path);
   }
   const has = new Set(paths);
+  const root = phpRoot(has);
+  const small = (/** @type {string[]} */ wanted, /** @type {number} */ limit) => {
+    const names = new Set(wanted);
+    const fits = new Set(names.size === 0 ? [] : tree.filter((file) => names.has(file?.path) && file.size <= limit).map((file) => file.path));
+    return wanted.filter((path) => fits.has(path));
+  };
+  if (read !== undefined) {
+    if (root === null || has.has("composer.json")) return [];
+    const included = includedFiles(own(read, join(root === "." ? "" : root, "index.php")), root === "." ? "" : root);
+    const more = small(included, MAX_INCLUDE_BYTES).filter((path) => has.has(path) && !Object.hasOwn(read, path));
+    return more.slice(0, Math.max(0, Math.min(MAX_EXTRA, MAX_FILES - Object.keys(read).length)));
+  }
   const manage = named(paths, "manage.py", 1)[0];
   const wanted = [
     ...ROOT_FILES,
@@ -129,169 +107,23 @@ export function filesToRead(tree) {
     ...JS_ENTRIES.filter((p) => has.has(p)).slice(0, 5),
     ...named(paths, "Cargo.toml", 2).slice(0, 6),
     ...goPrograms(paths).slice(0, 3).map((dir) => `${dir}/main.go`),
+    // Last, so they are the first to be dropped: only searched for functions and rules that do not work here.
+    "public/index.php",
+    "index.php",
+    ...(root !== null || (has.has("index.html") && !has.has("package.json")) ? [HTACCESS] : []),
+    ...(root !== null && root !== "." ? [`${root}/index.php`, `${root}/${HTACCESS}`] : []),
+    ...(root !== null && has.has("composer.json") ? [YII_CONFIG, CAKE_HOME, CAKE_HOSTS, ...(has.has(CAKE_BOOTSTRAP) ? [CAKE_CONFIG, CAKE_LOCAL] : [])] : []),
   ];
   const chosen = [...new Set(wanted)].filter((p) => has.has(p)).slice(0, MAX_FILES);
+  if (root !== null) {
+    // Plain PHP: the second round needs places too.
+    const room = MAX_FILES - chosen.length - (has.has("composer.json") ? 0 : MAX_EXTRA);
+    // They only decide how much of one folder is backed up, so everything else goes first.
+    const settings = has.has(CI_DATABASE) ? small([CI_DATABASE, CI_ENV], MAX_INCLUDE_BYTES) : [];
+    chosen.push(...[...small(folderRules(paths, root), MAX_RULES_BYTES), ...settings].slice(0, Math.max(0, room)));
+  }
   return chosen.sort((a, b) => Number(a.includes("/")) - Number(b.includes("/")));
 }
-
-// ── Repository ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-/**
- * @typedef {object} Repo
- * @property {Set<string>} files all paths
- * @property {string[]} paths safe paths, at most three folders deep
- * @property {Map<string, boolean>} top top-level name → true for a folder
- * @property {(path: string) => string | null} text file content; null = missing or unreadable
- * @property {(path: string) => string[]} lines lines without comments; overlong lines are dropped
- * @property {Record<string, any> | null} pkg package.json; null = missing or broken
- * @property {Record<string, string>} deps all dependencies in package.json
- * @property {Record<string, string>} runtimeDeps the same without devDependencies
- * @property {Record<string, string>} scripts
- * @property {Catalog} catalog
- */
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** @param {string | null} text @returns {Record<string, any> | null} */
-function parseObject(text) {
-  if (text === null) return null;
-  try {
-    const value = JSON.parse(text);
-    return isObject(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The object's own field, never an inherited one. @param {unknown} value @param {string} key @returns {unknown} */
-const own = (value, key) => (isObject(value) && Object.hasOwn(value, key) ? value[key] : undefined);
-
-/** Only name → text pairs, in an object without a prototype. @param {unknown[]} values @returns {Record<string, string>} */
-function strings(...values) {
-  /** @type {Record<string, string>} */
-  const out = Object.create(null);
-  for (const value of values) {
-    if (!isObject(value)) continue;
-    for (const key of Object.keys(value)) if (typeof value[key] === "string") out[key] = value[key];
-  }
-  return out;
-}
-
-/** @param {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog }} input @returns {Repo} */
-function readRepo({ tree, files, catalog }) {
-  const all = new Set();
-  /** @type {Map<string, boolean>} */
-  const top = new Map();
-  /** @type {string[]} */
-  const paths = [];
-  for (const file of tree) {
-    if (typeof file?.path !== "string" || file.path === "") continue;
-    const { path } = file;
-    all.add(path);
-    const slash = path.indexOf("/");
-    top.set(slash === -1 ? path : path.slice(0, slash), slash !== -1);
-    if (isCandidate(path)) paths.push(path);
-  }
-  const text = (/** @type {string} */ path) => {
-    const value = own(files, path);
-    // PowerShell writes requirements.txt as UTF-16; read as UTF-8 that leaves NUL and U+FFFD behind.
-    return typeof value === "string" && value.length <= MAX_BYTES ? value.replace(/[\0\uFEFF\uFFFD]/g, "") : null;
-  };
-  const pkg = parseObject(text("package.json"));
-  /** @type {Map<string, string[]>} */
-  const cache = new Map();
-  const lines = (/** @type {string} */ path) => {
-    const known = cache.get(path) ?? codeLines(text(path) ?? "");
-    cache.set(path, known);
-    return known;
-  };
-  return {
-    files: all,
-    paths,
-    top,
-    text,
-    lines,
-    pkg,
-    deps: strings(own(pkg, "optionalDependencies"), own(pkg, "devDependencies"), own(pkg, "dependencies")),
-    runtimeDeps: strings(own(pkg, "optionalDependencies"), own(pkg, "dependencies")),
-    scripts: strings(own(pkg, "scripts")),
-    catalog,
-  };
-}
-
-const MAX_LINES = 20_000;
-/** Patterns only run on lines of ≤ 500 characters, so time stays proportional to file size. @param {string} text */
-const codeLines = (text) => text.split("\n", MAX_LINES).filter((line) => line.length <= 500 && !/^\s*(?:\/\/|#|\*|\/\*)/.test(line));
-
-/** First match: group 1. @param {string[]} lines @param {RegExp} re @returns {string | null} */
-function find(lines, re) {
-  for (const line of lines) {
-    const match = re.exec(line);
-    if (match) return match[1] ?? match[0];
-  }
-  return null;
-}
-
-/** @param {Repo} r @param {string} base e.g. "next" @returns {string | null} */
-const configOf = (r, base) => configNames(base).find((name) => r.files.has(name)) ?? null;
-
-/** Simple relative path from a config file. @param {string | null} value @param {string} fallback */
-function folder(value, fallback) {
-  const clean = (value ?? "").replace(/^\.\//, "").replace(/\/$/, "");
-  return isSafe(clean) && clean !== "." ? clean : fallback;
-}
-
-/** @param {string} code @param {string} text @returns {Warning} */
-const warn = (code, text) => ({ code, text });
-
-/** One line, without control characters, for text taken from the repository. @param {string} text */
-const oneLine = (text) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
-
-/**
- * Top-level entries to ship for languages that run their source code: folders first, then files.
- * @param {Repo} r
- * @param {string[]} base paths that are always shipped
- * @param {{ skip?: string[], keep?: string[], site?: boolean, open?: boolean }} [opts] site: every folder may be part of
- *   the site, also "tests"; open: the package itself is served, so database dumps and scripts stay out
- * @returns {{ list: string[], warnings: Warning[] }}
- */
-function shipped(r, base, opts = {}) {
-  const skip = new Set(["node_modules", "deploy.json", ...(opts.site ? [] : TEST_DIRS), ...(opts.skip ?? [])]);
-  const isLeftOut = (/** @type {string} */ name) => NOT_SHIPPED_RE.test(name) || (opts.open === true && NOT_PUBLIC_RE.test(name));
-  /** @type {[string, boolean][]} */
-  const found = [];
-  let odd = false;
-  for (const [name, dir] of r.top) {
-    if ((name.startsWith(".") && !opts.keep?.includes(name)) || skip.has(name) || base.includes(name) || (!dir && isLeftOut(name))) continue;
-    if (isSafe(name)) found.push([name, dir]);
-    else odd = true;
-    if (found.length === MAX_MATCHES) break;
-  }
-  found.sort((a, b) => Number(b[1]) - Number(a[1]) || (a[0] < b[0] ? -1 : 1));
-  const list = [...base, ...found.map(([name]) => name)];
-  const warnings = [];
-  if (list.length > MAX_PACKAGE) {
-    warnings.push(warn("package-limit", `Paket paling banyak memuat ${MAX_PACKAGE} berkas atau folder di tingkat teratas. Pindahkan sebagian ke folder, lalu periksa isian paket.`));
-  }
-  if (odd) {
-    warnings.push(warn("package-name", "Ada nama berkas atau folder dengan spasi atau karakter khusus yang tidak ikut dikirim. Ganti namanya jika dibutuhkan aplikasi."));
-  }
-  return { list: list.slice(0, MAX_PACKAGE), warnings };
-}
-
-/** Documentation, lock files and tool files, by their full name: anything else may be needed at run time. */
-const NOT_SHIPPED_RE = new RegExp(
-  `^(?:${[
-    "(?:README|LICEN[CS]E|CHANGELOG|CONTRIBUTING)(?:\\.(?:md|txt|rst))?",
-    "Dockerfile|Makefile|Procfile|(?:docker-)?compose(?:\\.[\\w-]{1,30})?\\.ya?ml|phpunit\\.xml(?:\\.dist)?",
-    "package-lock\\.json|npm-shrinkwrap\\.json|pnpm-(?:lock|workspace)\\.yaml|(?:yarn|composer|uv|poetry|Pipfile|Cargo)\\.lock|bun\\.lockb?",
-    "requirements(?:[-_.][\\w-]{1,30})?\\.txt|pyproject\\.toml|Pipfile",
-  ].join("|")})$`,
-  "i",
-);
-/** Files that must not be downloadable when the package itself is served. */
-const NOT_PUBLIC_RE = /\.(?:sql|sh)$|^(?:package|composer)\.json$/i;
 
 /** Folders a program may read at run time. */
 const ASSET_DIRS = ["public", "static", "assets", "templates", "views", "locales", "migrations", "prisma", "drizzle", "web"];
@@ -300,142 +132,6 @@ const assets = (r) => ASSET_DIRS.filter((name) => r.top.get(name) === true);
 
 /** Name for the built program that does not clash with the repository content. @param {Repo} r @param {string} name */
 const programName = (r, name) => (r.top.has(name) ? `${name}-app` : name);
-
-// ── Language versions ─────────────────────────────────────────────────────────────────────────────────────────────────────
-
-const VERSION_NAMES = { node: "Node", php: "PHP", python: "Python" };
-const LTS = new Map([["lts/iron", "20"], ["lts/jod", "22"], ["lts/krypton", "24"]]);
-
-/**
- * Version range (npm, Composer or PEP 440) as intervals [from, to) in major*1000+minor; the patch is ignored.
- * @param {string} text
- * @param {"node" | "php" | "python"} lang
- * @returns {[number, number][] | null} null = not understood
- */
-function parseRange(text, lang) {
-  if (text.length > 100) return null;
-  /** @type {[number, number][]} */
-  const out = [];
-  for (const part of text.split("|").filter((p) => p.trim() !== "")) {
-    let lo = 0;
-    let hi = Infinity;
-    for (const clause of part.replace(/ - /g, " <=").replace(/([<>=~^!])\s+/g, "$1").split(/[\s,]+/).filter(Boolean)) {
-      if (clause === "*" || clause === "x") continue;
-      const match = /^([<>=~^!]{0,3})v?(\d{1,4})(?:\.(\d{1,3}|[x*]))?(\.[\w.*+-]{1,30})?$/.exec(clause);
-      if (!match) return null;
-      const [, op, majorText, minorText, patch] = match;
-      const exact = minorText !== undefined && /^\d/.test(minorText);
-      const v = Number(majorText) * 1000 + (exact ? Number(minorText) : 0);
-      const nextMajor = (Number(majorText) + 1) * 1000;
-      const next = exact ? v + 1 : nextMajor;
-      if (op === "!=") continue;
-      if (op === "<") hi = Math.min(hi, patch && !/^\.[0x*]$/.test(patch) ? v + 1 : v);
-      else if (op === "<=") hi = Math.min(hi, next);
-      else if (op === ">") lo = Math.max(lo, patch ? v : next);
-      else {
-        lo = Math.max(lo, v);
-        // "~8.1" in Composer and "~=3.11" in PEP 440 allow later minors; with a patch, or in npm, they do not.
-        const wide = op === "^" || op === "~=" || (op === "~" && lang === "php");
-        if (op !== ">=") hi = Math.min(hi, op === "^" || (wide && !patch) ? nextMajor : next);
-      }
-    }
-    if (lo < hi) out.push([lo, hi]);
-  }
-  return out.length > 0 ? out : null;
-}
-
-/**
- * The server version that satisfies the repository, or the nearest one with a warning.
- * @param {Repo} r
- * @param {"node" | "php" | "python"} lang
- * @param {{ text: string, from: string }[]} asked most decisive first
- * @returns {{ version: string, warnings: Warning[] }}
- */
-function pickVersion(r, lang, asked) {
-  // Python: Ubuntu's own version first; the others: newest first.
-  const versions = lang === "python" ? [...r.catalog[lang]] : [...r.catalog[lang]].reverse();
-  for (const { text, from } of asked) {
-    const wanted = text.trim();
-    const ranges = parseRange(LTS.get(wanted.toLowerCase()) ?? wanted, lang);
-    if (ranges === null) continue;
-    const distance = (/** @type {string} */ version) => {
-      const [major = 0, minor] = version.split(".").map(Number);
-      const lo = major * 1000 + (minor ?? 0);
-      const hi = minor === undefined ? lo + 1000 : lo + 1;
-      return Math.min(...ranges.map(([from_, to]) => (hi <= from_ ? from_ - hi + 1 : lo >= to ? lo - to + 1 : 0)));
-    };
-    const best = versions.reduce((a, b) => (distance(b) < distance(a) ? b : a));
-    if (distance(best) === 0) return { version: best, warnings: [] };
-    const label = VERSION_NAMES[lang];
-    const supported = r.catalog[lang].join(" dan ");
-    const shown = oneLine(wanted).replace(/^v/, "");
-    return {
-      version: best,
-      warnings: [warn("version-unsupported", `${from} meminta ${label} ${shown}, sedangkan server mendukung ${supported}. Uji aplikasi dengan ${label} ${best} sebelum deployment.`)],
-    };
-  }
-  return { version: versions[0] ?? "", warnings: [] };
-}
-
-/** @param {Repo} r */
-function nodeVersion(r) {
-  const engines = own(own(r.pkg, "engines"), "node");
-  return pickVersion(r, "node", [
-    ...[".nvmrc", ".node-version"].map((from) => ({ text: (r.text(from) ?? "").slice(0, 101), from })),
-    { text: typeof engines === "string" ? engines : "", from: "package.json" },
-  ]);
-}
-
-// ── JavaScript package managers ───────────────────────────────────────────────────────────────────────────────────────
-
-/** @typedef {{ install: string, run: string, exec: string, prune: string | null, warnings: Warning[] }} PackageManager */
-
-/** The shared workflow sets up pnpm and Bun from their lock files; npm and Yarn are already there. @param {Repo} r @returns {PackageManager} */
-function packageManager(r) {
-  const field = own(r.pkg, "packageManager");
-  const declared = typeof field === "string" ? field.slice(0, 40) : "";
-  const locks = { npm: r.files.has("package-lock.json") || r.files.has("npm-shrinkwrap.json"), pnpm: r.files.has("pnpm-lock.yaml"), yarn: r.files.has("yarn.lock"), bun: r.files.has("bun.lock") };
-  const order = /** @type {const} */ (["npm", "pnpm", "yarn", "bun"]);
-  const pm = order.find((name) => locks[name] && declared.startsWith(`${name}@`)) ?? order.find((name) => locks[name]);
-  if (pm === "pnpm") return { install: "pnpm install --frozen-lockfile", run: "pnpm run", exec: "pnpm exec", prune: "pnpm prune --prod --ignore-scripts", warnings: [] };
-  if (pm === "yarn" && (/^yarn@[2-9]/.test(declared) || r.files.has(".yarnrc.yml"))) {
-    return {
-      install: "export YARN_NODE_LINKER=node-modules && corepack enable && yarn install --immutable",
-      run: "yarn run",
-      exec: "yarn exec",
-      // Built in since version 4; earlier versions need a plugin.
-      prune: /^yarn@(?:[4-9]|\d\d)/.test(declared) ? "yarn workspaces focus --production" : null,
-      warnings: [],
-    };
-  }
-  if (pm === "yarn") {
-    return { install: "yarn install --frozen-lockfile", run: "yarn run", exec: "yarn run", prune: "yarn install --frozen-lockfile --production --ignore-scripts", warnings: [] };
-  }
-  if (pm === "bun") {
-    // Bun has no "prune". A prepare script (e.g. husky) fails without devDependencies, so pruning is skipped then.
-    const prune = r.scripts.prepare || r.scripts.postinstall ? null : "rm -rf node_modules && bun install --frozen-lockfile --production";
-    return { install: "bun install --frozen-lockfile", run: "bun run", exec: "bunx", prune, warnings: [] };
-  }
-  return {
-    install: pm === "npm" ? "npm ci" : "npm install",
-    run: "npm run",
-    exec: "npx",
-    prune: "npm prune --omit=dev",
-    warnings: pm === "npm" ? [] : [warn("lockfile-missing", "Repositori tidak memiliki berkas kunci, sehingga versi paket dapat berubah pada setiap build. Jalankan npm install, lalu simpan package-lock.json ke repositori.")],
-  };
-}
-
-/**
- * Install, then build.
- * @param {Repo} r
- * @param {PackageManager} pm
- * @param {string} tool command when there is no build script
- * @param {string} [env] variable set for the build command only, e.g. "A=1 "
- */
-const jsBuild = (r, pm, tool, env = "") => `${pm.install} && ${env}${r.scripts.build ? `${pm.run} build` : `${pm.exec} ${tool}`}`;
-
-/** Pruning removes node_modules entirely when every package is a dev dependency. @param {Repo} r */
-const hasRuntimeDeps = (r) => [own(r.pkg, "dependencies"), own(r.pkg, "optionalDependencies")].some((d) => isObject(d) && Object.keys(d).length > 0);
 
 // ── Port, listen address and health check from the entry file ─────────────────────────────────────────────────────────────
 
@@ -578,6 +274,7 @@ function nodeServer(r, framework, reason) {
     language: "node",
     framework,
     reason,
+    built: built ? [...(file === null ? ["dist"] : r.files.has(file) ? [] : [dirOf(file) || file]), ...namedOutputs(r)] : [],
     manifest: {
       type: "node",
       node: node.version,
@@ -604,6 +301,7 @@ function builtSite(r, { framework, reason, tool, root, extra, warnings = [] }) {
     language: "static",
     framework,
     reason,
+    built: [root],
     manifest: { type: "static", node: node.version, build: jsBuild(r, pm, tool), package: [root], root, ...extra },
     warnings: [...node.warnings, ...pm.warnings, ...warnings],
   };
@@ -626,6 +324,7 @@ function builtServer(r, app) {
     language: "node",
     framework: app.framework,
     reason: app.reason,
+    built: [app.dir],
     manifest: {
       type: "node",
       node: node.version,
@@ -692,6 +391,7 @@ function nextWithModules(r, config, reason) {
     language: "node",
     framework: "next",
     reason,
+    built: [".next"],
     manifest: {
       type: "node",
       node: node.version,
@@ -837,6 +537,7 @@ function bunApp(r, framework, reason) {
     language: "bun",
     framework,
     reason,
+    built: [name],
     manifest: {
       type: "binary",
       bun: TOOL_VERSIONS.bun,
@@ -869,121 +570,6 @@ function jsFramework(r) {
   if (serves("fastify")) return nodeServer(r, "fastify", `Fastify, ${from}`);
   if (serves("express")) return nodeServer(r, "express", `Express, ${from}`);
   return null;
-}
-
-// ── PHP ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-const COMPOSER_INSTALL = "composer install --no-dev --optimize-autoloader --no-interaction";
-
-/** @param {Repo} r @returns {Guess | null} */
-function phpApp(r) {
-  const composer = parseObject(r.text("composer.json"));
-  const require = strings(own(composer, "require"));
-  const php = pickVersion(r, "php", [{ text: require.php ?? "", from: "composer.json" }]);
-  if ("laravel/framework" in require) return laravelApp(r, php);
-  const root = ["public", "web", "www", "htdocs", "public_html", "html"].find((dir) => r.files.has(`${dir}/index.php`)) ?? (r.files.has("index.php") ? "." : null);
-  if (root === null) return null;
-  const warnings = [...php.warnings];
-  if (r.files.has("wp-config-sample.php") || r.top.get("wp-includes")) {
-    warnings.push(warn("wordpress", "WordPress menulis ke folder kodenya sendiri, sehingga belum didukung. Gunakan layanan hosting WordPress untuk situs ini."));
-  }
-  const base = composer ? ["composer.json", "vendor"] : [];
-  if (root === "." && composer) {
-    warnings.push(warn("php-public-root", "Semua berkas di paket dapat dibuka dari internet karena index.php berada di folder utama. Pindahkan index.php ke folder public."));
-  }
-  if (composer && "symfony/framework-bundle" in require && root === "public") return symfonyApp(r, php, require);
-  const all = shipped(r, base, { skip: ["package.json"], site: !composer, open: root === "." });
-  return {
-    language: "php",
-    framework: null,
-    reason: composer ? "PHP, dari composer.json" : `PHP, dari ${root === "." ? "" : `${root}/`}index.php`,
-    manifest: { type: "php", php: php.version, ...(composer ? { build: COMPOSER_INSTALL } : {}), package: all.list, root, health: "/", memory: "300M" },
-    warnings: [...warnings, ...all.warnings],
-  };
-}
-
-/**
- * Symfony compiles its container into var/cache for one environment, so the build already runs as "prod" and the result
- * is shipped read-only. A shared var/ would keep the container of an older release.
- * @param {Repo} r
- * @param {{ version: string, warnings: Warning[] }} php
- * @param {Record<string, string>} require
- * @returns {Guess}
- */
-function symfonyApp(r, php, require) {
-  // `composer dump-env` comes with Flex; it bakes APP_ENV=prod into .env.local.php.
-  const flex = "symfony/flex" in require;
-  const frontend = r.scripts.build ? { node: nodeVersion(r), pm: packageManager(r) } : null;
-  const hasConsole = r.files.has("bin/console");
-  const env = flex ? [".env.local.php"] : r.files.has(".env") ? [".env"] : [];
-  const all = shipped(r, ["composer.json", "vendor", ...(hasConsole ? ["var/cache"] : []), ...env], { skip: ["var", "package.json"] });
-  return {
-    language: "php",
-    framework: null,
-    reason: "Symfony, dari composer.json",
-    manifest: {
-      type: "php",
-      php: php.version,
-      ...(frontend ? { node: frontend.node.version } : {}),
-      build: [
-        "export APP_ENV=prod",
-        COMPOSER_INSTALL,
-        ...(flex ? ["composer dump-env prod"] : []),
-        ...(frontend ? [frontend.pm.install, `${frontend.pm.run} build`] : []),
-        // In prod, AssetMapper only serves compiled assets.
-        ...(hasConsole && "symfony/asset-mapper" in require ? ["php bin/console asset-map:compile"] : []),
-        ...(hasConsole ? ["php bin/console cache:warmup"] : []),
-      ].join(" && "),
-      package: all.list,
-      root: "public",
-      health: "/",
-      memory: "300M",
-    },
-    warnings: [
-      ...php.warnings,
-      ...(frontend ? [...frontend.node.warnings, ...frontend.pm.warnings] : []),
-      warn("symfony-env", `Isi ${flex ? "" : "APP_ENV=prod, "}APP_SECRET dan SYMFONY_TRUSTED_PROXIES=127.0.0.1 di langkah variabel. Tanpa yang terakhir, tautan memakai http.`),
-      warn("symfony-var", "Folder var tidak dapat ditulis saat aplikasi berjalan. Simpan unggahan dan basis data SQLite di folder data yang didaftarkan sebagai folder bersama."),
-      ...all.warnings,
-    ],
-  };
-}
-
-/** @param {Repo} r @param {{ version: string, warnings: Warning[] }} php @returns {Guess} */
-function laravelApp(r, php) {
-  const frontend = r.scripts.build ? { node: nodeVersion(r), pm: packageManager(r) } : null;
-  const all = shipped(r, [], { skip: ["storage", "vendor", "package.json"] });
-  const proxied = r.lines(LARAVEL_BOOTSTRAP).some((l) => l.includes("trustProxies"));
-  const files = all.list.filter((name) => !/\.config\.[cm]?[jt]s$/.test(name)).slice(0, MAX_PACKAGE - 1);
-  return {
-    language: "php",
-    framework: "laravel",
-    reason: "Laravel, dari composer.json",
-    manifest: {
-      type: "php",
-      php: php.version,
-      ...(frontend ? { node: frontend.node.version } : {}),
-      // Composer first: Tailwind reads framework views from vendor.
-      build: [COMPOSER_INSTALL, ...(frontend ? [frontend.pm.install, `${frontend.pm.run} build`] : [])].join(" && "),
-      package: [...files, "vendor"],
-      root: "public",
-      health: "/up",
-      shared: ["storage"],
-      memory: "300M",
-      required_env: ["APP_KEY"],
-    },
-    warnings: [
-      ...php.warnings,
-      ...(frontend ? [...frontend.node.warnings, ...frontend.pm.warnings] : []),
-      warn("laravel-key", "Laravel memerlukan APP_KEY. Buat nilainya dengan php artisan key:generate --show, lalu isi di langkah variabel."),
-      warn("laravel-database", "Berkas SQLite di folder database tidak dapat ditulis di server. Isi DB_DATABASE dengan storage/app/database.sqlite, atau gunakan MySQL atau PostgreSQL."),
-      ...(proxied ? [] : [
-        warn("laravel-proxy", `Tanpa pengaturan proksi, tautan memakai http. Tambahkan $middleware->trustProxies(at: '127.0.0.1'); di dalam withMiddleware pada ${LARAVEL_BOOTSTRAP}.`),
-      ]),
-      warn("laravel-migration", "Migrasi tidak dijalankan otomatis. Untuk menjalankannya pada setiap deployment, isi perintah rilis dengan php artisan migrate --force."),
-      ...all.warnings,
-    ],
-  };
 }
 
 // ── Python ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1039,7 +625,7 @@ const NO_REQUIREMENTS = (/** @type {string} */ name) =>
 
 /**
  * @param {Repo} r
- * @param {{ framework: Framework | null, reason: string, install: string[], after?: string[], extraPackage?: string[], start: string[] | null, health: string, shared?: string[], warnings: Warning[] }} app
+ * @param {{ framework: Framework | null, reason: string, install: string[], after?: string[], extraPackage?: string[], built: string[], start: string[] | null, health: string, shared?: string[], warnings: Warning[] }} app built: see Guess
  * @returns {Guess}
  */
 function pythonApp(r, app) {
@@ -1050,6 +636,7 @@ function pythonApp(r, app) {
     language: "python",
     framework: app.framework,
     reason: app.reason,
+    built: app.built,
     manifest: {
       type: "python",
       python: version.version,
@@ -1102,6 +689,7 @@ function djangoApp(r, deps) {
     install: [...(listed ? [] : ["django"]), ...(deps.has("gunicorn") ? [] : ["gunicorn"])],
     after: collected ? [`PYTHONPATH=vendor python ${manage} collectstatic --noinput`] : [],
     extraPackage: collected && dir === "" ? [collected] : [],
+    built: collected ? [join(dir, collected)] : [],
     start: wsgi ? gunicorn(...(dir ? ["--chdir", dir] : []), `${baseOf(dirOf(wsgi))}.wsgi:application`) : null,
     health: "/",
     shared: sqlite && dir === "" ? ["data"] : [],
@@ -1157,6 +745,7 @@ function pythonFramework(r, deps) {
     framework: kind,
     reason,
     install: deps.has(server) ? [] : [server],
+    built: [],
     start,
     health,
     shared: instance ? ["instance"] : [],
@@ -1170,6 +759,7 @@ function plainPython(r) {
     framework: null,
     reason: `Python, dari ${r.files.has("requirements.txt") ? "requirements.txt" : "pyproject.toml"}`,
     install: [],
+    built: [],
     start: null,
     health: "/",
     warnings: [startNeeded("python main.py")],
@@ -1208,6 +798,7 @@ function goApp(r) {
     language: "go",
     framework: null,
     reason: "Go, dari go.mod",
+    built: [name],
     manifest: {
       type: "binary",
       go: version,
@@ -1278,6 +869,7 @@ function rustApp(r) {
     language: "rust",
     framework: null,
     reason: "Rust, dari Cargo.toml",
+    built: [name, "target"],
     manifest: {
       type: "binary",
       rust: version,
@@ -1306,8 +898,9 @@ function plainSite(r) {
   const dir = ["", "public", "site", "www", "html", "docs", "dist"].find((d) => r.files.has(join(d, "index.html")));
   if (dir === undefined) return null;
   /** @type {Guess} */
-  const guess = { language: "static", framework: null, reason: `HTML, dari ${join(dir, "index.html")}`, manifest: { type: "static" }, warnings: [] };
+  const guess = { language: "static", framework: null, reason: `HTML, dari ${join(dir, "index.html")}`, built: [], manifest: { type: "static" }, warnings: [] };
   const notFound = r.files.has(join(dir, "404.html")) ? { not_found: "404.html" } : {};
+  if (dir === "") guess.warnings.push(...htaccessRules(r, ".", { page404: "not_found" in notFound, html: true }).warnings);
   if (dir) {
     Object.assign(guess.manifest, { package: [dir], root: dir, clean_urls: true, ...notFound });
     return guess;
@@ -1334,7 +927,7 @@ function unsupported(r) {
 }
 
 /** @param {string} reason @param {Warning} warning @returns {Guess} */
-const other = (reason, warning) => ({ language: "other", framework: null, reason, manifest: { type: "binary", health: "/" }, warnings: [warning] });
+const other = (reason, warning) => ({ language: "other", framework: null, reason, built: [], manifest: { type: "binary", health: "/" }, warnings: [warning] });
 
 /** @param {string} name */
 const notSupported = (name) =>
@@ -1342,10 +935,21 @@ const notSupported = (name) =>
 
 const PROJECT_FILES = ["package.json", "composer.json", "go.mod", "Cargo.toml", "requirements.txt", "pyproject.toml", "manage.py", "index.html", "index.php"];
 
-/** First folder that holds a project. @param {Repo} r */
+/** Folders inside an app: its page templates and its public folder. */
+const INNER_DIRS = ["views", "view", "templates", "layouts", "public", "webroot", "htdocs", "public_html"];
+
+/** The app folder closest to the root. @param {Repo} r */
 function projectFolder(r) {
-  const project = r.paths.find((p) => p.includes("/") && depthOf(p) <= 3 && PROJECT_FILES.includes(baseOf(p)) && !SIDE_DIR_RE.test(p));
-  return project ? dirOf(project) : null;
+  let found = null;
+  for (const path of r.paths) {
+    if (!path.includes("/") || !PROJECT_FILES.includes(baseOf(path)) || SIDE_DIR_RE.test(path)) continue;
+    const parts = dirOf(path).split("/");
+    // A page only shows that there is an app around it.
+    const inner = baseOf(path).startsWith("index.") ? parts.findIndex((name) => INNER_DIRS.includes(name)) : -1;
+    const dir = (inner === -1 ? parts : parts.slice(0, inner)).join("/");
+    if (dir !== "" && (found === null || depthOf(dir) < depthOf(found))) found = dir;
+  }
+  return found;
 }
 
 /** @param {Repo} r @returns {Guess} */
@@ -1397,7 +1001,7 @@ const BUILD_TIME_RE = /^(?:VITE_|NEXT_PUBLIC_|PUBLIC_|REACT_APP_)/;
  * @returns {EnvName[]}
  */
 function envNames(r) {
-  const file = ENV_EXAMPLES.find((name) => r.files.has(name) && r.text(name) !== null);
+  const file = envExample(r);
   const names = new Set();
   const lines = (file ? (r.text(file) ?? "") : "").split("\n", MAX_LINES);
   // Last line holding each quote, so a value that is never closed does not swallow the rest of the file.
@@ -1460,12 +1064,13 @@ function languageOf(manifest) {
  * Proposal for one repository. `manifest` is deploy.json without name, domains and port; "{port}" in start is replaced
  * once the port is reserved. `start` is absent when the user must fill it in (warning "start-needed"). Language "other"
  * only has type and health. An existing deploy.json wins over the guess.
- * @param {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog }} input
+ * @param {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog, now?: Date }} input now: for Laravel's support dates
  * @returns {Detection}
  */
 export function detect(input) {
   const r = readRepo(input);
-  const found = guess(r);
+  const { built, ...proposal } = guess(r);
+  const found = withOpenFolders(r, withWritable(r, proposal, built));
   const { deployJson, deployJsonProblems } = existingManifest(r);
   const workflow = r.files.has(WORKFLOW);
   const workflowText = r.text(WORKFLOW);

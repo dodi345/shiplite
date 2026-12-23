@@ -7,11 +7,11 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { RuntimeError } from "../lib/errors.js";
 import { appPaths } from "../lib/registry.js";
 import { formatRuntime, readSetup, writeSetup } from "../lib/runtime.js";
-import { addRuntime, ensureRuntimes, latestNodeVersions, listRuntimes, removeRuntime, runtimeUsers, updateRuntime } from "../lib/runtime-install.js";
+import { addRuntime, ensureRuntimes, installedFull, latestNodeVersions, listRuntimes, removeRuntime, runtimeUsers, updateRuntime } from "../lib/runtime-install.js";
 import { NODE_DIST, PYTHON_PPA } from "../lib/runtime-sources.js";
 import { createSpace, updateSpace } from "../lib/spaces.js";
 import { realRun } from "../lib/system.js";
-import { createTestEnv, fakeSystem, holdLock, nodeManifest, phpManifest, pythonManifest } from "./helpers.js";
+import { createTestEnv, fakeApt, fakeProcesses, fakeSystem, holdLock, nodeManifest, phpManifest, pythonManifest } from "./helpers.js";
 
 /** @typedef {import("../lib/runtime.js").RuntimeSpec} RuntimeSpec */
 
@@ -26,6 +26,8 @@ afterEach(() => env.cleanup());
 const NODE24 = { lang: "node", version: "24" };
 /** @type {RuntimeSpec} */
 const PHP86 = { lang: "php", version: "8.6" };
+/** @type {RuntimeSpec} */
+const PHP84 = { lang: "php", version: "8.4" };
 /** @type {RuntimeSpec} */
 const PY312 = { lang: "python", version: "3.12" };
 
@@ -128,6 +130,22 @@ function installApp(name, current, previous = null) {
   fs.writeFileSync(app.state, JSON.stringify(state));
 }
 
+/** The owner added the PHP repository; for `ctx`. */
+function suryServer() {
+  const file = path.join(env.paths.aptDir, "sources.list.d", "sury.list");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "deb https://packages.sury.org/php/ noble main\n");
+  return fakeFetch();
+}
+
+/** PHP 8.6 the way 0.6.0 installed it. */
+function frankenphp() {
+  const full = "8.6.0-frankenphp1.14.0";
+  fs.mkdirSync(path.join(runtimeDir("php"), full), { recursive: true });
+  for (const name of ["frankenphp", "php"]) fs.writeFileSync(path.join(runtimeDir("php"), full, name), "", { mode: 0o755 });
+  fs.symlinkSync(full, path.join(runtimeDir("php"), "8.6"));
+}
+
 /** Sisa unduhan dan folder sementara di /opt/runtimes. */
 function leftovers() {
   const download = listDir(path.join(env.paths.runtimes, ".download"));
@@ -174,57 +192,26 @@ describe("app runtime add", () => {
     assert.deepEqual(setupNames(), ["node:24"]);
   });
 
-  it("add php: binary dari PHP_BUILDS, mode 755, symlink versi", async () => {
-    const binary = Buffer.from("frankenphp palsu\n");
-    const build = { url: "https://example.test/frankenphp-linux-x86_64", sha256: sha256(binary), full: "8.6.0-frankenphp1.14.0" };
-    const f = fakeFetch({ [build.url]: "isi lain" });
-    const fake = fakeSystem({ phpVersion: "8.6" });
-    const c = { ...ctx(fake, f), phpBuilds: { "8.6": build } };
-
-    await assert.rejects(addRuntime(c, PHP86), /^RuntimeError: checksum PHP 8\.6\.0-frankenphp1\.14\.0 tidak cocok; tidak dipasang$/);
-    assert.deepEqual(listDir(runtimeDir("php")), []);
-    assert.deepEqual(leftovers(), []);
-    assert.ok(!fake.calls.some((call) => call.includes("frankenphp")), "binary yang gagal dicek tidak pernah dijalankan");
-
-    f.routes[build.url] = binary;
-    assert.deepEqual(await addRuntime(c, PHP86), { full: build.full, already: false });
-    const bin = path.join(runtimeDir("php"), build.full, "frankenphp");
-    assert.equal(fs.statSync(bin).mode & 0o777, 0o755);
-    assert.equal(fs.readFileSync(bin, "utf8"), "frankenphp palsu\n");
-    assert.equal(fs.readlinkSync(path.join(runtimeDir("php"), "8.6")), build.full);
-    // Pembungkus php: PHP_BINARY dan perintah "php" app. Versi dicek lewat pembungkus ini (sebelum folder dipasang).
-    const wrapper = path.join(runtimeDir("php"), build.full, "php");
-    assert.equal(fs.statSync(wrapper).mode & 0o777, 0o755);
-    assert.equal(fs.readFileSync(wrapper, "utf8"), '#!/bin/sh\nexec "$(dirname "$0")/frankenphp" php-cli "$@"\n');
-    assert.ok(fake.calls.some((call) => call.startsWith(`${runtimeDir("php")}/${build.full}.tmp/php -r `)), fake.calls.join("\n"));
-    assert.deepEqual(setupNames(), ["php:8.6"]);
-    assert.deepEqual(leftovers(), []);
-  });
-
-  it("add php: folder versi tanpa pembungkus php dilengkapi tanpa mengunduh ulang", async () => {
-    const build = { url: "https://example.test/frankenphp-linux-x86_64", sha256: "0".repeat(64), full: "8.6.0-frankenphp1.14.0" };
-    const dir = path.join(runtimeDir("php"), build.full);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "frankenphp"), "frankenphp lama\n", { mode: 0o755 });
-    fs.symlinkSync(build.full, path.join(runtimeDir("php"), "8.6"));
-    const f = fakeFetch();
-    const c = { ...ctx(fakeSystem({ phpVersion: "8.6" }), f), phpBuilds: { "8.6": build } };
-    assert.deepEqual(await addRuntime(c, PHP86), { full: build.full, already: false });
-    assert.deepEqual(f.calls, []);
-    assert.equal(fs.statSync(path.join(dir, "php")).mode & 0o777, 0o755);
-    assert.equal(fs.readFileSync(path.join(dir, "frankenphp"), "utf8"), "frankenphp lama\n");
-    assert.deepEqual(await addRuntime(c, PHP86), { full: build.full, already: true });
-    assert.deepEqual(leftovers(), []);
-  });
-
-  it("add php: versi PHP binary tidak sesuai → tidak dipasang", async () => {
-    const binary = Buffer.from("frankenphp palsu\n");
-    const build = { url: "https://example.test/frankenphp-linux-x86_64", sha256: sha256(binary), full: "8.6.0-frankenphp1.14.0" };
-    const c = { ...ctx(fakeSystem({ phpVersion: "8.5" }), fakeFetch({ [build.url]: binary })), phpBuilds: { "8.6": build } };
-    await assert.rejects(addRuntime(c, PHP86), /^RuntimeError: binary PHP 8\.6\.0-frankenphp1\.14\.0 menjawab versi "8\.5", bukan 8\.6; tidak dipasang$/);
-    assert.deepEqual(listDir(runtimeDir("php")), []);
-    assert.deepEqual(leftovers(), []);
+  it("add php: from apt, without a folder in /opt/runtimes; recorded only when it is complete", async () => {
+    const apt = fakeApt({ newest: { "8.4": "8.4.29", "8.6": "8.6.1" } });
+    const c = ctx(fakeSystem({ runHook: apt.runHook }), suryServer());
+    apt.fail = (sub) => (sub === "install" ? { status: 100, stdout: "", stderr: "E: No space left on device\n" } : undefined);
+    await assert.rejects(addRuntime(c, PHP86), /^RuntimeError: PHP 8\.6 gagal dipasang: E: No space left on device$/);
     assert.equal(fs.existsSync(env.paths.setupConfig), false);
+    apt.fail = () => undefined;
+    assert.deepEqual(await addRuntime(c, PHP86), { full: "8.6.1", already: false });
+    assert.deepEqual(await addRuntime(c, PHP84), { full: "8.4.29", already: false });
+    assert.deepEqual(await addRuntime(c, PHP86), { full: "8.6.1", already: true });
+    assert.deepEqual(setupNames(), ["php:8.4", "php:8.6"]);
+    assert.deepEqual(listDir(runtimeDir("php")), []);
+  });
+
+  it("FrankenPHP from before 0.6.1 does not count as PHP 8.6", async () => {
+    frankenphp();
+    const apt = fakeApt({ newest: { "8.6": "8.6.1" } });
+    const c = ctx(fakeSystem({ runHook: apt.runHook }), suryServer());
+    assert.equal(installedFull(c, PHP86), null);
+    assert.deepEqual(await addRuntime(c, PHP86), { full: "8.6.1", already: false });
   });
 
   it("add versi yang tidak ada di runtimes.txt ditolak sebelum mengunduh", async () => {
@@ -444,6 +431,201 @@ describe("app runtime update", () => {
     assert.equal(fs.existsSync(lock), false);
   });
 
+  describe("PHP", () => {
+    const names = ["blog", "lama", "toko"];
+    const FPM = "/usr/sbin/php-fpm8.4";
+    const QUEUE = "app-worker@blog:queue.service";
+    /**
+     * Two running apps with PHP 8.4, one of them with a worker, and one that had it in the release before.
+     * @param {import("./helpers.js").FakeOptions} [options]
+     */
+    function scene(options = {}) {
+      const apt = fakeApt({ installed: ["8.4.28"], newest: { "8.4": "8.4.29" } });
+      const processes = fakeProcesses(env.root);
+      /** What the processes of each running service have loaded. @type {Map<string, { exe: string, maps?: string[] }>} */
+      const running = new Map();
+      /** @param {string} unit @param {string | null} exe null = stopped @param {string[]} [maps] */
+      const put = (unit, exe, maps) => {
+        if (exe === null) running.delete(unit);
+        else running.set(unit, { exe, maps });
+        processes.set(unit, exe === null ? [] : [{ exe, maps }]);
+      };
+      /** name: the only file the new packages replace; null = the programs @type {{ name: string | null }} */
+      const extension = { name: null };
+      /** @type {string[][]} locks held at every apt-get and restart */
+      const held = [];
+      const fake = fakeSystem({
+        ...options,
+        runHook: (cmd, args) => {
+          const locks = names.filter((name) => fs.existsSync(appPaths(env.paths, name).lock));
+          if (cmd === "env" || (cmd === "systemctl" && args[0] === "restart")) held.push([args.find((a) => /^(update|install|restart)$/.test(a)) ?? "", ...locks]);
+          const forced = options.runHook?.(cmd, args);
+          if (forced !== undefined) return forced;
+          if (cmd === "systemctl" && args[0] === "restart") put(args[1] ?? "", FPM);
+          const answer = processes.runHook(cmd, args) ?? apt.runHook(cmd, args);
+          // The new packages replace the files; what runs keeps the deleted ones.
+          if (cmd === "env" && args.includes("install") && answer?.status === 0) {
+            for (const [unit, { exe, maps }] of [...running]) {
+              if (!/^\/usr\/s?bin\/php[^ ]*$/.test(exe)) continue;
+              if (extension.name === null) put(unit, `${exe} (deleted)`, maps);
+              else put(unit, exe, maps?.map((file) => (file === extension.name ? `${file} (deleted)` : file)));
+            }
+          }
+          return answer;
+        },
+      });
+      installApp("toko", phpManifest("toko"));
+      installApp("blog", phpManifest("blog", { port: 4801, workers: { queue: { start: ["php", "artisan", "queue:work"] } } }));
+      installApp("lama", nodeManifest("lama"), phpManifest("lama"));
+      fs.mkdirSync(path.join(env.paths.systemdDir, `${QUEUE}.d`), { recursive: true });
+      put("app@toko.service", FPM);
+      put("app@blog.service", FPM);
+      put(QUEUE, "/usr/bin/php8.4");
+      put("app@lama.service", "/opt/runtimes/node/24.11.1/bin/node");
+      const restarts = () => fake.calls.filter((call) => call.startsWith("systemctl restart")).map((call) => call.slice("systemctl restart ".length));
+      return { apt, fake, put, extension, held, restarts, c: ctx(fake, suryServer()) };
+    }
+
+    it("new packages: the apps are restarted one at a time; their locks are not held while the lists are fetched", async () => {
+      const { apt, held, restarts, c } = scene();
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.28", to: "8.4.29", restarted: ["blog", "toko"] });
+      assert.deepEqual(restarts(), ["app@blog.service", QUEUE, "app@toko.service"]);
+      const restart = ["restart", "blog", "toko"];
+      assert.deepEqual(held, [["update"], ["install", "blog", "toko"], restart, restart, restart]);
+      assert.equal(apt.packages.get("php8.4-redis")?.version, apt.packages.get("php8.4-fpm")?.version);
+    });
+
+    it("what is stopped stays stopped, and an app that still runs on FrankenPHP is left alone", async () => {
+      const { put, restarts, c } = scene();
+      put("app@blog.service", null);
+      put("app@toko.service", "/opt/runtimes/php/8.6.0-frankenphp1.14.0/frankenphp");
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.28", to: "8.4.29", restarted: ["blog"] });
+      assert.deepEqual(restarts(), [QUEUE]);
+      put(QUEUE, null);
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.29", to: "8.4.29", restarted: [] });
+    });
+
+    it("nothing newer: no app is restarted, also when one is busy", async () => {
+      const { apt, held, restarts, c } = scene();
+      apt.newest["8.4"] = "8.4.28";
+      const free = holdLock(appPaths(env.paths, "toko").lock, "deploy");
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.28", to: "8.4.28", restarted: [] });
+      free();
+      assert.deepEqual(restarts(), []);
+      assert.deepEqual(held.map(([sub]) => sub), ["update"]);
+    });
+
+    it("nothing newer, but an app still has the PHP of before: only that one is restarted", async () => {
+      const { apt, put, held, restarts, c } = scene();
+      apt.newest["8.4"] = "8.4.28";
+      put("app@toko.service", `${FPM} (deleted)`);
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.28", to: "8.4.28", restarted: ["toko"] });
+      assert.deepEqual(restarts(), ["app@toko.service"]);
+      assert.deepEqual(held, [["update"], ["restart", "blog", "toko"]]);
+    });
+
+    it("an app on another version of PHP is not part of it", async () => {
+      const { put, restarts, c } = scene();
+      installApp("kedai", phpManifest("kedai", { php: "8.3", port: 4802 }));
+      put("app@kedai.service", "/usr/sbin/php-fpm8.3 (deleted)");
+      assert.deepEqual((await updateRuntime(c, PHP84)).restarted, ["blog", "toko"]);
+      assert.ok(!restarts().includes("app@kedai.service"));
+    });
+
+    it("only an extension is newer: the version stays the same, but the apps that loaded it get it", async () => {
+      const { apt, put, extension, restarts, c } = scene();
+      apt.newest["8.4"] = "8.4.28";
+      apt.packages.set("php8.4-redis", { status: "installed", version: "6.1.0-1" });
+      extension.name = "/usr/lib/php/20240924/redis.so";
+      put("app@toko.service", FPM, ["/usr/lib/php/20240924/pdo.so", extension.name]);
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.28", to: "8.4.28", restarted: ["toko"] });
+      assert.deepEqual(restarts(), ["app@toko.service"]);
+      assert.notEqual(apt.packages.get("php8.4-redis")?.version, "6.1.0-1");
+    });
+
+    it("an app that does not come back is named at the end; the others are restarted all the same", async () => {
+      const { apt, fake, restarts, c } = scene({ health: (url) => (url.includes(":4801/") ? 500 : 200) });
+      await assert.rejects(
+        updateRuntime(c, PHP84),
+        (e) =>
+          e instanceof RuntimeError &&
+          e.message ===
+            "PHP 8.4.29 sudah terpasang, tetapi ada app yang gagal dimulai ulang: blog. Paket PHP tidak dapat dikembalikan ke 8.4.28. " +
+              "Sesudah penyebabnya diperbaiki, jalankan: sudo shiplite restart blog",
+      );
+      assert.deepEqual(restarts(), ["app@blog.service", "app@toko.service"]);
+      assert.ok(fake.logs.some((line) => line.startsWith("✗ blog dengan PHP 8.4.29: ")), fake.logs.join("\n"));
+      assert.deepEqual(names.filter((name) => fs.existsSync(appPaths(env.paths, name).lock)), []);
+      // The worker of blog was not reached: the next run finds it, although no newer package exists.
+      apt.newest["8.4"] = "8.4.29";
+      assert.deepEqual(await updateRuntime(c, PHP84), { from: "8.4.29", to: "8.4.29", restarted: ["blog"] });
+      assert.equal(restarts().at(-1), QUEUE);
+    });
+
+    it("several apps that do not come back: a command for each, and nothing about going back when PHP was not changed", async () => {
+      const { apt, put, c } = scene({ health: () => 500 });
+      apt.newest["8.4"] = "8.4.28";
+      for (const unit of ["app@blog.service", "app@toko.service"]) put(unit, `${FPM} (deleted)`);
+      await assert.rejects(
+        updateRuntime(c, PHP84),
+        (e) =>
+          e instanceof RuntimeError &&
+          e.message ===
+            "PHP 8.4.28 sudah terpasang, tetapi ada app yang gagal dimulai ulang: blog, toko. " +
+              "Sesudah penyebabnya diperbaiki, jalankan: sudo shiplite restart blog && sudo shiplite restart toko",
+      );
+    });
+
+    it("a busy app or a failing apt-get: nothing is restarted", async () => {
+      const { apt, held, restarts, c } = scene();
+      const free = holdLock(appPaths(env.paths, "toko").lock, "deploy");
+      await assert.rejects(updateRuntime(c, PHP84), /^LockBusyError: app "toko" sedang di-deploy/);
+      free();
+      assert.deepEqual(held.map(([sub]) => sub), ["update"]);
+      apt.fail = (sub, args) => (sub === "install" && !args.includes("-s") ? { status: 100, stdout: "", stderr: "E: Broken\n" } : undefined);
+      await assert.rejects(updateRuntime(c, PHP84), /^RuntimeError: PHP 8\.4 gagal diperbarui: E: Broken$/);
+      assert.deepEqual(restarts(), []);
+    });
+
+    /** Put blog in a frozen space, while its processes still run. @param {ReturnType<typeof scene>["c"]} c */
+    const blogInSpace = async (c) => {
+      const { id } = await createSpace(c, { name: "Budi", limits: null });
+      fs.writeFileSync(appPaths(env.paths, "blog").registration, JSON.stringify({ name: "blog", space: id }));
+      return id;
+    };
+
+    it("an app of a frozen space is left alone", async () => {
+      const { restarts, c } = scene();
+      await updateSpace(c, await blogInSpace(c), { frozen: true });
+      assert.deepEqual((await updateRuntime(c, PHP84)).restarted, ["toko"]);
+      assert.deepEqual(restarts(), ["app@toko.service"]);
+    });
+
+    it("a space that is frozen while its app starts: the workers are not started, and that is no failure", async () => {
+      let freeze = () => {};
+      const { restarts, c } = scene({
+        health: (url) => {
+          if (url.includes(":4801/")) freeze();
+          return 200;
+        },
+      });
+      const id = await blogInSpace(c);
+      freeze = () => {
+        const file = JSON.parse(fs.readFileSync(env.paths.spaces, "utf8"));
+        for (const space of file.spaces) if (space.id === id) space.frozen = true;
+        fs.writeFileSync(env.paths.spaces, JSON.stringify(file));
+      };
+      assert.deepEqual((await updateRuntime(c, PHP84)).restarted, ["toko"]);
+      assert.deepEqual(restarts(), ["app@blog.service", "app@toko.service"]);
+    });
+
+    it("not installed: refused before apt is asked", async () => {
+      const { held, c } = scene();
+      await assert.rejects(updateRuntime(c, PHP86), /^RuntimeError: PHP 8\.6 belum terpasang\. Pasang: sudo shiplite runtime add php 8\.6$/);
+      assert.deepEqual(held, []);
+    });
+  });
+
   it("update python ditolak (lewat apt)", async () => {
     await assert.rejects(updateRuntime(ctx(fakeSystem(), fakeFetch()), PY312), /^RuntimeError: Python diperbarui lewat apt \(sudo apt upgrade\)$/);
   });
@@ -484,6 +666,29 @@ describe("app runtime remove", () => {
     assert.deepEqual(setupNames(), ["node:22"]);
   });
 
+  it("remove php: refused while an app uses it; then only the packages of that version go", async () => {
+    const apt = fakeApt({ installed: ["8.4.29", "8.6.1"] });
+    const fake = fakeSystem({ runHook: apt.runHook });
+    const c = ctx(fake, fakeFetch());
+    writeSetup(env.paths, [PHP84, PHP86]);
+    installApp("toko", phpManifest("toko"));
+    assert.throws(() => removeRuntime(c, PHP84), /^RuntimeError: PHP 8\.4 masih dipakai: toko \(aktif\)$/);
+    assert.ok(!fake.calls.some((call) => call.includes("apt-get")));
+    removeRuntime(c, PHP86);
+    assert.deepEqual(setupNames(), ["php:8.4"]);
+    assert.equal(installedFull(c, PHP84), "8.4.29");
+    assert.equal(installedFull(c, PHP86), null);
+    assert.throws(() => removeRuntime(c, PHP86), /^RuntimeError: PHP 8\.6 tidak terpasang$/);
+  });
+
+  it("remove php: apt-get fails, and it stays recorded", () => {
+    const apt = fakeApt({ installed: ["8.4.29"] });
+    apt.fail = (sub, args) => (sub === "remove" && !args.includes("-s") ? { status: 100, stdout: "", stderr: "E: Broken\n" } : undefined);
+    writeSetup(env.paths, [PHP84]);
+    assert.throws(() => removeRuntime(ctx(fakeSystem({ runHook: apt.runHook }), fakeFetch()), PHP84), /^RuntimeError: PHP 8\.4 gagal dihapus: E: Broken$/);
+    assert.deepEqual(setupNames(), ["php:8.4"]);
+  });
+
   it("remove python 3.12 ditolak", () => {
     const fake = fakeSystem();
     assert.throws(
@@ -495,6 +700,11 @@ describe("app runtime remove", () => {
 });
 
 describe("app runtime ensure (install.sh)", () => {
+  /** @param {string} labels */
+  const notComplete = (labels) =>
+    `Runtime ini belum terpasang: ${labels}. Shiplite sendiri sudah terpasang, dan app yang sedang berjalan tetap berjalan. ` +
+    "Untuk melanjutkan, jalankan: sudo shiplite runtime ensure";
+
   it("ensure tanpa setup.json dan tanpa daftar: node:24 dan python:3.12 (server lama)", async () => {
     const f = fakeFetch();
     nodeRelease(f.routes, "24.11.1");
@@ -531,20 +741,74 @@ describe("app runtime ensure (install.sh)", () => {
   it("ensure: entri setup.json yang belum terpasang dan tidak didukung lagi dilewati dengan peringatan", async () => {
     const f = fakeFetch();
     const fake = fakeSystem();
-    writeSetup(env.paths, [{ lang: "php", version: "8.4" }]); // php:8.4 sudah tidak ada di runtimes.txt
+    writeSetup(env.paths, [{ lang: "php", version: "8.2" }]); // not in runtimes.txt
     assert.deepEqual(await ensureRuntimes(ctx(fake, f), null), []);
     assert.deepEqual(f.calls, []);
     assert.ok(
-      fake.logs.includes("! PHP 8.4 tercatat tapi tidak terpasang dan tidak didukung lagi; dilewati. Hapus: sudo shiplite runtime remove php 8.4"),
+      fake.logs.includes("! PHP 8.2 tercatat tapi tidak terpasang dan tidak didukung lagi; dilewati. Hapus: sudo shiplite runtime remove php 8.2"),
       fake.logs.join("\n"),
     );
     // Tetap tercatat (pilihan pemilik); `list` menampilkannya sebagai belum terpasang.
-    assert.deepEqual(setupNames(), ["php:8.4"]);
+    assert.deepEqual(setupNames(), ["php:8.2"]);
     // Yang diminta langsung (--runtime) tetap gagal keras.
-    await assert.rejects(ensureRuntimes(ctx(fake, f), [{ lang: "php", version: "8.4" }]), /^RuntimeError: PHP 8\.4 tidak didukung \(pilihan: 8\.6\)$/);
+    await assert.rejects(ensureRuntimes(ctx(fake, f), [{ lang: "php", version: "8.2" }]), /^RuntimeError: Runtime ini belum terpasang: PHP 8\.2\./);
+    assert.equal(fake.logs.at(-1), "✗ PHP 8.2 tidak didukung (pilihan: 8.3, 8.4, 8.5, 8.6)");
     // Jalan keluarnya bekerja walau tidak ada yang terpasang.
-    removeRuntime(ctx(fake, f), { lang: "php", version: "8.4" });
+    removeRuntime(ctx(fake, f), { lang: "php", version: "8.2" });
     assert.deepEqual(setupNames(), []);
+  });
+
+  it("ensure on a server of 0.6.0: PHP 8.6 comes from apt, FrankenPHP stays while an app runs with it", async () => {
+    frankenphp();
+    writeSetup(env.paths, [PHP86]);
+    const app = appPaths(env.paths, "toko");
+    installApp("toko", phpManifest("toko", { php: "8.6" }));
+    fs.mkdirSync(path.dirname(app.dropIn), { recursive: true });
+    fs.writeFileSync(app.dropIn, `[Service]\nExecStart=${runtimeDir("php")}/8.6/frankenphp run\n`);
+    const apt = fakeApt({ newest: { "8.6": "8.6.1" } });
+    const fake = fakeSystem({ runHook: apt.runHook });
+    const c = ctx(fake, suryServer());
+    assert.deepEqual(await ensureRuntimes(c, null), ["PHP 8.6"]);
+    assert.ok(!fake.calls.some((call) => call.includes("app@toko")), "the app is not touched");
+    assert.deepEqual(listDir(runtimeDir("php")), ["8.6", "8.6.0-frankenphp1.14.0"]);
+    fs.writeFileSync(app.dropIn, "[Service]\nExecStart=/usr/bin/php8.6 server.php\n");
+    assert.deepEqual(await ensureRuntimes(c, null), []);
+    assert.equal(fs.existsSync(runtimeDir("php")), false);
+  });
+
+  it("ensure: PHP that cannot be installed is an error, stays recorded, and FrankenPHP stays", async () => {
+    frankenphp();
+    writeSetup(env.paths, [PHP86]);
+    const apt = fakeApt();
+    apt.fail = (sub) => (sub === "update" ? { status: 100, stdout: "", stderr: "E: Broken\n" } : undefined);
+    const fake = fakeSystem({ runHook: apt.runHook });
+    await assert.rejects(ensureRuntimes(ctx(fake, suryServer()), null), (e) => e instanceof RuntimeError && e.message === notComplete("PHP 8.6"));
+    assert.equal(fake.logs.at(-1), "✗ PHP 8.6 gagal dipasang: E: Broken");
+    assert.deepEqual(setupNames(), ["php:8.6"]);
+    assert.deepEqual(listDir(runtimeDir("php")), ["8.6", "8.6.0-frankenphp1.14.0"]);
+  });
+
+  it("ensure tries every runtime, says which ones are missing, and the next run continues with those", async () => {
+    writeSetup(env.paths, [{ lang: "node", version: "22" }, NODE24, PHP84, PHP86]);
+    const apt = fakeApt({ newest: { "8.4": "8.4.29", "8.6": "8.6.1" } });
+    apt.fail = (sub, args) => (args.includes("php8.4-cli") ? { status: 100, stdout: "", stderr: "E: Broken\n" } : undefined);
+    const f = suryServer();
+    nodeRelease(f.routes, "22.24.0");
+    const fake = nodeAwareSystem({ runHook: apt.runHook });
+    const c = ctx(fake, f);
+    await assert.rejects(ensureRuntimes(c, null), (e) => e instanceof RuntimeError && e.message === notComplete("Node 24, PHP 8.4"));
+    const results = () => fake.logs.splice(0).filter((line) => /^[✓✗]/.test(line));
+    assert.deepEqual(results(), [
+      "✓ Node 22 terpasang",
+      `✗ ${shasumsUrl("24")} tidak bisa diunduh (HTTP 404)`,
+      "✗ PHP 8.4 gagal dipasang: E: Broken",
+      "✓ PHP 8.6 terpasang",
+    ]);
+    assert.deepEqual(setupNames(), ["node:22", "node:24", "php:8.4", "php:8.6"]);
+    nodeRelease(f.routes, "24.11.1");
+    apt.fail = () => undefined;
+    assert.deepEqual(await ensureRuntimes(c, null), ["Node 24", "PHP 8.4"]);
+    assert.deepEqual(results(), ["✓ Node 24 terpasang", "✓ PHP 8.4 terpasang"]);
   });
 
   it("list: versi lengkap dan app pemakai", async () => {
@@ -561,6 +825,20 @@ describe("app runtime ensure (install.sh)", () => {
       { spec: NODE24, full: "24.11.1", apps: ["lajur", "lama (sebelumnya)"] },
       { spec: PY312, full: "3.12.3", apps: ["tools"] },
       { spec: { lang: "go", version: null }, full: null, apps: [] },
+    ]);
+  });
+});
+
+describe("list with PHP", () => {
+  it("the full version from dpkg; a version that is not complete shows as not installed", () => {
+    frankenphp(); // the link 8.6 of 0.6.0 is not a runtime any more
+    writeSetup(env.paths, [PHP84, { lang: "php", version: "8.3" }]);
+    installApp("toko", phpManifest("toko"));
+    const apt = fakeApt({ installed: ["8.3.31", "8.4.29"] });
+    apt.packages.delete("php8.3-gd");
+    assert.deepEqual(listRuntimes(ctx(fakeSystem({ runHook: apt.runHook }), fakeFetch())), [
+      { spec: { lang: "php", version: "8.3" }, full: null, apps: [] },
+      { spec: PHP84, full: "8.4.29", apps: ["toko"] },
     ]);
   });
 });

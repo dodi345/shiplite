@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   conflicts,
@@ -12,6 +14,7 @@ import {
   addressProblem,
   buildManifest,
   cleanDomain,
+  dailyBackup,
   defaultsFor,
   defaultVersion,
   domainProblem,
@@ -20,6 +23,11 @@ import {
   requirements,
   WORKFLOW,
 } from "../../web/src/lib/manifest";
+import {
+  Setting,
+  type SettingsProps,
+  toInputs,
+} from "../../web/src/pages/new-app/AdvancedSettings";
 import {
   dropDraft,
   readDraft,
@@ -237,7 +245,10 @@ it("masalah dari engine tampil di isiannya", () => {
     [{ health: "health" }, "health"],
     [{ memory: "banyak" }, "memory"],
     [{ shared: ["Data Besar"] }, "shared"],
-    [{ shared: ["dist"] }, "shared"],
+    [{ shared: ["public/a/b/c"] }, "shared"],
+    [{ shared: [".shiplite"] }, "shared"],
+    [{ shared: ["public", "public/uploads"] }, "shared"],
+    [{ package: ["dist/data"], shared: ["dist"] }, "shared"],
     [{ name: "Toko" }, "name"],
     [{ domain: "bukan domain" }, "domain"],
   ];
@@ -251,10 +262,130 @@ it("masalah dari engine tampil di isiannya", () => {
   }
   const root = problemsOf(buildManifest(form("static", { start: "/dist" })));
   expect(Object.keys(problemsByField(root, form("static")).fields)).toEqual(["start"]);
-  expect(
-    problemsByField(problemsOf(buildManifest(form("node", { shared: ["dist"] }))), form("node"))
-      .fields.shared,
-  ).toContain('"dist"');
+  const shared = (extra: Partial<AppForm>) =>
+    problemsByField(problemsOf(buildManifest(form("node", extra))), form("node")).fields.shared;
+  expect(shared({ package: ["dist/data"], shared: ["dist"] })).toContain('"dist"');
+  expect(shared({ shared: ["public/uploads", "public"] })).toBe(
+    'Folder "public" memuat "public/uploads". Tulis salah satunya saja.',
+  );
+  expect(shared({ shared: ["public/a/b/c"] })).toBe(
+    "Tulis paling banyak 10 folder yang berbeda, misalnya data atau public/uploads. Paling dalam tiga tingkat, tanpa titik dan spasi.",
+  );
+});
+
+it("shared folders inside other folders are accepted, and their backup follows them", () => {
+  const nested = form("node", { shared: ["public/uploads", "web/assets/Foto", "data"] });
+  expect(problemsOf(buildManifest(nested))).toEqual([]);
+  // A folder that is empty in the repository may also be sent.
+  const sent = form("node", { package: ["dist", "data"], shared: ["data"] });
+  expect(problemsOf(buildManifest(sent))).toEqual([]);
+  const base = buildManifest(
+    form("node", { shared: ["public/uploads", "public/files"], backup: false }),
+  );
+  const backup = ["public/uploads/app.db", "public/files"];
+  const edited = { ...nested, base: { ...base, backup } };
+  expect(buildManifest({ ...edited, shared: ["public/uploads"] }).backup).toEqual([
+    "public/uploads/app.db",
+  ]);
+  expect(buildManifest({ ...edited, shared: ["public/files", "data"] }).backup).toEqual([
+    "public/files",
+    "data",
+  ]);
+});
+
+/** Laravel as the engine proposes it: only a part of storage is backed up. */
+const partly = (shared: string[], backup: string[], extra: Partial<AppForm> = {}) => {
+  const base = { ...buildManifest(form("php", { shared, backup: false })), backup };
+  return form("php", { shared, base, ...extra });
+};
+
+it("a backup that differs from the folders is kept until the folders change", () => {
+  const app = partly(["storage", "public/uploads"], ["storage/app", "public/uploads"]);
+  const kept = ["storage/app", "public/uploads"];
+  expect(buildManifest(app).backup).toEqual(kept);
+  expect(buildManifest({ ...app, memory: "512M", build: "" }).backup).toEqual(kept);
+  expect(problemsOf(buildManifest(app))).toEqual([]);
+  expect(buildManifest({ ...app, backup: false })).not.toHaveProperty("backup");
+  // Changed folders: each keeps what was decided for it, and a new one is backed up as a whole.
+  const after = (shared: string[]) => {
+    const manifest = buildManifest({ ...app, shared });
+    expect(problemsOf(manifest)).toEqual([]);
+    return manifest.backup;
+  };
+  expect(after(["storage"])).toEqual(["storage/app"]);
+  expect(after(["storage", "public/uploads", "foto"])).toEqual([...kept, "foto"]);
+  expect(after(["storage/app", "storage/logs", "public/uploads"])).toEqual(kept);
+  expect(after(["storage/app/foto", "storage/logs"])).toEqual(["storage/app/foto"]);
+  expect(after(["data"])).toEqual(["data"]);
+  expect(after([])).toBeUndefined();
+});
+
+it("the box next to the folders says what is backed up", () => {
+  const app = partly(["storage", "cache"], ["storage/app"]);
+  expect(dailyBackup(app)).toEqual({ paths: ["storage/app"], ticked: true, tick: true });
+  // Also before it is ticked, and with a proposal that has only caches.
+  const off = { ...app, backup: false };
+  expect(dailyBackup(off)).toEqual({ paths: ["storage/app"], ticked: false, tick: true });
+  const caches = partly(["logs", "tmp"], [], { backup: false });
+  expect(dailyBackup(caches)).toEqual({ paths: ["logs", "tmp"], ticked: false, tick: true });
+  // Nothing of the earlier backup is left: the box is empty until the person ticks it.
+  const other = { ...app, shared: ["cache"] };
+  expect(dailyBackup(other)).toEqual({ paths: ["cache"], ticked: false, tick: "all" });
+  expect(buildManifest(other)).not.toHaveProperty("backup");
+  const all = { ...other, backup: "all" as const };
+  expect(dailyBackup(all)).toEqual({ paths: ["cache"], ticked: true, tick: "all" });
+  expect(buildManifest(all).backup).toEqual(["cache"]);
+  expect(dailyBackup({ ...other, backup: false }).tick).toBe("all");
+
+  const box = (form: AppForm) => {
+    const props: SettingsProps & { field: "shared" } = {
+      field: "shared",
+      type: form.type,
+      language: form.language,
+      inputs: toInputs(form),
+      daily: dailyBackup(form),
+      problems: {},
+      versions: [],
+      reserved: null,
+      hints: [],
+      locked: false,
+      onChange: () => {},
+    };
+    return renderToStaticMarkup(createElement(Setting, props))
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+  };
+  expect(box(form("node"))).toContain("Sertakan folder ini dalam cadangan harian");
+  expect(box(form("node"))).not.toContain("tidak ikut");
+  expect(box(form("node", { shared: ["data", "foto"] }))).toContain("Sertakan folder ini dalam");
+  expect(box(app)).toContain("Sertakan storage/app dalam cadangan harian");
+  expect(box(app)).toContain("Isi lain dari folder data tidak ikut dicadangkan.");
+  expect(box({ ...app, backup: false })).toContain("Sertakan storage/app dalam cadangan harian");
+  expect(box({ ...app, backup: false })).not.toContain("tidak ikut");
+  expect(box(partly(["writable"], ["writable/a", "writable/b"]))).toContain(
+    "Sertakan writable/a dan writable/b dalam cadangan harian",
+  );
+});
+
+it("path_param of the proposal is kept as long as PHP serves a folder", () => {
+  const base = { ...buildManifest(form("php", { start: "." })), path_param: "url" };
+  const app = form("php", { start: ".", base });
+  expect(buildManifest(app)).toHaveProperty("path_param", "url");
+  expect(problemsOf(buildManifest(app))).toEqual([]);
+  expect(buildManifest({ ...app, start: "public", memory: "512M" })).toMatchObject({
+    root: "public",
+    path_param: "url",
+  });
+  const keys = Object.keys(buildManifest(app));
+  expect(keys.indexOf("path_param")).toBe(keys.indexOf("root") + 1);
+  const command = buildManifest({ ...app, start: "php artisan serve" });
+  expect(command).not.toHaveProperty("path_param");
+  expect(problemsOf(command)).toEqual([]);
+  const wrong = problemsOf({ ...base, path_param: "a b" });
+  expect(problemsByField(wrong, app)).toEqual({
+    fields: {},
+    other: [expect.stringMatching(/^Path_param: nama parameter/)],
+  });
 });
 
 it("bentrok dengan aplikasi lain menyebut nama aplikasinya; yang tidak dikenal tampil terpisah", () => {

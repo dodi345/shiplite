@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CloudflareError } from "../lib/cloudflare.js";
+import { phpPackages } from "../lib/php.js";
 import { platformPaths, realRun } from "../lib/system.js";
 
 /** @typedef {import("../lib/system.js").System} System */
@@ -14,7 +15,7 @@ import { platformPaths, realRun } from "../lib/system.js";
  * @property {(url: string) => number} [health] status HTTP per panggilan (default 200)
  * @property {boolean} [caddyValid]
  * @property {string | null} [nodeVersion] output `node --version`; null = tidak terpasang
- * @property {string | null} [phpVersion] jawaban pembungkus `<runtimes>/php/<versi>/php -r` (mayor.minor, default "8.4"); null = tidak terpasang
+ * @property {string | null} [phpVersion] the PHP whose packages dpkg-query names (major.minor, default "8.4"); null = none
  * @property {string | null} [pythonVersion] output `python3.x --version`; null = tidak terpasang
  * @property {(unit: string) => string} [activeState] hasil `systemctl is-active` per unit
  * @property {(unit: string) => number} [restarts] NRestarts (restart otomatis karena crash) per unit
@@ -56,9 +57,10 @@ export function fakeSystem(options = {}) {
         if (options.nodeVersion === null) return { status: 127, stdout: "", stderr: `${cmd}: not found` };
         return ok(`${options.nodeVersion ?? "v24.11.1"}\n`);
       }
-      if (cmd.endsWith("/php") && args[0] === "-r") {
-        if (options.phpVersion === null) return { status: 127, stdout: "", stderr: `${cmd}: not found` };
-        return ok(options.phpVersion ?? "8.4");
+      if (cmd === "dpkg-query" && args.at(-1) === "php8.*") {
+        const version = options.phpVersion === undefined ? "8.4" : options.phpVersion;
+        if (version === null) return { status: 1, stdout: "", stderr: "dpkg-query: no packages found matching php8.*" };
+        return ok(phpPackages(version).map((name) => `${name} installed ${version}.29-1+0~20261201.1\n`).join(""));
       }
       if (/\/python3\.\d+$/.test(cmd) && args[0] === "--version") {
         if (options.pythonVersion === null) return { status: 127, stdout: "", stderr: `${cmd}: not found` };
@@ -87,6 +89,123 @@ export function fakeSystem(options = {}) {
     log: (message) => logs.push(message),
   };
   return { sys, calls, logs };
+}
+
+/**
+ * apt and dpkg of a server, for `runHook`: installs, updates, and removes PHP packages in memory. The other packages of a
+ * server are not in it.
+ * @param {{ installed?: string[], newest?: Record<string, string> }} [options] installed: full versions such as "8.4.28",
+ *   with all their packages; newest: what the repository has, per version
+ */
+export function fakeApt({ installed = [], newest = {} } = {}) {
+  const revision = (/** @type {string} */ full) => `${full}-1+0~20261201.1+ubuntu24.04~1.gbpabc`;
+  const versionOf = (/** @type {string} */ name) => /^php(8\.\d)-/.exec(name)?.[1] ?? "";
+  /** What dpkg knows: name → status and version. @type {Map<string, { status: string, version: string }>} */
+  const packages = new Map();
+  const put = (/** @type {string[]} */ names, /** @type {string} */ full) => {
+    for (const name of names) packages.set(name, { status: "installed", version: revision(full) });
+  };
+  for (const full of installed) {
+    const version = full.split(".").slice(0, 2).join(".");
+    put([...phpPackages(version), `php${version}-common`], full);
+  }
+  /** What apt-cache policy says about one package. @param {string} name */
+  const policy = (name) => {
+    const full = newest[versionOf(name)];
+    const candidate = full === undefined ? null : revision(full);
+    const installed = packages.get(name)?.status === "installed" ? (packages.get(name)?.version ?? null) : null;
+    const versions = [...new Set([candidate, installed])].filter((version) => version !== null);
+    const table = versions.map(
+      (version) =>
+        `${version === installed ? " ***" : "    "} ${version} 600\n        600 ${apt.origin(name, version)} noble/main amd64 Packages\n` +
+        (version === installed ? "        100 /var/lib/dpkg/status\n" : ""),
+    );
+    return `${name}:\n  Installed: ${installed ?? "(none)"}\n  Candidate: ${candidate ?? "(none)"}\n  Version table:\n${table.join("")}`;
+  };
+  const apt = {
+    packages,
+    newest,
+    /** The repository a version of a package is from. @type {(name: string, version: string) => string} */
+    origin: () => "https://packages.sury.org/php",
+    /** Packages outside of PHP that would go together with the ones being removed. @type {string[]} */
+    dependants: [],
+    /** To let a command fail: gets "update", "install", or "remove". @type {(sub: string, args: string[]) => import("../lib/system.js").RunResult | undefined} */
+    fail: () => undefined,
+    /** @param {string} cmd @param {string[]} args @returns {import("../lib/system.js").RunResult | undefined} */
+    runHook: (cmd, args) => {
+      const ok = (/** @type {string} */ stdout = "") => ({ status: 0, stdout, stderr: "" });
+      if (cmd === "dpkg-query") {
+        const pattern = args.at(-1) ?? "";
+        const lines = [...packages]
+          .filter(([name]) => (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern))
+          .map(([name, { status, version }]) => `${name} ${status} ${version}\n`);
+        return lines.length > 0 ? ok(lines.join("")) : { status: 1, stdout: "", stderr: "dpkg-query: no packages found" };
+      }
+      if (cmd === "apt-cache") {
+        return ok(args.slice(1).map((name) => policy(name)).join(""));
+      }
+      if (cmd !== "apt-get" && !args.includes("apt-get")) return undefined;
+      const sub = args.find((arg) => ["update", "install", "remove"].includes(arg)) ?? "";
+      const failed = apt.fail(sub, args);
+      if (failed !== undefined) return failed;
+      const names = args.slice(args.indexOf(sub) + 1).filter((arg) => !arg.startsWith("-"));
+      if (args.includes("-s")) {
+        if (sub === "remove") return ok([...names, ...apt.dependants].map((name) => `Remv ${name} [1]\n`).join(""));
+        const old = names.filter((name) => packages.get(name)?.version !== revision(newest[versionOf(name)] ?? ""));
+        return ok(old.map((name) => `Inst ${name} [1] (2 deb.sury.org:noble [amd64])\n`).join(""));
+      }
+      if (sub === "install") {
+        for (const name of names) {
+          if (name.startsWith("php")) put([name], newest[versionOf(name)] ?? "1.0.0");
+          else packages.set(name, { status: "installed", version: "3.6-7ubuntu4.5" }); // needrestart, from Ubuntu
+        }
+        const version = versionOf(names[0] ?? "");
+        put([`php${version}-common`], newest[version] ?? "1.0.0");
+        // What every PHP needs: a package that Ubuntu does not have in this version, and a library of the system itself.
+        packages.set("php-common", { status: "installed", version: "2:97+debsuryorg24.04.1+1" });
+        packages.set("libpcre2-8-0", { status: "installed", version: "10.49-1+debsuryorg24.04.1+1" });
+      }
+      if (sub === "remove") for (const name of names) packages.set(name, { status: "config-files", version: "1" });
+      return ok();
+    },
+  };
+  return apt;
+}
+
+/**
+ * The processes of services, for what asks systemd for control groups and then reads /sys/fs/cgroup and /proc.
+ * @param {string} root
+ */
+export function fakeProcesses(root) {
+  let pid = 100;
+  const group = (/** @type {string} */ unit) => path.join(root, "sys", "fs", "cgroup", "system.slice", unit);
+  return {
+    /**
+     * @param {string} unit
+     * @param {{ exe: string, maps?: string[] }[]} programs exe: what /proc/<pid>/exe points to; maps: files in its memory;
+     *   none = the service is stopped
+     */
+    set: (unit, programs) => {
+      fs.rmSync(group(unit), { recursive: true, force: true });
+      if (programs.length === 0) return;
+      const pids = programs.map(({ exe, maps = [] }) => {
+        const dir = path.join(root, "proc", String(++pid));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.symlinkSync(exe, path.join(dir, "exe"));
+        const lines = [exe, ...maps].map((file) => `7f0a1c000000-7f0a1c021000 r-xp 00000000 08:01 1311                       ${file}\n`);
+        fs.writeFileSync(path.join(dir, "maps"), lines.join(""));
+        return pid;
+      });
+      fs.mkdirSync(group(unit), { recursive: true });
+      fs.writeFileSync(path.join(group(unit), "cgroup.procs"), pids.map((id) => `${id}\n`).join(""));
+    },
+    /** @param {string} cmd @param {string[]} args @returns {import("../lib/system.js").RunResult | undefined} */
+    runHook: (cmd, args) => {
+      if (cmd !== "systemctl" || args.slice(0, 5).join(" ") !== "show -p Id -p ControlGroup") return undefined;
+      const blocks = args.slice(5).map((unit) => `Id=${unit}\nControlGroup=${fs.existsSync(group(unit)) ? `/system.slice/${unit}` : ""}`);
+      return { status: 0, stdout: `${blocks.join("\n\n")}\n`, stderr: "" };
+    },
+  };
 }
 
 /**

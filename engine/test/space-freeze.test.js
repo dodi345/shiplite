@@ -838,6 +838,27 @@ describe("removing a space", () => {
     assert.ok(storage.stored.some((key) => key.includes("/web/")));
   });
 
+  it("nested shared folders: covered by a backup of the folder, logs of Laravel are made again, a neighbour is not covered", async () => {
+    await people();
+    const storage = buckets();
+    connectBackup(budi);
+    await ship("web", budi, { type: "php", port: 4307, shared: ["storage/logs", "storage/framework", "public/uploads", "public/uploads2"], backup: ["public/uploads"] });
+    const { shared } = appPaths(env.paths, "web");
+    const put = (/** @type {string} */ file) => {
+      fs.mkdirSync(path.dirname(path.join(shared, file)), { recursive: true });
+      fs.writeFileSync(path.join(shared, file), "x");
+    };
+    for (const file of ["storage/logs/laravel.log", "storage/framework/views/a.php", "public/uploads/2024/foto.jpg"]) put(file);
+    for (const file of ["public/uploads2/foto.jpg", "storage/framework/lain/x"]) {
+      put(file);
+      const { job: refused } = await job("space-remove", budi, { s3: storage.s3 });
+      assert.match(String(refused.error), /: web \(berkas yang tidak termasuk cadangan\)\./, file);
+      fs.rmSync(path.join(shared, file));
+    }
+    await done("space-remove", budi, { s3: storage.s3 });
+    assert.equal(fs.existsSync(appPaths(env.paths, "web").dir), false);
+  });
+
   it("what an app of its own makes in those folders is data: without artisan, without a release, and always a database", async () => {
     await people();
     const storage = buckets();

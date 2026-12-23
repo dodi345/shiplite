@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { checkPassedSecrets, parseYaml } from "./e2e/github.mjs";
+import { pageProblem } from "./e2e/page.mjs";
 import { checkSteps } from "./e2e/runner/runner.mjs";
 
 const HERE = import.meta.dirname;
@@ -93,6 +94,56 @@ describe("build machine", () => {
       fs.writeFileSync(removed, "");
       runner.kill("SIGKILL");
       server.close();
+    }
+  });
+});
+
+describe("page.mjs: what a page must be", () => {
+  const page = (/** @type {string} */ title, /** @type {string} */ body) =>
+    `<!DOCTYPE html>\n<html>\n<head>\n<title>${title}</title>\n</head>\n<body>${body}</body>\n</html>\n`;
+  const TEXTS = ["Laracasts", "(PHP v8.3."];
+  const GOOD = page("Laravel", "<h2>Laracasts</h2> Laravel v10.50.0 (PHP v8.3.38)");
+
+  it("accepts the page with this title and all of these texts", () => {
+    assert.equal(pageProblem(GOOD, "Laravel", TEXTS), null);
+  });
+
+  it("names a missing text and another title", () => {
+    assert.match(pageProblem(GOOD, "Laravel", [...TEXTS, "(PHP v8.6."]) ?? "", /without "\(PHP v8\.6\."/);
+    assert.match(pageProblem(GOOD, "Laravel 10", TEXTS) ?? "", /title is "Laravel"/);
+    assert.match(pageProblem("Laracasts (PHP v8.3.", "Laravel", TEXTS) ?? "", /no title/);
+  });
+
+  // The pages that were live with status 200 before 0.6.1 looked like this.
+  it("refuses an error page of Laravel, whatever else is on it", () => {
+    const error = page("Server Error", '<div class="px-4">500</div><div class="ml-4">Server Error</div> Laracasts (PHP v8.3.38)');
+    assert.match(pageProblem(error, "Laravel", TEXTS) ?? "", /title is "Server Error"/);
+  });
+
+  it("refuses PHP's own error text in a page that is otherwise right, as HTML and as plain text", () => {
+    for (const text of [
+      "<br />\n<b>Fatal error</b>:  Uncaught RuntimeException: x in /srv/apps/a/current/public/index.php:3\nStack trace:\n#0 {main}\n  thrown in <b>/srv/apps/a/current/public/index.php</b> on line <b>3</b><br />",
+      "<br />\n<b>Warning</b>:  Undefined variable $a in <b>/srv/apps/a/current/public/index.php</b> on line <b>7</b><br />",
+      "PHP Deprecated:  Implicitly marking parameter $a as nullable is deprecated in /srv/apps/a/current/vendor/a.php on line 20",
+      "\nParse error: syntax error, unexpected end of file in index.php on line 9\n",
+    ]) {
+      assert.match(pageProblem(GOOD.replace("<h2>", `${text}<h2>`), "Laravel", TEXTS) ?? "", /error text of PHP/, text);
+    }
+  });
+
+  it("does not take ordinary words for an error", () => {
+    const text = "<p>Warning: this is a notice about a fatal error on the line below.</p>";
+    assert.equal(pageProblem(GOOD.replace("<h2>", `${text}<h2>`), "Laravel", TEXTS), null);
+  });
+
+  it("as a program: exit code 1 and the reason", async () => {
+    for (const [html, code, says] of /** @type {const} */ ([[GOOD, 0, ""], [page("Server Error", "500"), 1, 'the title is "Server Error"']])) {
+      const child = spawn(process.execPath, [path.join(HERE, "e2e/page.mjs"), "Laravel", "Laracasts"]);
+      let out = "";
+      child.stdout.on("data", (data) => (out += data));
+      child.stdin.end(html);
+      assert.equal((await once(child, "close"))[0], code);
+      assert.ok(out.includes(says), out);
     }
   });
 });

@@ -22,6 +22,7 @@ import {
   supportsX25519,
 } from "../lib/backup-key";
 import { restoreFailure, verifyFailure } from "../lib/backup-outcome";
+import { leftOut } from "../lib/backup-scope";
 import { blocking } from "../lib/job-watch";
 import { useOverview } from "../overview";
 import { useSession } from "../session";
@@ -599,7 +600,7 @@ function Restore({
 }
 
 /** Daftar berkas dimuat ulang setelah pencadangan selesai (`status` baru). */
-function AppFiles({ name, status }: { name: string; status: Configured }) {
+export function AppFiles({ name, status }: { name: string; status: Configured }) {
   const app = useOverview().data?.apps.find((info) => info.name === name);
   const backup = status.apps.find((entry) => entry.name === name);
   const [files, setFiles] = useState<BackupFile[] | null>(null);
@@ -642,6 +643,7 @@ function AppFiles({ name, status }: { name: string; status: Configured }) {
         </Empty>
       </Card>
     );
+  const missing = backup.planned ? leftOut(backup) : null;
   return (
     <>
       {backup.planned && backup.last?.ok === false && (
@@ -649,6 +651,7 @@ function AppFiles({ name, status }: { name: string; status: Configured }) {
           {backup.last.error}
         </Notice>
       )}
+      {missing !== null && <Notice status="off">{missing}</Notice>}
       {error !== null && (
         <RetryNotice
           title="Daftar cadangan tidak dapat dibaca"

@@ -1,6 +1,7 @@
 // @ts-check
-// Runtime app di /opt/runtimes/<bahasa>/<versi lengkap> + symlink versi (`shiplite runtime …`). Setiap unduhan dicek
-// sha256 sebelum dipakai atau dijalankan; gagal = tidak ada file tersisa dan setup.json tidak berubah.
+// Runtimes of apps (`shiplite runtime …`). Node: /opt/runtimes/node/<full version> and a link per version; the sha256 of
+// every download is compared before it is used, and after a failure no file is left and setup.json is unchanged. Python
+// and PHP (lib/php-packages.js) come from apt.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,21 +9,17 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { RuntimeError } from "./errors.js";
+import { installedPhp, installPhp, newerPhp, removePhp, removeUnusedFranken, upgradePhp } from "./php-packages.js";
+import { unitsWithOldPhp } from "./php-running.js";
 import { appPaths, listAppNames, readManifestIn, readState } from "./registry.js";
-import { NODE_DIST, PHP_BUILDS, PYTHON_PPA, SYSTEM_PYTHON } from "./runtime-sources.js";
+import { NODE_DIST, PYTHON_PPA, SYSTEM_PYTHON } from "./runtime-sources.js";
 import { checkSupported, readSetup, runtimeHome, runtimeLabel, runtimeOf, writeSetup } from "./runtime.js";
 import { inFrozenSpace, knownFrozen } from "./spaces.js";
 import { must } from "./system.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 /** @typedef {import("./runtime.js").RuntimeSpec} RuntimeSpec */
-/** @typedef {import("./runtime-sources.js").PhpBuild} PhpBuild */
-/**
- * @typedef {import("./deploy.js").DeployOptions & {
- *   fetch?: typeof fetch,
- *   phpBuilds?: Record<string, PhpBuild>,
- * }} RuntimeContext phpBuilds: pengganti PHP_BUILDS (test)
- */
+/** @typedef {import("./deploy.js").DeployOptions & { fetch?: typeof fetch }} RuntimeContext */
 /** @typedef {{ app: string, where: "aktif" | "sebelumnya" }} RuntimeUser */
 
 /** Yang dipasang install.sh sebelum Shiplite: dipakai server lama yang belum punya setup.json. */
@@ -32,7 +29,7 @@ const OLD_SERVER_RUNTIMES = [
   { lang: "python", version: SYSTEM_PYTHON },
 ];
 const LANG_ORDER = ["node", "php", "python", "go"];
-/** Batas waktu satu unduhan (binary FrankenPHP ±170 MB). */
+/** Time limit of one download. */
 const DOWNLOAD_TIMEOUT_MS = 20 * 60_000;
 const INDEX_TIMEOUT_MS = 10_000;
 const INDEX_MAX_AGE_MS = 24 * 3_600_000;
@@ -40,13 +37,6 @@ const INDEX_MAX_AGE_MS = 24 * 3_600_000;
 const INDEX_RETRY_MS = 10 * 60_000;
 /** Semua mayor mulai ini disimpan, supaya mayor yang baru ditanyakan sudah ada di cache. */
 const OLDEST_CACHED_MAJOR = 20;
-/** Sama dengan cek runtime saat deploy (lib/deploy.js). */
-const PHP_VERSION_CODE = 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;';
-/**
- * `<runtimes>/php/<full>/php` (lib/runtime.js phpBinary): PHP CLI untuk app dan PHP_BINARY. Dipanggil lewat symlink
- * versi (`php/8.6/php`), jadi dirname "$0" = folder versi itu dan frankenphp di sebelahnya yang dijalankan.
- */
-const PHP_WRAPPER = '#!/bin/sh\nexec "$(dirname "$0")/frankenphp" php-cli "$@"\n';
 
 /** @param {RuntimeSpec} a */
 const same = (a) => (/** @type {RuntimeSpec} */ b) => a.lang === b.lang && a.version === b.version;
@@ -88,26 +78,8 @@ export function runtimeUsers(paths, spec) {
 }
 
 /**
- * File yang menandai runtime terpasang. PHP: pembungkus php (dibuat setelah frankenphp lolos cek sha256).
- * @param {string} lang
- * @param {string} dir folder versi
- */
-const binaryIn = (lang, dir) => (lang === "node" ? path.join(dir, "bin", "node") : path.join(dir, "php"));
-
-/**
- * Tulis pembungkus php (755, milik root karena dijalankan root) di folder runtime PHP, atomik.
- * @param {string} dir
- */
-function writePhpWrapper(dir) {
-  const file = path.join(dir, "php");
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, PHP_WRAPPER, { mode: 0o755 });
-  fs.chmodSync(tmp, 0o755);
-  fs.renameSync(tmp, file);
-}
-
-/**
- * Versi lengkap yang terpasang (target symlink versi, atau versi python3.x), null kalau belum. Go selalu null.
+ * The full installed version: where the link of a Node version points to, what python3.x answers, or the version of the
+ * PHP packages. null = not installed, and always for Go.
  * @param {RuntimeContext} ctx
  * @param {RuntimeSpec} spec
  * @returns {string | null}
@@ -120,8 +92,9 @@ export function installedFull(ctx, spec) {
     const full = /^Python (\d+\.\d+\.\d+)/.exec(result.stdout.trim())?.[1] ?? null;
     return result.status === 0 && full?.startsWith(`${spec.version}.`) ? full : null;
   }
+  if (spec.lang === "php") return installedPhp(ctx, spec.version);
   const home = runtimeHome(paths, spec.lang, spec.version);
-  if (!fs.existsSync(binaryIn(spec.lang, home))) return null;
+  if (!fs.existsSync(path.join(home, "bin", "node"))) return null;
   try {
     return path.basename(fs.readlinkSync(home));
   } catch {
@@ -237,40 +210,6 @@ async function installNode(ctx, major) {
 }
 
 /**
- * Pastikan binary FrankenPHP untuk versi PHP ini ada di <runtimes>/php/<full>/frankenphp, dengan pembungkus php di
- * sebelahnya (symlink tidak disentuh). Folder yang sudah ada tapi belum punya pembungkus dilengkapi tanpa unduh ulang.
- * @param {RuntimeContext} ctx
- * @param {string} version mayor.minor
- * @returns {Promise<string>} versi lengkap
- */
-async function installPhp(ctx, version) {
-  const { paths, sys } = ctx;
-  const build = (ctx.phpBuilds ?? PHP_BUILDS)[version];
-  if (build === undefined) throw new RuntimeError(`tidak ada build FrankenPHP untuk PHP ${version}`);
-  const dir = path.join(paths.runtimes, "php", build.full);
-  if (fs.existsSync(dir)) {
-    if (!fs.existsSync(path.join(dir, "php"))) writePhpWrapper(dir);
-    return build.full;
-  }
-  await installVerified(ctx, {
-    url: build.url,
-    sha256: build.sha256,
-    what: `PHP ${build.full}`,
-    dir,
-    unpack: (file, tmp) => {
-      const bin = path.join(tmp, "frankenphp");
-      fs.renameSync(file, bin);
-      fs.chmodSync(bin, 0o755);
-      writePhpWrapper(tmp);
-      // Lewat pembungkus: yang dicek sekaligus jalur yang dipakai app (perintah "php" dan PHP_BINARY).
-      const found = sys.run(path.join(tmp, "php"), ["-r", PHP_VERSION_CODE]).stdout.trim();
-      if (found !== version) throw new RuntimeError(`binary PHP ${build.full} menjawab versi "${found}", bukan ${version}; tidak dipasang`);
-    },
-  });
-  return build.full;
-}
-
-/**
  * Python dari apt: SYSTEM_PYTHON dari arsip Ubuntu, versi lain dari PPA Canonical (lihat runtime-sources.js).
  * @param {RuntimeContext} ctx
  * @param {string} version
@@ -336,8 +275,10 @@ export async function addRuntime(ctx, spec) {
   let full;
   if (spec.lang === "python") {
     full = installPython(ctx, spec.version);
+  } else if (spec.lang === "php") {
+    full = await installPhp(ctx, spec.version);
   } else {
-    full = spec.lang === "node" ? await installNode(ctx, spec.version) : await installPhp(ctx, spec.version);
+    full = await installNode(ctx, spec.version);
     pointLink(paths, spec, full);
   }
   record(paths, spec);
@@ -359,8 +300,89 @@ async function withAppLocks(ctx, names, fn) {
 }
 
 /**
- * Pasang patch terbaru, pindahkan symlink, restart app pemakai (release aktif) satu per satu dengan health check.
- * Ada yang gagal: symlink dikembalikan dan app yang sudah di-restart di-restart lagi.
+ * Hold the locks of all apps whose active release uses this runtime during fn. One busy app = nothing is changed.
+ * @template T
+ * @param {RuntimeContext} ctx
+ * @param {RuntimeSpec} spec
+ * @param {(apps: string[]) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+function withUsersLocked(ctx, spec, fn) {
+  const activeUsers = () => [...new Set(runtimeUsers(ctx.paths, spec).filter((u) => u.where === "aktif").map((u) => u.app))];
+  const apps = activeUsers();
+  return withAppLocks(ctx, apps, async () => {
+    // A deployment that ended while this waited can have added or removed a user, and a new one is not locked.
+    if (activeUsers().join() !== apps.join()) {
+      throw new RuntimeError(`daftar app yang memakai ${runtimeLabel(spec)} berubah selama menunggu; tidak ada yang diubah, coba lagi`);
+    }
+    return fn(apps);
+  });
+}
+
+/**
+ * restartUnlocked does not ask for a freeze when it gets units, so this asks: before the service, and before its workers,
+ * because the health check of the service takes a while.
+ * @param {RuntimeContext} ctx
+ * @param {string} name
+ * @param {string[]} units
+ * @returns {Promise<boolean>} false = the space is frozen
+ */
+async function restartUnits(ctx, name, units) {
+  const { unit: service } = appPaths(ctx.paths, name);
+  for (const part of [units.filter((unit) => unit === service), units.filter((unit) => unit !== service)]) {
+    if (part.length === 0) continue;
+    if (inFrozenSpace(ctx.paths, name)) return false;
+    await restartUnlocked({ ...ctx, name, units: part });
+  }
+  return true;
+}
+
+/**
+ * Install newer packages, then restart what runs with the PHP they replaced. That is looked up again every time, so a
+ * second run restarts what a first one did not reach. The packages cannot go back: an app that does not start again is
+ * reported at the end, after the others.
+ * @param {RuntimeContext} ctx
+ * @param {RuntimeSpec & { version: string }} spec
+ * @param {string} from
+ * @returns {Promise<{ from: string, to: string, restarted: string[] }>}
+ */
+async function updatePhp(ctx, spec, from) {
+  const { paths, sys } = ctx;
+  const newer = await newerPhp(ctx, spec.version);
+  if (!newer && unitsWithOldPhp(ctx).length === 0) return { from, to: from, restarted: [] };
+  return withUsersLocked(ctx, spec, async (apps) => {
+    const to = newer ? await upgradePhp(ctx, spec.version) : from;
+    const label = runtimeLabel({ lang: "php", version: to });
+    const old = unitsWithOldPhp(ctx);
+    /** @type {string[]} */
+    const restarted = [];
+    /** @type {string[]} */
+    const failed = [];
+    for (const name of apps) {
+      const units = old.filter(({ app }) => app === name).map(({ unit }) => unit);
+      if (units.length === 0) continue;
+      try {
+        if (await restartUnits(ctx, name, units)) restarted.push(name);
+      } catch (error) {
+        if (knownFrozen(paths, name)) continue; // stopped by the freeze, not by this version
+        sys.log(`✗ ${name} dengan ${label}: ${errorText(error)}`);
+        failed.push(name);
+      }
+    }
+    if (failed.length > 0) {
+      throw new RuntimeError(
+        `${label} sudah terpasang, tetapi ada app yang gagal dimulai ulang: ${failed.join(", ")}. ` +
+          (newer ? `Paket PHP tidak dapat dikembalikan ke ${from}. ` : "") +
+          `Sesudah penyebabnya diperbaiki, jalankan: ${failed.map((name) => `sudo shiplite restart ${name}`).join(" && ")}`,
+      );
+    }
+    return { from, to, restarted };
+  });
+}
+
+/**
+ * Install the newest patch, move the link, and restart the apps that use it (active release) one at a time with a health
+ * check. One fails: the link goes back, and the apps that were restarted are restarted again. PHP: updatePhp.
  * @param {RuntimeContext} ctx
  * @param {RuntimeSpec} spec
  * @returns {Promise<{ from: string, to: string, restarted: string[] }>}
@@ -373,17 +395,12 @@ export async function updateRuntime(ctx, spec) {
   if (from === null) {
     throw new RuntimeError(`${runtimeLabel(spec)} belum terpasang. Pasang: sudo shiplite runtime add ${spec.lang} ${spec.version}`);
   }
-  const to = spec.lang === "node" ? await installNode(ctx, spec.version) : await installPhp(ctx, spec.version);
+  if (spec.lang === "php") return updatePhp(ctx, { ...spec, version: spec.version }, from);
+  const to = await installNode(ctx, spec.version);
   if (to === from) return { from, to, restarted: [] };
 
-  const activeUsers = () => [...new Set(runtimeUsers(paths, spec).filter((u) => u.where === "aktif").map((u) => u.app))];
-  const apps = activeUsers();
-  // Semua kunci dulu, baru symlink: satu app sibuk = tidak ada yang diubah.
-  return withAppLocks(ctx, apps, async () => {
-    // Deploy yang selesai selama menunggu bisa menambah atau mengurangi pemakai; app baru itu tidak terkunci.
-    if (activeUsers().join() !== apps.join()) {
-      throw new RuntimeError(`daftar app yang memakai ${runtimeLabel(spec)} berubah selama menunggu; tidak ada yang diubah, coba lagi`);
-    }
+  // All locks first, then the link.
+  return withUsersLocked(ctx, spec, async (apps) => {
     pointLink(paths, spec, to);
     const label = runtimeLabel({ lang: spec.lang, version: to });
     /** @type {string[]} */
@@ -437,7 +454,9 @@ export function removeRuntime(ctx, spec) {
   const { runtimes } = readSetup(paths);
   const recorded = runtimes.some(same(spec));
   let removed = false;
-  if (spec.lang === "node" || spec.lang === "php") {
+  if (spec.lang === "php" && spec.version !== null) {
+    removed = removePhp(ctx, spec.version);
+  } else if (spec.lang === "node") {
     const dir = path.join(paths.runtimes, spec.lang);
     for (const name of listDir(dir)) {
       if (name !== spec.version && !name.startsWith(`${spec.version}.`)) continue;
@@ -457,22 +476,19 @@ export function removeRuntime(ctx, spec) {
 }
 
 /**
- * Runtime dari setup.json + symlink versi di /opt/runtimes, dengan versi lengkap dan app pemakainya.
+ * The runtimes of setup.json and the links of Node versions in /opt/runtimes, with their full versions and their apps.
  * @param {RuntimeContext} ctx
  * @returns {{ spec: RuntimeSpec, full: string | null, apps: string[] }[]}
  */
 export function listRuntimes(ctx) {
   const { paths } = ctx;
   const specs = [...readSetup(paths).runtimes];
-  /** @type {("node" | "php")[]} */
-  const linked = ["node", "php"];
-  for (const lang of linked) {
-    for (const name of listDir(path.join(paths.runtimes, lang))) {
-      if (name.includes(".tmp") || !fs.lstatSync(path.join(paths.runtimes, lang, name)).isSymbolicLink()) continue;
-      /** @type {RuntimeSpec} */
-      const spec = { lang, version: name };
-      if (!specs.some(same(spec))) specs.push(spec);
-    }
+  const dir = path.join(paths.runtimes, "node");
+  for (const name of listDir(dir)) {
+    if (name.includes(".tmp") || !fs.lstatSync(path.join(dir, name)).isSymbolicLink()) continue;
+    /** @type {RuntimeSpec} */
+    const spec = { lang: "node", version: name };
+    if (!specs.some(same(spec))) specs.push(spec);
   }
   specs.sort(
     (a, b) =>
@@ -489,15 +505,17 @@ export function listRuntimes(ctx) {
 }
 
 /**
- * Untuk install.sh: catat runtime yang diminta di setup.json, lalu pasang yang belum terpasang. Tidak pernah mencopot.
- * - setup.json ada → isinya + `given`;
- * - tidak ada, `given` diberikan → tepat `given` (boleh kosong: --runtime none);
- * - tidak ada, tanpa `given` → node:24 + python:3.12 (server lama / install.sh polos).
- * Entri lama (bukan dari `given`) yang belum terpasang dan sudah tidak ada di runtimes.txt hanya diberi peringatan,
- * supaya update platform yang mengganti daftar versi tidak membuat install.sh gagal terus.
+ * For install.sh: record the wanted runtimes in setup.json, then install the missing ones. Never removes any.
+ * - setup.json exists → what it has, and `given`;
+ * - it does not, with `given` → exactly `given` (may be empty: --runtime none);
+ * - it does not, without `given` → node:24 and python:3.12 (an old server, or install.sh without options).
+ * A recorded runtime (not from `given`) that is not installed and not in runtimes.txt any more only gives a warning, or a
+ * release that changes the list would make install.sh fail every time.
+ * One that fails does not stop the others: this is the last step of an update, and the apps on the server need them.
+ * With all of them there, the FrankenPHP of a version before 0.6.1 goes when no app uses it any more.
  * @param {RuntimeContext} ctx
  * @param {RuntimeSpec[] | null} given
- * @returns {Promise<string[]>} label runtime yang baru dipasang
+ * @returns {Promise<string[]>} labels of the runtimes that were installed now
  */
 export async function ensureRuntimes(ctx, given) {
   const { paths, sys } = ctx;
@@ -509,6 +527,8 @@ export async function ensureRuntimes(ctx, given) {
   writeSetup(paths, wanted);
   /** @type {string[]} */
   const installed = [];
+  /** @type {string[]} */
+  const missing = [];
   for (const spec of wanted) {
     if (spec.version === null || installedFull(ctx, spec) !== null) continue;
     if (!(given ?? []).some(same(spec))) {
@@ -523,9 +543,23 @@ export async function ensureRuntimes(ctx, given) {
         continue;
       }
     }
-    await addRuntime(ctx, spec);
-    installed.push(runtimeLabel(spec));
+    const label = runtimeLabel(spec);
+    try {
+      await addRuntime(ctx, spec);
+      sys.log(`✓ ${label} terpasang`);
+      installed.push(label);
+    } catch (error) {
+      sys.log(`✗ ${errorText(error)}`);
+      missing.push(label);
+    }
   }
+  if (missing.length > 0) {
+    throw new RuntimeError(
+      `Runtime ini belum terpasang: ${missing.join(", ")}. Shiplite sendiri sudah terpasang, dan app yang sedang berjalan tetap berjalan. ` +
+        "Untuk melanjutkan, jalankan: sudo shiplite runtime ensure",
+    );
+  }
+  removeUnusedFranken(ctx);
   return installed;
 }
 

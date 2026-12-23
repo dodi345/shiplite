@@ -98,7 +98,7 @@ describe("choices.sh: katalog dan opsi", () => {
   it("katalog dibaca bash sama dengan JS", () => {
     assert.equal(sh("sp_runtime_versions node").out.trim(), "22 24");
     assert.equal(sh("sp_runtime_default node").out.trim(), "24");
-    assert.equal(sh("sp_runtime_versions php").out.trim(), "8.6");
+    assert.equal(sh("sp_runtime_versions php").out.trim(), "8.3 8.4 8.5 8.6");
     assert.equal(sh("sp_runtime_versions python").out.trim(), "3.12 3.13");
     assert.equal(sh("sp_runtime_versions go").out, "");
     const cat = fixture("cat", "# komentar\n\nnode 20  22\n  go -\n");
@@ -1440,9 +1440,79 @@ describe("install.sh step_cloudflared", () => {
     // Label dan fungsi langkah berpasangan menurut urutan.
     const pair = installFn('for i in "${!STEP_LABELS[@]}"; do echo "${STEP_LABELS[i]}=${STEP_FUNCS[i]}"; done; echo "${#STEP_LABELS[@]} ${#STEP_FUNCS[@]}"', {});
     assert.match(pair.out, /^cloudflared \(tunnel panel\)=step_cloudflared$/m);
-    assert.match(pair.out, /^13 13$/m);
+    assert.match(pair.out, /^14 14$/m);
     // An invalid Caddy configuration stops the update before the engine and the units are replaced.
     assert.match(pair.out, /=step_caddy\n[^\n]*=step_caddy_check\n[^]*=step_cli\n/);
+  });
+});
+
+describe("install.sh step_security_updates", () => {
+  const FILE = "etc/apt/apt.conf.d/52shiplite-upgrades";
+  const CONTENT =
+    'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";\nUnattended-Upgrade::Allowed-Origins:: "deb.sury.org:${distro_codename}";\n';
+  const ON = 'APT::Periodic::Unattended-Upgrade "1";';
+
+  /**
+   * @param {string} name
+   * @param {{ dump?: string, status?: string, existing?: string }} [o] dump: body of the fake apt-config
+   */
+  const server = (name, { dump = `echo '${ON}'`, status = "echo installed", existing } = {}) => {
+    const root = path.join(tmp, `upg-${name}`);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(path.join(root, "etc/apt/apt.conf.d"), { recursive: true });
+    const file = path.join(root, FILE);
+    if (existing !== undefined) fs.writeFileSync(file, existing);
+    const PATH = fakeBin(`upg-${name}`, { "apt-config": dump, "dpkg-query": status });
+    const run = () => installFn("step_security_updates", { PATH, SP_APT_ROOT: root });
+    return { file, run, read: () => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null) };
+  };
+
+  it("automatic updates on: security archive and deb.sury.org are added, 644; the second run changes nothing", () => {
+    const s = server("on");
+    const first = s.run();
+    assert.equal(first.code, 0, first.err + first.out);
+    assert.equal(s.read(), CONTENT);
+    assert.equal(fs.statSync(s.file).mode & 0o777, 0o644);
+    fs.utimesSync(s.file, 1000, 1000);
+    const second = s.run();
+    assert.equal(second.code, 0, second.err + second.out);
+    assert.equal(s.read(), CONTENT);
+    assert.equal(fs.statSync(s.file).mtimeMs, 1_000_000);
+  });
+
+  it("an interval such as 7, 1d, or always is on too", () => {
+    for (const value of ["7", "1d", "always"]) {
+      const s = server(`on-${value}`, { dump: `echo 'APT::Periodic::Unattended-Upgrade "${value}";'\necho 'APT::Periodic::Enable "1";'` });
+      const r = s.run();
+      assert.equal(r.code, 0, r.err + r.out);
+      assert.equal(s.read(), CONTENT, value);
+    }
+  });
+
+  it("off, package not installed, or apt-config failing: nothing is written and nothing is removed", () => {
+    const cases = {
+      zero: { dump: `echo 'APT::Periodic::Unattended-Upgrade "0";'` },
+      empty: { dump: `echo 'APT::Periodic::Unattended-Upgrade "";'` },
+      disabled: { dump: `echo '${ON}'\necho 'APT::Periodic::Enable "0";'` },
+      unset: { dump: `echo 'APT::Periodic::Update-Package-Lists "1";'` },
+      removed: { status: "echo config-files" },
+      unknown: { status: "exit 1" },
+      broken: { dump: `echo '${ON}'; exit 100` },
+    };
+    for (const [name, options] of Object.entries(cases)) {
+      const s = server(name, options);
+      const r = s.run();
+      assert.equal(r.code, 0, `${name}: ${r.err}${r.out}`);
+      assert.equal(s.read(), null, name);
+      const kept = server(`${name}-kept`, { ...options, existing: "# lama\n" });
+      assert.equal(kept.run().code, 0, name);
+      assert.equal(kept.read(), "# lama\n", name);
+    }
+  });
+
+  it("is a step of the installer", () => {
+    const pair = installFn('for i in "${!STEP_LABELS[@]}"; do echo "${STEP_LABELS[i]}=${STEP_FUNCS[i]}"; done', {});
+    assert.match(pair.out, /^Pembaruan keamanan otomatis=step_security_updates$/m);
   });
 });
 
@@ -1804,6 +1874,33 @@ describe("install.sh menyalin isi paket ke libDir", () => {
     assert.match(calls, new RegExp(`^cp ${REPO}/VERSION /usr/local/lib/shiplite\\.new/VERSION$`, "m"));
     // lib/ reads ../vendor/ and ../templates/ relative to itself.
     for (const dir of ["bin", "lib", "vendor", "templates", "package.json"]) assert.match(calls, new RegExp(`^cp -R .*/engine/${dir} .*/usr/local/lib/shiplite\\.new/$`, "m"), dir);
+  });
+
+  it("the key of the PHP repository is found from where step_cli puts the engine, not only from the repo", async () => {
+    const lib = path.join(tmp, "installed", "lib", "shiplite");
+    const bin = path.join(tmp, "installed", "bin");
+    fs.mkdirSync(path.dirname(lib), { recursive: true });
+    fs.mkdirSync(bin);
+    const r = installFn(`SL_LIB="${lib}"; SL_BIN="${bin}"; step_cli`, { PATH: fakeBin("step-cli-key", { chown: "exit 0" }) });
+    assert.equal(r.code, 0, r.err + r.out);
+    const { installPhp } = await import(pathToFileURL(path.join(lib, "lib", "php-packages.js")).href);
+    const paths = platformPaths(path.join(tmp, "installed", "root"));
+    let key = "";
+    const run = (/** @type {string} */ _cmd, /** @type {string[]} */ args) => {
+      if (args.includes("update")) key = fs.readFileSync(paths.phpKeyring, "utf8");
+      return { status: args.includes("apt-get") ? 100 : 0, stdout: "", stderr: "E: Stop here\n" };
+    };
+    await assert.rejects(installPhp({ paths, sys: { run, log: () => {}, now: () => new Date(), sleep: async () => {} } }, "8.4"), /E: Stop here$/);
+    assert.match(key, /^-----BEGIN PGP PUBLIC KEY BLOCK-----\n/);
+  });
+
+  it("a runtime that is missing at the end is not shown as an installation that failed; the exit code stays", () => {
+    const bin = path.join(tmp, "ensure-bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, "shiplite"), '#!/bin/sh\necho "✗ Runtime ini belum terpasang: PHP 8.4."\nexit 3\n', { mode: 0o755 });
+    const r = installFn(`SL_BIN="${bin}"; UI_LOG="${path.join(tmp, "ensure.log")}"; ENSURE_ARGS=(runtime ensure); run_ensure`, {});
+    assert.equal(r.code, 3);
+    assert.match(r.out, /^ {4}✗ Runtime ini belum terpasang: PHP 8\.4\.\n {2}✗ Runtime app belum lengkap \(kode 3\)\nLog lengkap: /m);
   });
 
   it("an update that stopped between the two renames: the old engine is put back before anything else", () => {

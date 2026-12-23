@@ -78,8 +78,8 @@ sudo shiplite periksa
 
 Hanya membaca, tidak mengubah apa pun: layanan (Caddy, agent, panel), tunnel panel, sertifikat panel (sehat kalau
 berlaku lebih dari 2 hari), port 80/443, firewall, login root SSH, IP publik dibanding `panel.json`, disk (sehat kalau
-sisa lebih dari 10%), RAM, dan jam server. Tiap masalah disertai perintah perbaikannya; kode keluar 1 kalau ada baris
-`✗`.
+sisa lebih dari 10%), RAM, jam server, dan pembaruan keamanan otomatis. Tiap masalah disertai perintah perbaikannya; kode
+keluar 1 kalau ada baris `✗`.
 
 ## Perbarui
 
@@ -102,6 +102,54 @@ untuk melanjutkan.
 cloudflared diperbarui bersama paket sistem: `sudo apt update && sudo apt upgrade`. Update keamanan otomatis bawaan
 Ubuntu (unattended-upgrades) tidak mencakup repo Cloudflare. Supaya versi barunya dipakai:
 `sudo systemctl restart shiplite-tunnel`. Alamat tunnel berganti setiap kali cloudflared mulai ulang.
+
+### Yang berubah dari 0.6
+
+Di semua server:
+
+- **Pengaturan pembaruan otomatis berubah.** Jika pembaruan otomatis menyala, pembaruan keamanan Ubuntu dan paket PHP
+  mulai sekarang selalu termasuk. Image sebagian penyedia VPS tidak menyertakan pembaruan keamanan; di sana, paket kini mulai
+  terpasang sendiri. Jika pembaruan otomatis mati, Shiplite membiarkannya mati, dan `sudo shiplite periksa` menampilkan
+  perintah untuk menyalakannya. Cara mematikannya: [engine/README.md](engine/README.md) bagian 11.
+- **Halaman Cadangan menyebut folder data yang tidak ikut dicadangkan**, yaitu yang belum tercantum di `backup` pada
+  `deploy.json`. Isi `backup` aplikasi yang sudah ada tidak diubah.
+- **Basis data SQLite di dalam folder yang dicadangkan kini disalin dengan aman** walaupun aplikasi sedang menulis. Basis data
+  yang tidak ikut dicadangkan disebut di halaman Cadangan, dan ringkasan harian menyebut aplikasinya.
+- **Cadangan yang terlalu besar ditolak sebelum disalin,** jadi tidak lagi memenuhi disk server lebih dahulu.
+
+Di server yang memakai PHP:
+
+- **Aplikasi PHP dapat memakai PHP 8.3, 8.4, 8.5, atau 8.6**, juga berdampingan di satu server. Pasang versinya di halaman
+  **Runtime**.
+- **Paket PHP kini berasal dari packages.sury.org.** Bersamanya terpasang pustaka `libpcre2-8-0` yang lebih baru daripada
+  milik Ubuntu, dan needrestart, yang memulai ulang aplikasi dan layanan lain setelah pembaruan otomatis.
+- **Aplikasi yang sudah ada pindah ke PHP-FPM pada deployment atau rollback berikutnya,** bukan saat Shiplite diperbarui.
+  Setelah aplikasi terakhir pindah, FrankenPHP dihapus dari server. Periksa dua hal lebih dahulu:
+  - Ekstensi seperti imagick, ldap, memcached, ssh2, tidy, xlswriter, dan yaml tidak tersedia lagi
+    ([daftar yang tersedia](engine/README.md), bagian 3).
+  - Baris cron buatan sendiri yang memakai `/opt/runtimes/php/8.6/php` perlu diganti menjadi `/usr/bin/php8.6`.
+
+Sejak aplikasinya pindah:
+
+- **Galat PHP tidak lagi tampil di halaman.** Halaman yang gagal menjawab 500, jadi deployment yang dahulu lolos dapat
+  ditolak. Penyebabnya ada di tab **Log**; sebagian framework menulisnya ke folder data, misalnya `storage/logs` di Laravel.
+- **Folder data dapat tertutup jika folder publik aplikasinya adalah folder utama.** Pengunjung hanya dapat membuka folder
+  yang namanya menunjukkan isi untuk pengunjung, misalnya `uploads` atau `foto`; `data` dijawab 404. Aturan ini juga berlaku
+  untuk folder data yang ditautkan dari folder publik, tetapi `public/storage` milik Laravel tetap terbuka. `.htaccess` yang
+  menolak semua orang kini ikut menutup folder data, apa pun namanya. Log deployment menyebut hasilnya. Untuk membuka folder
+  yang tertutup karena namanya, ganti nama itu, lalu pindahkan sendiri berkasnya.
+- **Berkas PHP di folder data tidak lagi dijalankan** lewat alamatnya.
+- **Di seluruh folder publik, basis data SQLite, berkas `.sql` dan `.inc`, salinan kode seperti `.php.bak`, dan `deploy.json`
+  tidak lagi dapat diunduh.**
+
+**Kembali ke 0.6.0** tidak menghentikan aplikasi yang berjalan, tetapi ada batasnya:
+
+- **Sebagian aplikasi tidak dicadangkan, tanpa peringatan:** yang memakai `path_param`, atau yang folder datanya bertingkat,
+  berhuruf besar, atau juga ada di `package`.
+- **Aplikasi PHP yang di-deploy lagi di 0.6.0 kehilangan perlindungan folder datanya.** Aplikasi dengan PHP 8.3 sampai 8.5
+  tidak dapat di-deploy.
+
+Langkahnya ada di [engine/README.md](engine/README.md) bagian 8.
 
 ### Yang berubah dari 0.5
 
@@ -360,7 +408,7 @@ di [engine/README.md](engine/README.md) bagian 8.
 |---|---|---|
 | Node | Express | Next.js, Nuxt, SvelteKit, Astro dengan `@astrojs/node`, Fastify, Hono, NestJS, server Node lain |
 | Situs statis | Astro | Vite, React, Vue, Svelte, HTML biasa, dan hasil ekspor statis Next.js, Nuxt, dan SvelteKit |
-| PHP | Laravel | Symfony, PHP lain (WordPress belum didukung) |
+| PHP | Laravel 10, 12, dan 13; CodeIgniter 4; PHP tanpa framework | Symfony, CakePHP, Yii, Slim, dan proyek PHP lain yang memiliki `index.php` |
 | Python | Flask | Django, FastAPI; untuk Python lain, perintah menjalankannya diisi sendiri |
 | Go | `net/http` | program Go lain |
 | Rust | axum | program Rust lain |
@@ -370,12 +418,52 @@ di [engine/README.md](engine/README.md) bagian 8.
   Shiplite (`release/e2e-github.sh`, dengan GitHub tiruan). Laravel memerlukan variabel, minimal `APP_KEY`; panel
   menampilkan petunjuknya.
 - **Juga dikenali** berarti Shiplite mengusulkan pengaturannya, tetapi tidak ada uji otomatis dari awal sampai akhir.
-  Symfony, misalnya, belum pernah dijalankan. Periksa build dan perintah menjalankannya sebelum memilih **Buat aplikasi**.
-- **Selain itu** (mis. Java, .NET, Ruby, Elixir, atau proyek yang hanya memiliki Dockerfile), panel menampilkan "Jenis
-  aplikasi belum dikenali" dan memilih **Program lain**. Isi sendiri build, berkas yang dikirim, dan perintah
-  menjalankannya. Ini hanya berhasil jika build menghasilkan program yang dapat langsung dijalankan di Linux x86_64 dan
-  menerima koneksi di `127.0.0.1` pada port dari variabel `PORT`. Image Docker tidak dapat dijalankan.
-- Satu repositori untuk satu aplikasi, di folder utamanya. Repositori berisi beberapa proyek belum didukung.
+  Periksa build dan perintah menjalankannya sebelum memilih **Buat aplikasi**.
+
+### PHP
+
+Proyek PHP apa pun, dengan atau tanpa framework. Laravel hanya salah satunya.
+
+**Berjalan**
+
+- Proyek yang memiliki `index.php`, di folder publik atau di folder utama.
+- PHP 8.3 sampai 8.6. Versinya diusulkan dari `composer.json` dan `composer.lock`, dan dapat Anda ganti.
+
+**Berjalan dengan syarat**
+
+- **Aplikasi yang menulis berkas**, seperti unggahan atau SQLite: foldernya didaftarkan sebagai folder data. Folder yang
+  dikenali diusulkan otomatis, juga untuk cadangan harian, tetapi tanpa cache, log, dan berkas sementara.
+- **`index.php` di folder utama:** berkas lain yang dikirim ke server juga dapat dibuka pengunjung, misalnya `.txt` dan
+  `.csv`. Kode PHP, berkas tersembunyi, basis data SQLite, dan berkas `.sql` tidak disajikan. Simpan berkas pribadi di luar
+  repositori, atau pindahkan `index.php` dan berkas untuk pengunjung ke folder `public`.
+- **Aturan di `.htaccess`** tidak dibaca. Mengirim semua alamat ke `index.php` sudah otomatis; aturan lain dipindahkan ke
+  kode aplikasi.
+- **Mengirim surat** harus lewat SMTP, misalnya dengan PHPMailer. Fungsi `mail()` gagal, karena server tidak memiliki
+  program pengirim surat.
+
+**Belum didukung**
+
+- Aplikasi yang mengubah kodenya sendiri, seperti WordPress dan plugin yang dipasang dari peramban.
+- PHP 8.2 dan yang lebih lama.
+- Ekstensi di luar daftar di [engine/README.md](engine/README.md) bagian 3, misalnya ionCube dan imagick.
+
+### Bahasa lain
+
+**Berjalan**
+
+- Node 22 dan 24, Python 3.12 dan 3.13, Go, Rust, Bun, dan situs statis.
+
+**Berjalan dengan syarat**
+
+- **Aplikasi yang menulis berkas:** sama seperti PHP, foldernya didaftarkan sebagai folder data.
+- **Bahasa yang hasil build-nya satu program**, misalnya Zig: pilih **Program lain**, lalu isi sendiri build, berkas yang
+  dikirim, dan perintah menjalankannya. Programnya harus berjalan di Linux x86_64 dan menerima koneksi di `127.0.0.1` pada
+  port dari variabel `PORT`.
+
+**Belum didukung**
+
+- Java, Ruby, .NET, Elixir, dan Deno, kecuali hasil build-nya satu program seperti di atas.
+- Image Docker, dan beberapa proyek dalam satu repositori. Aplikasinya harus berada di folder utama repositori.
 
 ## Cadangan dan kunci privatnya
 

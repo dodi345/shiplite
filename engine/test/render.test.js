@@ -6,7 +6,7 @@ import { authorizedKeyLine, hostKeyValue, withoutAppKey } from "../lib/keys.js";
 import { parseManifest } from "../lib/manifest.js";
 import { readFileSync } from "node:fs";
 import { appPaths } from "../lib/registry.js";
-import { renderCaddySite, renderFrankenphpConfig, renderFrozenSite, renderSystemdDropIn, renderWorkerDropIn } from "../lib/render.js";
+import { renderCaddySite, renderFrozenSite, renderSystemdDropIn, renderWorkerDropIn } from "../lib/render.js";
 import { resolveCommand, serviceArgv } from "../lib/runtime.js";
 import { appCommandArgs } from "../lib/workers.js";
 import { platformPaths } from "../lib/system.js";
@@ -171,34 +171,34 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     );
   });
 
-  it("drop-in app php mode root: frankenphp run + XDG di shared + PHP_BINARY", () => {
+  it("PHP in root mode: php-serve, a runtime folder that only the app can open, and a HOME it can write to", () => {
     const m = parseManifest(PHP);
     if (m.type !== "php") throw new Error("php");
     const app = appPaths(paths, "toko");
     const argv = serviceArgv(paths, app.current, m);
     assert.equal(
       renderSystemdDropIn(m, argv, app, paths),
-      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/frankenphp run --config /srv/apps/toko/current/.shiplite/frankenphp.caddy --adapter caddyfile\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=256M\n`,
+      `${HDR("toko")}[Service]\nExecStart=/bin/bash /srv/apps/toko/current/.shiplite/php-serve /usr/sbin/php-fpm8.4 /srv/apps/toko/current/.shiplite\nRuntimeDirectory=app-toko\nRuntimeDirectoryMode=0700\nKillMode=mixed\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/usr/bin/php8.4 PHPRC=/srv/apps/toko/current/.shiplite\nEnvironment=HOME=/tmp\nMemoryMax=256M\n`,
     );
   });
 
-  it("drop-in app php mode start: ExecStart dan PHP_BINARY = pembungkus php di symlink versi", () => {
-    // Proses anak PHP (Laravel schedule:work, queue:listen) dijalankan Symfony lewat getenv("PHP_BINARY");
-    // binary frankenphp sendiri menolak "<file>.php" sebagai argumen.
+  it("drop-in app php mode start: ExecStart dan PHP_BINARY = PHP CLI versi app", () => {
+    // Proses anak PHP (Laravel schedule:work, queue:listen) dijalankan Symfony lewat getenv("PHP_BINARY").
     const m = parseManifest({ ...PHP, root: undefined, start: ["php", "server.php"] });
     if (m.type !== "php") throw new Error("php");
     const app = appPaths(paths, "toko");
     assert.equal(
       renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths),
-      `${HDR("toko")}[Service]\nExecStart=/opt/runtimes/php/8.4/php server.php\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nMemoryMax=256M\n`,
+      `${HDR("toko")}[Service]\nExecStart=/usr/bin/php8.4 server.php\nEnvironment=PORT=4800\nEnvironment=PHP_BINARY=/usr/bin/php8.4 PHPRC=/srv/apps/toko/current/.shiplite\nMemoryMax=256M\n`,
     );
   });
 
-  it("drop-in app php dengan php_ini: PHP_INI_SCAN_DIR", () => {
+  it("php_ini: read after Shiplite's php.ini (PHPRC) and PHP's own folder (the colon in front)", () => {
     const m = parseManifest({ ...PHP, php_ini: "php" });
     if (m.type !== "php") throw new Error("php");
     const app = appPaths(paths, "toko");
     const out = renderSystemdDropIn(m, serviceArgv(paths, app.current, m), app, paths);
+    assert.match(out, /^Environment=PHP_BINARY=\S+ PHPRC=\/srv\/apps\/toko\/current\/\.shiplite$/m);
     assert.match(out, /^Environment=PHP_INI_SCAN_DIR=:\/srv\/apps\/toko\/current\/php$/m);
   });
 
@@ -210,7 +210,7 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     assert.equal(out, `${HDR("api")}[Service]\nExecStart=/srv/apps/api/current/api --port 4900\nEnvironment=PORT=4900\nMemoryMax=300M\n`);
   });
 
-  it("drop-in worker: user, folder kerja, env, shared, memory worker; php lewat pembungkus + PHP_BINARY", () => {
+  it("drop-in worker: user, folder kerja, env, shared, memory worker; php versi app + PHP_BINARY", () => {
     const m = parseManifest({ ...PHP, workers: { queue: { start: ["php", "artisan", "schedule:work"], memory: "128M" } } });
     if (m.type !== "php") throw new Error("php");
     const app = appPaths(paths, "toko");
@@ -218,30 +218,8 @@ describe("renderSystemdDropIn: runtime pilihan", () => {
     if (w === undefined) throw new Error("worker");
     assert.equal(
       renderWorkerDropIn(m, w, resolveCommand(paths, app.current, m, w.start), app, paths),
-      `${HDR("toko")}[Service]\nUser=app-toko\nGroup=app-toko\nWorkingDirectory=/srv/apps/toko/current\nEnvironmentFile=/srv/apps/toko/shared/.env\nReadWritePaths=/srv/apps/toko/shared\nProtectProc=invisible\nTemporaryFileSystem=/srv/apps:ro\nBindReadOnlyPaths=/srv/apps/toko\nExecStart=/opt/runtimes/php/8.4/php artisan schedule:work\nEnvironment=PHP_BINARY=/opt/runtimes/php/8.4/php\nEnvironment=XDG_CONFIG_HOME=/srv/apps/toko/shared/.frankenphp XDG_DATA_HOME=/srv/apps/toko/shared/.frankenphp\nMemoryMax=128M\n`,
+      `${HDR("toko")}[Service]\nUser=app-toko\nGroup=app-toko\nWorkingDirectory=/srv/apps/toko/current\nEnvironmentFile=/srv/apps/toko/shared/.env\nReadWritePaths=/srv/apps/toko/shared\nProtectProc=invisible\nTemporaryFileSystem=/srv/apps:ro\nBindReadOnlyPaths=/srv/apps/toko\nExecStart=/usr/bin/php8.4 artisan schedule:work\nEnvironment=PHP_BINARY=/usr/bin/php8.4 PHPRC=/srv/apps/toko/current/.shiplite\nEnvironment=HOME=/tmp\nMemoryMax=128M\n`,
     );
-  });
-
-  it("config FrankenPHP: tanpa admin, tanpa HTTPS, root di current", () => {
-    const m = parseManifest(PHP);
-    if (m.type !== "php") throw new Error("php");
-    const out = renderFrankenphpConfig(m, "/srv/apps/toko/current");
-    assert.match(out, /admin off/);
-    assert.match(out, /auto_https off/);
-    assert.match(out, /persist_config off/);
-    assert.match(out, /^\tfrankenphp$/m);
-    assert.match(out, /root \* \/srv\/apps\/toko\/current\/public/);
-    assert.match(out, /php_server/);
-  });
-
-  it("config FrankenPHP: semua Host dilayani (Caddy utama meneruskan Host domain), hanya di 127.0.0.1", () => {
-    const m = parseManifest(PHP);
-    if (m.type !== "php") throw new Error("php");
-    const out = renderFrankenphpConfig(m, "/srv/apps/toko/current");
-    // Alamat situs "http://127.0.0.1:4800" = matcher Host 127.0.0.1 dan listen di semua interface:
-    // request dari reverse_proxy (Host: toko.example.com) dijawab 200 kosong. Dicek dengan FrankenPHP 1.14.0.
-    assert.match(out, /^http:\/\/:4800 \{\n\tbind 127\.0\.0\.1\n/m);
-    assert.doesNotMatch(out, /http:\/\/127\.0\.0\.1:4800/);
   });
 
   it("template app-worker@.service: Restart=always, user cadangan nobody, tanpa ExecStart", () => {

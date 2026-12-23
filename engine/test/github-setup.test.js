@@ -1081,6 +1081,33 @@ describe("github-inspect", () => {
     assert.ok(result.warnings.some(({ code, text }) => code === "setup-file-unusual" && text.includes("deploy.json")));
   });
 
+  it("composer.lock is read up to 2 MB, other files up to 256 KB; the server clock decides Laravel support", async () => {
+    const lock = (/** @type {number} */ bytes) => JSON.stringify({ packages: [{ name: "laravel/framework", version: "v10.48.0" }, { name: "example/image", require: { "ext-imagick": "*" } }], pad: "a".repeat(bytes) });
+    const files = { "composer.json": JSON.stringify({ require: { "laravel/framework": "^10.0" } }), "public/index.php": "<?php\n", "package.json": `{"x":"${"a".repeat(300 * 1024)}"}` };
+    const codes = async () => (await inspectRepo(ctx, REPO)).warnings.map(({ code }) => code);
+    repo().push({ ...files, "composer.lock": lock(400 * 1024) });
+    assert.ok((await codes()).includes("php-extension"));
+    assert.ok((await codes()).includes("laravel-eol"));
+    const read = github.requests.filter(({ path: url }) => url.includes("/git/blobs/")).map(({ path: url }) => url.split("/").at(-1));
+    const big = repo().flat(repo().commits.get(repo().refs.get("main") ?? "")?.tree ?? "").get("package.json")?.sha;
+    assert.ok(!read.includes(big), "package.json over 256 KB is not read");
+    fake.sys.now = () => new Date("2025-01-01T00:00:00Z");
+    assert.ok(!(await codes()).includes("laravel-eol"));
+    repo().push({ "composer.lock": lock(2 * 1024 * 1024) });
+    assert.ok(!(await codes()).includes("php-extension"));
+  });
+
+  it("plain PHP: the files that index.php includes are read in a second round, and no others", async () => {
+    repo().push({ "index.php": "<?php\ninclude 'koneksi.php';\n", "koneksi.php": "<?php\nmysql_connect('localhost');\n", "lain.php": "<?php\neach($a);\n" });
+    const { warnings } = await inspectRepo(ctx, REPO);
+    const old = warnings.find(({ code }) => code === "php-old-code")?.text ?? "";
+    assert.match(old, /mysql_connect\(\) di koneksi\.php/);
+    assert.doesNotMatch(old, /lain\.php/);
+    const files = repo().flat(repo().commits.get(repo().refs.get("main") ?? "")?.tree ?? "");
+    const read = (/** @type {string} */ path) => github.requests.filter(({ path: url }) => url.endsWith(`/git/blobs/${files.get(path)?.sha}`)).length;
+    assert.deepEqual(["index.php", "koneksi.php", "lain.php"].map(read), [1, 1, 0]);
+  });
+
   it("an id that is not a number, and a repository that is not allowed, are rejected", async () => {
     for (const id of [undefined, null, "7", 0, -1, 1.5, [7], { id: 7 }]) assert.equal((await call({ op: "github-inspect", repo: id })).ok, false, String(id));
     assert.match(String((await call({ op: "github-inspect", repo: 99 })).error), /belum diizinkan/);

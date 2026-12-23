@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { AppType } from "../../api";
 import type { PlacedWarning } from "../../lib/inspection";
-import { type AppForm, isPhpCommand, needsRuntime } from "../../lib/manifest";
+import { type AppForm, type dailyBackup, isPhpCommand, needsRuntime } from "../../lib/manifest";
+import { joinWords } from "../../lib/runtime-rules";
 import { Field } from "../../ui/controls";
 import type { Language } from "../../ui/logos";
 import { type FieldKey, fieldProps, PLAIN, Problem, type Problems } from "./fields";
@@ -11,7 +12,8 @@ import { Hints } from "./Hints";
 export type Inputs = Record<
   "version" | "build" | "package" | "start" | "port" | "health" | "memory" | "shared" | "release",
   string
-> & { backup: boolean };
+> &
+  Pick<AppForm, "backup">;
 export type TextKey = Exclude<keyof Inputs, "backup">;
 
 export const toInputs = (form: Omit<AppForm, "name" | "domain">): Inputs => ({
@@ -59,6 +61,7 @@ export type SettingsProps = {
   type: AppType;
   language: Language;
   inputs: Inputs;
+  daily: ReturnType<typeof dailyBackup>;
   problems: Problems;
   /** Versi yang dapat dipilih; kosong = diketik. */
   versions: string[];
@@ -115,11 +118,17 @@ export function Setting({ field, ...props }: SettingsProps & { field: TextKey })
               value={inputs.version}
               onChange={(event) => onChange({ version: event.target.value }, "version")}
             >
-              {(versions.includes(inputs.version) ? versions : [inputs.version, ...versions]).map(
-                (version) => (
-                  <option key={version}>{version}</option>
-                ),
+              {inputs.version === "" && (
+                <option value="" disabled>
+                  Pilih versi
+                </option>
               )}
+              {(versions.includes(inputs.version) || inputs.version === ""
+                ? versions
+                : [inputs.version, ...versions]
+              ).map((version) => (
+                <option key={version}>{version}</option>
+              ))}
             </select>
           </Field>
           <Problem field="version" problems={problems} />
@@ -158,25 +167,34 @@ export function Setting({ field, ...props }: SettingsProps & { field: TextKey })
             : "Kosongkan agar dipilih otomatis.";
       return input("Port", hint, locked || isReserved);
     }
-    case "shared":
+    case "shared": {
+      const folders = words(inputs.shared);
+      const { paths, ticked, tick } = props.daily;
+      const partly = paths.join() !== folders.join();
       return (
         <div>
           {input(
             "Folder data yang tetap ada setelah deployment",
             "Pisahkan dengan spasi. Isi folder lain diganti pada setiap deployment.",
           )}
-          {words(inputs.shared).length > 0 && (
+          {folders.length > 0 && (
             <label className="c">
               <input
                 type="checkbox"
-                checked={inputs.backup}
-                onChange={(event) => onChange({ backup: event.target.checked }, "backup")}
+                checked={ticked}
+                onChange={(event) => onChange({ backup: event.target.checked && tick }, "backup")}
               />
-              <span>Sertakan folder ini dalam cadangan harian</span>
+              <span>
+                Sertakan {partly ? joinWords(paths) : "folder ini"} dalam cadangan harian
+                {partly && ticked && (
+                  <span className="dim">. Isi lain dari folder data tidak ikut dicadangkan.</span>
+                )}
+              </span>
             </label>
           )}
         </div>
       );
+    }
   }
 }
 

@@ -71,12 +71,12 @@ function context() {
 }
 
 /** App terdaftar dengan versi aktif. @param {string[]} backup */
-function app(backup, name = "words") {
+function app(backup, name = "words", shared = ["data", "a"]) {
   createAppAccount({ paths, sys: context().sys }, name);
   const target = appPaths(paths, name);
   const release = path.join(target.releases, "r1");
   fs.mkdirSync(release, { recursive: true });
-  fs.writeFileSync(path.join(release, "deploy.json"), JSON.stringify(nodeManifest(name, { shared: ["data", "a"], backup })));
+  fs.writeFileSync(path.join(release, "deploy.json"), JSON.stringify(nodeManifest(name, { shared, backup })));
   fs.rmSync(target.current, { force: true });
   fs.symlinkSync("releases/r1", target.current);
   ok(`cd ${target.shared} && mkdir -p data a && chown app-${name}:app-${name} data a && chmod 750 data a`);
@@ -230,6 +230,106 @@ describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false 
     }
   });
 
+  it("a database in a listed folder: the snapshot is made as the app, and comes back with the owner and mode of a plain copy", async () => {
+    const target = app(["data"]);
+    const data = path.join(target.shared, "data");
+    // The app has it open, so the last rows are only in the -wal.
+    const script = `const { DatabaseSync } = require("node:sqlite"); process.umask(0o027);
+      const db = new DatabaseSync(process.argv[1]); db.exec("PRAGMA journal_mode=WAL; CREATE TABLE words (text TEXT); INSERT INTO words VALUES ('hello')");
+      process.stdout.write("x"); setInterval(() => {}, 1000);`;
+    ok("mkdir -p data/sub && echo x > data/foto.jpg && ln -s /etc/secret.db data/link.db".replaceAll("data", data), "app-words");
+    fs.writeFileSync("/etc/secret.db", `SQLite format 3\0${SECRET}`);
+    let before = "";
+    const child = spawn("setpriv", ["--reuid", "app-words", "--regid", "app-words", "--clear-groups", process.execPath, "--disable-warning=ExperimentalWarning", "-e", script, `${data}/sub/app.sqlite`], { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      await new Promise((resolve) => child.stdout.once("data", resolve));
+      before = listing(data);
+      const made = await backup();
+      assert.deepEqual([made.error, made.warnings], [null, ["data: 1 symlink keluar folder dilewati"]]);
+      assert.equal(listing(data), before, "nothing in the folder belongs to root now");
+      const { problems, databases } = await verifyBackup(context(), context().s3(), "words", "latest", keys.privateKey);
+      assert.deepEqual([problems, databases], [[], ["data/sub/app.sqlite"]]);
+    } finally {
+      child.kill("SIGKILL");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
+    ok(`rm -rf ${data}/*`);
+    await restore();
+    assert.equal(listing(data), before.split("\n").filter((line) => !/link\.db|-wal|-shm/.test(line)).join("\n"));
+    const db = new DatabaseSync(`${data}/sub/app.sqlite`, { readOnly: true });
+    assert.equal(db.prepare("SELECT text FROM words").get()?.text, "hello");
+    db.close();
+  });
+
+  it("too large: compressed on trial as the app, and nothing is copied; text that shrinks fits", async () => {
+    const target = app(["data"]);
+    const limit = { maxArchiveBytes: 2 * 1024 * 1024 };
+    ok(`head -c 4000000 /dev/urandom > ${target.shared}/data/foto.jpg`, "app-words");
+    const before = listing(target.shared);
+    assert.match((await runBackup({ ...context(), ...limit })).words?.error ?? "", /^isinya melebihi batas 2 MB setelah dikompresi\. Bagian terbesar: data \(4 MB\)\./);
+    assert.equal(listing(target.shared), before);
+    ok(`yes "the same line" | head -c 4000000 > ${target.shared}/data/foto.jpg`, "app-words");
+    assert.equal((await runBackup({ ...context(), ...limit })).words?.error, null);
+  });
+
+  it("a process of one app that is killed fails only the backup of that app, and the run is recorded", async () => {
+    app(["data"]);
+    app(["data"], "zebra", ["data"]);
+    const bin = path.join(root, "node-killed");
+    fs.mkdirSync(bin);
+    fs.copyFileSync(process.execPath, path.join(bin, "node"));
+    const real = process.execPath;
+    /** @param {string} operation @returns what every app says */
+    const night = async (operation) => {
+      const fakeNode = path.join(bin, operation);
+      fs.writeFileSync(fakeNode, `#!/bin/sh\ncase "$*" in *${operation}*words*) kill -9 $$;; esac\nexec ${bin}/node "$@"\n`, { mode: 0o755 });
+      process.execPath = fakeNode;
+      try {
+        return await runBackup(context());
+      } finally {
+        process.execPath = real;
+      }
+    };
+    const inspect = await night("inspect");
+    assert.deepEqual([inspect.words?.error, inspect.zebra?.error], ["data: operasi berkas inspect gagal", null]);
+    // Without the survey the backup itself can still succeed, and says what was not looked at.
+    const survey = await night("survey");
+    assert.deepEqual([survey.words?.error, survey.words?.warnings], [null, ["isi folder data tidak dapat diperiksa: operasi berkas survey gagal"]]);
+    assert.deepEqual([survey.zebra?.error, survey.zebra?.warnings], [null, []]);
+    const { lastRun, apps } = JSON.parse(fs.readFileSync(paths.backupState, "utf8"));
+    assert.deepEqual([lastRun.ok, Object.keys(apps).sort()], [true, ["words", "zebra"]]);
+  });
+
+  it("what the helper says about databases and sizes is not believed", async () => {
+    const target = app(["data"]);
+    ok(`echo x > ${target.shared}/data/x`, "app-words");
+    fs.writeFileSync("/etc/secret.db", SECRET);
+    const value = {
+      kind: "folder", sqlite: false, bytes: ["many"], largestDatabase: -5, moreDatabases: {}, moreBeside: null, stopped: "no",
+      databases: ["../../../../etc/secret.db", "/etc/secret.db", "data/../../../../etc/secret.db", "other/x.db", 7, "data/x"], beside: ["a\u001b[2Jb.db", null],
+    };
+    const real = process.execPath;
+    const fakeNode = path.join(root, "node-palsu");
+    fs.writeFileSync(fakeNode, `#!/bin/sh\necho '${JSON.stringify({ value })}'\n`, { mode: 0o755 });
+    process.execPath = fakeNode;
+    /** @type {Awaited<ReturnType<typeof backup>>} */
+    let made;
+    try {
+      made = await backup();
+    } finally {
+      process.execPath = real;
+    }
+    assert.equal(made.error, null);
+    assert.deepEqual(made.warnings, [
+      'a?[2Jb.db: basis data tidak ikut dicadangkan; tambahkan ke "backup" di deploy.json',
+      "data/x: snapshot SQLite gagal (?); disalin sebagai berkas biasa, sehingga isinya mungkin tidak utuh jika aplikasi sedang menulis",
+    ]);
+    const dir = await lastArchive();
+    assert.equal(sh(`grep -r ${SECRET} ${dir}`).out, "");
+    assert.equal(fs.readFileSync(`${dir}/files/data/x`, "utf8"), "x\n");
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${dir}/manifest.json`, "utf8")).databases, []);
+  });
+
   it("app yang belum punya folder data: folder dibuat milik user app", async () => {
     const target = app(["data/x/isi"]);
     ok(`mkdir ${target.shared}/data/x && echo isi > ${target.shared}/data/x/isi`, "app-words");
@@ -240,6 +340,38 @@ describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false 
       assert.match(listing(target.shared), /d \.\/data \n755 app-words:app-words d \.\/data\/x \n644 app-words:app-words f \.\/data\/x\/isi/);
       assert.equal(fs.statSync(path.join(target.shared, "data")).uid, fs.statSync(path.join(target.shared, "data", "x")).uid);
     }
+  });
+
+  it("nested shared folders: the folders above them stay with root, the content belongs to the app", async () => {
+    const target = app(["public/uploads", "public/a/files/x"], "words", ["public/uploads", "public/a/files"]);
+    const make = `cd ${target.shared} && mkdir -p public/uploads public/a/files && chown root:app-words public public/a && chown app-words:app-words public/uploads public/a/files && chmod 750 public public/a public/uploads public/a/files`;
+    ok(make);
+    ok(`cd ${target.shared} && echo isi > public/uploads/foto && echo isi > public/a/files/x`, "app-words");
+    const before = listing(target.shared);
+    assert.equal((await backup()).error, null);
+    // Overwritten, gone with its folder, and gone with the folder of root above it.
+    for (const wipe of ["echo rusak > public/uploads/foto; rm public/a/files/x", "rm -rf public/uploads public/a/files", "rm -rf public/a", "rm -rf public"]) {
+      ok(`cd ${target.shared} && ${wipe}`);
+      await restore();
+      ok(`find ${target.shared} -name '*.sebelum-restore-*' -prune -exec rm -rf {} +`);
+      assert.equal(listing(target.shared), before, wipe);
+    }
+    for (const attempt of ["mv public/uploads public/x", "rm -rf public/a/files", "touch public/x", "ln -s /etc public/a/etc", "chmod 777 public"]) {
+      assert.notEqual(sh(`cd ${target.shared} && ${attempt}`, "app-words").status, 0, attempt);
+      ok(make);
+    }
+  });
+
+  it("nested shared folders: a restore that fails puts the old data back", async () => {
+    const target = app(["public/uploads", "data/b/x"], "words", ["public/uploads", "data"]);
+    ok(`cd ${target.shared} && mkdir -p public/uploads data && chown root:app-words public && chown app-words:app-words public/uploads data && chmod 750 public public/uploads data`);
+    ok(`cd ${target.shared} && mkdir public/uploads/kunci data/b && echo 1 > public/uploads/kunci/x && echo 1 > data/b/x && chmod 555 public/uploads/kunci`, "app-words");
+    assert.equal((await backup()).error, null);
+    ok(`chown root:root ${target.shared}/data/b && chmod 755 ${target.shared}/data/b`);
+    const before = listing(target.shared);
+    await assert.rejects(restore(), /Data lama dikembalikan; words dinyalakan lagi\.$/);
+    assert.equal(listing(target.shared), before);
+    assert.equal(ok(`find ${target.shared} -name '*.sebelum-restore-*'`), "");
   });
 
   it("app tidak bisa mengubah entri langsung di shared/ (termasuk .env)", () => {

@@ -261,6 +261,25 @@ step_backup() {
   systemctl enable --quiet --now shiplite-backup.timer
 }
 
+# Some provider images comment out the security line in Ubuntu's 50unattended-upgrades: updates then run every day and
+# install nothing. This file of Shiplite adds the security archive and the PHP repository; Ubuntu's file is not touched.
+# Automatic updates that are off stay off (the owner's choice), and nothing is removed. unattended-upgrades fills in
+# ${distro_id} and ${distro_codename} itself.
+step_security_updates() {
+  local file="$APT_ROOT/etc/apt/apt.conf.d/52shiplite-upgrades" dump content
+  if [[ "$(dpkg-query -W -f='${db:Status-Status}' unattended-upgrades 2> /dev/null)" != "installed" ]]; then return 0; fi
+  dump="$(apt-config dump 2> /dev/null)" || return 0
+  # The interval may also be "always" or "1d": only "0" and empty are off. Enable "0" switches all of it off.
+  if ! grep -qE '^APT::Periodic::Unattended-Upgrade "([^0"]|0[^"])[^"]*";$' <<< "$dump"; then return 0; fi
+  if grep -qxF 'APT::Periodic::Enable "0";' <<< "$dump"; then return 0; fi
+  # shellcheck disable=SC2016 # literal text in the file
+  content='Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Allowed-Origins:: "deb.sury.org:${distro_codename}";'
+  if [[ -f "$file" && "$(< "$file")" == "$content" ]]; then return 0; fi
+  printf '%s\n' "$content" > "$file"
+  chmod 644 "$file"
+}
+
 # Tulis Caddyfile versi paket ini sebagai Caddyfile.new dan periksa bersama global.d/ dan sites/ (import-nya relatif, jadi
 # di folder yang sama). Gagal = berkas itu dihapus, dan tidak ada yang berubah.
 new_caddyfile() {
@@ -338,6 +357,7 @@ STEP_LABELS=(
   "Template systemd app@, app-worker@"
   "Agent untuk panel"
   "Timer backup"
+  "Pembaruan keamanan otomatis"
   "Config Caddy"
   "Panel (kalau sudah pernah dipasang)"
 )
@@ -353,6 +373,7 @@ STEP_FUNCS=(
   step_units
   step_agent
   step_backup
+  step_security_updates
   step_caddy_config
   step_panel
 )
@@ -368,7 +389,7 @@ run_ensure() {
   fi
   "$SL_BIN/shiplite" "${ENSURE_ARGS[@]}" < /dev/null 2>&1 | tee -a "$UI_LOG" | sed -u 's/^/    /' || rc=$?
   if [[ "$rc" != "0" ]]; then
-    printf '  %s✗%s Runtime app gagal (kode %s)\nLog lengkap: %s\n' "$UI_RED" "$UI_RESET" "$rc" "$UI_LOG"
+    printf '  %s✗%s Runtime app belum lengkap (kode %s)\nLog lengkap: %s\n' "$UI_RED" "$UI_RESET" "$rc" "$UI_LOG"
     exit "$rc"
   fi
 }

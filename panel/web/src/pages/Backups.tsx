@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router";
 import { type AppInfo, type BackupStatus, backupNow, errorText, getBackup } from "../api";
 import { ago, bytes, dateTime } from "../format";
+import { leftOut } from "../lib/backup-scope";
 import { blocking, findRunning } from "../lib/job-watch";
 import { useOverview } from "../overview";
 import { useSession } from "../session";
@@ -149,7 +150,7 @@ export function whyExcluded(
   return "Tidak ada data yang dipilih. Isi kolom backup di deploy.json, lalu lakukan deployment.";
 }
 
-function LastResult({ backup, app }: { backup: AppBackup; app: AppInfo | undefined }) {
+export function LastResult({ backup, app }: { backup: AppBackup; app: AppInfo | undefined }) {
   const { planned, last } = backup;
   if (!planned)
     return (
@@ -158,10 +159,13 @@ function LastResult({ backup, app }: { backup: AppBackup; app: AppInfo | undefin
         <p className="dim sm-t">{whyExcluded(backup, app)}</p>
       </div>
     );
+  const missing = leftOut(backup);
+  const scope = missing !== null && <p className="sm-t">{missing}</p>;
   if (!last)
     return (
       <div className="backup-result">
         <Pill status="off">Belum pernah</Pill>
+        {scope}
         <p className="dim sm-t">Ikut pencadangan berikutnya.</p>
       </div>
     );
@@ -189,6 +193,7 @@ function LastResult({ backup, app }: { backup: AppBackup; app: AppInfo | undefin
           {warning}
         </p>
       ))}
+      {scope}
       <p className="dim sm-t">{ago(last.at)}</p>
     </div>
   );

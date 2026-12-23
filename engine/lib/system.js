@@ -46,6 +46,35 @@ export function realStream(cmd, args, onData) {
   });
 }
 
+/** Limits for the rest of an answer of which only the status counts. */
+const REST_MAX_MS = 1_000;
+const REST_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Reads an answer to its end and throws it away. A server that is cut off writes a line about it in the log of the app
+ * (Caddy: "aborting with incomplete response"), and after a failed health check those lines would push the app's own
+ * error out of the deployment log. An answer without an end is cut off after all.
+ * @param {ReadableStream<Uint8Array> | null} body
+ */
+async function readToEnd(body) {
+  if (body === null) return;
+  const reader = body.getReader();
+  const stop = () => reader.cancel().catch(() => {});
+  const timer = setTimeout(stop, REST_MAX_MS);
+  try {
+    for (let size = 0; size < REST_MAX_BYTES; ) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      size += value.length;
+    }
+  } catch {
+    // Broken off, or the time of the caller is up: the status is known already.
+  } finally {
+    clearTimeout(timer);
+    await stop();
+  }
+}
+
 /** @returns {System} */
 export function realSystem() {
   // Bawaan Node memutus setiap percobaan sambungan setelah 250 ms: terlalu singkat untuk server yang jauh dari tujuannya.
@@ -55,7 +84,7 @@ export function realSystem() {
     httpStatus: async (url, timeoutMs) => {
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
-        await res.body?.cancel();
+        await readToEnd(res.body);
         return res.status;
       } catch {
         return 0;
@@ -162,6 +191,13 @@ export function platformPaths(root = "/") {
     cloudflaredBin: at("usr", "bin", "cloudflared"),
     /** + versi dari deploy.json, mis. /usr/bin/python3.12 (paket python3 Ubuntu). */
     pythonPrefix: "/usr/bin/python",
+    /** + version from deploy.json, such as /usr/bin/php8.4 (package php8.4-cli). */
+    phpPrefix: "/usr/bin/php",
+    /** + version from deploy.json, such as /usr/sbin/php-fpm8.4 (package php8.4-fpm). */
+    phpFpmPrefix: "/usr/sbin/php-fpm",
+    /** Settings of apt; the source and the pin of the PHP packages are in here, their key is phpKeyring (lib/php-packages.js). */
+    aptDir: at("etc", "apt"),
+    phpKeyring: at("usr", "share", "keyrings", "shiplite-php.asc"),
     /** Perintah paksa key deploy di authorized_keys; meneruskan ke deployBin lewat sudo. */
     deploySsh: "/usr/local/bin/shiplite-deploy-ssh",
     /** Satu-satunya perintah yang boleh dijalankan user deploy lewat sudo (sudoers). */

@@ -219,6 +219,8 @@ function backupSummary(ctx, name) {
     ok: last?.ok ?? null,
     bytes: last?.bytes ?? null,
     error: last?.error ?? null,
+    // Of a backup that succeeded; the texts are on the page about backups (backup-status).
+    warnings: last?.ok ? last.warnings.length : 0,
     lastSuccessAt: last?.lastSuccessAt ?? null,
   };
 }

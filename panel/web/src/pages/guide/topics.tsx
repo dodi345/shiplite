@@ -115,10 +115,138 @@ export const TOPICS: Topic[] = [
           pilih <strong>Program lain</strong>, lalu isi perintah build dan perintah menjalankannya.
           Hasil build harus dapat langsung dijalankan di Linux x86_64. Image Docker tidak didukung.
         </p>
+        <p>
+          Versi PHP, dan folder yang ditulis aplikasi dalam bahasa apa pun, dijelaskan di{" "}
+          <Link to="/guide/php">PHP dan folder data</Link>.
+        </p>
         <h2>Port</h2>
         <p>
           Aplikasi harus menerima koneksi di <code>127.0.0.1</code>, pada port dari variabel{" "}
           <code>PORT</code> yang diisi otomatis oleh Shiplite.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "php",
+    title: "PHP dan folder data",
+    text: "Memilih versi PHP, arti peringatannya, dan folder yang ditulis aplikasi.",
+    body: (
+      <>
+        <h2>Proyek yang didukung</h2>
+        <p>
+          Proyek PHP apa pun, dengan atau tanpa framework. Yang belum didukung: WordPress, serta PHP
+          8.2 dan yang lebih lama. Kirim surat lewat SMTP, karena fungsi <code>mail()</code> tidak
+          berfungsi.
+        </p>
+        <h2>Versi PHP</h2>
+        <p>
+          Shiplite mengusulkan versi terbaru yang cocok dengan <code>composer.json</code>,{" "}
+          <code>composer.lock</code>, dan versi Laravel. Tanpa <code>composer.lock</code>, versi
+          pustaka dapat berubah pada setiap build dan kecocokannya tidak dapat diperiksa, jadi versi
+          kedua terbaru yang diusulkan.
+        </p>
+        <p>
+          Versinya dapat diganti pada isian <strong>Versi</strong> di{" "}
+          <strong>Pengaturan lanjutan</strong>. Versi yang belum ada di server dipasang lebih dahulu
+          oleh pengelola di halaman <ManagerLink to="/runtimes">Runtime</ManagerLink>.
+        </p>
+        <h2>Mode pengembangan harus mati</h2>
+        <p>
+          Pustaka untuk pengembangan tidak dipasang di server, jadi aplikasi dalam mode pengembangan
+          dapat gagal atau menampilkan rincian galat. Isi{" "}
+          <Link to="/guide/variables">variabel</Link> <code>DEBUG=false</code> pada CakePHP, atau{" "}
+          <code>CI_ENV=production</code> pada CodeIgniter 3. Pada Yii 2, ubah dua baris di{" "}
+          <code>web/index.php</code> sesuai peringatannya.
+        </p>
+        <p>
+          Jika aplikasi sudah memiliki data, isi <code>APP_KEY</code> (Laravel) atau{" "}
+          <code>SECURITY_SALT</code> (CakePHP) dengan nilai yang dipakai sekarang.
+        </p>
+        <p>
+          Galat ada di tab <strong>Log</strong> atau, pada sebagian framework, di folder data:
+          Laravel di <code>storage/logs</code> (kecuali <code>LOG_CHANNEL=stderr</code>), CakePHP di{" "}
+          <code>logs</code>, CodeIgniter 4 di <code>writable/logs</code>, dan Yii 2 di{" "}
+          <code>runtime/logs</code>.
+        </p>
+        <h2>Arti peringatan</h2>
+        <p>
+          Yang berjudul <strong>Perlu Anda perhatikan</strong> sebaiknya diselesaikan sebelum
+          deployment:
+        </p>
+        <ul>
+          <li>
+            <strong>Tidak ada versi PHP di server yang memenuhi …</strong> Perbarui pustakanya
+            dengan <code>composer update</code>, atau tingkatkan versi Laravel.
+          </li>
+          <li>
+            <strong>Kode memanggil fungsi yang sudah dihapus dari PHP.</strong> Ganti fungsinya
+            dengan yang disebut di peringatan.
+          </li>
+          <li>
+            <strong>Folder … ditutup dengan .htaccess.</strong> Selain kode PHP, isinya terbuka di
+            sini. Pindahkan ke luar folder publik, yaitu folder yang berisi <code>index.php</code>.
+          </li>
+          <li>
+            <strong>Berkas … dapat dibuka dari internet.</strong> Hapus yang bersifat pribadi dari
+            repositori.
+          </li>
+        </ul>
+        <p>Selebihnya adalah saran, misalnya:</p>
+        <ul>
+          <li>
+            <strong>Memerlukan ekstensi PHP yang tidak tersedia.</strong> Bagian aplikasi yang
+            memakainya tidak akan berjalan.
+          </li>
+          <li>
+            <strong>.htaccess berisi aturan yang tidak dibaca di server.</strong> Pindahkan yang
+            masih diperlukan ke kode aplikasi.
+          </li>
+        </ul>
+        <h2>Folder yang ditulis aplikasi</h2>
+        <p>
+          Aplikasi tidak dapat mengubah kodenya di server, dan kode itu diganti pada setiap
+          deployment. Karena itu, folder untuk unggahan atau basis data SQLite perlu didaftarkan
+          pada isian <strong>Folder data yang tetap ada setelah deployment</strong>. Peringatan
+          menyebutnya folder bersama.
+        </p>
+        <p>
+          Di repositori, folder itu harus kosong; <code>.gitkeep</code> boleh ada. Jika folder itu{" "}
+          <strong>berisi berkas dari repositori</strong>, hapus atau pindahkan berkasnya lebih
+          dahulu.
+        </p>
+        <h2>Folder data yang dapat dibuka pengunjung</h2>
+        <p>Pada aplikasi PHP, ini bergantung pada letak folder publiknya:</p>
+        <ul>
+          <li>
+            <strong>Proyek dengan folder publik sendiri</strong> (<code>public</code>,{" "}
+            <code>web</code>, atau <code>webroot</code>): folder data di dalamnya dapat dibuka
+            pengunjung, kecuali namanya menunjukkan data pribadi, misalnya <code>backup</code> atau{" "}
+            <code>private</code>.
+          </li>
+          <li>
+            <strong>Proyek yang folder publiknya adalah folder utama</strong>, atau folder lain
+            seperti <code>htdocs</code>: folder data tertutup, kecuali namanya menunjukkan isi untuk
+            pengunjung, misalnya <code>uploads</code> atau <code>foto</code>. Contohnya,{" "}
+            <code>data</code> dijawab 404.
+          </li>
+        </ul>
+        <p>
+          Jika <code>index.php</code> berada di folder utama, berkas lain yang dikirim ke server
+          juga dapat dibuka pengunjung, misalnya <code>.txt</code> dan <code>.csv</code>. Kode PHP,
+          berkas tersembunyi, basis data SQLite, dan berkas <code>.sql</code> tidak disajikan.
+          Memindahkan <code>index.php</code> dan berkas untuk pengunjung ke folder{" "}
+          <code>public</code> menutup semuanya.
+        </p>
+        <p>
+          Folder yang ditautkan dari folder publik dinilai dari nama aslinya. Log deployment di
+          GitHub menyebut hasilnya. Jika gambar tidak tampil karena foldernya ditutup, ganti
+          namanya, lalu pindahkan isinya.
+        </p>
+        <p>
+          Berkas PHP di folder data tidak pernah dijalankan lewat alamatnya. Basis data SQLite yang
+          namanya berakhiran <code>.sqlite</code> atau <code>.db</code> tidak pernah dikirim ke
+          pengunjung, tetapi tetap simpan di luar folder publik.
         </p>
       </>
     ),
@@ -234,6 +362,20 @@ export const TOPICS: Topic[] = [
             <code>deploy.json</code>. Data yang tidak tercantum tidak dicadangkan.
           </li>
         </ol>
+        <p>
+          Saat aplikasi ditambahkan, folder data yang dikenali sudah diusulkan untuk dicadangkan;
+          cache, log, dan berkas sementara tidak ikut. Halaman <Link to="/backups">Cadangan</Link>{" "}
+          menyebut folder data yang belum tercantum.
+        </p>
+        <p>
+          Basis data SQLite di dalam folder yang tercantum disalin dengan aman, juga saat aplikasi
+          sedang menulis. Yang berada di luarnya tidak ikut, dan hasil pencadangan menyebutkannya.
+        </p>
+        <p>
+          Satu cadangan aplikasi paling besar 256 MB setelah dikompresi. Jika lebih, pencadangannya
+          gagal dan panel memperingatkan Anda. Keluarkan folder yang besar dari <code>backup</code>,
+          lalu salin folder itu dengan cara lain.
+        </p>
         <p>
           <strong>Kunci privat yang hilang tidak dapat diganti.</strong> Tanpa kunci itu, cadangan
           tidak dapat dibuka oleh siapa pun.

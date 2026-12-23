@@ -513,8 +513,24 @@ describe("monitor: backup off-site", () => {
     const monitor = makeMonitor();
     await minutes(monitor, 1);
     expect(sent.find((t) => t.startsWith("📋"))).toContain(
-      "Cadangan: 2 aplikasi berhasil (4.0 KB)",
+      "Cadangan: 2 aplikasi berhasil (4.0 KB)\n",
     );
+  });
+
+  it("the daily summary names the apps whose backup has warnings", async () => {
+    now = Date.UTC(2026, 10, 25, 1, 0, 0);
+    apps = [
+      nodeApp("words", 4300, { backup: backup({ bytes: 2048, warnings: 2 }) }),
+      nodeApp("lajur", 4301, { backup: backup({ bytes: 2048, warnings: 0 }) }),
+      nodeApp("toko", 4302, { backup: backup({ bytes: 2048, warnings: 1 }) }),
+    ];
+    health = { 4300: 200, 4301: 200, 4302: 200 };
+    await minutes(makeMonitor(), 1);
+    const summary = () => sent.findLast((t) => t.startsWith("📋"));
+    expect(summary()).toContain(
+      "Cadangan: 3 aplikasi berhasil (6.0 KB). Ada catatan untuk words, toko; lihat halaman Cadangan\n",
+    );
+    expect(store.listOpenAlerts()).toEqual([]);
   });
 });
 

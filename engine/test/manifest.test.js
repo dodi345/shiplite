@@ -107,6 +107,49 @@ describe("parseManifest", () => {
     );
   });
 
+  it("shared: a folder up to three levels deep, with upper-case letters; the folder itself may be in the package", () => {
+    const shared = ["data", "public/uploads", "web/assets/Produk", "App_Data"];
+    const m = parseManifest(nodeManifest("api", { package: ["dist", "public", "data"], shared, backup: ["public/uploads", "web/assets/Produk/a.db"] }));
+    assert.deepEqual("shared" in m && m.shared, shared);
+    assert.deepEqual("backup" in m && m.backup, ["public/uploads", "web/assets/Produk/a.db"]);
+  });
+
+  it("shared: no hidden folder (also that of Shiplite), no way out, nothing that could change a config file", () => {
+    const bad = [
+      "a/b/c/d", "/data", "data/", "a//b", "./data", "data/.", "../data", "public/../data", "public/..", ".shiplite", "public/.shiplite/x", ".env",
+      "public/.well-known", "1data", "a/1b", "a b", "a/b\nc", "a/b\n", "a.b", "a/{x}", "a/$HOME", 'a/"b"', `a/${"b".repeat(32)}`, "",
+    ];
+    for (const folder of [...bad, 1, null]) {
+      const found = problems(nodeManifest("api", { shared: [folder] }));
+      assert.deepEqual(found, ['shared[0]: folder relatif, paling dalam tiga tingkat dan tanpa titik, mis. "data" atau "public/uploads"'], JSON.stringify(folder));
+    }
+  });
+
+  it("shared: folders may not contain each other; backup must lie in one of them", () => {
+    assert.deepEqual(problems(nodeManifest("api", { shared: ["public/uploads/foto", "data", "public/uploads"] })), [
+      'shared: "public/uploads" memuat "public/uploads/foto"; tulis salah satunya saja',
+    ]);
+    assert.deepEqual(problems(nodeManifest("api", { shared: ["public/upload", "public/uploads"] })), []);
+    assert.deepEqual(problems(nodeManifest("api", { shared: ["public/uploads", "public/uploads"] })), ["shared: ada folder ganda"]);
+    for (const file of ["public", "public/uploads2", "public/x.db", "uploads"]) {
+      assert.deepEqual(problems(nodeManifest("api", { shared: ["public/uploads"], backup: [file] })), ["backup[0]: harus di dalam folder shared (public/uploads)"]);
+    }
+    assert.ok(problems(nodeManifest("api", { package: ["dist", "public/uploads/a.jpg"], shared: ["public/uploads"] })).some((p) => p.includes('"public/uploads" juga ada di package')));
+  });
+
+  it("path_param: the name of one query parameter, only for PHP with a root", () => {
+    const php = (/** @type {Record<string, unknown>} */ over) => ({ name: "toko", type: "php", php: "8.4", domains: [], package: ["public"], port: 4800, root: "public", ...over });
+    const parsed = (/** @type {Record<string, unknown>} */ over) => /** @type {any} */ (parseManifest(php(over))).path_param;
+    for (const name of ["url", "_q", "Halaman_2", "a".repeat(31)]) assert.equal(parsed({ path_param: name }), name);
+    assert.equal(parsed({}), null);
+    assert.equal(parsed({ path_param: null }), null);
+    for (const name of ["", "1a", "a-b", "a b", "a[]", "a.b", "a&b", "a\n", "{path}", "é", "a".repeat(32), 1, ["url"]]) {
+      assert.deepEqual(problems(php({ path_param: name })), ['path_param: nama parameter, mis. "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)'], JSON.stringify(name));
+    }
+    assert.deepEqual(problems(php({ path_param: "url", root: undefined, start: ["php", "server.php"] })), ['path_param: hanya untuk PHP dengan "root"']);
+    assert.deepEqual(problems(nodeManifest("api", { path_param: "url" })), ["path_param: field tidak dikenal untuk type node"]);
+  });
+
   it("app node tanpa domain lolos validasi; static tanpa domain ditolak", () => {
     assert.deepEqual(parseManifest(nodeManifest("panel", { domains: [] })).domains, []);
     assert.deepEqual(problems({ ...nodeManifest("panel"), domains: [], redirect_www: true }).filter((p) => p.startsWith("redirect_www")).length > 0, true);

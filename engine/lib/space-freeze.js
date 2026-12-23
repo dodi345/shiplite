@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { purgeLeftover, removeApp } from "./app-admin.js";
-import { SQLITE_HEADER } from "./app-files.js";
+import { isSqlite } from "./app-files.js";
 import { backupPlan, readBackupConfig, runBackup, withBackupLock } from "./backup.js";
 import { applyCaddy, restartUnlocked, withAppLock, writeOrRemove } from "./deploy.js";
 import { freeSpaceModes } from "./dns-modes.js";
@@ -538,33 +538,26 @@ function refuseUnclear(paths, id) {
 
 /**
  * What the active version of an app puts in shared/ by itself and makes again when it is gone. Everything else counts as
- * data, and so does all of it when there is no version. .frankenphp: the settings and state of FrankenPHP (render.js).
+ * data, and so does all of it when there is no version. .frankenphp: the settings and state of FrankenPHP, before 0.6.1.
  * storage/…: compiled views, cache, logins and logs of Laravel, on the condition on which the engine makes these folders
- * (prepareRelease); not storage/app, which has uploads.
+ * (prepareRelease), also when they are shared one by one; not storage/app, which has uploads.
  * @param {PlatformPaths} paths
  * @param {string} name
  */
 function madeAgain(paths, name) {
   const manifest = readActiveManifest(paths, name);
   if (manifest?.type !== "php") return [];
-  const laravel = manifest.shared.includes("storage") && fs.lstatSync(path.join(appPaths(paths, name).current, "artisan"), { throwIfNoEntry: false })?.isFile();
-  return [".frankenphp", ...(laravel ? ["storage/framework/views", "storage/framework/cache", "storage/framework/sessions", "storage/logs"] : [])];
+  const laravel = fs.lstatSync(path.join(appPaths(paths, name).current, "artisan"), { throwIfNoEntry: false })?.isFile();
+  const made = laravel ? ["storage/framework/views", "storage/framework/cache", "storage/framework/sessions", "storage/logs"] : [];
+  return [".frankenphp", ...made.filter((folder) => manifest.shared.some((shared) => `${folder}/`.startsWith(`${shared}/`)))];
 }
 
 /** @param {string} file a regular file; one that cannot be opened (a name that is not UTF-8) may be a database */
 function isDatabase(file) {
-  let fd;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    return isSqlite(file);
   } catch {
     return true;
-  }
-  try {
-    const head = Buffer.alloc(SQLITE_HEADER.length);
-    fs.readSync(fd, head, 0, head.length, 0);
-    return head.equals(SQLITE_HEADER);
-  } finally {
-    fs.closeSync(fd);
   }
 }
 

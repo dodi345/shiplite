@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callerWorkflow } from "../../../engine/lib/app-admin.js";
 import { detect, filesToRead } from "../../../engine/lib/detect.js";
@@ -12,6 +12,7 @@ import {
   linkCommand,
   memoryWarning,
   placeWarnings,
+  versionUnchosen,
 } from "../../web/src/lib/inspection";
 import {
   type AppForm,
@@ -239,9 +240,14 @@ it("every language of the manual form is accepted by the engine", () => {
   expect(defaultsFor("other")).toMatchObject({ type: "binary", start: "", package: [] });
 });
 
-describe("warnings", () => {
-  const source = readFileSync(new URL("../../../engine/lib/detect.js", import.meta.url), "utf8");
+/** The code of the engine's detection: detect.js and the detect-*.js files beside it. */
+const engineLib = new URL("../../../engine/lib/", import.meta.url);
+const detectSource = readdirSync(engineLib)
+  .filter((name) => /^detect(?:-[a-z-]+)?\.js$/.test(name))
+  .map((name) => readFileSync(new URL(name, engineLib), "utf8"))
+  .join("\n");
 
+describe("warnings", () => {
   it("what must be done before the app works comes first, then advice; unknown codes stay readable", () => {
     const placed = placeWarnings([
       { code: "bun-size", text: "Besar." },
@@ -268,7 +274,7 @@ describe("warnings", () => {
       "port-fixed",
       "entry-missing",
     ]) {
-      expect(source, code).toContain(`"${code}"`);
+      expect(detectSource, code).toContain(`"${code}"`);
       expect(placeWarnings([{ code, text: "" }])[0]?.action, code).toBe(true);
     }
     for (const code of ["next-standalone", "bun-size"])
@@ -294,6 +300,100 @@ describe("warnings", () => {
     expect(memoryWarning({ name: "toko", memory: "1100M" }, apps, total)).toContain("2,1 GB");
     expect(memoryWarning({ name: "baru", memory: "" }, apps, total)).toBeNull();
     expect(memoryWarning({ name: "toko", memory: "3G" }, apps, 0)).toBeNull();
+  });
+});
+
+describe("warnings about the PHP version", () => {
+  const catalog = { ...CATALOG, php: ["8.3", "8.4", "8.5", "8.6"] };
+  const placedFor = (composer: object, lock: object[] = [], files: Record<string, string> = {}) => {
+    const repo = {
+      "composer.json": json(composer),
+      "composer.lock": json({ packages: lock }),
+      "public/index.php": "<?php",
+      ...files,
+    };
+    const tree = Object.entries(repo).map(([path, text]) => ({ path, size: text.length }));
+    const found = detect({ tree, files: repo, catalog });
+    return { found, placed: placeWarnings(found.warnings) };
+  };
+  const of = (placed: ReturnType<typeof placeWarnings>, code: string) =>
+    placed.find((item) => item.code === code);
+
+  it("places each one at the version input, above the form, or in the advice", () => {
+    for (const [code, field, action] of [
+      ["php-limited", "version", false],
+      ["php-none", "version", true],
+      ["php-extension", "version", false],
+      ["php-frankenphp", null, true],
+      ["laravel-eol", null, false],
+    ] as const) {
+      expect(detectSource, code).toContain(`warn("${code}"`);
+      expect(placeWarnings([{ code, text: "isi" }]), code).toEqual([
+        { code, text: "isi", field, action },
+      ]);
+    }
+  });
+
+  it("places the warnings about any other PHP project, and the folders of every language", () => {
+    for (const [code, field, action] of [
+      ["php-old-code", null, true],
+      ["php-protected-folder", null, true],
+      ["php-public-files", null, true],
+      ["php-public-root", "package", false],
+      ["php-htaccess", null, false],
+      ["php-version-unknown", "version", false],
+      ["writable-folder", "shared", false],
+      ["composer-lock", "build", false],
+      ["composer-lock-broken", "build", true],
+      ["composer-scripts", "build", true],
+      ["cakephp-env", "env", true],
+      ["cakephp-home", null, false],
+      ["cakephp-host", null, true],
+      ["yii-dev-mode", null, true],
+      ["yii-cookie-key", null, true],
+      ["codeigniter-env", "env", false],
+      ["laravel-log", "env", false],
+    ] as const) {
+      expect(detectSource, code).toContain(`warn("${code}"`);
+      expect(placeWarnings([{ code, text: "isi" }]), code).toEqual([
+        { code, text: "isi", field, action },
+      ]);
+    }
+  });
+
+  it("a proposed PHP version is advice, not a choice that must be made", () => {
+    const { placed } = placedFor({ require: {} });
+    expect(of(placed, "php-version-unknown")?.text).toContain("hanya usulan");
+    expect(versionUnchosen(placed, { locked: false, chosen: false })).toBe(false);
+  });
+
+  it("keeps the advice of a Laravel 10 application quiet, with the engine's own texts", () => {
+    const { found, placed } = placedFor(
+      { require: { "laravel/framework": "^10.0" } },
+      [{ name: "laravel/framework", version: "v10.48.0", require: { php: "^8.1" } }],
+      { artisan: "x" },
+    );
+    expect(found.manifest.php).toBe("8.3");
+    expect(of(placed, "php-limited")).toMatchObject({ field: "version", action: false });
+    expect(of(placed, "laravel-eol")).toMatchObject({ field: null, action: false });
+    for (const item of placed) expect(item.text).not.toContain(item.code);
+  });
+
+  it("asks for a choice when no server version fits", () => {
+    const { placed } = placedFor({ require: { "contoh/pustaka": "^2.1" } }, [
+      { name: "contoh/pustaka", version: "2.1.0", require: { php: "<=8.2" } },
+    ]);
+    expect(of(placed, "php-none")).toMatchObject({ field: "version", action: true });
+    expect(versionUnchosen(placed, { locked: false, chosen: false })).toBe(true);
+    // Also the proposed version counts once the user has picked it.
+    expect(versionUnchosen(placed, { locked: false, chosen: true })).toBe(false);
+    // The file in the repository decides: nothing can be chosen here.
+    expect(versionUnchosen(placed, { locked: true, chosen: false })).toBe(false);
+  });
+
+  it("does not ask for a choice for advice", () => {
+    const placed = placeWarnings([{ code: "php-limited", text: "" }]);
+    expect(versionUnchosen(placed, { locked: false, chosen: false })).toBe(false);
   });
 });
 

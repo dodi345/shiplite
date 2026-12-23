@@ -7,9 +7,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { it } from "node:test";
+import { describe, it } from "node:test";
 import { DeployError, deploy, rollback } from "../lib/deploy.js";
-import { appPaths, createAppAccount } from "../lib/registry.js";
+import { appPaths, createAppAccount, makeSharedParents } from "../lib/registry.js";
 import { realSystem } from "../lib/system.js";
 import { BINARY_FILES, binaryManifest, createTestEnv, fakeSystem, makeArchive, PHP_FILES, phpManifest } from "./helpers.js";
 
@@ -55,13 +55,129 @@ it("Laravel: folder dibuat sebagai user app; symlink yang ditanam app tidak diik
   }
 });
 
+it("nested shared folders: only the last one belongs to the app, and a link it planted is not followed", { skip: ENABLED ? false : "butuh container" }, async () => {
+  const env = createTestEnv();
+  try {
+    const { app, pack, go } = apiApp(env);
+    const outside = path.join(env.root, "outside");
+    sh(`mkdir -p ${outside}/files && chmod 700 ${outside}/files`);
+    const manifest = (/** @type {string[]} */ shared) => JSON.stringify(binaryManifest("api", { shared }));
+    const send = (/** @type {string[]} */ shared, script = "true") => go(pack(`echo '${manifest(shared)}' > deploy.json && ${script}`));
+    const list = () => sh(`cd ${app.shared} && find . ! -name .env -printf '%m %u:%g %y %p\\n' | sort -k4`);
+
+    // The app owned "public" once and prepared it.
+    await send(["public"]);
+    assert.equal(asApp(`ln -s ${outside} ${app.shared}/public/a && chmod 777 ${app.shared}/public`).status, 0);
+    await send([]);
+    await assert.rejects(send(["public/a/files"]), /shared\/public\/a bukan folder biasa/);
+    assert.equal(sh(`stat -c '%a %U' ${outside}/files`), "700 root\n");
+    sh(`rm ${app.shared}/public/a`);
+
+    await send(["public/a/files"], "mkdir -p public/a/files/2024/01 public/a/files/avatars && touch public/a/files/2024/01/.gitkeep public/a/files/avatars/index.html");
+    assert.equal(list(), [
+      "750 root:app-api d .", "750 root:app-api d ./public", "750 root:app-api d ./public/a", "750 app-api:app-api d ./public/a/files",
+      "755 app-api:app-api d ./public/a/files/2024", "755 app-api:app-api d ./public/a/files/2024/01", "755 app-api:app-api d ./public/a/files/avatars",
+    ].join("\n") + "\n");
+    assert.equal(sh(`find -L ${app.current}/public -maxdepth 2 ! -user root -printf '%p\\n'`), `${app.current}/public/a/files\n`);
+    assert.equal(asApp(`echo isi > ${app.current}/public/a/files/2024/foto`).status, 0);
+    for (const attempt of [`touch ${app.shared}/public/x`, `mv ${app.shared}/public/a/files ${app.shared}/public/a/x`, `touch ${app.current}/public/x`, `rm ${app.current}/public/a/files`]) {
+      assert.notEqual(asApp(attempt).status, 0, attempt);
+    }
+
+    // Links planted inside its own folder: root makes nothing behind them.
+    sh(`rm -rf ${app.shared}/public/a/files/avatars && ln -s ${outside} ${app.shared}/public/a/files/avatars && chown -h app-api:app-api ${app.shared}/public/a/files/avatars`);
+    await send(["public/a/files"], "mkdir -p public/a/files/avatars/new && touch public/a/files/avatars/new/.gitkeep");
+    assert.deepEqual(fs.readdirSync(outside), ["files"]);
+  } finally {
+    env.cleanup();
+  }
+});
+
+describe("the active version can write to its data, whatever failed or was undone before", { skip: ENABLED ? false : "butuh container" }, () => {
+  /** A deployment and its shared folders, or a rollback and those of the version that is active after it. @type {[string, [string, string[]][]][]} */
+  const sequences = [
+    ["a nested folder in the folder of the version before", [["ok", ["data"]], ["ok", []], ["fails", ["data/uploads"]], ["back", ["data"]]]],
+    ["wider, back, a deployment that fails, and back again", [["ok", ["public/uploads"]], ["ok", ["public"]], ["back", ["public/uploads"]], ["fails", ["public/uploads"]], ["back", ["public"]]]],
+    ["three levels: the folder in between too", [["ok", ["public"]], ["ok", []], ["fails", ["public/a/files"]], ["back", ["public"]]]],
+    ["three levels, wider without a failure", [["ok", ["public/a/files"]], ["ok", ["public"]]]],
+    ["a restore closes the folders as well", [["ok", ["public/uploads"]], ["ok", ["public"]], ["back", ["public/uploads"]], ["restore", ["public/uploads"]], ["back", ["public"]]]],
+    ["a rollback that fails", [["ok", ["public"]], ["ok", ["other"]], ["fails", ["public/a/files"]], ["back fails", ["other"]], ["back", ["public"]], ["back fails", ["public"]]]],
+    ["inside the folder of the active version", [["ok", ["data"]], ["refused", ["data/uploads"]], ["fails", ["other"]]]],
+  ];
+  for (const [title, steps] of sequences) {
+    it(title, async () => {
+      const env = createTestEnv();
+      try {
+        const { app, sys, pack, go, back, answer } = apiApp(env);
+        /** @type {string[]} */
+        let active = [];
+        for (const [i, [what, shared]] of steps.entries()) {
+          const at = `step ${i + 1}: ${what} ${JSON.stringify(shared)}`;
+          answer(what.endsWith("fails") ? 500 : 200);
+          if (what === "restore") makeSharedParents(sys, app, shared[0] ?? "");
+          else if (what === "back") await back();
+          else if (what === "back fails") await assert.rejects(back(), /tidak menjawab/, at);
+          else {
+            const sent = go(pack(`echo '${JSON.stringify(binaryManifest("api", { shared }))}' > deploy.json`));
+            if (what === "ok") await sent;
+            else await assert.rejects(sent, what === "fails" ? /tidak menjawab/ : /berada di dalam/, at);
+          }
+          if (what === "ok" || what === "back" || what === "back fails") active = shared;
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(app.current, "deploy.json"), "utf8")).shared, active, at);
+          for (const folder of active) {
+            const inner = sh(`cd ${app.shared} && find ${folder} -type d`).trim().split("\n");
+            for (const dir of inner) assert.deepEqual([dir, asApp(`touch ${app.current}/${dir}/t && rm ${app.current}/${dir}/t`).stderr], [dir, ""], at);
+          }
+          assert.notEqual(asApp(`touch ${app.shared}/t`).status, 0, at);
+        }
+      } finally {
+        env.cleanup();
+      }
+    });
+  }
+});
+
+it("a rollback changes the owner of nothing that the app could have put there", { skip: ENABLED ? false : "butuh container" }, async () => {
+  const env = createTestEnv();
+  try {
+    const { app, pack, go, back } = apiApp(env);
+    const outside = path.join(env.root, "outside");
+    const disk = path.join(env.root, "disk");
+    sh(`mkdir -m 700 ${outside} ${disk}`);
+    const send = (/** @type {string[]} */ shared) => go(pack(`echo '${JSON.stringify(binaryManifest("api", { shared }))}' > deploy.json`));
+    const owner = (/** @type {string} */ dir) => sh(`stat -c '%a %U' ${dir}`).trim();
+    await send(["public/uploads"]);
+    await send(["public"]);
+    // The app owns the folder above it, so there can be a link at any moment.
+    assert.equal(asApp(`cd ${app.shared}/public && rmdir uploads && ln -s ${outside} uploads`).status, 0);
+    await back();
+    assert.equal(owner(outside), "700 root");
+    // The same link in a folder that is closed again.
+    await back();
+    sh(`chown root:app-api ${app.shared}/public && chmod 750 ${app.shared}/public`);
+    await back();
+    assert.equal(owner(outside), "700 root");
+    assert.equal(owner(`${app.shared}/public`), "750 root", "no folder above it is given away or closed");
+    // Directly in shared/ only root can make a link: a larger disk.
+    sh(`rm ${app.shared}/public/uploads && ln -s ${disk} ${app.shared}/files`);
+    await send(["files"]);
+    await send([]);
+    sh(`chown root:root ${disk}`);
+    await back();
+    assert.equal(owner(disk), "750 app-api");
+  } finally {
+    env.cleanup();
+  }
+});
+
 /**
  * App "api" terdaftar dan pengirim paketnya; tar, chown, id, dan useradd sungguhan.
  * @param {ReturnType<typeof createTestEnv>} env
  */
 function apiApp(env) {
   sh(`chmod 755 ${env.root}`);
-  const fake = fakeSystem();
+  let health = 200;
+  const fake = fakeSystem({ health: () => health });
   const real = realSystem();
   const { run } = fake.sys;
   /** @type {(dir: string) => void} dipanggil tepat sesudah tar */
@@ -76,6 +192,11 @@ function apiApp(env) {
   const app = appPaths(env.paths, "api");
   return {
     app,
+    sys: fake.sys,
+    /** What the health check of the next versions answers. @param {number} status */
+    answer(status) {
+      health = status;
+    },
     /** @param {string} script dijalankan di folder isi paket @param {string} [tarOptions] */
     pack(script, tarOptions = "") {
       const src = fs.mkdtempSync(path.join(env.root, "isi-"));
@@ -84,11 +205,11 @@ function apiApp(env) {
       sh(`chmod 755 ${src} && cd ${src} && ${script} && tar -czf ${src}.tgz ${tarOptions} .`);
       return `${src}.tgz`;
     },
-    back: () => rollback({ paths: env.paths, sys: fake.sys, name: "api", stableMs: 0 }),
+    back: () => rollback({ paths: env.paths, sys: fake.sys, name: "api", stableMs: 0, healthTimeoutMs: 3000 }),
     /** @param {string} archive @param {typeof unpacked} [hook] */
     go(archive, hook = () => {}) {
       unpacked = hook;
-      return deploy({ paths: env.paths, sys: fake.sys, name: "api", sha: "abcdef1234", archive, stableMs: 0 });
+      return deploy({ paths: env.paths, sys: fake.sys, name: "api", sha: "abcdef1234", archive, stableMs: 0, healthTimeoutMs: 3000 });
     },
   };
 }

@@ -10,6 +10,7 @@ import fs from "node:fs";
 import { appPort, callerWorkflow, checkManifest, checkRepoFree, deployHost, sshPort } from "./app-admin.js";
 import { APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
 import { detect, filesToRead } from "./detect.js";
+import { maxBytes } from "./detect-repo.js";
 import { DeployError } from "./errors.js";
 import { checkRepo, GithubError, githubUrl, isId, oneLine, unknownAnswer } from "./github.js";
 import { listRepos, withRepoToken } from "./github-admin.js";
@@ -170,7 +171,7 @@ async function readBlob(client, repo, entry) {
   const raw = await client.request("GET", `${repo.path}/git/blobs/${entry.sha}`);
   if (raw?.encoding !== "base64" || typeof raw.content !== "string") throw unknownAnswer("isi berkas");
   const content = Buffer.from(raw.content, "base64");
-  if (content.length > MAX_FILE_BYTES) throw unknownAnswer("ukuran berkas");
+  if (content.length > maxBytes(entry.path)) throw unknownAnswer("ukuran berkas");
   return content.toString("utf8");
 }
 
@@ -204,12 +205,18 @@ export function inspectRepo(ctx, repoId) {
       }
     }
     const tree = [...entries.values()].filter(isRegular).map(({ path, size }) => ({ path, size }));
-    const wanted = filesToRead(tree).flatMap((path) => {
-      const entry = entries.get(path);
-      return entry !== undefined && isRegular(entry) && entry.size <= MAX_FILE_BYTES ? [entry] : [];
-    });
-    const files = Object.fromEntries(await Promise.all(wanted.slice(0, MAX_FILES).map(async (entry) => [entry.path, await readBlob(client, repo, entry)])));
-    const result = detect({ tree, files, catalog: readCatalog() });
+    /** @param {string[]} paths @returns {Promise<Record<string, string>>} */
+    const contents = async (paths) => {
+      const wanted = paths.flatMap((path) => {
+        const entry = entries.get(path);
+        return entry !== undefined && isRegular(entry) && entry.size <= maxBytes(path) ? [entry] : [];
+      });
+      return Object.fromEntries(await Promise.all(wanted.map(async (entry) => [entry.path, await readBlob(client, repo, entry)])));
+    };
+    const first = await contents(filesToRead(tree).slice(0, MAX_FILES));
+    // What index.php includes is only known once it was read; filesToRead keeps both rounds within the limit.
+    const files = { ...first, ...(await contents(filesToRead(tree, first).slice(0, MAX_FILES))) };
+    const result = detect({ tree, files, catalog: readCatalog(), now: ctx.sys.now() });
     return { ...result, warnings: [...warnings, ...result.warnings], repo: { id: repo.id, fullName: repo.fullName }, branch: repo.branch, commit };
   });
 }

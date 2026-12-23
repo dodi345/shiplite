@@ -1,7 +1,8 @@
 // @ts-check
 // `sudo shiplite periksa`: pemeriksaan kesehatan server, hanya membaca (tidak mengubah apa pun).
 // Perintah yang boleh dijalankan: sshd -T, ss -H -ltn, ufw status, systemctl is-active, df -P /,
-// timedatectl show -p NTPSynchronized --value, uname -m. Panggilan jaringan ada batas waktunya dan hanya GET, kecuali
+// timedatectl show -p NTPSynchronized --value, uname -m, apt-config dump, systemctl show -p Id -p ControlGroup.
+// Panggilan jaringan ada batas waktunya dan hanya GET, kecuali
 // permintaan token GitHub (POST, hanya izin baca metadata).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +15,7 @@ import { DeployError } from "./errors.js";
 import { githubStatus } from "./github-admin.js";
 import { lockHolder } from "./lock.js";
 import { INSTALL, readPanelState } from "./panel.js";
+import { unitsWithOldPhp } from "./php-running.js";
 import { appPaths, listAppNames, movingFrom, servesFiles } from "./registry.js";
 import { unreadableApps } from "./space-domains.js";
 import { unfinishedWork } from "./space-freeze.js";
@@ -37,6 +39,14 @@ const RELEASE_URL = "https://api.github.com/repos/dodi345/shiplite/releases/late
 const DAY_MS = 86_400_000;
 const NETWORK_TIMEOUT_MS = 10_000;
 const SWAP_FIX = "sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile";
+
+// The same two origins that setup/install.sh writes; unattended-upgrades fills in ${distro_id} and ${distro_codename}.
+const SECURITY_FIX = `printf 'Unattended-Upgrade::Allowed-Origins:: "\${distro_id}:\${distro_codename}-security";\\nUnattended-Upgrade::Allowed-Origins:: "deb.sury.org:\${distro_codename}";\\n' | sudo tee /etc/apt/apt.conf.d/52shiplite-upgrades`;
+// A file of its own that apt reads after Ubuntu's 20auto-upgrades, which stays as it is.
+const AUTO_UPDATES_FIX = `sudo apt-get update && sudo apt-get install -y unattended-upgrades && printf 'APT::Periodic::Update-Package-Lists "1";\\nAPT::Periodic::Unattended-Upgrade "1";\\nAPT::Periodic::Enable "1";\\n' | sudo tee /etc/apt/apt.conf.d/53shiplite-periodic && ${SECURITY_FIX}`;
+/** What Ubuntu 24.04's security archive says about itself, by the short and long keys of Origins-Pattern. */
+const SECURITY_ARCHIVE = { origin: "Ubuntu", archive: "noble-security", codename: "noble", label: "Ubuntu" };
+const PATTERN_KEYS = /** @type {Record<string, keyof typeof SECURITY_ARCHIVE>} */ ({ o: "origin", origin: "origin", a: "archive", suite: "archive", archive: "archive", n: "codename", codename: "codename", l: "label", label: "label" });
 
 /** @param {unknown} error */
 const reason = (error) => (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
@@ -335,6 +345,64 @@ function checkClock({ sys }) {
     : { status: "warn", label: "Jam server belum tersinkron (NTP)", fix: "sudo timedatectl set-ntp true" };
 }
 
+/**
+ * Whether one entry of unattended-upgrades allows the security archive. site and component do not narrow the pocket
+ * (mirrors differ per provider), but an entry must name the archive by something else.
+ * @param {[string, string][]} constraints
+ */
+function allowsSecurity(constraints) {
+  let named = false;
+  for (const [key, raw] of constraints) {
+    if (["site", "c", "component"].includes(key)) continue;
+    const field = PATTERN_KEYS[key];
+    if (field === undefined) return false;
+    const value = raw.replaceAll("${distro_id}", SECURITY_ARCHIVE.origin).replaceAll("${distro_codename}", SECURITY_ARCHIVE.codename);
+    const glob = value.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".");
+    if (!new RegExp(`^${glob}$`).test(SECURITY_ARCHIVE[field])) return false;
+    named = true;
+  }
+  return named;
+}
+
+/**
+ * Automatic security updates, from the settings apt really uses (all of apt.conf.d together). Some provider images
+ * comment the security line out, so updates run every day and install nothing.
+ * @param {DoctorContext} ctx
+ * @returns {Check}
+ */
+function checkAutoUpdates({ paths, sys }) {
+  const result = sys.run("apt-config", ["dump"]);
+  // A real dump always lists APT:: settings; without them nothing is known.
+  if (result.status !== 0 || !result.stdout.includes("APT::")) return { status: "skip", label: "Pembaruan keamanan otomatis: tidak bisa dicek" };
+  // The interval may also be "always" or "1d". Enable "0" makes apt.systemd.daily stop at once.
+  const periodic = (/** @type {string} */ key) => new RegExp(`^APT::Periodic::${key} "(.*)";$`, "m").exec(result.stdout)?.[1];
+  const on =
+    !["0", "", undefined].includes(periodic("Unattended-Upgrade")) && periodic("Enable") !== "0" && fs.existsSync(path.join(paths.root, "usr", "bin", "unattended-upgrade"));
+  if (!on) return { status: "warn", label: "Pembaruan keamanan otomatis mati", fix: AUTO_UPDATES_FIX };
+  const entries = [...result.stdout.matchAll(/^Unattended-Upgrade::(Allowed-Origins|Origins-Pattern):: "(.*)";$/gm)];
+  const covered = entries.some(([, kind, value = ""]) => {
+    if (kind === "Allowed-Origins") {
+      const [origin = "", archive = ""] = value.split(/:(?!.*:)/);
+      return allowsSecurity([["origin", origin], ["archive", archive]]);
+    }
+    return allowsSecurity(value.split(",").map((part) => /** @type {[string, string]} */ ([part.split("=")[0]?.trim() ?? "", part.slice(part.indexOf("=") + 1).trim()])));
+  });
+  return covered
+    ? { status: "ok", label: "Pembaruan keamanan otomatis aktif" }
+    : { status: "warn", label: "Pembaruan otomatis menyala, tetapi pembaruan keamanan tidak termasuk", fix: SECURITY_FIX };
+}
+
+/**
+ * Apps whose running PHP was replaced on disk by an update. needrestart normally restarts them; this names the ones it
+ * did not. Workers count too, and `restart` restarts them with the app. All current = no line.
+ * @param {DoctorContext} ctx
+ * @returns {Check[]}
+ */
+function checkRunningPhp(ctx) {
+  const old = new Set(unitsWithOldPhp(ctx).map(({ app }) => app));
+  return [...old].sort().map((name) => ({ status: "warn", label: `App ${name} masih memakai PHP lama`, fix: `sudo shiplite restart ${name}` }));
+}
+
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkBackup({ paths, sys }) {
   if (readBackupConfig(paths) === null) return { status: "warn", label: "Backup belum diatur", fix: setupCommand(paths) };
@@ -600,6 +668,8 @@ export async function runNamedChecks(ctx) {
   await run("Folder app", () => checkAppFolders(ctx));
   await run("RAM", () => checkMemory(ctx));
   await run("Jam server", () => checkClock(ctx));
+  await run("Pembaruan otomatis", () => checkAutoUpdates(ctx));
+  await run("PHP aplikasi", () => checkRunningPhp(ctx));
   await run("Backup", () => checkBackup(ctx));
   await run("Token DNS", () => checkDns(ctx));
   await run("GitHub", () => checkGithub(ctx));

@@ -566,15 +566,30 @@ describe("backupOverview", () => {
       nextRunAt: new Date(2026, 11, 23, 3, 0, 0).toISOString(),
       lastRun: state.lastRun,
       apps: [
-        { name: "baru", planned: false, reason: "no-backup", last: null },
-        { name: "lain", planned: true, reason: null, last: null },
-        { name: "situs", planned: false, reason: "static", last: null },
-        { name: "words", planned: true, reason: null, last: state.apps.words },
+        { name: "baru", planned: false, reason: "no-backup", last: null, unlisted: [] },
+        { name: "lain", planned: true, reason: null, last: null, unlisted: [] },
+        { name: "situs", planned: false, reason: "static", last: null, unlisted: [] },
+        { name: "words", planned: true, reason: null, last: state.apps.words, unlisted: [] },
       ],
     });
     assert.notEqual(state.lastRun, null);
     assert.deepEqual(s3.calls, []);
     assert.deepEqual(c.configs, []);
+  });
+
+  it("shared folders with data that the backup leaves out are named; caches and logs are not", async () => {
+    configure();
+    createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, "words");
+    const release = async (/** @type {string} */ sha, /** @type {object} */ folders) => {
+      const archive = makeArchive(env.root, nodeManifest("words", { port: 4300, ...folders }), NODE_FILES);
+      await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha, archive, stableMs: 0 });
+      const view = backupOverview(context(fakeS3()).ctx);
+      return view.configured && view.apps[0]?.unlisted;
+    };
+    const shared = ["data", "uploads", "cache", "storage/logs", "runtime/uploads"];
+    assert.deepEqual(await release("abcdef1", { shared, backup: ["data/isi.txt"] }), ["uploads", "runtime/uploads"]);
+    assert.deepEqual(await release("abcdef2", { shared }), ["data", "uploads", "runtime/uploads"]);
+    assert.deepEqual(await release("abcdef3", { shared: ["data", "tmp"], backup: ["data"] }), []);
   });
 
   it("jadwal tidak bisa dibaca → null", () => {

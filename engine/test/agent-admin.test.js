@@ -21,7 +21,7 @@ import { PANEL_ENV_KEYS } from "../lib/envfile.js";
 import { appPaths, createAppAccount, writeAppOrigin } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeApt, fakeCloudflare, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
 
 const IP = "203.0.113.10";
 const TOKEN = "cf-token-rahasia-123";
@@ -543,9 +543,29 @@ describe("server, DNS, cadangan, runtime", () => {
     assert.deepEqual(response.data.installed, [{ lang: "node", version: "24", full: "24.11.1", apps: ["words"], latest: "24.12.0" }]);
     assert.ok(response.data.available.some((/** @type {any} */ r) => r.lang === "php" && r.version === "8.6"));
     assert.deepEqual(response.data.available.filter((/** @type {any} */ r) => r.lang === "go"), [{ lang: "go", version: null }]);
+    assert.deepEqual(
+      response.data.available.flatMap((/** @type {any} */ r) => (r.lang === "php" ? [r.version] : [])),
+      ["8.3", "8.4", "8.5", "8.6"],
+    );
     // Tanpa jaringan tetap menjawab.
     fs.rmSync(env.paths.nodeLatest, { force: true });
     assert.equal((await call({ op: "runtime-list" })).response.data.installed[0].latest, null);
+  });
+});
+
+describe("runtime-list and PHP", () => {
+  it("full from dpkg and latest from the lists of apt, without the network; same shape as for Node", async () => {
+    fs.mkdirSync(path.dirname(env.paths.setupConfig), { recursive: true });
+    fs.writeFileSync(env.paths.setupConfig, JSON.stringify({ runtimes: ["php:8.3", "php:8.4", "php:8.6"] }));
+    addApp("toko", { ...nodeManifest("toko"), type: "php", php: "8.4", root: "public", start: undefined, node: undefined });
+    const apt = fakeApt({ installed: ["8.3.31", "8.4.28"], newest: { "8.3": "8.3.31", "8.4": "8.4.29" } });
+    const { response, fake } = await call({ op: "runtime-list" }, { runHook: apt.runHook });
+    assert.deepEqual(response.data.installed, [
+      { lang: "php", version: "8.3", full: "8.3.31", apps: [], latest: "8.3.31" },
+      { lang: "php", version: "8.4", full: "8.4.28", apps: ["toko"], latest: "8.4.29" },
+      { lang: "php", version: "8.6", full: null, apps: [], latest: null },
+    ]);
+    assert.ok(!fake.calls.some((line) => line.includes("apt-get")), fake.calls.join("\n"));
   });
 });
 

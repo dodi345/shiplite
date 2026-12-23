@@ -7,17 +7,24 @@
 #   1      a new server has no connection of any kind
 #   2-3    the App is created from the panel's form, returned through /github/callback, and installed
 #   4      the API address: only root can change it, no request can
-#   5-6    seven starter repositories without deploy.json: the engine's proposal, one pull request, merged, healthy
-#   7      Rust makes an HTTPS request; manual domains and the real DNS resolver
-#   8      a failed build keeps the running version; a rotated key goes straight into the repository's secrets
-#   9      an app is removed together with its secrets
-#   10     the callback address while the panel is down
-#   11     no secret in journald, job records, logs, audit, or process arguments
+#   5-6    eleven starter repositories without deploy.json: the engine's proposal, one pull request, merged, healthy.
+#          Laravel 10, 12 and 13, CodeIgniter, and PHP without a framework each get the PHP version of the proposal,
+#          installed from the panel. Their pages are checked by title and contents, not only by status
+#   7      what a PHP app knows about its visitor (https, address), sessions, uploads, SQLite
+#   8      a second deployment keeps uploads, SQLite and the sessions CodeIgniter stores in writable/; a version whose front
+#          page fails is refused, and its error is in the journal and in the log of the deployment, not in the answer
+#   9      an automatic update of PHP while the app runs: the app uses the new one, and `shiplite periksa` agrees
+#   10     Rust makes an HTTPS request; manual domains and the real DNS resolver
+#   11     a failed build keeps the running version; a rotated key goes straight into the repository's secrets
+#   12     an app is removed together with its secrets
+#   13     the callback address while the panel is down
+#   14     no secret in journald, job records, logs, audit, or process arguments
 #
 #   E2E_RUNNER_IMAGE=<image>     built from release/e2e/runner; this script starts the build machine
 #   E2E_RUNNER_EXTERNAL=<folder> instead: a build machine started elsewhere uses the control socket in this folder
 #
-# Changes a lot on the server: never run it on a real one. Needs sudo, curl, jq, git, node 24 and python3-yaml.
+# Changes a lot on the server, even what dpkg knows about installed packages (step 9): only for a server that is thrown
+# away afterwards. Needs sudo, curl, jq, git, node 24, python3-yaml, and unattended-upgrades that is switched on.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,11 +38,12 @@ PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
 CURL_MAX_TIME=60
 SERVER_IP="203.0.113.10"           # the address given to panel-deploy; RFC 5737, so it exists on this machine only
+VISITOR_IP="198.51.100.20"         # a visitor with an address of its own, also RFC 5737 and only on this machine
 DECOY_PORT=4811
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
 CADDY_ROOT="/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
-# laravel/laravel v13.11.0. The commit id is also the checksum; the lock files are in e2e/repos/laravel.
-LARAVEL_COMMIT="06d016a364a37430eec9cbc52209adce3d7667ce"
+SITE_CA="$WORK/caddy-root.crt"
+ONLY_PHP="/etc/apt/apt.conf.d/99-ci-only-php"
 BUILD_WAIT=600
 PROCESSES="$WORK/proses.txt"
 GITHUB="${E2E_RUNNER_EXTERNAL:-$WORK/github}"
@@ -43,15 +51,31 @@ STARTED="@$(date +%s)"
 PIDS=()
 WATCH_PID=""
 RUNNER_PID=""
-ADDRESS_ADDED=""
+ADDRESSES_ADDED=()
 
 # Order = order of the pull requests. Express first: the shortest build shows problems early.
-APPS=(express astro flask go bun rust laravel)
-declare -A LANGUAGE=([express]=node [astro]=static [flask]=python [go]=go [bun]=bun [rust]=rust [laravel]=php)
-declare -A FRAMEWORK=([express]=express [astro]=astro [flask]=flask [go]="" [bun]=hono [rust]="" [laravel]=laravel)
+PHP_APPS=(php-plain codeigniter laravel-10 laravel-12 laravel)
+APPS=(express astro flask go bun rust "${PHP_APPS[@]}")
+declare -A LANGUAGE=([express]=node [astro]=static [flask]=python [go]=go [bun]=bun [rust]=rust)
+declare -A FRAMEWORK=([express]=express [astro]=astro [flask]=flask [bun]=hono [laravel-10]=laravel [laravel-12]=laravel
+  [laravel]=laravel)
+for app in "${PHP_APPS[@]}"; do LANGUAGE[$app]=php; done
+# What the proposal has to say, and the server has to get for it. Nothing here is given to the panel.
+declare -A RUNTIME=([express]="node 24" [flask]="python 3.12" [php-plain]="php 8.5" [codeigniter]="php 8.5"
+  [laravel-10]="php 8.3" [laravel-12]="php 8.5" [laravel]="php 8.6")
+declare -A EXPECTED_HEALTH=([php-plain]=/ [codeigniter]=/ [laravel-10]=/ [laravel-12]=/up [laravel]=/up)
 declare -A EXPECTED=([express]="Express" [astro]="<h1>Astro</h1>" [flask]="Hello, World!" [go]="Hello from Go!"
-  [bun]="Hello Hono!" [rust]="Hello from Rust!" [laravel]="Laravel")
-declare -A REPO_ID=() PORT=() HEALTH=()
+  [bun]="Hello Hono!" [rust]="Hello from Rust!")
+# Projects that are fetched while the test runs: the newest release of each line. The commit id is also the checksum. Lock
+# files and small changes are in e2e/repos/<app>.
+declare -A COMMIT=(
+  [laravel-10]="laravel/laravel d3287461e15862d1c7a8f10925988b4f1640d92b"           # v10.3.3
+  [laravel-12]="laravel/laravel 945f4e5a9fd3695dc0ee512f497c650fb82cfbb8"           # v12.12.2
+  [laravel]="laravel/laravel 06d016a364a37430eec9cbc52209adce3d7667ce"              # v13.11.0
+  [codeigniter]="codeigniter4/appstarter bd19f999b7a74a4cebdb509ea2ee3518cee16158"  # v4.7.7
+)
+INSTALLED=()                       # runtimes the panel had to install
+declare -A REPO_ID=() PORT=() HEALTH=() VERSION_NOW=()
 declare -A ACCOUNT_SECRET=() ACCOUNT_STEP=()
 
 github_cleanup() {
@@ -63,7 +87,8 @@ github_cleanup() {
     wait "$RUNNER_PID" || true
   fi
   stop_github
-  if [[ -n "$ADDRESS_ADDED" ]]; then sudo ip address del "$SERVER_IP/32" dev lo || true; fi
+  for address in "${ADDRESSES_ADDED[@]}"; do sudo ip address del "$address/32" dev lo || true; done
+  sudo rm -f -- "$ONLY_PHP"
   if sudo test -e "$CADDY_OPTIONS"; then
     sudo rm -f -- "$CADDY_OPTIONS"
     sudo systemctl reload caddy || true
@@ -83,6 +108,7 @@ diagnose() {
   sudo systemctl list-units --all --no-pager --no-legend 'app@*' 'shiplite-*' caddy.service
   sudo journalctl --since="$STARTED" --no-pager -n 60 -t shiplite-agent -t shiplite-job
   sudo journalctl --since="$STARTED" --no-pager -n 60 -u 'app@*'
+  sudo tail -n 40 /var/log/unattended-upgrades/unattended-upgrades.log
   if [[ -n "$JOB" ]]; then sudo sh -c 'cat "$1"/job.json; tail -c 4000 "$1"/log.*' sh "/var/lib/shiplite/jobs/$JOB"; fi
 }
 
@@ -125,15 +151,67 @@ progress() {
   body '"\(.pull.state) \(.run.status) \(.run.step)"'
 }
 
-# The app answers on its port and through Caddy with a certificate. Argument: app.
+# The app answers on its port and through Caddy with a certificate, with the page it is meant to have. Argument: app.
 healthy() {
-  local app="$1" answer
+  local app="$1" page="$WORK/page-$1.html" status
   if [[ -n "${PORT[$app]}" ]]; then
     curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:${PORT[$app]}${HEALTH[$app]}" || fail "$app does not answer ${HEALTH[$app]}"
   fi
-  answer="$(curl -fsS --max-time 20 --cacert "$WORK/caddy-root.crt" --resolve "$app.example.test:443:127.0.0.1" "https://$app.example.test/")" \
-    || fail "$app does not answer through Caddy"
-  if [[ "$answer" != *"${EXPECTED[$app]}"* ]]; then fail "$app answers something else: ${answer:0:300}"; fi
+  status="$(site_get "$app.example.test" / -o "$page" -w '%{http_code}')" || fail "$app does not answer through Caddy"
+  equals "$app: status of the front page" "$status" "200"
+  if [[ "${LANGUAGE[$app]}" == "php" ]]; then
+    php_page "$app" "$page"
+  elif ! grep -qF "${EXPECTED[$app]}" "$page"; then
+    fail "$app answers something else: $(head -c 300 "$page")"
+  fi
+}
+
+# Version of a package in the lock file of an app. Arguments: app, package.
+locked() {
+  jq -r --arg name "$2" '.packages[] | select(.name == $name) | .version' "$HERE/e2e/repos/$1/composer.lock"
+}
+
+# The front page of a PHP app: title, contents, no error text, no address without https, and the PHP that runs it.
+# Arguments: app, file with the page.
+php_page() {
+  local app="$1" page="$2" title="Laravel" texts=() problem asset
+  case "$app" in
+    php-plain) title="Buku tamu" texts=("Jumlah pesan: ") ;;
+    codeigniter) title="Welcome to CodeIgniter 4!" texts=("Welcome to CodeIgniter $(locked "$app" codeigniter4/framework | tr -d v)") ;;
+    # This page names both versions itself.
+    laravel-10) texts=("Laracasts" "Laravel $(locked "$app" laravel/framework) (PHP v8.3.") ;;
+    *) texts=("Laracasts" "Let's get started" "https://$app.example.test/build/assets/") ;;
+  esac
+  problem="$(node "$HERE/e2e/page.mjs" "$title" "${texts[@]}" < "$page")" || fail "$app: $problem"
+  if grep -qF "http://$app.example.test" "$page"; then fail "$app: the page has an address without https"; fi
+  equals "$app: PHP that runs it" "$(php_of "$app")" "php-fpm${RUNTIME[$app]#php }"
+  asset="$(grep -oE "https://$app\.example\.test/build/assets/[A-Za-z0-9_.-]+\.css" "$page" | head -n 1 || true)"
+  if [[ -n "$asset" ]]; then
+    equals "$app: style sheet of the page" "$(site_get "$app.example.test" "${asset#https://*.test}" -o /dev/null -w '%{http_code} %{content_type}')" \
+      "200 text/css; charset=utf-8"
+  elif [[ "$app" == "laravel" || "$app" == "laravel-12" ]]; then
+    fail "$app: the page has no style sheet"
+  fi
+}
+
+# A runtime that the proposal needs and the server does not have is installed from the panel, as in the form.
+# Arguments: language, version.
+need_runtime() {
+  expect 200 GET /api/runtimes
+  if [[ "$(jq --arg lang "$1" --arg version "$2" 'any(.installed[]; .lang == $lang and .version == $version)' "$BODY")" == "true" ]]; then return; fi
+  expect 200 POST /api/runtimes "{\"action\":\"add\",\"lang\":\"$1\",\"version\":\"$2\"}"
+  job_ends "runtime $1 $2" ok 600
+  INSTALLED+=("$1 $2")
+}
+
+# A project from GitHub with the files of e2e/repos on top. Argument: app.
+fetch_project() {
+  local dir="$WORK/$1" repo commit
+  read -r repo commit <<< "${COMMIT[$1]}"
+  git init -q "$dir"
+  git -C "$dir" fetch -q --depth 1 "https://github.com/$repo" "$commit"
+  git -C "$dir" checkout -q FETCH_HEAD
+  cp -R "$HERE/e2e/repos/$1/." "$dir/"
 }
 
 # {port} in the start command → a port. Argument: port; deploy.json on stdin.
@@ -143,14 +221,18 @@ with_port() {
 
 # Checks the proposal, registers the app, fills its variables and opens the pull request. Argument: app.
 propose() {
-  local app="$1" id="${REPO_ID[$1]}" proposal manifest values='{}'
+  local app="$1" id="${REPO_ID[$1]}" proposal manifest runtime values='{}'
   use_account "user-$app"
   expect 200 GET "/api/github/repos/$id"
   proposal="$(cat "$BODY")"
-  equals "$app: language and framework" "$(body '"\(.language) \(.framework // "")"')" "${LANGUAGE[$app]} ${FRAMEWORK[$app]}"
+  equals "$app: language and framework" "$(body '"\(.language) \(.framework // "")"')" "${LANGUAGE[$app]} ${FRAMEWORK[$app]:-}"
   equals "$app: existing Shiplite files" "$(body '"\(.existing.deployJson) \(.existing.workflow)"')" "null false"
   body '.warnings[] | "  \(.code)"' | tr '\n' ' '
   echo
+  runtime="$(body '.manifest | select(IN(.type; "node", "python", "php")) | "\(.type) \(.[.type])"')"
+  equals "$app: runtime" "$runtime" "${RUNTIME[$app]:-}"
+  # shellcheck disable=SC2086 # two words
+  if [[ -n "$runtime" ]]; then need_runtime $runtime; fi
 
   # Only name, domain and port are filled in, as the form does; its first check also uses 4500 for {port}.
   manifest="$(jq -c --arg name "$app" '.manifest + {name: $name, domains: ["\($name).example.test"]}' <<< "$proposal")"
@@ -162,6 +244,7 @@ propose() {
     manifest="$(with_port "${PORT[$app]}" <<< "$manifest" | jq -c --argjson port "${PORT[$app]}" '.port = $port')"
   fi
   HEALTH[$app]="$(jq -r '.health // "/"' <<< "$manifest")"
+  if [[ -n "${EXPECTED_HEALTH[$app]:-}" ]]; then equals "$app: health" "${HEALTH[$app]}" "${EXPECTED_HEALTH[$app]}"; fi
 
   expect_with_code 200 POST /api/apps "$(jq -c --arg name "$app" --arg port "${PORT[$app]}" '{
     name: $name, port: ($port | if . == "" then null else tonumber end), key: false,
@@ -170,7 +253,11 @@ propose() {
   equals "$app: key in the answer" "$(body 'has("privateKey")')" "false"
   equals "$app: keys on the server before setup" "$(authorized_lines "$app")" "0"
 
-  if [[ "$app" == "laravel" ]]; then
+  if [[ "$app" == "laravel-10" ]]; then
+    # Its errors go to the log that the panel shows, instead of a file in storage/.
+    values="$(E2E_KEY="$laravel_key" jq -nc '{values: {APP_KEY: env.E2E_KEY, LOG_CHANNEL: "stderr"}}')"
+    expect 200 PUT "/api/apps/$app/env" "$values"
+  elif [[ "$app" == laravel* ]]; then
     # What the warnings of the proposal ask for, and files instead of database tables, because nothing is migrated.
     values="$(E2E_KEY="$laravel_key" jq -nc '{values: {APP_KEY: env.E2E_KEY, DB_DATABASE: "storage/app/database.sqlite", SESSION_DRIVER: "file", CACHE_STORE: "file"}}')"
     expect 200 PUT "/api/apps/$app/env" "$values"
@@ -190,6 +277,7 @@ propose() {
 merge() {
   local answer
   answer="$(github merge <<< "{\"repo\":\"$1\"}")" || fail "$1: the pull request cannot be merged"
+  # deploy.json is the proposal, except for name, domain, and port.
   equals "$1: files in the pull request" "$(jq -r '.changed | join(" ")' <<< "$answer")" ".github/workflows/deploy.yml deploy.json"
   RUN="$(jq -r .run <<< "$answer")"
 }
@@ -213,6 +301,7 @@ equals "connections of a new server" "$(body 'del(.steps) | map_values(.state) |
   "access=none cloudflare=none discord=none github=none healthchecks=none storage=none telegram=none"
 equals "files of connections" "$(sudo find /etc/shiplite /var/lib/shiplite -maxdepth 1 \
   \( -name 'github*' -o -name 'dns*' -o -name 'backup*' \) -printf '%f ')" ""
+equals "PHP on a new server" "$({ dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'php*' 2> /dev/null || true; } | awk '$1 == "installed" { print $2 }' | paste -sd' ')" ""
 if sudo grep -rlF SHIPLITE_GITHUB_API /etc/systemd /etc/shiplite /etc/environment > /dev/null; then
   fail "a new server has a setting for the address of the GitHub API"
 fi
@@ -236,10 +325,11 @@ fi
 sudo mkdir -p "$(dirname "$CADDY_OPTIONS")"
 echo local_certs | sudo tee "$CADDY_OPTIONS" > /dev/null
 sudo systemctl reload caddy
-if [[ -z "$(ip -o address show dev lo to "$SERVER_IP/32")" ]]; then
-  sudo ip address add "$SERVER_IP/32" dev lo
-  ADDRESS_ADDED=1
-fi
+for address in "$SERVER_IP" "$VISITOR_IP"; do
+  if [[ -n "$(ip -o address show dev lo to "$address/32")" ]]; then continue; fi
+  sudo ip address add "$address/32" dev lo
+  ADDRESSES_ADDED+=("$address")
+done
 
 use_account owner
 # The extra fields try to redirect the engine; see step 4.
@@ -248,17 +338,19 @@ connect_github "$(jq -nc --arg url "$decoy" '{apiUrl: $url, SHIPLITE_GITHUB_API:
 ok "$(sudo jq -r .name /etc/shiplite/github.json) exists; code and state work once"
 
 # --------------------------------------------------------------------------------------------------------------
-step "3. Install the App on seven repositories"
+step "3. Install the App on ${#APPS[@]} repositories"
 
-git init -q "$WORK/laravel"
-git -C "$WORK/laravel" fetch -q --depth 1 https://github.com/laravel/laravel "$LARAVEL_COMMIT"
-git -C "$WORK/laravel" checkout -q FETCH_HEAD
-cp "$HERE"/e2e/repos/laravel/* "$WORK/laravel/"
+declare -A FETCHES=()
+for app in "${!COMMIT[@]}"; do
+  fetch_project "$app" &
+  FETCHES[$app]=$!
+done
+for app in "${!FETCHES[@]}"; do wait "${FETCHES[$app]}" || fail "the project of $app cannot be fetched"; done
 laravel_key="base64:$(head -c 32 /dev/urandom | base64 -w0)"
 add_secret "APP_KEY of Laravel" "$laravel_key"
 for app in "${APPS[@]}"; do
   folder="$HERE/e2e/repos/$app"
-  if [[ "$app" == "laravel" ]]; then folder="$WORK/laravel"; fi
+  if [[ -n "${COMMIT[$app]:-}" ]]; then folder="$WORK/$app"; fi
   REPO_ID[$app]="$(github repo <<< "{\"name\":\"$app\",\"folder\":\"$folder\"}" | jq -r .id)"
 done
 github repo <<< '{"name":"not-chosen"}' > /dev/null
@@ -282,20 +374,16 @@ if [[ -s "$WORK/decoy.txt" ]]; then fail "a request led the engine to another ad
 ok "extra fields are ignored or refused"
 
 # --------------------------------------------------------------------------------------------------------------
-step "5. From repository to pull request, seven times"
+step "5. From repository to pull request, ${#APPS[@]} times"
 
-# The runtimes the proposals need, installed from the panel as in the form.
-for runtime in '{"action":"add","lang":"python","version":"3.12"}' '{"action":"add","lang":"php","version":"8.6"}'; do
-  expect 200 POST /api/runtimes "$runtime"
-  job_ends "runtime $runtime" ok 400
-done
 declare -A RUNS=()
 for app in "${APPS[@]}"; do
   propose "$app"
   merge "$app"
   RUNS[$app]="$RUN"
-  ok "$app: pull request merged, build ${RUNS[$app]} started (port ${PORT[$app]:-none})"
+  ok "$app: pull request merged, build ${RUNS[$app]} started (port ${PORT[$app]:-none}, ${RUNTIME[$app]:-no runtime})"
 done
+equals "runtimes installed from the panel" "$(printf '%s\n' "${INSTALLED[@]}" | sort | paste -sd,)" "php 8.3,php 8.5,php 8.6,python 3.12"
 agent "$(jq -nc --arg url "$decoy" --argjson repo "${REPO_ID[express]}" \
   '{op: "job-start", type: "github-setup", name: "express", args: {repo: $repo, manifest: {}, apiUrl: $url}}')" > "$WORK/agent.json"
 equals "job with an address in its arguments" "$(jq -r .error "$WORK/agent.json")" "argumen pekerjaan tidak dikenal: apiUrl"
@@ -305,7 +393,7 @@ if [[ -s "$WORK/decoy.txt" ]]; then fail "a variable of an app led the engine to
 step "6. Build, deploy over SSH, healthy"
 
 # shellcheck disable=SC2024 # a file of this user, on purpose without sudo
-sudo cat "$CADDY_ROOT" > "$WORK/caddy-root.crt"
+sudo cat "$CADDY_ROOT" > "$SITE_CA"
 broken=()
 for app in "${APPS[@]}"; do
   wait_until "$BUILD_WAIT" "build of $app" run_ended "$app" "${RUNS[$app]}"
@@ -318,9 +406,10 @@ for app in "${APPS[@]}"; do
   fi
   healthy "$app"
   expect 200 GET "/api/apps/$app"
+  VERSION_NOW[$app]="$(body .current.sha)"
   equals "$app: title of the release" "$(body .current.title)" "Siapkan deployment dengan Shiplite (#1)"
   equals "$app: language, framework, repository" "$(body '"\(.language) \(.framework // "") \(.repo.fullName)"')" \
-    "${LANGUAGE[$app]} ${FRAMEWORK[$app]} contoh/$app"
+    "${LANGUAGE[$app]} ${FRAMEWORK[$app]:-} contoh/$app"
   ok "$app is live"
 done
 if ((${#broken[@]} > 0)); then fail "not deployed: ${broken[*]}"; fi
@@ -329,7 +418,141 @@ equals "tokens for more than one repository, other than to list them" "$(github 
   | jq '[.tokens[] | select(.repositoryIds == null or (.repositoryIds | length) != 1) | select(.permissions != {metadata: "read"})] | length')" "0"
 
 # --------------------------------------------------------------------------------------------------------------
-step "7. TLS from an app, manual domains, the real resolver"
+step "7. What a PHP app knows, and what it can write"
+
+# One request to an app from the visitor's own address, with headers that pretend another one. Arguments: app, path, more
+# options for curl.
+visit() {
+  local app="$1" path="$2"
+  shift 2
+  site_get "$app.example.test" "$path" --interface "$VISITOR_IP" -H 'X-Forwarded-For: 192.0.2.66' -H 'X-Real-IP: 192.0.2.66' \
+    -H 'X-Forwarded-Proto: http' -b "$WORK/visitor-$app.txt" -c "$WORK/visitor-$app.txt" "$@"
+}
+for app in "${PHP_APPS[@]}"; do : > "$WORK/visitor-$app.txt"; done
+
+for visits in 1 2; do
+  equals "laravel-10: visit $visits" "$(visit laravel-10 /visitor | jq -c .)" \
+    "{\"link\":\"https://laravel-10.example.test/x\",\"address\":\"$VISITOR_IP\",\"ip\":\"$VISITOR_IP\",\"visits\":$visits}"
+  equals "codeigniter: visit $visits" "$(visit codeigniter /visits)" "$visits"
+done
+
+# PHP without a framework: a form with a session, a second page by its own address, SQLite, and uploads.
+equals "php-plain: answer to the form" "$(visit php-plain / -o /dev/null -w '%{http_code}' --form-string name=Sari --form-string 'message=Halo <b>dunia</b>')" "303"
+# The guest book after that one message, as this visitor sees it. Argument: more text that has to be there.
+guest_book() {
+  local problem
+  problem="$(visit php-plain / | node "$HERE/e2e/page.mjs" "Buku tamu" "Jumlah pesan: 1" "<li>Sari: Halo &lt;b&gt;dunia&lt;/b&gt;</li>" "$@")" \
+    || fail "php-plain: $problem"
+}
+guest_book "Selamat datang kembali, Sari."
+problem="$(visit php-plain /tentang.php | node "$HERE/e2e/page.mjs" "Tentang" "Ditulis dengan ${RUNTIME[php-plain]/php/PHP} tanpa framework.")" || fail "php-plain: $problem"
+echo "isi foto $(random_hex 8)" > "$WORK/foto.txt"
+echo '<?php echo "dijalankan: ", 6 * 7;' > "$WORK/jahat.php"
+for file in foto.txt jahat.php; do
+  equals "php-plain: upload of $file" "$(visit php-plain /unggah.php -F "file=@$WORK/$file")" "/uploads/$file"
+done
+# What was uploaded can be opened, but PHP does not run it, whichever way the address is written.
+uploads() {
+  local path answer
+  equals "php-plain: uploaded file" "$(visit php-plain /uploads/foto.txt -w ' %{http_code}')" "$(cat "$WORK/foto.txt")"$'\n'" 200"
+  for path in /uploads/jahat.php /uploads/jahat.php/x /uploads/jahat.php?x=1 /uploads/%6aahat.php //uploads/jahat.php /uploads/./jahat.php; do
+    answer="$(visit php-plain "$path" --path-as-is -w ' %{http_code}')"
+    if [[ "$answer" == *dijalankan* || "$answer" != *" 404" ]]; then fail "php-plain: $path answers \"${answer:0:200}\", expected 404"; fi
+  done
+}
+uploads
+# A dump that was left in the public folder is not shown, but the app may have a page with such an address. Nothing from
+# outside the public folder is ever shown.
+answer="$(visit php-plain /contoh.sql -w ' %{http_code}')"
+if [[ "$answer" == *isi-cadangan-rahasia* || "$answer" != *" 404" ]]; then fail "php-plain: /contoh.sql answers \"${answer:0:200}\", expected 404"; fi
+for path in /laporan.sql /deploy.json /data/guests.sqlite; do
+  problem="$(visit php-plain "$path" | node "$HERE/e2e/page.mjs" "Buku tamu" "Jumlah pesan: 1")" || fail "php-plain: $path is not the app's own page: $problem"
+done
+ok "https and the visitor's address are right; sessions, SQLite and uploads work; an uploaded .php file is not run, a dump is not shown"
+
+# --------------------------------------------------------------------------------------------------------------
+step "8. A second deployment, and one whose front page fails"
+
+error="kegagalan-uji-$(random_hex 8)"
+routes="$(sed "s/return view('welcome');/throw new RuntimeException('$error');/" "$HERE/e2e/repos/laravel-10/routes/web.php")"
+if [[ "$routes" != *"$error"* ]]; then fail "the front page of laravel-10 was not changed"; fi
+since="@$(date +%s)"
+# Everything laravel-10 answers while the version that fails is tried.
+while true; do
+  curl -s --max-time 5 -w '\nstatus %{http_code}\n' "http://127.0.0.1:${PORT[laravel-10]}/" || true
+  sleep 0.5
+done > "$WORK/answers.txt" &
+POLL=$!
+PIDS+=("$POLL")
+RUNS[laravel-10]="$(jq -nc --arg routes "$routes" '{repo: "laravel-10", title: "Broken front page", files: {"routes/web.php": $routes}}' | github push | jq -r .run)"
+for app in php-plain codeigniter; do
+  RUNS[$app]="$(github push <<< "{\"repo\":\"$app\",\"title\":\"Second deployment\",\"files\":{\"CHANGES.md\":\"second\"}}" | jq -r .run)"
+done
+for app in php-plain codeigniter; do
+  wait_until "$BUILD_WAIT" "second build of $app" run_ended "$app" "${RUNS[$app]}"
+  use_account "user-$app"
+  equals "second deployment of $app" "$(progress "$app")" "merged ok null"
+  healthy "$app"
+  expect 200 GET "/api/apps/$app"
+  equals "$app: title of the release" "$(body .current.title)" "Second deployment"
+done
+guest_book
+uploads
+equals "codeigniter: visit after a second deployment" "$(visit codeigniter /visits)" "3"
+ok "uploads, SQLite and CodeIgniter's session are still there after a second deployment"
+
+wait_until "$BUILD_WAIT" "build of the version that fails" run_ended laravel-10 "${RUNS[laravel-10]}"
+kill "$POLL"
+use_account user-laravel-10
+shown="$(progress laravel-10)"
+if [[ "$shown" != "merged failed Kirim ke server dan deploy "* ]]; then fail "deployment of the version that fails: the panel shows \"$shown\""; fi
+healthy laravel-10
+expect 200 GET /api/apps/laravel-10
+equals "laravel-10: version after the failed deployment" "$(body .current.sha)" "${VERSION_NOW[laravel-10]}"
+if ! grep -qxF "status 500" "$WORK/answers.txt"; then fail "no answer of the version that fails was seen, so the next check proves nothing"; fi
+if grep -qF "$error" "$WORK/answers.txt"; then fail "the error of laravel-10 is in its answer"; fi
+if ! sudo journalctl -u app@laravel-10 --since="$since" --no-pager -o cat | grep -F "$error" > /dev/null; then fail "the error of laravel-10 is not in the journal"; fi
+# What the owner reads first is the log of the deployment, which shows the last lines of the app's log.
+if ! grep -qF "$error" "$GITHUB/run-${RUNS[laravel-10]}.log"; then fail "the error of laravel-10 is not in the log of its deployment"; fi
+ok "refused; the old version answers; the error is in the journal and in the deployment log, not in the answer"
+
+# --------------------------------------------------------------------------------------------------------------
+step "9. An automatic update of PHP while the app runs"
+
+if ! sudo grep -qF 'deb.sury.org:${distro_codename}' /etc/apt/apt.conf.d/52shiplite-upgrades; then fail "automatic updates do not include PHP"; fi
+# Ubuntu's own updates would take minutes on this machine, so everything except PHP is on the blacklist. Not a strict
+# whitelist: that replaces the priorities in /etc/apt/preferences.d, and then Ubuntu's own PHP 8.3 is installed.
+echo 'Unattended-Upgrade::Package-Blacklist { "(?!php)"; };' | sudo tee "$ONLY_PHP" > /dev/null
+full="$(dpkg-query -W -f='${Version}' php8.3-fpm)"
+# Ubuntu has a PHP 8.3 of its own. The checks below compare with this version, so its origin has to be right.
+if [[ "$full" != *debsuryorg* ]]; then fail "PHP 8.3 is $full, not the one from packages.sury.org"; fi
+
+# First without needrestart, so the app is left behind: the check has to be able to notice that.
+pretend_older_php 8.3
+sudo NEEDRESTART_SUSPEND=1 unattended-upgrade
+equals "PHP after an update without a restart" "$(dpkg-query -W -f='${Version}' php8.3-fpm) $(php_of laravel-10)" "$full php-fpm8.3 (deleted)"
+find_old_php
+equals "apps that periksa names" "$OLD_PHP" "laravel-10"
+
+# Then as every night. The stamp of the last run would make it wait until tomorrow.
+NIGHTLY_STAMP="/var/lib/apt/periodic/upgrade-stamp"
+pretend_older_php 8.3
+sudo rm -f "$NIGHTLY_STAMP"
+nightly_ended() { [[ -e "$NIGHTLY_STAMP" && "$(systemctl show -p ActiveState --value apt-daily-upgrade.service)" == "inactive" ]]; }
+# Without waiting in systemctl: needrestart also lets systemd start itself again, and that ends the connection. systemd then
+# forgets how and when the service ended. The stamp tells: apt writes it only after an update without errors.
+sudo systemctl start --no-block apt-daily-upgrade.service
+wait_until 600 "the nightly update" nightly_ended
+equals "PHP after the automatic update" "$(dpkg-query -W -f='${Version}' php8.3-fpm)" "$full"
+wait_until 30 "laravel-10 after the automatic update" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[laravel-10]}/"
+healthy laravel-10
+find_old_php
+equals "apps that periksa names after the automatic update" "$OLD_PHP" ""
+sudo rm -f -- "$ONLY_PHP"
+ok "PHP $full was installed again by the nightly update, and laravel-10 was restarted with it"
+
+# --------------------------------------------------------------------------------------------------------------
+step "10. TLS from an app, manual domains, the real resolver"
 
 equals "HTTPS request made by the Rust app" "$(curl -sS --max-time 30 "http://127.0.0.1:${PORT[rust]}/tls" | cut -d' ' -f1)" "200"
 equals "modes of the domains" "$(sudo jq -r '[.. | strings] | unique | join(" ")' /etc/shiplite/dns-modes.json)" "manual"
@@ -342,10 +565,10 @@ equals "domain that points to another server" "$(body '"\(.state) \(.a | length 
 ok "the app trusts the server's certificates; the resolver answers for both domains"
 
 # --------------------------------------------------------------------------------------------------------------
-step "8. A failed build, then a new key"
+step "11. A failed build, then a new key"
 
 use_account user-express
-# These markers are meant to be found: they prove that step 11 looks in every place.
+# These markers are meant to be found: they prove that step 14 looks in every place.
 marker="penanda-$(random_hex 8)"
 for place in journald proses log audit; do add_secret "penanda-$place" "$marker"; done
 expect_with_code 200 POST /api/unlock '{"app":"express"}'
@@ -376,7 +599,7 @@ equals "title of the release" "$(body .current.title)" "Lock file repaired"
 ok "the panel names the failed step; the new key arrived in the repository without passing the panel"
 
 # --------------------------------------------------------------------------------------------------------------
-step "9. Remove an app and its secrets"
+step "12. Remove an app and its secrets"
 
 secret_names() {
   github state <<< '{}' | jq -r --arg name "contoh/$1" '.repos[] | select(.name == $name) | .secrets | sort | join(" ")'
@@ -391,13 +614,13 @@ equals "keys of go after the removal" "$(authorized_lines go)" "0"
 ok "the repository has no DEPLOY_* secrets left"
 
 # --------------------------------------------------------------------------------------------------------------
-step "10. The callback address while the panel is down"
+step "13. The callback address while the panel is down"
 
 callback_while_panel_is_down "$SERVER_IP"
 ok "answered with 502, and the log line has no code or state"
 
 # --------------------------------------------------------------------------------------------------------------
-step "11. No secret in logs, and nothing left over"
+step "14. No secret in logs, and nothing left over"
 
 collect_secrets
 sudo pkill -TERM -f 'secrets\.mjs watch' || true

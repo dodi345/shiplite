@@ -17,9 +17,9 @@ import {
 } from "../lib/backup.js";
 import { BackupKeyError, decryptFile, encryptFile, generateBackupKeys, parsePrivateKey } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
-import { deploy } from "../lib/deploy.js";
+import { deploy, rollback } from "../lib/deploy.js";
 import { parseManifest } from "../lib/manifest.js";
-import { appPaths } from "../lib/registry.js";
+import { appPaths, readActiveManifest } from "../lib/registry.js";
 import { _isoWeek, backupTime, DEFAULT_RETENTION, planRetention } from "../lib/retention.js";
 import { createS3, S3Error, signV4 } from "../lib/s3.js";
 import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
@@ -281,6 +281,97 @@ describe("backup → verify → restore (R2 palsu, SQLite sungguhan)", () => {
     assert.equal(fs.statSync(app.env).mode & 0o777, 0o600);
   });
 
+  /** An app with nested shared folders and a backup of them. @param {string[]} backup @param {string[]} [shared] */
+  async function nested(backup, shared = ["public/uploads", "public/a/files", "data"]) {
+    await main(["register", "words"], { paths: env.paths, sys: fakeSystem().sys });
+    const app = appPaths(env.paths, "words");
+    const release = (/** @type {string[]} */ folders, /** @type {string[]} */ saved, sha = "abcdef1234") =>
+      deploy({ paths: env.paths, sys: fakeSystem().sys, name: "words", sha, archive: makeArchive(env.root, nodeManifest("words", { shared: folders, backup: saved }), NODE_FILES), stableMs: 0 });
+    await release(shared, backup);
+    const keys = configure();
+    const s3 = fakeS3();
+    const save = async () => (await runBackup({ paths: env.paths, sys: fakeSystem().sys, s3: () => s3 })).words;
+    const restore = (fake = fakeSystem()) => restoreBackup({ paths: env.paths, sys: fake.sys }, s3, "words", "latest", keys.privateKey, { withEnv: false });
+    return { shared: app.shared, release, save, restore };
+  }
+
+  it("nested shared folders: whole folders, a file in one, and a database come back; what is above them stays that of root", async () => {
+    const { shared, save, restore } = await nested(["public/uploads", "public/a/files/x/isi", "public/a/files/app.db"]);
+    const db = new DatabaseSync(path.join(shared, "public/a/files/app.db"));
+    db.exec("CREATE TABLE kata (teks TEXT); INSERT INTO kata VALUES ('lama')");
+    fs.mkdirSync(path.join(shared, "public/a/files/x"));
+    fs.writeFileSync(path.join(shared, "public/a/files/x/isi"), "lama");
+    fs.writeFileSync(path.join(shared, "public/uploads/foto"), "lama");
+    const saved = await save();
+    assert.deepEqual([saved?.ok, saved?.warnings, saved?.captured.files], [true, [], ["public/uploads", "public/a/files/x/isi", "public/a/files/app.db", "public/a/files/app.db-wal", "public/a/files/app.db-shm", "public/a/files/app.db-journal"]]);
+    db.exec("UPDATE kata SET teks = 'rusak'");
+    db.close();
+    fs.writeFileSync(path.join(shared, "public/uploads/foto"), "rusak");
+    // Everything below the shared folders is gone, one of them with the folder above it.
+    fs.rmSync(path.join(shared, "public/a"), { recursive: true });
+
+    const fake = fakeSystem();
+    assert.deepEqual((await restore(fake)).restored, ["public/uploads", "public/a/files/x/isi", "public/a/files/app.db"]);
+    assert.equal(fs.readFileSync(path.join(shared, "public/uploads/foto"), "utf8"), "lama");
+    assert.equal(fs.readFileSync(path.join(shared, "public/a/files/x/isi"), "utf8"), "lama");
+    const back = new DatabaseSync(path.join(shared, "public/a/files/app.db"), { readOnly: true });
+    assert.equal(back.prepare("SELECT teks FROM kata").get()?.teks, "lama");
+    back.close();
+    assert.ok(fs.readdirSync(path.join(shared, "public")).some((name) => name.startsWith("uploads.sebelum-restore-")));
+    assert.ok(fake.calls.includes(`chown root:app-words ${path.join(shared, "public/a")}`));
+    assert.equal(fs.statSync(path.join(shared, "public/a")).mode & 0o777, 0o750);
+  });
+
+  it("a restore of nested folders that fails halfway puts everything back", async () => {
+    const { shared, save, restore } = await nested(["public/uploads", "public/a/files"]);
+    for (const folder of ["public/uploads", "public/a/files"]) fs.writeFileSync(path.join(shared, folder, "isi"), "lama");
+    await save();
+    for (const folder of ["public/uploads", "public/a/files"]) fs.writeFileSync(path.join(shared, folder, "isi"), "baru");
+    const realRename = fs.renameSync;
+    const renamed = mock.method(fs, "renameSync", (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+      if (from === path.join(shared, "public/a/files")) throw new Error("EBUSY: mount point");
+      return realRename(from, to);
+    });
+    try {
+      await assert.rejects(restore(), /restore gagal: EBUSY[^]*Data lama dikembalikan/);
+    } finally {
+      renamed.mock.restore();
+    }
+    for (const folder of ["public/uploads", "public/a/files"]) assert.deepEqual([fs.readFileSync(path.join(shared, folder, "isi"), "utf8"), fs.readdirSync(path.join(shared, folder))], ["baru", ["isi"]]);
+    assert.deepEqual(fs.readdirSync(path.join(shared, "public")).sort(), ["a", "uploads"]);
+  });
+
+  it("a backup from before the shared folders changed: what the app may not have there is refused before anything changes", async () => {
+    const { shared, release, save, restore } = await nested(["public", "data/app.db", "lain/a"], ["public", "data", "lain"]);
+    fs.mkdirSync(path.join(shared, "lain/a"));
+    for (const file of ["public/isi", "data/app.db", "lain/a/isi"]) fs.writeFileSync(path.join(shared, file), "lama");
+    assert.deepEqual((await save())?.warnings, []);
+    // Not in one step: a folder inside one that the active version writes to is refused.
+    await release(["sementara"], [], "abcdef1235");
+    await release(["public/uploads", "data/files", "lain/b"], [], "abcdef1236");
+    for (const file of ["public/isi", "data/app.db", "lain/a/isi"]) fs.writeFileSync(path.join(shared, file), "baru");
+    const fake = fakeSystem();
+    await assert.rejects(restore(fake), (/** @type {Error} */ error) => {
+      assert.equal(
+        error.message,
+        "pemulihan ditolak, data tidak diubah:\n" +
+          ["public/", "data/app.db"].map((file) => `  - ${file}: tidak berada di folder shared versi yang aktif (public/uploads, data/files, lain/b)`).join("\n") +
+          "\nCadangan ini dibuat saat folder shared aplikasi masih berbeda. Kembalikan aplikasi ke versi dari waktu itu (sudo shiplite rollback words, atau deploy ulang commit lama), " +
+          "pulihkan cadangan ini, lalu jalankan sudo shiplite rollback words untuk memakai versi yang sekarang lagi.",
+      );
+      return error instanceof BackupError;
+    });
+    assert.deepEqual(fake.calls.filter((c) => c.startsWith("systemctl")), []);
+    for (const file of ["public/isi", "data/app.db", "lain/a/isi"]) assert.equal(fs.readFileSync(path.join(shared, file), "utf8"), "baru");
+
+    // The way out that the message names.
+    await release(["public", "data", "lain"], [], "abcdef1237");
+    await restore();
+    await rollback({ paths: env.paths, sys: fakeSystem().sys, name: "words", stableMs: 0 });
+    assert.deepEqual(readActiveManifest(env.paths, "words")?.shared, ["public/uploads", "data/files", "lain/b"]);
+    for (const file of ["public/isi", "data/app.db", "lain/a/isi"]) assert.equal(fs.readFileSync(path.join(shared, file), "utf8"), "lama");
+  });
+
   it("restore menghentikan worker; restore gagal menyalakan worker lagi", async () => {
     await main(["register", "words"], { paths: env.paths, sys: fakeSystem().sys });
     const app = appPaths(env.paths, "words");
@@ -496,6 +587,11 @@ describe("backup → verify → restore (R2 palsu, SQLite sungguhan)", () => {
     assert.equal(backup.enabled, true);
     assert.equal(backup.ok, true);
     assert.ok(backup.bytes > 0);
+    assert.equal(backup.warnings, 0);
+    fs.rmSync(path.join(appPaths(env.paths, "words").shared, "data", "uploads"), { recursive: true });
+    await runBackup({ paths: env.paths, sys: fakeSystem().sys, s3: () => fakeS3() });
+    const missing = await handleRequest({ op: "list" }, { paths: env.paths, sys: fakeSystem().sys });
+    assert.equal(/** @type {any[]} */ (missing.data)[0].backup.warnings, 1);
     assert.doesNotMatch(JSON.stringify(after), new RegExp(SECRET));
     db.close();
   });
@@ -622,6 +718,8 @@ describe("CLI backup", () => {
   it("unit backup malam: batas waktu mencakup 30 menit menunggu kunci", () => {
     const unit = fs.readFileSync(new URL("../systemd/shiplite-backup.service", import.meta.url), "utf8");
     assert.match(unit, /^TimeoutStartSec=1h30min$/m);
+    // A process of one app that runs out of memory must not end the backup of the others.
+    assert.match(unit, /^OOMPolicy=continue$/m);
   });
 
   it("backup-restore memegang satu kunci dari data diganti sampai app sehat; app sibuk = data tidak disentuh", async () => {

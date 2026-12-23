@@ -712,20 +712,32 @@ step "6. CPU without quotas"
 
 cpus="$(nproc)"
 before="$(pids "${APPS[@]}")"
+# Three times as many busy programs in one space as in the other. Sets share, the part of citra in percent.
+measure_share() {
+  local budi_cpu citra_cpu
+  answer blog "/cpu?busy=$((cpus * 3))&seconds=14" > /dev/null
+  answer kedai "/cpu?busy=$cpus&seconds=14" > /dev/null
+  sleep 2
+  budi_cpu="$(cpu_used "${SPACE[budi]}")" citra_cpu="$(cpu_used "${SPACE[citra]}")"
+  sleep 8
+  budi_cpu=$(($(cpu_used "${SPACE[budi]}") - budi_cpu)) citra_cpu=$(($(cpu_used "${SPACE[citra]}") - citra_cpu))
+  share=$((100 * citra_cpu / (budi_cpu + citra_cpu)))
+}
 start_polling toko warung
-# Three times as many busy programs in one space as in the other.
-answer blog "/cpu?busy=$((cpus * 3))&seconds=14" > /dev/null
-answer kedai "/cpu?busy=$cpus&seconds=14" > /dev/null
-sleep 2
-budi_cpu="$(cpu_used "${SPACE[budi]}")" citra_cpu="$(cpu_used "${SPACE[citra]}")"
-sleep 8
-budi_cpu=$(($(cpu_used "${SPACE[budi]}") - budi_cpu)) citra_cpu=$(($(cpu_used "${SPACE[citra]}") - citra_cpu))
+measure_share
 as andi
 expect 200 GET /api/overview
 stop_polling "a full CPU"
-share=$((100 * citra_cpu / (budi_cpu + citra_cpu)))
 # Equal weights in the kernel are the promise. What is measured lies below 50% when the machine has other work or a CPU
-# limit of its own (seen: 36% to 50%); without the weights it would be 25%, one part in four of the programs.
+# limit of its own (seen: 36% to 50%); without the weights it would be 25%, one part in four of the programs. Two busy
+# programs outside the test server gave 18% once and 44% the next time, so a low share is measured again, twice at most.
+# With a wrong weight (3 to 1) six measurements gave 11% to 28%, never enough.
+for _ in 1 2; do
+  if ((share >= 32)); then break; fi
+  echo "  citra got $share% of the CPU, measured again"
+  sleep 6 # until the busy programs have ended
+  measure_share
+done
 for person in budi citra; do
   equals "CPU weight and limit of $person" "$(sudo cat "$CGROUP/shiplite-${SPACE[$person]}.slice/cpu.weight" "$CGROUP/shiplite-${SPACE[$person]}.slice/cpu.max" | xargs)" "100 max 100000"
 done

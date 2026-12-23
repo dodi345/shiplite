@@ -128,11 +128,11 @@ DNS Cloudflare otomatis (record CNAME → origin.<zone> dibuat saat deploy):
   dns-manual <domain>             DNS domain ini diatur sendiri; Shiplite tidak menyentuhnya di Cloudflare
   dns-auto <domain>               DNS domain ini diatur lewat Cloudflare lagi
 
-Runtime app (/opt/runtimes; versi yang didukung ada di lib/runtimes.txt):
+Runtime app (Node di /opt/runtimes, PHP dan Python dari apt; versi yang didukung ada di lib/runtimes.txt):
   runtime list                    bahasa, versi terpasang, app yang memakainya
   runtime add <bahasa> <versi>    pasang runtime, mis. sudo shiplite runtime add php 8.6
-  runtime update <bahasa> <versi> patch terbaru (PHP: build yang dikunci platform ini) + restart app
-                                  pemakainya satu per satu (gagal → kembali ke versi lama)
+  runtime update <bahasa> <versi> patch terbaru (Node, PHP) + restart app pemakainya satu per satu
+                                  (gagal → Node kembali ke versi lama; paket PHP tidak dapat dikembalikan)
   runtime remove <bahasa> <versi> hapus (ditolak kalau dipakai release aktif atau sebelumnya)
   runtime ensure [--runtime <daftar>]
                                   pasang runtime di setup.json (+ daftar); dipakai install.sh
@@ -799,19 +799,12 @@ async function runtime(ctx, args, runtimeList) {
     }
     case "update": {
       const s = spec();
-      const result = await updateRuntime(rctx, s);
-      if (result.from === result.to && s.lang === "php") {
-        // Build PHP dikunci di lib/runtime-sources.js (binary rilis terbaru FrankenPHP berubah tiap hari).
-        sys.log(
-          `✓ ${runtimeLabel(s)} sudah memakai build terbaru yang dikunci platform ini (${result.to}); patch PHP/FrankenPHP ` +
-            `baru datang lewat Shiplite versi baru (perbarui Shiplite: sudo bash shiplite-install.sh install), lalu sudo shiplite runtime update php ${s.version}`,
-        );
-      } else if (result.from === result.to) {
-        sys.log(`✓ ${runtimeLabel(s)} sudah versi terbaru (${result.to})`);
-      } else {
-        const apps = result.restarted.length > 0 ? `; di-restart: ${result.restarted.join(", ")}` : "";
-        sys.log(`✓ ${runtimeLabel(s)}: ${result.from} → ${result.to}${apps}`);
-      }
+      const { from, to, restarted } = await updateRuntime(rctx, s);
+      const names = restarted.join(", ");
+      if (from !== to) sys.log(`✓ ${runtimeLabel(s)}: ${from} → ${to}${names === "" ? "" : `; di-restart: ${names}`}`);
+      else if (names === "") sys.log(`✓ ${runtimeLabel(s)} sudah versi terbaru (${to})`);
+      // Only an extension was newer, or an earlier update did not reach these apps.
+      else sys.log(`✓ ${runtimeLabel(s)} (${to}): dimulai ulang karena masih memakai PHP lama: ${names}`);
       return;
     }
     case "remove": {
@@ -822,7 +815,7 @@ async function runtime(ctx, args, runtimeList) {
     }
     case "ensure": {
       const given = runtimeList === null ? null : parseRuntimeList(runtimeList);
-      for (const label of await ensureRuntimes(rctx, given)) sys.log(`✓ ${label} terpasang`);
+      await ensureRuntimes(rctx, given);
       sys.log(`Runtime tercatat: ${readSetup(ctx.paths).runtimes.map(formatRuntime).join(", ") || "(tidak ada)"}`);
       return;
     }
@@ -1464,6 +1457,7 @@ export async function main(argv, ctx) {
         const result = await verifyBackup({ paths: ctx.paths, sys: ctx.sys, snapshot: ctx.snapshot }, s3, appName, positional[1] ?? "latest", key);
         ctx.sys.log(`${path.basename(result.key)}: dibuat ${result.manifest.createdAt}, versi ${result.manifest.release?.sha?.slice(0, 7) ?? "-"}`);
         for (const file of result.manifest.files) ctx.sys.log(`  ${file.path} ${file.sqlite ? "(SQLite)" : ""} ${size(file.bytes)}`);
+        for (const file of result.databases) ctx.sys.log(`  ${file} (SQLite)`);
         if (result.manifest.env) ctx.sys.log("  .env");
         if (result.problems.length > 0) {
           ctx.sys.log(`✗ Bermasalah:\n  - ${result.problems.join("\n  - ")}`);

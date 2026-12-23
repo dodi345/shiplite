@@ -9,10 +9,24 @@ project without `deploy.json`. Versions are pinned with lock files. Nothing here
 | `express/` | output of [express-generator](https://github.com/expressjs/generator) (`--no-view`), newer dependencies, with `package-lock.json` added | MIT |
 | `flask/` | the minimal application from the [Flask](https://github.com/pallets/flask) documentation, with `requirements.txt` added | BSD-3-Clause |
 | `bun/` | the `bun` template of [honojs/starter](https://github.com/honojs/starter), with `@types/bun` pinned and `bun.lock` added | MIT, according to its README and package.json; the repository has no licence file |
-| `go/`, `rust/` | written for this test | the licence of this repository |
-| `laravel/` | only the two lock files, made for this test. The project itself ([laravel/laravel](https://github.com/laravel/laravel), MIT) is fetched by commit id while the test runs | the licence of this repository |
+| `go/`, `rust/`, `php-plain/` | written for this test. `php-plain/` is PHP without a framework and without `composer.json`; its upload page accepts every file, and `public/contoh.sql` lies in the public folder, both on purpose | the licence of this repository |
+| `laravel/` (13), `laravel-12/`, `laravel-10/` | only the two lock files, made for this test, and for Laravel 10 `routes/web.php` with one more route. The project itself ([laravel/laravel](https://github.com/laravel/laravel), MIT) is fetched by commit id while the test runs | the lock files: the licence of this repository; `routes/web.php`: MIT, from Laravel |
+| `codeigniter/` | the lock file, made for this test, and two files with one more route. The project itself ([codeigniter4/appstarter](https://github.com/codeigniter4/appstarter)) is fetched the same way | the lock file: the licence of this repository; the two files: MIT |
 
 Dependencies are not included; they are downloaded during the test under their own licences.
+
+**Laravel 10 gets no more security updates, and its lock file names packages with known vulnerabilities.** It is here because
+people still have such apps, and it only ever runs on a server that is thrown away after the test. Do not use it for anything
+else.
+
+A dependency scanner (such as GitHub's Dependabot) reports this file: 38 advisories on 2026-12-24, for `laravel/framework`,
+`nesbot/carbon` and `laravel/serializable-closure`. Dismiss alerts about `laravel-10/composer.lock`: the old versions are what
+the test is about, nothing of it is in the release package, and there is no Laravel 10 without them. Alerts about any other
+lock file here deserve a look.
+
+A lock file is made with the PHP version its app runs with, in the image of the build machine (`release/e2e/runner`):
+`composer update --no-install --no-scripts`, and `npm install --package-lock-only`. Laravel 10 also needs
+`COMPOSER_NO_SECURITY_BLOCKING=1`, because Composer refuses packages with known vulnerabilities.
 
 ## Notices
 
@@ -101,6 +115,61 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### CodeIgniter
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014-2019 British Columbia Institute of Technology
+Copyright (c) 2019-present CodeIgniter Foundation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### Laravel
+
+The project itself has no licence file; its README says MIT. This is the notice of `laravel/framework`.
+
+```
+The MIT License (MIT)
+
+Copyright (c) Taylor Otwell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### Hono starter

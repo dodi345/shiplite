@@ -126,7 +126,7 @@ export type SummaryInput = {
   apps: { name: string; uptime: number | null; frozen?: boolean }[] | null;
   certs: CertRow[];
   /** App dengan backup off-site; null = daftar app tidak terbaca, [] = backup belum diatur. */
-  backups?: { name: string; ok: boolean | null; bytes: number | null }[] | null;
+  backups?: { name: string; ok: boolean | null; bytes: number | null; warnings: number }[] | null;
   openAlerts: Omit<Alert, "space">[];
   link: string | null;
 };
@@ -164,10 +164,16 @@ export function summaryText(input: SummaryInput): string {
   if (input.backups && input.backups.length > 0) {
     const failed = input.backups.filter((b) => b.ok === false).map((b) => b.name);
     const total = input.backups.reduce((sum, b) => sum + (b.bytes ?? 0), 0);
-    lines.push(
+    const result =
       failed.length === 0
         ? `Cadangan: ${input.backups.length} aplikasi berhasil (${bytes(total)})`
-        : `Cadangan: GAGAL untuk ${failed.join(", ")}`,
+        : `Cadangan: GAGAL untuk ${failed.join(", ")}`;
+    // Such as a database that the backup leaves out. The page says what it is.
+    const noted = input.backups.filter((b) => b.warnings > 0).map((b) => b.name);
+    lines.push(
+      noted.length === 0
+        ? result
+        : `${result}. Ada catatan untuk ${noted.join(", ")}; lihat halaman Cadangan`,
     );
   }
   lines.push(

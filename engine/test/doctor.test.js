@@ -60,7 +60,13 @@ const MEMINFO = (/** @type {number} */ total, /** @type {number} */ available, /
 const ok = (/** @type {string} */ stdout) => ({ status: 0, stdout, stderr: "" });
 const SS = ok("LISTEN 0 4096 0.0.0.0:80 0.0.0.0:*\nLISTEN 0 4096 0.0.0.0:443 0.0.0.0:*\nLISTEN 0 4096 127.0.0.1:4600 0.0.0.0:*\n");
 const DF = ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41152812 20000000 19000000 52% /\n");
+/** `apt-config dump` as Ubuntu 24.04 prints it, cut down to what matters. @param {string} [periodic] @param {string[]} [origins] */
+const aptDump = (periodic = "1", origins = ['Allowed-Origins:: "${distro_id}:${distro_codename}";', 'Allowed-Origins:: "${distro_id}:${distro_codename}-security";']) =>
+  ok(
+    ['APT "";', 'APT::Architecture "amd64";', `APT::Periodic::Unattended-Upgrade "${periodic}";`, 'Unattended-Upgrade "";', ...origins.map((line) => `Unattended-Upgrade::${line}`), ""].join("\n"),
+  );
 const HEALTHY_CMD = {
+  "apt-config dump": aptDump(),
   "uname -m": ok("x86_64\n"),
   "sshd -T": ok("port 22\npermitrootlogin no\n"),
   "ss -H -ltn": SS,
@@ -79,6 +85,7 @@ function healthyFiles() {
   put("etc/shiplite/backup.json", JSON.stringify({ endpoint: "https://example.r2.test", bucket: "b", accessKeyId: "k", secretAccessKey: "s", publicKey: "spb-pub-x" }));
   put("var/lib/shiplite/backup-state.json", JSON.stringify({ lastRun: { at: new Date(Date.now() - 3_600_000).toISOString(), ok: true }, apps: {} }));
   put("usr/local/lib/shiplite/VERSION", "0.1.0\n");
+  put("usr/bin/unattended-upgrade", "");
   installCloudflared(env.paths);
 }
 
@@ -391,6 +398,177 @@ describe("periksa: jam server", () => {
   });
 });
 
+describe("periksa: pembaruan keamanan otomatis", () => {
+  const LABEL = /[Pp]embaruan (keamanan )?otomatis/;
+  /** @param {import("../lib/system.js").RunResult} dump */
+  const check = async (dump) => one((await run({ cmd: { "apt-config dump": dump } })).checks, LABEL);
+  const OK = { status: "ok", label: "Pembaruan keamanan otomatis aktif" };
+  const SECURITY_FIX =
+    'printf \'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";\\nUnattended-Upgrade::Allowed-Origins:: "deb.sury.org:${distro_codename}";\\n\' | sudo tee /etc/apt/apt.conf.d/52shiplite-upgrades';
+  const ON_FIX = `sudo apt-get update && sudo apt-get install -y unattended-upgrades && printf 'APT::Periodic::Update-Package-Lists "1";\\nAPT::Periodic::Unattended-Upgrade "1";\\nAPT::Periodic::Enable "1";\\n' | sudo tee /etc/apt/apt.conf.d/53shiplite-periodic && ${SECURITY_FIX}`;
+  const OFF = { status: "warn", label: "Pembaruan keamanan otomatis mati", fix: ON_FIX };
+  const NO_SECURITY = { status: "warn", label: "Pembaruan otomatis menyala, tetapi pembaruan keamanan tidak termasuk", fix: SECURITY_FIX };
+
+  it("on, with the security archive → ✓", async () => {
+    healthyFiles();
+    assert.deepEqual(await check(aptDump()), OK);
+  });
+
+  it("switched off or never switched on → ! (the owner's choice, no failure)", async () => {
+    healthyFiles();
+    assert.deepEqual(await check(aptDump("0")), OFF);
+    assert.deepEqual(await check(ok('APT::Architecture "amd64";\n')), OFF);
+  });
+
+  it("any interval but 0 or empty is on; APT::Periodic::Enable 0 switches everything off", async () => {
+    healthyFiles();
+    for (const periodic of ["7", "1d", "always"]) assert.deepEqual(await check(aptDump(periodic)), OK, periodic);
+    assert.deepEqual(await check(aptDump("")), OFF);
+    const dump = aptDump();
+    assert.deepEqual(await check(ok(`${dump.stdout}APT::Periodic::Enable "1";\n`)), OK);
+    assert.deepEqual(await check(ok(`${dump.stdout}APT::Periodic::Enable "0";\n`)), OFF);
+  });
+
+  it("switched on but the package is not installed → !", async () => {
+    healthyFiles();
+    fs.rmSync(path.join(env.root, "usr/bin/unattended-upgrade"));
+    assert.deepEqual(await check(aptDump()), OFF);
+  });
+
+  it("on, but the security line is commented out in Ubuntu's file → !", async () => {
+    healthyFiles();
+    assert.deepEqual(await check(aptDump("1", ['Allowed-Origins:: "${distro_id}:${distro_codename}";', 'Allowed-Origins:: "${distro_id}:${distro_codename}-updates";'])), NO_SECURITY);
+    assert.deepEqual(await check(aptDump("1", [])), NO_SECURITY);
+  });
+
+  it("the archive may be written out, and Origins-Pattern counts when it covers the security archive", async () => {
+    healthyFiles();
+    for (const line of [
+      'Allowed-Origins:: "Ubuntu:noble-security";',
+      'Origins-Pattern:: "origin=Ubuntu,archive=noble-security,label=Ubuntu";',
+      'Origins-Pattern:: "origin=${distro_id},codename=${distro_codename},label=Ubuntu";',
+      'Origins-Pattern:: "o=Ubuntu,a=${distro_codename}-security";',
+      'Origins-Pattern:: "site=security.ubuntu.com,suite=*-security";',
+    ]) {
+      assert.deepEqual(await check(aptDump("1", [line])), OK, line);
+    }
+    for (const line of [
+      'Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian-Security";',
+      'Origins-Pattern:: "origin=Ubuntu,archive=${distro_codename}-updates";',
+      'Origins-Pattern:: "origin=deb.sury.org,codename=${distro_codename}";',
+      'Origins-Pattern:: "component=main";',
+      'Package-Blacklist:: "noble-security";',
+    ]) {
+      assert.deepEqual(await check(aptDump("1", [line])), NO_SECURITY, line);
+    }
+  });
+
+  it("apt-config missing, failing, or answering nothing → – (no claim)", async () => {
+    healthyFiles();
+    const skip = { status: "skip", label: "Pembaruan keamanan otomatis: tidak bisa dicek" };
+    assert.deepEqual(await check({ status: 127, stdout: "", stderr: "apt-config: not found" }), skip);
+    assert.deepEqual(await check(ok("")), skip);
+  });
+
+  it("the fix commands run as written and leave the placeholders for unattended-upgrades to fill in", () => {
+    const root = path.join(env.root, "fix");
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(path.join(root, "etc/apt/apt.conf.d"), { recursive: true });
+    fs.mkdirSync(bin);
+    // sudo: only apt-get (ignored) and tee (into the test root).
+    fs.writeFileSync(path.join(bin, "sudo"), `#!/bin/sh\nif [ "$1" = tee ]; then cat > "${root}$2"; fi\n`, { mode: 0o755 });
+    execFileSync("bash", ["-c", ON_FIX], { env: { PATH: `${bin}:${process.env.PATH}` } });
+    const read = (/** @type {string} */ name) => fs.readFileSync(path.join(root, "etc/apt/apt.conf.d", name), "utf8");
+    assert.equal(read("53shiplite-periodic"), 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\nAPT::Periodic::Enable "1";\n');
+    assert.ok(!fs.existsSync(path.join(root, "etc/apt/apt.conf.d/20auto-upgrades")), "Ubuntu's file is not touched");
+    assert.equal(read("52shiplite-upgrades"), 'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";\nUnattended-Upgrade::Allowed-Origins:: "deb.sury.org:${distro_codename}";\n');
+  });
+});
+
+describe("periksa: aplikasi dengan PHP lama", () => {
+  const LABEL = /PHP/;
+  /**
+   * Registered apps, the control group of those that run, and what /proc/<pid>/exe points to.
+   * @param {Record<string, string[] | null>} apps name → programs of its processes; null = not running
+   * @param {Record<string, string[]>} [workers]
+   * @param {string[]} [files] in the memory of every process
+   */
+  const scene = async (apps, workers = {}, files = []) => {
+    healthyFiles();
+    let pid = 100;
+    /** @param {string} unit @param {string[] | null} programs */
+    const block = (unit, programs) => {
+      if (programs === null) return `Id=${unit}\nControlGroup=`;
+      const group = `/system.slice/${unit}`;
+      const pids = programs.map((program) => {
+        fs.mkdirSync(path.join(env.root, "proc", String(++pid)), { recursive: true });
+        fs.symlinkSync(program, path.join(env.root, "proc", String(pid), "exe"));
+        put(`proc/${pid}/maps`, files.map((file) => `7f0a1c000000-7f0a1c021000 r-xp 00000000 08:01 1311    ${file}\n`).join(""));
+        return pid;
+      });
+      put(`sys/fs/cgroup${group}/cgroup.procs`, pids.map((id) => `${id}\n`).join(""));
+      return `Id=${unit}\nControlGroup=${group}`;
+    };
+    /** @type {string[]} */
+    const units = [];
+    /** @type {string[]} */
+    const blocks = [];
+    for (const name of Object.keys(apps).sort()) {
+      createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, name);
+      units.push(`app@${name}.service`);
+      blocks.push(block(`app@${name}.service`, apps[name] ?? null));
+      for (const id of Object.keys(workers).filter((key) => key.startsWith(`${name}:`)).sort()) {
+        fs.mkdirSync(path.join(env.paths.systemdDir, `app-worker@${id}.service.d`), { recursive: true });
+        units.push(`app-worker@${id}.service`);
+        blocks.push(block(`app-worker@${id}.service`, workers[id] ?? null));
+      }
+    }
+    const cmd = { [`systemctl show -p Id -p ControlGroup ${units.join(" ")}`]: ok(`${blocks.join("\n\n")}\n`) };
+    return (await run({ cmd })).checks.filter((c) => LABEL.test(c.label));
+  };
+  const FPM = "/usr/sbin/php-fpm8.4";
+  const CADDY = "/usr/bin/caddy";
+
+  it("all current: no line at all", async () => {
+    assert.deepEqual(await scene({ toko: [FPM, FPM, CADDY], blog: ["/usr/sbin/php-fpm8.3"] }, { "toko:queue": ["/usr/bin/php8.4"] }), []);
+  });
+
+  it("workers count: an old PHP only in worker processes names the app once", async () => {
+    const old = "/usr/bin/php8.4 (deleted)";
+    assert.deepEqual(await scene({ toko: [FPM, CADDY], blog: [`${FPM} (deleted)`] }, { "toko:queue": [old], "toko:mail": [old], "blog:queue": [old] }), [
+      { status: "warn", label: "App blog masih memakai PHP lama", fix: "sudo shiplite restart blog" },
+      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+    ]);
+  });
+
+  it("no PHP apps (none running, none PHP) → no line", async () => {
+    assert.deepEqual(await scene({ api: ["/opt/runtimes/node/24/bin/node (deleted)"], mati: null }), []);
+  });
+
+  it("a PHP program replaced on disk: the app is named with its restart command", async () => {
+    const checks = await scene({ toko: [`${FPM} (deleted)`, FPM, `${CADDY} (deleted)`], blog: [FPM], kedai: [CADDY, "/usr/bin/php8.3 (deleted)"] });
+    assert.deepEqual(checks, [
+      { status: "warn", label: "App kedai masih memakai PHP lama", fix: "sudo shiplite restart kedai" },
+      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+    ]);
+  });
+
+  it("only an extension was replaced on disk: named as well", async () => {
+    assert.deepEqual(await scene({ toko: [FPM] }, {}, ["/usr/lib/php/20240924/redis.so (deleted)"]), [
+      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+    ]);
+  });
+
+  it("a process that ended meanwhile is skipped", async () => {
+    healthyFiles();
+    createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, "toko");
+    put("sys/fs/cgroup/system.slice/app@toko.service/cgroup.procs", "999\n");
+    const cmd = { "systemctl show -p Id -p ControlGroup app@toko.service": ok("Id=app@toko.service\nControlGroup=/system.slice/app@toko.service\n") };
+    const { checks } = await run({ cmd });
+    assert.deepEqual(checks.filter((c) => LABEL.test(c.label) || /tidak bisa dicek/.test(c.label)), []);
+  });
+});
+
 describe("periksa: backup", () => {
   it("backup terakhir 1 jam lalu ✓", async () => {
     healthyFiles();
@@ -502,7 +680,7 @@ describe("periksa: ketahanan dan baca-saja", () => {
     const snapshot = () => execFileSync("find", [env.root, "-type", "f", "-printf", "%p %s %T@\\n"]).toString();
     const before = snapshot();
     const { fake } = await run();
-    const allowed = [/^sshd -T$/, /^ss -H -ltn$/, /^ufw status$/, /^systemctl is-active [\w@.-]+$/, /^df -P \/$/, /^timedatectl show -p NTPSynchronized --value$/, /^uname -m$/];
+    const allowed = [/^sshd -T$/, /^ss -H -ltn$/, /^ufw status$/, /^systemctl is-active [\w@.-]+$/, /^df -P \/$/, /^timedatectl show -p NTPSynchronized --value$/, /^uname -m$/, /^apt-config dump$/, /^systemctl show -p Id -p ControlGroup( app(-worker)?@[\w:-]+\.service)+$/];
     for (const call of fake.calls) assert.ok(allowed.some((re) => re.test(call)), `perintah tidak diizinkan: ${call}`);
     assert.equal(snapshot(), before);
   });
@@ -572,7 +750,7 @@ describe("runNamedChecks dan versionInfo", () => {
     assert.deepEqual(named.map((n) => n.check), await runChecks(context()));
     assert.deepEqual(
       [...new Set(named.map((n) => n.name))],
-      ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Backup", "Token DNS", "GitHub", "Versi"],
+      ["Sistem", "Login root SSH", "Port 80 dan 443", "Firewall", "Layanan", "Sertifikat", "IP publik", "Disk", "RAM", "Jam server", "Pembaruan otomatis", "Backup", "Token DNS", "GitHub", "Versi"],
     );
     assert.equal(named.filter((n) => n.name === "Layanan").length, 4);
   });

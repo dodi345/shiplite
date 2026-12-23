@@ -2,7 +2,7 @@
 # Uji ujung ke ujung: perbarui server yang memakai rilis terbitan sebelumnya ke paket ini. Dipakai job upgrade-test di
 # .github/workflows/ci.yml, di runner yang belum pernah dipasangi Shiplite.
 #
-#   bash release/e2e-upgrade.sh <old version, e.g. v0.5.0-rc.3> <the new shiplite.tar.gz> <minio>
+#   bash release/e2e-upgrade.sh <old version, e.g. v0.6.0-rc.1> <the new shiplite.tar.gz> <minio>
 #
 #   1  install the old release from GitHub with two panel accounts, GitHub connected (the fake one in e2e/github.mjs), a
 #      manual domain, a Node app from SSH, one from a repository, a PHP app and a static site, and storage for backups
@@ -11,15 +11,19 @@
 #      kept; the code of an app is closed to other apps, and `periksa` and `space sync` notice and repair an open folder;
 #      a restart moves an app into the slice of the main space and into its isolation
 #   4  go back to the old release with one space, with the steps in engine/README.md section 8: no app is restarted;
-#      login, restart and deploy work in the old release, also the first deploy of a static site that 0.6 registered
-#   5  update again, make a second space with an app, freeze it, delete the account of its member and go back once more:
-#      the main space works, the frozen app stays down
-#   6  update once more: the app still belongs to the frozen space, and runs again after unfreezing it
+#      login, restart and deploy work in the old release, also the first deploy of a static site that this one registered
+#   5  update again. The PHP app is still on the FrankenPHP of the old release; its next deployment moves it to PHP-FPM and
+#      FrankenPHP is deleted. A rollback to the release of the old version works. `shiplite runtime update php` restarts a
+#      running app and leaves a stopped one stopped
+#   6  make a second space with an app and go back once more: the PHP app runs on without the new version, also after a
+#      restart. From 0.5 the space is frozen first and the account of its member deleted, because 0.5 knows no spaces:
+#      the frozen app stays down
+#   7  update once more: the app still belongs to its space (from 0.5: and runs again after unfreezing it)
 #
 # After every update and every way back all apps and the site answer, and a nightly backup works.
 #
-# The old version must be 0.5. Installs Shiplite: never run it on a real server. Needs sudo, curl, jq, ssh, node 24 and
-# the internet.
+# The old version must be 0.5 or 0.6.0. Installs Shiplite and changes what dpkg knows about installed packages: only for a
+# server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,6 +36,7 @@ E2E_NAME="e2e pembaruan"
 OLD_VERSION="${1:?isi versi lama, mis. v0.5.0-rc.3}"
 PACKAGE="${2:?isi path paket baru}"
 MINIO="${3:?isi path program minio}"
+if [[ "$OLD_VERSION" == v0.5.* ]]; then OLD_HAS_SPACES=""; else OLD_HAS_SPACES=1; fi
 APP="hello"
 REPO_APP="hello-github" # connected to a repository
 SPACE_APP="kedai"       # in the second space
@@ -39,17 +44,19 @@ ADMIN_USER="pemilik-ci"
 SECOND_USER="rekan-ci"
 MEMBER="citra"          # of the second space
 PHP_APP="notes-php"
+STOPPED_APP="archive-php" # the same PHP app once more, stopped by its owner
 SITE="site"             # static, served by Caddy
 NEW_SITE="new-site"     # registered in 0.6, deployed for the first time after going back
 SITES=("$SITE")         # static and deployed
 APPS=("$APP" "$REPO_APP" "$PHP_APP") # of the main space, with a process
 CONNECTIONS=(github.json dns-modes.json backup.json)
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
-declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903) APP_PID=() APP_RELEASE=()
+declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904) APP_PID=() APP_RELEASE=()
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
 CURL_MAX_TIME=60
 GITHUB="$WORK/github"
+SITE_CA="/usr/local/share/ci-s3-ca.crt" # put there by e2e-s3.sh
 
 upgrade_cleanup() {
   stop_github
@@ -137,25 +144,11 @@ untouched() {
   site_answers "$stage"
 }
 
-# The front page of a static site through Caddy. Right after a first deployment Caddy still makes the certificate and ends
-# the handshake (curl: 35). Only that is tried again: a wrong answer, such as 403, fails at once.
-site_page() {
-  local code try
-  for try in {1..15}; do
-    code=0
-    curl -fsS --max-time 10 --cacert /usr/local/share/ci-s3-ca.crt --resolve "$1.example.test:443:127.0.0.1" "https://$1.example.test/" || code=$?
-    if [[ "$code" != 35 ]]; then return "$code"; fi
-    echo "    no certificate for $1 yet (try $try)" >&2
-    sleep 2
-  done
-  return 35
-}
-
 # Caddy reads the files of a static site itself.
 site_answers() {
   local page site
   for site in "${SITES[@]}"; do
-    page="$(site_page "$site")" || fail "$site tidak menjawab setelah $1"
+    page="$(site_get "$site.example.test" / -f)" || fail "$site tidak menjawab setelah $1"
     if [[ "$page" != *"static site"* ]]; then fail "$site menjawab halaman lain setelah $1"; fi
   done
 }
@@ -163,11 +156,25 @@ site_answers() {
 # Deploy one of the apps in e2e/upgrade-apps. Arguments: app, its folder there, sha.
 deploy_folder() {
   local dir="$WORK/$1"
+  rm -rf -- "$dir"
   cp -R "$HERE/e2e/upgrade-apps/$2" "$dir"
-  jq --arg name "$1" '.name = $name | .domains = ["\($name).example.test"]' "$HERE/e2e/upgrade-apps/$2/deploy.json" > "$dir/deploy.json"
+  jq --arg name "$1" --arg port "${PORT[$1]:-}" '.name = $name | .domains = ["\($name).example.test"]
+    | if .port then .port = ($port | tonumber) else . end' "$HERE/e2e/upgrade-apps/$2/deploy.json" > "$dir/deploy.json"
   tar --owner=0 --group=0 -czf "$WORK/$1.tgz" -C "$dir" deploy.json public
   # shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
   sudo shiplite-deploy "$1" "$3" < "$WORK/$1.tgz"
+}
+
+# The PHP app still runs with the FrankenPHP that the old release installed. Argument: stage.
+on_franken() {
+  local program
+  program="$(sudo readlink "/proc/$(main_pid "app@$PHP_APP")/exe")"
+  if [[ "$program" != /opt/runtimes/php/*/frankenphp ]]; then fail "$PHP_APP berjalan dengan $program setelah $1, seharusnya FrankenPHP"; fi
+}
+
+# Every PHP app that runs uses the PHP-FPM that is installed now. Argument: stage.
+on_fpm() {
+  equals "PHP milik $PHP_APP setelah $1" "$(php_of "$PHP_APP")" "php-fpm8.6"
 }
 
 # Since 0.6 only an app itself may read its code, and it has no systemd of its own. Caddy has to read a static site.
@@ -229,7 +236,7 @@ go_back() {
   curl -fsSL "https://github.com/dodi345/shiplite/releases/download/$OLD_VERSION/shiplite-install.sh" \
     | sudo bash -s -- --version "$OLD_VERSION" install
   if [[ "v$(sudo cat /usr/local/lib/shiplite/VERSION)" != "$OLD_VERSION" ]]; then fail "versi yang terpasang bukan $OLD_VERSION"; fi
-  sudo bash -c 'chmod 755 /srv/apps/*/releases'
+  if [[ -z "$OLD_HAS_SPACES" ]]; then sudo bash -c 'chmod 755 /srv/apps/*/releases'; fi
   version="$(sudo shiplite version)"
   if [[ "$version" != "Shiplite ${OLD_VERSION#v} "* ]]; then fail "shiplite version menjawab \"$version\", seharusnya ${OLD_VERSION#v}"; fi
   # Kode keluar 1 wajar di sini (sertifikat uji, cadangan belum diatur); yang diperiksa layanannya.
@@ -348,6 +355,7 @@ sudo SP_PANEL_JSON=/nonexistent bash "$HERE/shiplite-install.sh" --file "$PACKAG
 new_version="$(sudo cat /usr/local/lib/shiplite/VERSION)"
 if [[ "$new_version" != "$(cat "$HERE/../VERSION")" ]]; then fail "engine yang terpasang $new_version, bukan versi paket ini"; fi
 untouched "pembaruan engine"
+on_franken "pembaruan engine"
 folders_closed "pembaruan engine"
 if [[ "$(main_pid app@panel)" != "$panel_pid" ]]; then fail "panel lama dimulai ulang padahal langkah panel dilewati"; fi
 for path in session overview "apps/$APP" "apps/$APP/env" "apps/$APP/logs" doors version checks runtimes jobs backup dns; do expect 200 GET "/api/$path"; done
@@ -362,6 +370,7 @@ sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 # Sesi dari panel lama masih berlaku.
 new_panel_works "pembaruan"
 untouched "pembaruan"
+on_franken "pembaruan"
 folders_closed "pembaruan"
 if [[ "$(main_pid app@panel)" == "$panel_pid" ]]; then fail "panel tidak dipasang ulang oleh pembaruan"; fi
 equals "sambungan setelah pembaruan" "$(connections)" "$connection"
@@ -398,21 +407,26 @@ sudo cmp /etc/caddy/Caddyfile "$HERE/../engine/caddy/Caddyfile" || fail "Caddyfi
 callback_while_panel_is_down "$(sudo jq -r .ip /etc/shiplite/panel.json)"
 ok "Caddyfile baru aktif: alamat kembali dari GitHub dicatat tanpa code dan state"
 
-# A running app stays where it was until it is started again.
-if [[ "$(cat "/proc/${APP_PID[$APP]}/cgroup")" == *shiplite.slice* ]]; then fail "$APP sudah di dalam slice tanpa dimulai ulang"; fi
-expect 200 GET /api/usage
-equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$APP $REPO_APP $PHP_APP"
-before="$(seen_by "$APP")"
-if [[ "$before" != *"$REPO_APP"* || "$before" == *" 0" ]]; then fail "sebelum dimulai ulang $APP seharusnya masih melihat yang lain, bukan \"$before\""; fi
+waiting=""
+if [[ -z "$OLD_HAS_SPACES" ]]; then
+  # A running app stays where it was until it is started again.
+  if [[ "$(cat "/proc/${APP_PID[$APP]}/cgroup")" == *shiplite.slice* ]]; then fail "$APP sudah di dalam slice tanpa dimulai ulang"; fi
+  expect 200 GET /api/usage
+  equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$APP $REPO_APP $PHP_APP"
+  before="$(seen_by "$APP")"
+  if [[ "$before" != *"$REPO_APP"* || "$before" == *" 0" ]]; then fail "sebelum dimulai ulang $APP seharusnya masih melihat yang lain, bukan \"$before\""; fi
+  waiting="$REPO_APP $PHP_APP"
+fi
 expect 200 POST "/api/apps/$APP/restart" '{}'
 APP_PID[$APP]="$(main_pid "app@$APP")"
 equals "slice $APP" "$(cut -d: -f3 "/proc/${APP_PID[$APP]}/cgroup")" "/shiplite.slice/shiplite-main.slice/app@$APP.service"
 equals "yang dilihat $APP" "$(seen_by "$APP")" "$APP 0"
 expect 200 GET /api/usage
-equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$REPO_APP $PHP_APP"
+equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | join(" ")')" "$waiting"
 expect 200 POST "/api/apps/$PHP_APP/restart" '{}'
 APP_PID[$PHP_APP]="$(main_pid "app@$PHP_APP")"
 equals "yang dilihat $PHP_APP" "$(seen_by "$PHP_APP")" "$PHP_APP 0"
+on_franken "dimulai ulang"
 untouched "dimulai ulang"
 nightly_backup "dimulai ulang"
 ok "setelah dimulai ulang, $APP dan $PHP_APP tidak melihat aplikasi lain; $APP berjalan di slice ruang utama"
@@ -430,7 +444,7 @@ github_works "kembali ke $OLD_VERSION"
 ok "aplikasi tidak dimulai ulang oleh pemasangan; login, mulai ulang, deploy, dan GitHub bekerja di $OLD_VERSION"
 
 # --------------------------------------------------------------------------------------------------------------
-step "5. Perbarui lagi, buat ruang kedua, lalu kembali ke $OLD_VERSION dengan ruang itu dibekukan"
+step "5. Perbarui lagi, dan pindahkan aplikasi PHP ke PHP-FPM"
 
 sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_panel_works "pembaruan kedua"
@@ -439,7 +453,41 @@ folders_closed "pembaruan kedua"
 equals "sambungan setelah pembaruan kedua" "$(connections)" "$connection"
 if [[ "$(sudo stat -c '%U:%G %a' /var/lib/shiplite/jobs)" != "root:root 700" ]]; then fail "folder pekerjaan tidak dibuat lagi"; fi
 if [[ "$(systemctl is-enabled shiplite-admin.socket)" != "enabled" ]]; then fail "shiplite-admin.socket tidak diaktifkan lagi"; fi
+on_franken "pembaruan kedua"
+
 login "$ADMIN_USER" "$password"
+deploy_folder "$PHP_APP" php 1414141
+remember "$PHP_APP" 1414141
+on_fpm "deploy dengan versi baru"
+if sudo test -e /opt/runtimes/php; then fail "FrankenPHP masih ada, padahal tidak ada lagi yang memakainya"; fi
+expect 200 POST "/api/apps/$PHP_APP/rollback" "{\"confirm\":\"$PHP_APP\"}"
+remember "$PHP_APP" 1212121
+on_fpm "rollback ke rilis buatan $OLD_VERSION"
+deploy_folder "$PHP_APP" php 1515151
+remember "$PHP_APP" 1515151
+untouched "pemindahan ke PHP-FPM"
+nightly_backup "pemindahan ke PHP-FPM"
+ok "deploy berikutnya memakai PHP-FPM, FrankenPHP terhapus, dan rollback ke rilis buatan $OLD_VERSION berhasil"
+
+sudo shiplite register "$STOPPED_APP" > /dev/null
+deploy_folder "$STOPPED_APP" php 1616161
+sudo systemctl stop "app@$STOPPED_APP"
+pretend_older_php 8.6
+php_pid="${APP_PID[$PHP_APP]}"
+sudo shiplite runtime update php 8.6
+remember "$PHP_APP" 1515151
+if [[ "${APP_PID[$PHP_APP]}" == "$php_pid" ]]; then fail "$PHP_APP tidak dimulai ulang oleh runtime update"; fi
+on_fpm "runtime update"
+equals "$STOPPED_APP setelah runtime update" "$(systemctl show -p ActiveState --value "app@$STOPPED_APP")" "inactive"
+untouched "runtime update"
+find_old_php
+equals "aplikasi yang disebut periksa setelah runtime update" "$OLD_PHP" ""
+sudo shiplite remove "$STOPPED_APP" --purge <<< "$STOPPED_APP"
+ok "runtime update php memulai ulang $PHP_APP saja; $STOPPED_APP tetap berhenti"
+
+# --------------------------------------------------------------------------------------------------------------
+step "6. Buat ruang kedua, lalu kembali ke $OLD_VERSION"
+
 expect_with_code 200 POST /api/spaces "{\"name\":\"Dapur Citra\",\"member\":\"$MEMBER\"}"
 space="$(body .id)"
 setup="$(body .member.setup.code)"
@@ -451,31 +499,49 @@ deploy_here "$SPACE_APP" 8888888
 equals "slice $SPACE_APP" "$(slice_of "$SPACE_APP")" "shiplite-$space.slice"
 JAR="${owner[0]}" SECRET="${owner[1]}" LAST_STEP="${owner[2]}"
 
-# Steps 2 and 3 of engine/README.md section 8: freeze the space, then delete the account of its member, because the old
-# release gives every account all power. A last member first has to leave the space, on its page.
-sudo shiplite space freeze "Dapur Citra"
-expect 200 GET /api/users
-member_id="$(body ".[] | select(.username == \"$MEMBER\") | .id")"
-expect_with_code 200 DELETE "/api/spaces/$space/members/$member_id" '{}'
-expect_with_code 200 DELETE "/api/users/$member_id" '{}'
-equals "$SPACE_APP dibekukan" "$(unit_state "$SPACE_APP")" "inactive,disabled"
-frozen_state="$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")"
+if [[ -n "$OLD_HAS_SPACES" ]]; then
+  APPS+=("$SPACE_APP")
+else
+  # Steps 2 and 3 of engine/README.md section 8: freeze the space, then delete the account of its member, because the old
+  # release gives every account all power. A last member first has to leave the space, on its page.
+  sudo shiplite space freeze "Dapur Citra"
+  expect 200 GET /api/users
+  member_id="$(body ".[] | select(.username == \"$MEMBER\") | .id")"
+  expect_with_code 200 DELETE "/api/spaces/$space/members/$member_id" '{}'
+  expect_with_code 200 DELETE "/api/users/$member_id" '{}'
+  equals "$SPACE_APP dibekukan" "$(unit_state "$SPACE_APP")" "inactive,disabled"
+  frozen_state="$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")"
+fi
 go_back
 untouched "kembali ke $OLD_VERSION"
 old_release_works 6666666
+# Its unit names only its own release and the PHP of the system, so it does not need the version that made it.
+expect 200 POST "/api/apps/$PHP_APP/restart" '{}'
+if [[ "$(main_pid "app@$PHP_APP")" == "${APP_PID[$PHP_APP]}" ]]; then fail "$PHP_APP tidak dimulai ulang di $OLD_VERSION"; fi
+wait_until 30 "$PHP_APP setelah dimulai ulang di $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/health"
+remember "$PHP_APP" 1515151
+on_fpm "dimulai ulang di $OLD_VERSION"
+ok "$PHP_APP tetap berjalan dengan PHP-FPM di $OLD_VERSION, juga sesudah dimulai ulang"
 expect 200 GET /api/users
-equals "akun di $OLD_VERSION" "$(body 'map(.username) | sort | join(" ")')" "$ADMIN_USER $SECOND_USER"
-equals "$SPACE_APP di $OLD_VERSION" "$(unit_state "$SPACE_APP")" "inactive,disabled"
-equals "berkas ruang di $OLD_VERSION" "$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")" "$frozen_state"
-ok "ruang utama bekerja di $OLD_VERSION; $SPACE_APP tetap berhenti dan akun anggotanya tidak ada"
+if [[ -n "$OLD_HAS_SPACES" ]]; then
+  equals "akun di $OLD_VERSION" "$(body 'map(.username) | sort | join(" ")')" "$MEMBER $ADMIN_USER $SECOND_USER"
+  ok "kedua ruang bekerja di $OLD_VERSION"
+else
+  equals "akun di $OLD_VERSION" "$(body 'map(.username) | sort | join(" ")')" "$ADMIN_USER $SECOND_USER"
+  equals "$SPACE_APP di $OLD_VERSION" "$(unit_state "$SPACE_APP")" "inactive,disabled"
+  equals "berkas ruang di $OLD_VERSION" "$(sudo sha256sum /etc/shiplite/spaces.json "/var/lib/shiplite/spaces/$space/freeze.json")" "$frozen_state"
+  ok "ruang utama bekerja di $OLD_VERSION; $SPACE_APP tetap berhenti dan akun anggotanya tidak ada"
+fi
 
 # --------------------------------------------------------------------------------------------------------------
-step "6. Perbarui sekali lagi"
+step "7. Perbarui sekali lagi"
 
 sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_panel_works "pembaruan ketiga"
 untouched "pembaruan ketiga"
 folders_closed "pembaruan ketiga"
+on_fpm "pembaruan ketiga"
+if sudo test -e /opt/runtimes/php; then fail "FrankenPHP yang dipasang lagi oleh $OLD_VERSION tidak dihapus oleh pembaruan"; fi
 login "$ADMIN_USER" "$password"
 deploy_app 9999999
 equals "sambungan setelah pembaruan ketiga" "$(connections)" "$connection"
@@ -484,12 +550,14 @@ nightly_backup "pembaruan ketiga"
 expect 200 GET "/api/apps/$REPO_APP/github"
 equals "pull request setelah pembaruan ketiga" "$(body .pull.url)" "$pull"
 expect 200 GET /api/spaces
-equals "ruang kedua" "$(body ".spaces[] | select(.id == \"$space\") | \"\(.frozen) \(.apps | map(.name) | join(\",\"))\"")" "true $SPACE_APP"
+equals "ruang kedua" "$(body ".spaces[] | select(.id == \"$space\") | \"\(.frozen) \(.apps | map(.name) | join(\",\"))\"")" "$([[ -z "$OLD_HAS_SPACES" ]] && echo true || echo false) $SPACE_APP"
 expect 404 GET "/api/apps/$SPACE_APP"
-expect_with_code 200 POST "/api/spaces/$space/unfreeze" '{}'
-job_ends "pencairan ruang" ok
-equals "release $SPACE_APP setelah dicairkan" "$(release_of "$SPACE_APP")" "${APP_RELEASE[$SPACE_APP]}"
+if [[ -z "$OLD_HAS_SPACES" ]]; then
+  expect_with_code 200 POST "/api/spaces/$space/unfreeze" '{}'
+  job_ends "pencairan ruang" ok
+fi
+equals "release $SPACE_APP di ruangnya" "$(release_of "$SPACE_APP")" "${APP_RELEASE[$SPACE_APP]}"
 equals "slice $SPACE_APP" "$(slice_of "$SPACE_APP") $(unit_state "$SPACE_APP")" "shiplite-$space.slice active,enabled"
-ok "sambungan, repositori, dan ruang kedua masih ada; $SPACE_APP berjalan lagi setelah dicairkan"
+ok "sambungan, repositori, dan ruang kedua masih ada; $SPACE_APP berjalan"
 
 printf '\n✓ e2e pembaruan lolos\n'

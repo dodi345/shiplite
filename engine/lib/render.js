@@ -150,11 +150,14 @@ function renderStaticBody(m, currentDir) {
  * dijadikan absolut oleh Python saat start, jadi proses tetap memakai release-nya sendiri), log langsung
  * ke journald, tanpa menulis .pyc (folder release read-only), dan MALLOC_ARENA_MAX=2: server Python
  * ber-thread (gunicorn --threads) tidak menimbun memori per thread (diukur: puncak 440 → 365 MB untuk
- * 3 gambar 12 MP). PHP: PHP_BINARY = pembungkus php versi app (lib/runtime.js phpBinary), dipakai Symfony/Laravel
- * untuk proses anak PHP; FrankenPHP/Caddy menulis config dan data ke shared (current read-only); php_ini ditambahkan
- * ke folder ini bawaan lewat awalan ":". Nilai di shared/.env menimpa Environment= ini.
+ * 3 gambar 12 MP).
+ * PHP: PHP_BINARY is the PHP CLI of the app's version (phpBinary in runtime.js), which Symfony and Laravel use to start PHP
+ * themselves. PHPRC: every PHP of the app reads the php.ini of its release (php.js) instead of the one of the package.
+ * PHP_INI_SCAN_DIR: php_ini is read after that; the colon in front keeps the folder of the package, with its extensions.
+ * HOME: the user of an app has none, and /tmp (PrivateTmp=) is the folder that it can write to and no other app sees.
+ * A value in shared/.env wins over these Environment= lines.
  * @param {import("./manifest.js").ServiceManifest} manifest
- * @param {{ shared: string, current: string }} app
+ * @param {{ current: string }} app
  * @param {import("./system.js").PlatformPaths} paths
  * @returns {string}
  */
@@ -163,10 +166,8 @@ function envLines(manifest, app, paths) {
     return "Environment=PYTHONPATH=vendor PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2\n";
   }
   if (manifest.type !== "php") return "";
-  let out = `Environment=PHP_BINARY=${phpBinary(paths, manifest.php)}\n`;
-  if (manifest.root !== null) {
-    out += `Environment=XDG_CONFIG_HOME=${app.shared}/.frankenphp XDG_DATA_HOME=${app.shared}/.frankenphp\n`;
-  }
+  let out = `Environment=PHP_BINARY=${phpBinary(paths, manifest.php)} PHPRC=${app.current}/${paths.platformDir}\n`;
+  if (manifest.root !== null) out += "Environment=HOME=/tmp\n";
   if (manifest.php_ini !== null) out += `Environment=PHP_INI_SCAN_DIR=:${app.current}/${manifest.php_ini}\n`;
   return out;
 }
@@ -175,14 +176,17 @@ function envLines(manifest, app, paths) {
  * Drop-in untuk template app@.service: perintah start, PORT, dan batas memori dari manifest. PORT tidak lewat
  * envLines karena worker tidak mendapatkannya. PORT di shared/.env tetap menang (EnvironmentFile= mengalahkan
  * Environment=).
+ * PHP in "root" mode runs php-serve: /run/app-<name> holds the socket of PHP-FPM, for this app only, and when the app
+ * stops only php-serve gets the signal, so that it can let running requests finish (KillMode=mixed).
  * @param {import("./manifest.js").ServiceManifest} manifest
  * @param {string[]} argv perintah lengkap dengan path absolut runtime (lib/runtime.js serviceArgv)
- * @param {{ shared: string, current: string }} app
+ * @param {{ current: string }} app
  * @param {import("./system.js").PlatformPaths} paths
  * @returns {string}
  */
 export function renderSystemdDropIn(manifest, argv, app, paths) {
-  return `${HEADER(manifest.name)}[Service]\nExecStart=${argv.join(" ")}\nEnvironment=PORT=${manifest.port}\n${envLines(manifest, app, paths)}MemoryMax=${manifest.memory}\n`;
+  const serve = manifest.type === "php" && manifest.root !== null ? `RuntimeDirectory=app-${manifest.name}\nRuntimeDirectoryMode=0700\nKillMode=mixed\n` : "";
+  return `${HEADER(manifest.name)}[Service]\nExecStart=${argv.join(" ")}\n${serve}Environment=PORT=${manifest.port}\n${envLines(manifest, app, paths)}MemoryMax=${manifest.memory}\n`;
 }
 
 /**
@@ -211,31 +215,4 @@ export function renderWorkerDropIn(manifest, worker, argv, app, paths) {
     `WorkingDirectory=${app.current}\nEnvironmentFile=${app.env}\nReadWritePaths=${app.shared}\n${isolationLines(app)}` +
     `ExecStart=${argv.join(" ")}\n${envLines(manifest, app, paths)}MemoryMax=${worker.memory}\n`
   );
-}
-
-/**
- * Config FrankenPHP untuk app php mode root: tanpa admin API dan tanpa HTTPS (TLS di Caddy utama),
- * hanya mendengarkan di 127.0.0.1 (`bind`). Alamat situs tanpa host: Caddy utama meneruskan Host domain
- * (reverse_proxy), jadi semua Host harus dilayani.
- * @param {import("./manifest.js").PhpManifest} manifest
- * @param {string} appDir path absolut ke /srv/apps/<name>/current
- * @returns {string}
- */
-export function renderFrankenphpConfig(manifest, appDir) {
-  return [
-    HEADER(manifest.name).trimEnd(),
-    "{",
-    "\tadmin off",
-    "\tauto_https off",
-    "\tpersist_config off",
-    "\tfrankenphp",
-    "}",
-    "",
-    `http://:${manifest.port} {`,
-    "\tbind 127.0.0.1",
-    `\troot * ${appDir}/${manifest.root}`,
-    "\tphp_server",
-    "}",
-    "",
-  ].join("\n");
 }

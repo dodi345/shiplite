@@ -318,6 +318,7 @@ const backupStatus = z.object({
       planned: z.boolean(),
       reason: orNull,
       last: z.object({ at: text, ok: z.boolean() }).nullable(),
+      unlisted: z.array(text),
     }),
   ),
 });

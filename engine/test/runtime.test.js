@@ -41,7 +41,8 @@ describe("runtime", () => {
     ]);
     assert.deepEqual(list.map(formatRuntime), ["node:24", "php:8.6", "go"]);
     assert.deepEqual(list.map(runtimeLabel), ["Node 24", "PHP 8.6", "Go"]);
-    assert.equal(errOf("php:8.4"), "PHP 8.4 tidak didukung (pilihan: 8.6)");
+    assert.equal(errOf("php:8.2"), "PHP 8.2 tidak didukung (pilihan: 8.3, 8.4, 8.5, 8.6)");
+    assert.equal(errOf("php"), "versi wajib untuk php, mis. php:8.6");
     assert.equal(errOf("ruby"), "bahasa tidak dikenal: ruby");
     assert.equal(errOf("node:18"), "Node 18 tidak didukung (pilihan: 22, 24)");
     assert.equal(errOf("node"), "versi wajib untuk node, mis. node:24");
@@ -51,6 +52,7 @@ describe("runtime", () => {
   it("readCatalog sama dengan isi lib/runtimes.txt", () => {
     const c = readCatalog();
     assert.deepEqual(c.node, ["22", "24"]);
+    assert.deepEqual(c.php, ["8.3", "8.4", "8.5", "8.6"]);
     assert.deepEqual(c.go, []);
     const raw = fs.readFileSync(new URL("../lib/runtimes.txt", import.meta.url), "utf8");
     assert.equal(Object.keys(c).length, raw.split("\n").filter((l) => l.trim()).length);
@@ -70,9 +72,8 @@ describe("runtime", () => {
       assert.deepEqual(resolveCommand(paths, dir, py, ["python", "-m", "g"]), [`${paths.pythonPrefix}3.12`, "-m", "g"]);
       /** @type {any} */
       const php = { type: "php", php: "8.4" };
-      // Pembungkus php (frankenphp php-cli) di symlink versi: sama dengan PHP_BINARY untuk proses anak PHP.
-      assert.deepEqual(resolveCommand(paths, dir, php, ["php", "artisan", "q"]), [`${paths.runtimes}/php/8.4/php`, "artisan", "q"]);
-      assert.equal(phpBinary(paths, "8.4"), `${paths.runtimes}/php/8.4/php`);
+      assert.deepEqual(resolveCommand(paths, dir, php, ["php", "artisan", "q"]), ["/usr/bin/php8.4", "artisan", "q"]);
+      assert.equal(phpBinary(paths, "8.4"), "/usr/bin/php8.4");
       /** @type {any} */
       const bin = { type: "binary" };
       assert.deepEqual(resolveCommand(paths, dir, bin, ["./api", "--port", "4900"]), [`${dir}/api`, "--port", "4900"]);
@@ -103,7 +104,7 @@ describe("runtime", () => {
     }
   });
 
-  it("serviceArgv: php mode root menjalankan frankenphp run dengan config di release", () => {
+  it("serviceArgv: PHP in root mode runs php-serve from the release, with the PHP-FPM of its version", () => {
     const env = createTestEnv();
     try {
       const { paths } = env;
@@ -111,13 +112,12 @@ describe("runtime", () => {
       /** @type {any} */
       const root = { type: "php", php: "8.4", root: "public", start: null };
       assert.deepEqual(serviceArgv(paths, dir, root), [
-        `${paths.runtimes}/php/8.4/frankenphp`,
-        "run",
-        "--config",
-        `${dir}/.shiplite/frankenphp.caddy`,
-        "--adapter",
-        "caddyfile",
+        "/bin/bash",
+        `${dir}/.shiplite/php-serve`,
+        "/usr/sbin/php-fpm8.4",
+        `${dir}/.shiplite`,
       ]);
+      assert.deepEqual(serviceArgv(paths, dir, { ...root, root: null, start: ["php", "server.php"] }), ["/usr/bin/php8.4", "server.php"]);
       /** @type {any} */
       const node = { type: "node", node: "22", start: ["node", "s.js"] };
       assert.deepEqual(serviceArgv(paths, dir, node), [`${paths.runtimes}/node/22/bin/node`, "s.js"]);
@@ -148,8 +148,8 @@ describe("runtime", () => {
       const { paths } = env;
       fs.mkdirSync(path.dirname(paths.setupConfig), { recursive: true });
       const write = (/** @type {string[]} */ runtimes) => fs.writeFileSync(paths.setupConfig, JSON.stringify({ runtimes }));
-      write(["node:20", "php:8.4", "python:3.11", "go", "node:20"]);
-      assert.deepEqual(readSetup(paths).runtimes.map(formatRuntime), ["node:20", "php:8.4", "python:3.11", "go"]);
+      write(["node:20", "php:8.2", "python:3.11", "go", "node:20"]);
+      assert.deepEqual(readSetup(paths).runtimes.map(formatRuntime), ["node:20", "php:8.2", "python:3.11", "go"]);
       write(["ruby:3.3"]);
       assert.throws(() => readSetup(paths), (e) => e instanceof RuntimeError && e.message === `${paths.setupConfig}: bahasa tidak dikenal: ruby`);
       write(["node:24.1"]);
@@ -162,7 +162,7 @@ describe("runtime", () => {
   it("parseRuntime: tanpa cek katalog untuk runtime yang mungkin sudah terpasang", () => {
     assert.deepEqual(parseRuntime("php:8.4"), { lang: "php", version: "8.4" });
     assert.deepEqual(parseRuntime("go"), { lang: "go", version: null });
-    assert.throws(() => parseRuntime("php:8.4", { supported: true }), /PHP 8\.4 tidak didukung/);
+    assert.throws(() => parseRuntime("php:8.2", { supported: true }), /PHP 8\.2 tidak didukung/);
     assert.throws(() => parseRuntime("python:3"), /versi Python tidak valid: "3"/);
   });
 });

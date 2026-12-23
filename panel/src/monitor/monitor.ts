@@ -798,6 +798,7 @@ export function createMonitor(deps: MonitorDeps) {
                   name: a.name,
                   ok: a.backup?.ok ?? null,
                   bytes: a.backup?.bytes ?? null,
+                  warnings: a.backup?.warnings ?? 0,
                 })),
         openAlerts: store.listOpenAlerts().filter(detailed),
         link: panelLink("/"),

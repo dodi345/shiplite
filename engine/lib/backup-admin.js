@@ -21,9 +21,11 @@ import {
   writeKeptSettings,
 } from "./backup.js";
 import { HEADER_LENGTH, MIN_FILE_LENGTH, parsePublic } from "./backup-crypto.js";
+import { notInBackup } from "./data-folders.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
+import { isService } from "./manifest.js";
 import { isRegistered, readActiveManifest } from "./registry.js";
 import { DEFAULT_RETENTION } from "./retention.js";
 import { S3Error } from "./s3.js";
@@ -369,7 +371,8 @@ export function nextRun(sys) {
  * @property {import("./retention.js").RetentionPolicy} retention
  * @property {string | null} nextRunAt waktu ISO
  * @property {{ at: string, ok: boolean } | null} lastRun
- * @property {{ name: string, planned: boolean, reason: "static" | "no-backup" | null, last: import("./backup.js").AppBackupResult | null }[]} apps
+ * @property {{ name: string, planned: boolean, reason: "static" | "no-backup" | null, last: import("./backup.js").AppBackupResult | null, unlisted: string[] }[]} apps
+ *   unlisted: shared folders with data that "backup" does not name
  */
 
 /**
@@ -398,8 +401,9 @@ export function backupOverview(ctx) {
     lastRun: state.lastRun,
     apps: appsHere(paths).map((name) => {
       const planned = backupPlan(paths, name, config) !== null;
-      const reason = planned ? null : readActiveManifest(paths, name)?.type === "static" ? "static" : "no-backup";
-      return { name, planned, reason, last: state.apps[name] ?? null };
+      const manifest = readActiveManifest(paths, name);
+      const reason = planned ? null : manifest?.type === "static" ? "static" : "no-backup";
+      return { name, planned, reason, last: state.apps[name] ?? null, unlisted: isService(manifest) ? notInBackup(manifest.shared, manifest.backup) : [] };
     }),
   };
 }

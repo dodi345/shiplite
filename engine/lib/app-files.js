@@ -8,6 +8,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { isMadeAgain } from "./data-folders.js";
 import { must } from "./system.js";
 
 /** Lingkungan proses anak: milik root tidak ikut, karena user app bisa membaca /proc/<pid>/environ. */
@@ -76,10 +77,37 @@ echo ready >&3
 exec 3>&-
 exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- "$@"
 `;
-export const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
+/** The names that databases of SQLite have. Whether a file is one, its first bytes say. */
+const DATABASE_NAME_RE = /\.(?:sqlite3?|db3?)$/i;
+
+/** @param {string | Buffer} file a regular file @throws {Error} it cannot be opened */
+export function isSqlite(file) {
+  // O_NONBLOCK: kalau ditukar jadi FIFO, membukanya tidak menggantung.
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const head = Buffer.alloc(SQLITE_HEADER.length);
+    return fs.readSync(fd, head, 0, head.length, 0) === head.length && head.equals(SQLITE_HEADER);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /** @param {string} file @returns {fs.Stats | undefined} undefined = tidak ada */
 const lstat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
+
+/** The entries of a folder, as far as it can be read; their names are buffers. @param {Buffer} dir */
+function* entriesOf(dir) {
+  let folder;
+  try {
+    folder = fs.opendirSync(dir, { encoding: /** @type {any} */ ("buffer") });
+    for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) yield entry;
+  } catch {
+    // tar cannot read it either, and says so.
+  } finally {
+    folder?.closeSync();
+  }
+}
 
 /** Hapus, termasuk folder hanya-baca (bukan root, jadi izin tulisnya dibuka dulu). @param {string} file */
 function remove(file) {
@@ -118,6 +146,21 @@ function linkAbove(base, rel) {
 
 /** @typedef {{ dest: string, ours: boolean, moved: [string, string][] }} Touched */
 
+/** How many names of databases beside the listed parts are given; of the others only their number. */
+export const MAX_NAMED = 3;
+
+/**
+ * What a backup is about to copy, and the databases in the shared folders. Paths from shared/.
+ * @typedef {object} Survey
+ * @property {number[]} bytes disk space of each part
+ * @property {number} largestDatabase bytes, without its -wal: that file keeps its largest size, however little is in use
+ * @property {string[]} databases in the parts, those nearest to the top first
+ * @property {number} moreDatabases
+ * @property {string[]} beside databases in no part and in no folder for caches, logs or logins
+ * @property {number} moreBeside
+ * @property {boolean} stopped there was no time to look at everything
+ */
+
 export const operations = {
   /**
    * @param {{ file: string, base?: string }} args base: a folder above the file; a symlink between the two is reported
@@ -130,14 +173,87 @@ export const operations = {
     if (stat === undefined) return { kind: null, sqlite: false };
     if (stat.isDirectory()) return { kind: "folder", sqlite: false };
     if (!stat.isFile()) return { kind: stat.isSymbolicLink() ? "symlink" : "other", sqlite: false };
-    // O_NONBLOCK: kalau ditukar jadi FIFO, membukanya tidak menggantung.
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    try {
-      const head = Buffer.alloc(SQLITE_HEADER.length);
-      return { kind: "file", sqlite: fs.readSync(fd, head, 0, head.length, 0) === head.length && head.equals(SQLITE_HEADER) };
-    } finally {
-      fs.closeSync(fd);
+    return { kind: "file", sqlite: isSqlite(file) };
+  },
+
+  /**
+   * Links are never followed. Not readable = tar cannot read it either, and says so.
+   * @param {{ base: string, parts: string[], folders: string[], maxDatabases: number, ms: number }} args parts: listed
+   *   for the backup, none inside another; folders: all shared ones
+   * @returns {Survey}
+   */
+  survey({ base, parts, folders, maxDatabases, ms }) {
+    const end = performance.now() + ms;
+    /** @type {Survey} */
+    const survey = { bytes: [], largestDatabase: 0, databases: [], moreDatabases: 0, beside: [], moreBeside: 0, stopped: false };
+    const root = Buffer.from(`${base}/`);
+    const at = (/** @type {Buffer} */ rel) => Buffer.concat([root, rel]);
+    /** On the disk; a file with holes gets its full size in the copy. @param {Buffer} file */
+    const sizeOf = (file) => {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      return stat === undefined ? 0 : Math.max(stat.size, stat.blocks * 512);
+    };
+    const isDatabase = (/** @type {Buffer} */ file) => {
+      try {
+        return isSqlite(file);
+      } catch {
+        return false;
+      }
+    };
+
+    /**
+     * The folders nearest to the top first. A folder can have a million files or folders, and the nightly backup may use
+     * 300 MB of memory: so one entry at a time, and of the folders still to come only the names, as latin1 (smaller than
+     * a Buffer for each).
+     * @param {string} top @param {(rel: Buffer) => boolean} skips @param {(rel: Buffer, isFile: boolean) => void} each
+     */
+    const visit = (top, skips, each) => {
+      for (let level = [Buffer.from(top).toString("latin1")], next = []; level.length > 0; level = next, next = []) {
+        for (const folder of level) {
+          const dir = Buffer.from(`${folder}/`, "latin1");
+          for (const entry of entriesOf(at(dir))) {
+            survey.stopped ||= performance.now() > end;
+            if (survey.stopped) return;
+            // With encoding "buffer" the name is one, whatever the types say.
+            const name = /** @type {Buffer} */ (/** @type {unknown} */ (entry.name));
+            const rel = Buffer.concat([dir, name]);
+            if (skips(rel)) continue;
+            if (entry.isDirectory()) next.push(rel.toString("latin1"));
+            else each(rel, entry.isFile() && DATABASE_NAME_RE.test(name.toString("latin1")));
+          }
+        }
+      }
+    };
+
+    for (const part of parts) {
+      const file = Buffer.from(path.join(base, part));
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      let bytes = 0;
+      if (stat?.isDirectory()) {
+        visit(part, () => false, (rel, isNamed) => {
+          bytes += sizeOf(at(rel));
+          if (!isNamed || !isDatabase(at(rel))) return;
+          survey.largestDatabase = Math.max(survey.largestDatabase, sizeOf(at(rel)));
+          if (survey.databases.length < maxDatabases) survey.databases.push(rel.toString());
+          else survey.moreDatabases += 1;
+        });
+      } else if (stat?.isFile()) {
+        bytes = sizeOf(file);
+        if (isDatabase(file)) survey.largestDatabase = Math.max(survey.largestDatabase, bytes);
+      }
+      survey.bytes.push(bytes);
     }
+    for (const folder of folders) {
+      // .sebelum-restore-: what setAside made, an old copy.
+      const skips = (/** @type {string} */ rel) => parts.includes(rel) || isMadeAgain(rel) || rel.includes(".sebelum-restore-");
+      if (skips(folder) || parts.some((part) => folder.startsWith(`${part}/`)) || !lstat(path.join(base, folder))?.isDirectory()) continue;
+      visit(folder, (rel) => skips(rel.toString()), (rel, isNamed) => {
+        if (!isNamed || !isDatabase(at(rel))) return;
+        if (survey.beside.length < MAX_NAMED) survey.beside.push(rel.toString());
+        else survey.moreBeside += 1;
+      });
+    }
+    return survey;
   },
 
   /**
@@ -238,7 +354,7 @@ export function asAppUser(sys, { user, dir, work = "" }) {
      * Jalankan perintah; stdin dan stdout boleh berkas yang sudah dibuka pemanggil.
      * @param {string} cmd
      * @param {string[]} args
-     * @param {{ stdin?: number, stdout?: number }} [io]
+     * @param {{ stdin?: number, stdout?: number, timeoutMs?: number }} [io]
      * @throws {Error} the view of the app could not be made; nothing was run then
      */
     run(cmd, args, io = {}) {
@@ -250,7 +366,7 @@ export function asAppUser(sys, { user, dir, work = "" }) {
         cwd: "/",
         env: CHILD_ENV,
         encoding: "utf8",
-        timeout: TIMEOUT_MS,
+        timeout: Math.min(TIMEOUT_MS, Math.ceil(io.timeoutMs ?? TIMEOUT_MS)),
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024,
         stdio: [io.stdin ?? "ignore", io.stdout ?? "pipe", "pipe", ...(ids === null ? [] : [/** @type {const} */ ("pipe")])],
@@ -259,7 +375,8 @@ export function asAppUser(sys, { user, dir, work = "" }) {
         const why = (result.stderr || result.error?.message || `kode ${result.status}`).trim().slice(-300);
         throw new Error(`berkas aplikasi tidak dibuka, karena prosesnya tidak dapat dipisahkan dari aplikasi lain: ${why}`);
       }
-      return { status: result.status, stdout: result.stdout ?? "", stderr: (result.stderr || result.error?.message || "").trim() };
+      const isLate = /** @type {NodeJS.ErrnoException | undefined} */ (result.error)?.code === "ETIMEDOUT";
+      return { status: result.status, stdout: result.stdout ?? "", stderr: (result.stderr || result.error?.message || "").trim(), isLate };
     },
     /**
      * @template {keyof typeof operations} K
@@ -269,7 +386,9 @@ export function asAppUser(sys, { user, dir, work = "" }) {
      */
     call(operation, args) {
       if (ids === null) return /** @type {any} */ (operations[operation])(args);
-      const result = this.run(process.execPath, [import.meta.filename, operation, JSON.stringify(args)]);
+      // Inside the view node does not see that the nightly backup may use 300 MB, and would clean up too late.
+      const limit = operation === "survey" ? ["--max-old-space-size=96"] : [];
+      const result = this.run(process.execPath, [...limit, import.meta.filename, operation, JSON.stringify(args)]);
       let answer;
       try {
         answer = JSON.parse(result.stdout);

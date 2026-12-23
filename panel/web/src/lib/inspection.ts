@@ -2,7 +2,7 @@ import type { AppInfo, Inspection } from "../api";
 import { bytes, limitBytes } from "../format";
 import type { AppForm } from "./manifest";
 
-// Warnings of the engine (engine/lib/detect.js) sorted for the page: where they belong, and whether the app can work
+// Warnings of the engine (engine/lib/detect*.js) sorted for the page: where they belong, and whether the app can work
 // without doing something about them. The texts are the engine's own.
 
 /** Input a warning is shown at. "env" = the variables step; null = above the form. */
@@ -27,14 +27,34 @@ const PLACES: Record<string, { field: WarningPlace; action?: true }> = {
   "port-fixed": { field: "port", action: true },
   "laravel-key": { field: "env", action: true },
   "symfony-env": { field: "env", action: true },
+  "cakephp-env": { field: "env", action: true },
+  "cakephp-home": { field: null },
+  "cakephp-host": { field: null, action: true },
+  "yii-dev-mode": { field: null, action: true },
+  "yii-cookie-key": { field: null, action: true },
+  "codeigniter-env": { field: "env" },
   "rocket-port": { field: "env", action: true },
   "laravel-database": { field: "env" },
+  "laravel-log": { field: "env" },
+  "php-limited": { field: "version" },
+  "php-none": { field: "version", action: true },
+  "php-extension": { field: "version" },
+  "php-frankenphp": { field: null, action: true },
+  "php-old-code": { field: null, action: true },
+  "php-protected-folder": { field: null, action: true },
+  "php-public-files": { field: null, action: true },
+  "php-htaccess": { field: null },
+  "php-version-unknown": { field: "version" },
+  "laravel-eol": { field: null },
   "start-guessed": { field: "start" },
   "start-unchecked": { field: "start" },
   "listen-all": { field: "port" },
   "bun-hostname": { field: "port" },
   "many-programs": { field: "build" },
   "lockfile-missing": { field: "build" },
+  "composer-lock": { field: "build" },
+  "composer-lock-broken": { field: "build", action: true },
+  "composer-scripts": { field: "build", action: true },
   "requirements-missing": { field: "build" },
   "version-unsupported": { field: "version" },
   "package-limit": { field: "package" },
@@ -45,6 +65,7 @@ const PLACES: Record<string, { field: WarningPlace; action?: true }> = {
   "laravel-migration": { field: "release" },
   "symfony-var": { field: "shared" },
   "django-sqlite": { field: "shared" },
+  "writable-folder": { field: "shared" },
 };
 
 /** What must be done first, in the engine's order; then advice. */
@@ -55,6 +76,15 @@ export function placeWarnings(warnings: Inspection["warnings"]): PlacedWarning[]
   });
   return [...placed.filter(({ action }) => action), ...placed.filter(({ action }) => !action)];
 }
+
+/**
+ * With "php-none" the version is a decision of the person, also when they pick the proposed one. A deploy.json in the
+ * repository (`locked`) cannot be changed here, so nothing is asked then.
+ */
+export const versionUnchosen = (
+  placed: PlacedWarning[],
+  { locked, chosen }: { locked: boolean; chosen: boolean },
+): boolean => !locked && !chosen && placed.some(({ code }) => code === "php-none");
 
 /** Why this repository cannot be set up yet; the setup job would refuse it. */
 export function blockedBy({ commit, existing }: Inspection): "empty" | "manifest" | null {

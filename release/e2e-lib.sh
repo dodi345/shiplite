@@ -25,6 +25,8 @@ JOB=""                              # id pekerjaan terakhir
 JOB_STATUS=""
 JOB_ERROR=""
 JOB_LOG=""
+SITE_CA=""                          # for site_get
+OLD_PHP=""                          # from find_old_php
 
 e2e_cleanup() {
   rm -rf -- "$WORK"
@@ -214,6 +216,53 @@ job_ends() {
   if [[ -z "$JOB" ]]; then fail "$1: jawaban panel tidak memuat pekerjaan"; fi
   wait_job "${3:-120}"
   if [[ "$JOB_STATUS" != "$2" ]]; then fail "$1: pekerjaan $JOB berakhir \"$JOB_STATUS\", seharusnya \"$2\" ($(redact <<< "$JOB_ERROR"))"; fi
+}
+
+# A page of a site through Caddy. Right after a first deployment Caddy still makes the certificate and ends the handshake
+# (curl: 35). Only that is tried again: a wrong answer, such as 403, is an answer.
+# Arguments: host, path, more options for curl. SITE_CA has to be the certificate of Caddy's own authority.
+site_get() {
+  local host="$1" path="$2" code try
+  shift 2
+  for try in {1..15}; do
+    code=0
+    curl -sS --max-time 20 --cacert "$SITE_CA" --resolve "$host:443:127.0.0.1" "$@" "https://$host$path" || code=$?
+    if [[ "$code" != 35 ]]; then return "$code"; fi
+    echo "    no certificate for $host yet (try $try)" >&2
+    sleep 2
+  done
+  return 35
+}
+
+# The PHP-FPM that runs an app, such as "php-fpm8.4"; with " (deleted)" when an update has replaced it. Argument: app.
+php_of() {
+  local group pid
+  group="$(systemctl show -p ControlGroup --value "app@$1")"
+  while read -r pid; do sudo readlink "/proc/$pid/exe" || true; done < "/sys/fs/cgroup$group/cgroup.procs" \
+    | sed -n 's|^/usr/sbin/||p' | sort -u
+}
+
+# Sets OLD_PHP to the apps `shiplite periksa` names because they still use a replaced PHP, separated by spaces. Fails when
+# periksa broke or could not look, because "names nobody" would then prove nothing. Not in $( ): fail has to end the test.
+find_old_php() {
+  local output code=0
+  output="$(sudo shiplite periksa)" || code=$?
+  if [[ "$code" != 0 && "$code" != 1 ]]; then fail "shiplite periksa ended with code $code: $output"; fi
+  if [[ "$output" != *"✓ Layanan caddy aktif"* ]]; then fail "shiplite periksa did not check the server: $output"; fi
+  if [[ "$output" == *"PHP aplikasi: tidak bisa dicek"* ]]; then fail "shiplite periksa could not look at PHP: $output"; fi
+  # shellcheck disable=SC2034 # read by the scripts that call this
+  OLD_PHP="$(sed -nE 's/.* App ([^ ]+) masih memakai PHP lama.*/\1/p' <<< "$output" | paste -sd' ')"
+}
+
+# Makes dpkg believe that an older patch of a PHP version is installed, so that the packages in the repository are newer.
+# It changes /var/lib/dpkg/status: only for a server that is thrown away after the test. Argument: PHP version, "8.4".
+pretend_older_php() {
+  local full older
+  full="$(dpkg-query -W -f='${Version}' "php$1-fpm")"
+  older="$(sed -E 's/^([0-9]+:)?([0-9]+\.[0-9]+)\.[0-9]+/\1\2.0/' <<< "$full")"
+  if ! dpkg --compare-versions "$older" lt "$full"; then fail "no version older than $full"; fi
+  sudo sed -i "s/${full//./\\.}/$older/g" /var/lib/dpkg/status
+  equals "version dpkg believes in" "$(dpkg-query -W -f='${Version}' "php$1-fpm")" "$older"
 }
 
 main_pid() {

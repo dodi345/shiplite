@@ -36,6 +36,9 @@ switch (process.argv[2]) {
   default:
     throw new Error("pemakaian: node data.js isi | rusak | hitung");
 }
+// A restored database can be damaged and still answer the count below.
+const damage = db.prepare("PRAGMA integrity_check").all().map((line) => line.integrity_check).join("; ");
+if (damage !== "ok") throw new Error(`integrity_check: ${damage}`);
 const row = db.prepare("SELECT count(*) AS jumlah, count(CASE WHEN isi LIKE 'catatan asli %' THEN 1 END) AS asli FROM catatan").get();
 console.log(`catatan=${row.jumlah} asli=${row.asli}`);
 db.close();

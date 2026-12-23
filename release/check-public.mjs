@@ -24,6 +24,8 @@ const ALLOWED_IP_STRINGS = {
   "engine/lib/dns-modes.js": ["1.1.1.1", "8.8.8.8"],
   // Version of the jshttp/mime-db package in a lock file, not an address.
   "release/e2e/repos/laravel/composer.lock": ["1.54.0.1"],
+  "release/e2e/repos/laravel-10/composer.lock": ["1.54.0.1"],
+  "release/e2e/repos/laravel-12/composer.lock": ["1.54.0.1"],
 };
 
 const CADDYFILE = "engine/caddy/Caddyfile";

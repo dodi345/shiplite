@@ -13,7 +13,6 @@ import { DeployError } from "../lib/errors.js";
 import { listJobs, readJob, startJob } from "../lib/jobs.js";
 import { readPanelState } from "../lib/panel.js";
 import { appPaths, isRegistered, listAppNames, movingFrom, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
-import { PHP_BUILDS } from "../lib/runtime-sources.js";
 import { allowedDomains, createSpace, readSpaces, sliceName, spaceOf, spacePaths } from "../lib/spaces.js";
 import { platformPaths } from "../lib/system.js";
 import {
@@ -32,6 +31,8 @@ import {
   PYTHON_FILES,
   pythonManifest,
   exampleZoneRecords,
+  fakeApt,
+  fakeProcesses,
   installCloudflared,
   TUNNEL_HOST,
   tunnelFetch,
@@ -44,9 +45,9 @@ beforeEach(() => {
 });
 afterEach(() => env.cleanup());
 
-/** @param {import("../lib/cli.js").CliContext["edit"]} [edit] @param {string} [answer] */
-function ctx(edit, answer) {
-  const fake = fakeSystem();
+/** @param {import("../lib/cli.js").CliContext["edit"]} [edit] @param {string} [answer] @param {import("./helpers.js").FakeOptions} [options] */
+function ctx(edit, answer, options) {
+  const fake = fakeSystem(options);
   return {
     fake,
     context: { paths: env.paths, sys: fake.sys, ...(edit ? { edit } : {}), ask: async () => answer ?? "" },
@@ -306,17 +307,18 @@ describe("app exec", () => {
     ]);
   });
 
-  it("exec app php: php → pembungkus php versi app, PHP_BINARY untuk proses anak PHP", async () => {
+  it("exec in a PHP app: php is the PHP CLI of its version, and PHP_BINARY names it for child processes", async () => {
     await main(["register", "toko"], ctx().context);
     const archive = makeArchive(env.root, phpManifest("toko", { php_ini: "config/php" }), { ...PHP_FILES, "config/php/a.ini": "x=1\n" });
     await deploy({ paths: env.paths, sys: fakeSystem().sys, name: "toko", sha: "a1b2c3d", archive, stableMs: 0 });
     const app = appPaths(env.paths, "toko");
     const args = execArgs(env.paths, "toko", ["php", "artisan", "migrate"], false);
-    assert.deepEqual(args.slice(args.indexOf("--") - 2), [
-      `--setenv=PHP_BINARY=${env.paths.runtimes}/php/8.4/php`,
+    assert.deepEqual(args.slice(args.indexOf("--") - 3), [
+      `--setenv=PHP_BINARY=/usr/bin/php8.4`,
+      `--setenv=PHPRC=${app.current}/.shiplite`,
       `--setenv=PHP_INI_SCAN_DIR=:${app.current}/config/php`,
       "--",
-      `${env.paths.runtimes}/php/8.4/php`,
+      `/usr/bin/php8.4`,
       "artisan",
       "migrate",
     ]);
@@ -752,19 +754,27 @@ describe("app runtime", () => {
     assert.match(fake.logs.join("\n"), /Runtime tercatat: \(tidak ada\)/);
   });
 
-  it("runtime update php: build yang dikunci sudah terpasang → arahkan ke update platform, bukan 'sudah terbaru'", async () => {
-    const { full } = /** @type {{ full: string }} */ (PHP_BUILDS["8.6"]);
-    const dir = path.join(env.paths.runtimes, "php");
-    fs.mkdirSync(path.join(dir, full), { recursive: true });
-    fs.writeFileSync(path.join(dir, full, "frankenphp"), "", { mode: 0o755 });
-    fs.writeFileSync(path.join(dir, full, "php"), "", { mode: 0o755 });
-    fs.symlinkSync(full, path.join(dir, "8.6"));
-    const { fake, context } = ctx();
-    assert.equal(await main(["runtime", "update", "php", "8.6"], { ...context, fetch: noNetwork }), 0);
-    assert.deepEqual(fake.logs, [
-      `✓ PHP 8.6 sudah memakai build terbaru yang dikunci platform ini (${full}); patch PHP/FrankenPHP baru datang lewat ` +
-        "Shiplite versi baru (perbarui Shiplite: sudo bash shiplite-install.sh install), lalu sudo shiplite runtime update php 8.6",
-    ]);
+  it("runtime add, list, and update of PHP, which comes from apt", async () => {
+    const apt = fakeApt({ newest: { "8.4": "8.4.28" } });
+    const processes = fakeProcesses(env.root);
+    const { fake, context } = ctx(undefined, undefined, { runHook: (cmd, args) => processes.runHook(cmd, args) ?? apt.runHook(cmd, args) });
+    const run = async (/** @type {string[]} */ ...args) => {
+      fake.logs.length = 0;
+      const code = await main(["runtime", ...args], { ...context, fetch: noNetwork });
+      return [code, ...fake.logs];
+    };
+    // Shiplite itself downloads nothing for it, also not the key: apt does the rest.
+    assert.deepEqual(await run("add", "php", "8.4"), [0, "Memasang PHP 8.4 dari packages.sury.org", "✓ PHP 8.4.28 terpasang"]);
+    assert.deepEqual(await run("list"), [0, "BAHASA  VERSI  TERPASANG  DIPAKAI", "php     8.4    8.4.28     -"]);
+    assert.deepEqual((await run("update", "php", "8.4")).at(-1), "✓ PHP 8.4 sudah versi terbaru (8.4.28)");
+    apt.newest["8.4"] = "8.4.29";
+    assert.deepEqual((await run("update", "php", "8.4")).at(-1), "✓ PHP 8.4: 8.4.28 → 8.4.29");
+    // Nothing newer, but an app was not restarted since the last update.
+    await main(["register", "toko"], context);
+    const archive = makeArchive(env.root, phpManifest("toko"), PHP_FILES);
+    await deploy({ paths: env.paths, sys: fake.sys, name: "toko", sha: "a1b2c3d", archive, stableMs: 0 });
+    processes.set("app@toko.service", [{ exe: "/usr/sbin/php-fpm8.4 (deleted)" }]);
+    assert.deepEqual((await run("update", "php", "8.4")).at(-1), "✓ PHP 8.4 (8.4.29): dimulai ulang karena masih memakai PHP lama: toko");
   });
 
   it("runtime list: tabel bahasa, versi, terpasang, dipakai", async () => {

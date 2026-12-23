@@ -103,14 +103,22 @@ export function runtimeHome(paths, lang, version) {
 }
 
 /**
- * PHP CLI app php: pembungkus `php` (`frankenphp php-cli "$@"`, dibuat saat runtime dipasang) lewat symlink versi.
- * Dipakai untuk perintah "php" dan sebagai PHP_BINARY: binary frankenphp sendiri menolak "<file>.php" sebagai
- * argumen, jadi proses anak PHP (Laravel schedule:work, queue:listen; Symfony PhpExecutableFinder) gagal tanpanya.
+ * The PHP CLI of one version: for the command "php" of an app, and as PHP_BINARY for the processes PHP itself starts
+ * (Laravel schedule:work and queue:listen; PhpExecutableFinder of Symfony).
  * @param {PlatformPaths} paths
- * @param {string} version mayor.minor
+ * @param {string} version such as "8.4"
  */
 export function phpBinary(paths, version) {
-  return `${runtimeHome(paths, "php", version)}/php`;
+  return `${paths.phpPrefix}${version}`;
+}
+
+/**
+ * The PHP-FPM of one version, for apps in "root" mode.
+ * @param {PlatformPaths} paths
+ * @param {string} version such as "8.4"
+ */
+export function phpFpmBinary(paths, version) {
+  return `${paths.phpFpmPrefix}${version}`;
 }
 
 /**
@@ -150,6 +158,8 @@ export function resolveCommand(paths, appDir, manifest, command, opts = {}) {
 }
 
 /**
+ * The command of the unit. PHP in "root" mode: php-serve (php.js), by its path in the release, so the app does not need
+ * the files of Shiplite itself.
  * @param {PlatformPaths} paths
  * @param {string} appDir
  * @param {ServiceManifest} manifest
@@ -157,14 +167,8 @@ export function resolveCommand(paths, appDir, manifest, command, opts = {}) {
  */
 export function serviceArgv(paths, appDir, manifest) {
   if (manifest.type === "php" && manifest.root) {
-    return [
-      `${runtimeHome(paths, "php", manifest.php)}/frankenphp`,
-      "run",
-      "--config",
-      `${appDir}/${paths.platformDir}/frankenphp.caddy`,
-      "--adapter",
-      "caddyfile",
-    ];
+    const files = `${appDir}/${paths.platformDir}`;
+    return ["/bin/bash", `${files}/php-serve`, phpFpmBinary(paths, manifest.php), files];
   }
   return resolveCommand(paths, appDir, manifest, /** @type {string[]} */ (manifest.start));
 }

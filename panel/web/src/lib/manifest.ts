@@ -21,7 +21,8 @@ export type AppForm = {
   health: string;
   memory: string;
   shared: string[];
-  backup: boolean;
+  /** Whether folders are in the daily backup; "all" = each of them as a whole, see dailyBackup. */
+  backup: boolean | "all";
   /** Dijalankan sekali per deployment sebelum versi baru aktif; kosong = tidak ada. */
   release: string;
   /**
@@ -231,6 +232,20 @@ const WRITES: Record<Exclude<keyof Settings, "version" | "backup">, string[]> = 
   release: ["release"],
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const isWithin = (path: string, folder: string) => `${path}/`.startsWith(`${folder}/`);
+
+/**
+ * The backup for a changed list of folders. It can hold a part of a folder, such as storage/app or one database, so each
+ * folder keeps what was decided for it, and only one that is new is backed up as a whole.
+ */
+const backupFor = (shared: string[], before: { shared: string[]; backup: string[] }): string[] =>
+  shared.flatMap((folder) => {
+    const parts = before.backup.filter((path) => isWithin(path, folder));
+    if (parts.length > 0) return parts;
+    if (before.backup.some((path) => isWithin(folder, path))) return [folder];
+    // Not backed up before: it must not take the place of one that was, unasked.
+    return before.shared.some((old) => isWithin(folder, old)) ? [] : [folder];
+  });
 
 /** The file for this form. Whatever the user did not change stays exactly as in `base`, including absent fields. */
 export function buildManifest(form: AppForm): Record<string, unknown> {
@@ -254,17 +269,16 @@ export function buildManifest(form: AppForm): Record<string, unknown> {
       else untouched.add(key);
     }
   }
-  if (made.backup !== undefined && before.backup && !kept.has("backup")) {
-    // A backup can be a single file inside a folder; adding another folder must not widen it.
-    const old = texts(base.backup).filter((path) => form.shared.includes(path.split("/")[0] ?? ""));
-    const added = form.shared.filter((folder) => !before.shared.includes(folder));
-    // The folder that was backed up is gone: another one must not take its place unasked.
-    if (old.length + added.length > 0) made.backup = [...old, ...added];
-    else delete made.backup;
+  if (form.backup === true && before.backup && !kept.has("backup")) {
+    const backup = texts(base.backup);
+    made.backup = backupFor(form.shared, { shared: before.shared, backup });
+    if (same(made.backup, [])) delete made.backup;
   }
   const manifest: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(made)) if (!untouched.has(key)) manifest[key] = value;
   for (const key of kept) manifest[key] = base[key];
+  // Only an app whose folder is served by PHP has it; the engine refuses it next to a command.
+  if (!("root" in manifest)) delete manifest.path_param;
   if (Array.isArray(manifest.start))
     manifest.start = manifest.start.map((word) =>
       typeof word === "string" ? word.replaceAll("{port}", String(port ?? 4500)) : word,
@@ -272,10 +286,22 @@ export function buildManifest(form: AppForm): Record<string, unknown> {
   return inOrder(manifest);
 }
 
+/** The box for the daily backup: what it stands for, whether it is ticked, and the value of `backup` that ticks it. */
+export function dailyBackup(form: AppForm): {
+  paths: string[];
+  ticked: boolean;
+  tick: true | "all";
+} {
+  const paths = (backup: true | "all") => texts(buildManifest({ ...form, backup }).backup);
+  // Of what was backed up nothing may be left in the list; ticking the box then means the folders that are.
+  const tick = form.backup !== "all" && paths(true).length > 0 ? true : "all";
+  return { paths: paths(tick), ticked: form.backup === tick, tick };
+}
+
 /** The usual order of deploy.json, for people who read the pull request. */
 const ORDER = [
   ...["name", "type", "node", "php", "python", "go", "rust", "bun", "domains", "build", "package"],
-  ...["start", "root", "port", "health", "memory", "shared", "backup", "release"],
+  ...["start", "root", "path_param", "port", "health", "memory", "shared", "backup", "release"],
 ];
 const inOrder = (manifest: Record<string, unknown>) =>
   Object.fromEntries(
@@ -464,7 +490,7 @@ function hint(field: keyof AppForm, type: AppType, language: Language): string {
     case "memory":
       return "Tulis jumlahnya dengan M atau G, misalnya 256M atau 1G.";
     default:
-      return "Tulis paling banyak 10 nama folder sederhana yang berbeda, misalnya data.";
+      return "Tulis paling banyak 10 folder yang berbeda, misalnya data atau public/uploads. Paling dalam tiga tingkat, tanpa titik dan spasi.";
   }
 }
 
@@ -482,7 +508,9 @@ export function problemsByField(
     const [, key = "", mark] = /^([a-z_]+)(?:\[\d+\])?(:?)/.exec(problem) ?? [];
     const field = Object.hasOwn(FIELDS, key) ? FIELDS[key] : undefined;
     const overlap = /^shared: "([^"]+)" juga ada di package/.exec(problem);
+    const nested = /^shared: ("[^"]+" memuat "[^"]+");/.exec(problem);
     if (field === undefined) other.push(asSentence(problem));
+    else if (nested) fields[field] ??= `Folder ${nested[1]}. Tulis salah satunya saja.`;
     else if (overlap)
       fields[field] ??=
         `Folder "${overlap[1]}" juga ada di Berkas yang dikirim ke server. Hapus dari salah satunya.`;

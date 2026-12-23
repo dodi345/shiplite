@@ -4,17 +4,24 @@
 import fs from "node:fs";
 import path from "node:path";
 import { asAppUser } from "./app-files.js";
+import { isRootOnly } from "./backup.js";
 import { spaceModes } from "./dns-modes.js";
 import { ensureAppDns, pruneAppDns } from "./dns.js";
 import { envValue, missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
 import { isService, ManifestError, parseManifest, suffixProblems } from "./manifest.js";
+import { phpFiles } from "./php.js";
+import { installedPhp, removeUnusedFranken } from "./php-packages.js";
+import { DENIED_FILE, deniesEveryone, isDenied, logStored, MARKER_MAX_BYTES, MARKERS, readDenied, storedInPublic } from "./php-stored.js";
 import {
   appPaths,
   currentRelease,
   endMove,
+  foldersAbove,
   isRegistered,
+  makeSharedParents,
+  notAFolder,
   protectReleases,
   MANIFEST_MAX_BYTES,
   movingFrom,
@@ -24,8 +31,8 @@ import {
   readState,
   writeState,
 } from "./registry.js";
-import { renderCaddySite, renderFrankenphpConfig, renderSystemdDropIn } from "./render.js";
-import { phpBinary, runtimeHome, runtimeLabel, runtimeOf, serviceArgv } from "./runtime.js";
+import { renderCaddySite, renderSystemdDropIn } from "./render.js";
+import { runtimeHome, runtimeLabel, runtimeOf, serviceArgv } from "./runtime.js";
 import { foreignConflicts, manifestConflicts } from "./space-domains.js";
 import { memoryWarning, measureSoon, requireDiskRoom, writeAppSpace } from "./space-units.js";
 import { inFrozenSpace, inSpaceOf, knownFrozen, ownerOf, readSpaces, requireActive, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
@@ -44,6 +51,7 @@ import {
 /** @typedef {import("./system.js").System} System */
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 /** @typedef {import("./registry.js").AppPaths} AppPaths */
+/** @typedef {import("./php-stored.js").Reached} Reached */
 /** @typedef {import("./manifest.js").Manifest} Manifest */
 
 export const SHA_RE = /^[0-9a-f]{7,40}$/;
@@ -351,28 +359,24 @@ function prepareRelease(ctx) {
       throw new DeployError(`env belum diisi: ${missing.join(", ")} (sudo shiplite env ${name})`);
     }
     checkRuntime(paths, sys, manifest);
+    refuseWithinActive(manifest.shared, readActiveManifest(paths, name));
+    const kept = manifest.shared.map((shared) => keptFolders(dir, shared)); // refuses before anything is made
+    const folders = kept.flatMap(({ folders: inside }) => inside);
+    const denied = kept.flatMap(({ denied: inside }) => inside);
     if (manifest.type === "php" && manifest.root !== null) {
-      const folder = path.join(dir, paths.platformDir);
-      fs.mkdirSync(folder, { mode: 0o755 });
-      const config = path.join(folder, "frankenphp.caddy");
-      fs.writeFileSync(config, renderFrankenphpConfig(manifest, app.current));
-      fs.chmodSync(config, 0o644);
+      const root = path.join(manifest.root, "."); // without ./ and the last slash
+      denied.push(...manifest.shared.filter((shared) => isDenied(dir, shared, root)));
     }
     for (const shared of manifest.shared) {
-      const inRelease = path.join(dir, shared);
-      if (fs.existsSync(inRelease)) {
-        throw new DeployError(`folder "${shared}" ada di paket, padahal itu folder shared (data)`);
-      }
-      const target = path.join(app.shared, shared);
-      // Selalu chown + chmod: folder bisa sudah ada dan milik root (dibuat restore sebelum deploy pertama).
-      fs.mkdirSync(target, { recursive: true });
-      must(sys.run, "chown", [`${app.user}:${app.user}`, target]);
-      fs.chmodSync(target, 0o750);
-      fs.symlinkSync(path.join("..", "..", "shared", shared), inRelease);
+      makeSharedFolder(sys, app, shared);
+      linkSharedFolder(dir, shared);
     }
     if (manifest.type === "php" && manifest.shared.includes("storage") && fs.lstatSync(path.join(dir, "artisan"), { throwIfNoEntry: false })?.isFile()) {
-      createLaravelFolders(sys, app);
+      folders.push(...LARAVEL_FOLDERS.map((folder) => `storage/${folder}`));
     }
+    createFolders(sys, app, [...new Set(folders)]);
+    // After the links, which decide what a visitor can reach, and before the release command, which reads php.ini.
+    writePhpFiles({ paths, sys }, dir, manifest, denied);
   } else {
     checkStaticSymlinks(dir);
     const root = manifest.root === "." ? dir : path.join(dir, manifest.root);
@@ -383,27 +387,198 @@ function prepareRelease(ctx) {
   return manifest;
 }
 
+/**
+ * A shared folder of the active version belongs to the app. For a folder inside it, it would have to belong to root, and
+ * the active version could no longer write to it: now, when this deployment fails, and after a rollback.
+ * @param {string[]} shared
+ * @param {Manifest | null} active
+ */
+function refuseWithinActive(shared, active) {
+  if (!isService(active)) return;
+  for (const folder of shared) {
+    const outer = active.shared.find((other) => folder.startsWith(`${other}/`));
+    if (outer !== undefined) {
+      throw new DeployError(`folder shared "${folder}" berada di dalam "${outer}", folder shared versi yang sedang aktif. Pakai tetap "${outer}", supaya versi itu masih dapat menulis ke sana jika deployment ini dibatalkan`);
+    }
+  }
+}
+
+/** Limits for a shared folder that is in the package. */
+const KEPT_MAX_ENTRIES = 1000;
+const KEPT_MAX_DEPTH = 10;
+
+/**
+ * A shared folder that the package has as well may only be empty: folders and MARKERS.
+ * @param {string} dir folder of the release (not active yet)
+ * @param {string} shared
+ * @returns {{ folders: string[], denied: string[] }} relative to the release: the folders in it, and which of those and of
+ *   itself have a .htaccess that denies everything; that file goes with the folder (linkSharedFolder)
+ */
+function keptFolders(dir, shared) {
+  for (const parent of foldersAbove(shared)) {
+    const stat = fs.lstatSync(path.join(dir, parent), { throwIfNoEntry: false });
+    if (stat === undefined) return { folders: [], denied: [] };
+    // A link of the package may lead anywhere on the server.
+    if (!stat.isDirectory()) throw new DeployError(`folder shared "${shared}" tidak dapat dipakai: "${parent}" di paket bukan folder biasa`);
+  }
+  const inRelease = path.join(dir, shared);
+  const own = fs.lstatSync(inRelease, { throwIfNoEntry: false });
+  if (own === undefined) return { folders: [], denied: [] };
+  if (!own.isDirectory()) throw new DeployError(`"${shared}" di paket bukan folder biasa, padahal itu folder shared (data)`);
+  /** @type {{ folders: string[], denied: string[] }} */
+  const found = { folders: [], denied: [] };
+  let count = 0;
+  for (const { file, stat, shown } of entriesIn(inRelease)) {
+    const rel = file.toString("utf8").slice(inRelease.length + 1);
+    if (stat.isDirectory()) found.folders.push(`${shared}/${rel}`);
+    else if (!stat.isFile() || !MARKERS.has(path.basename(rel)) || stat.size > MARKER_MAX_BYTES) {
+      throw new DeployError(`folder "${shared}" ada di paket, padahal itu folder shared (data). Hapus "${shared}/${shown}" dari repositori atau hasil build, simpan berkas bawaan aplikasi di folder lain, atau keluarkan "${shared}" dari "shared" di deploy.json jika aplikasi tidak menulis ke sana. Yang boleh ada di folder shared hanya berkas penanda seperti .gitkeep`);
+    } else if (path.basename(rel) === ".htaccess" && deniesEveryone(fs.readFileSync(file, "utf8"))) found.denied.push(path.dirname(`${shared}/${rel}`));
+    count += 1;
+    if (count > KEPT_MAX_ENTRIES || rel.split("/").length > KEPT_MAX_DEPTH) {
+      throw new DeployError(`folder "${shared}" di paket terlalu dalam atau berisi terlalu banyak folder (paling dalam ${KEPT_MAX_DEPTH} tingkat, paling banyak ${KEPT_MAX_ENTRIES} isi)`);
+    }
+  }
+  return found;
+}
+
+/**
+ * @param {System} sys
+ * @param {AppPaths} app
+ * @param {string} shared
+ */
+function makeSharedFolder(sys, app, shared) {
+  makeSharedParents(sys, app, shared);
+  const target = path.join(app.shared, shared);
+  // Directly in shared/ a link can only come from root, such as one to a larger disk.
+  if (shared.includes("/") && fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === false) throw notAFolder(shared);
+  fs.mkdirSync(target, { recursive: true });
+  giveToApp(sys, app, target);
+}
+
+/**
+ * Always, also a folder that is there already: it can belong to root, made by a restore before the first deployment, or as
+ * the folder above a shared folder of another version (makeSharedParents). A folder directly in it can be one of those as
+ * well; not deeper, because a shared folder has at most three levels.
+ * @param {System} sys
+ * @param {AppPaths} app
+ * @param {string} target a shared folder that only root can replace
+ */
+function giveToApp(sys, app, target) {
+  const stat = fs.lstatSync(target);
+  // Before the folder around them: after that the app could put a link in their place.
+  const inner = isRootOnly(target) ? fs.readdirSync(target).map((name) => path.join(target, name)) : [];
+  for (const folder of [...inner.filter((dir) => isRootOnly(dir) && isSameKind(fs.lstatSync(dir), stat)), target]) {
+    must(sys.run, "chown", [`${app.user}:${app.user}`, folder]);
+    fs.chmodSync(folder, 0o750);
+  }
+}
+
+/** @param {fs.Stats} a @param {fs.Stats} b */
+const isSameKind = (a, b) => a.uid === b.uid && a.gid === b.gid && a.mode === b.mode;
+
+/**
+ * Before a rollback: since the version ran, a deployment that failed, or a restore, may have closed its shared folders to
+ * make them the folders above another one.
+ * @param {System} sys
+ * @param {AppPaths} app
+ * @param {Manifest} manifest
+ */
+function giveSharedBack(sys, app, manifest) {
+  if (!isService(manifest)) return;
+  for (const shared of manifest.shared) {
+    // Where the app can write, it could put a link in the place of the folder; it is not locked out there either.
+    if (![app.dir, app.shared, ...foldersAbove(shared).map((parent) => path.join(app.shared, parent))].every(isRootOnly)) continue;
+    const target = path.join(app.shared, shared);
+    // As in makeSharedFolder: a link directly in shared/ comes from root.
+    const stat = shared.includes("/") ? fs.lstatSync(target, { throwIfNoEntry: false }) : fs.statSync(target, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) giveToApp(sys, app, target);
+  }
+}
+
+/**
+ * Put the link in the release, in the place of the empty folder of the package. keptFolders has seen that the folders
+ * above it are no links; nobody but root can change the release.
+ * @param {string} dir
+ * @param {string} shared
+ */
+function linkSharedFolder(dir, shared) {
+  const parents = foldersAbove(shared);
+  for (const parent of parents) {
+    const folder = path.join(dir, parent);
+    if (fs.existsSync(folder)) continue;
+    fs.mkdirSync(folder);
+    fs.chmodSync(folder, 0o755);
+  }
+  const link = path.join(dir, shared);
+  fs.rmSync(link, { recursive: true, force: true });
+  fs.symlinkSync(path.join("..", "..", ...parents.map(() => ".."), "shared", shared), link);
+}
+
+/**
+ * The files a PHP app runs with (php.js), in its own release: all of them in "root" mode, only php.ini in "start" mode.
+ * Every release needs them before activate(), also one that is there already: from before 0.6.1 it does not have them.
+ * Each file is replaced in one step, because a running php-serve still reads the old one. Releases belong to root, so the
+ * app cannot change them.
+ * @param {{ paths: PlatformPaths, sys: System }} ctx
+ * @param {string} releaseDir
+ * @param {Manifest} manifest
+ * @param {string[]} [denied] shared folders that the package closes; not given = a release that is there already
+ */
+export function writePhpFiles({ paths, sys }, releaseDir, manifest, denied) {
+  if (manifest.type !== "php") return;
+  const folder = path.join(releaseDir, paths.platformDir);
+  const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+  if (stat === undefined) fs.mkdirSync(folder);
+  else if (!stat.isDirectory()) throw new DeployError(`"${paths.platformDir}" di release ${path.basename(releaseDir)} bukan folder`);
+  fs.chmodSync(folder, 0o755);
+  const app = appPaths(paths, manifest.name);
+  /** @type {Reached | null} */
+  let reached = { open: new Map(), closed: new Map() };
+  if (manifest.root !== null) {
+    reached = storedInPublic(app, releaseDir, manifest, denied ?? readDenied(sys, folder, manifest.shared), denied !== undefined);
+    if (reached !== null) logStored(sys, reached);
+    else if (denied !== undefined) throw new DeployError(`folder root "${manifest.root}" di paket menunjuk ke luar paket; pakai folder biasa di dalam paket`);
+    // 0.6.0 accepted it, and going back is often urgent.
+    else sys.log(`[deploy] peringatan: folder root "${manifest.root}" di versi ini menunjuk ke luar paket, sehingga berkas yang disimpan aplikasi di sana tidak dapat dilindungi dari pengunjung. Pakai folder biasa di dalam paket, lalu deploy ulang.`);
+  }
+  const files = phpFiles(manifest, app.current, { open: [...(reached?.open.keys() ?? [])].sort(), closed: [...(reached?.closed.keys() ?? [])].sort() });
+  if (denied !== undefined && denied.length > 0) files.push({ name: DENIED_FILE, content: `${JSON.stringify([...new Set(denied)])}\n`, mode: 0o644 });
+  for (const { name, content, mode } of files) {
+    if (manifest.root === null && name !== "php.ini") continue;
+    const file = path.join(folder, name);
+    const tmp = `${file}.tmp`;
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, content, { flag: "wx" });
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, file);
+  }
+}
+
 /** Subfolder storage bawaan Laravel. Tanpa framework/views, setiap halaman gagal "Please provide a valid cache path". */
 const LARAVEL_FOLDERS = ["framework/views", "framework/cache/data", "framework/sessions", "logs", "app/public"];
 
 /**
- * Buat subfolder storage yang belum ada; yang sudah ada tidak diubah. storage/ milik user app dan bisa berisi symlink
- * buatannya, jadi dibuat dengan hak user itu, bukan root. Kegagalan hanya peringatan: health check yang menentukan.
+ * Make folders inside the shared folders; what is there already is not changed. The app owns the shared folders and may
+ * have put links in them, so this is done with its rights and not as root. A failure is only a warning: the health check
+ * decides.
  * @param {System} sys
  * @param {AppPaths} app
+ * @param {string[]} folders relative to shared/
  */
-function createLaravelFolders(sys, app) {
+function createFolders(sys, app, folders) {
+  if (folders.length === 0) return;
   /** @param {string} what @param {unknown} reason */
   const warn = (what, reason) => {
     // Alasannya bisa ditulis proses user app: satu baris saja.
-    const text = String(reason instanceof Error ? reason.message : reason).replace(/\p{Cc}+/gu, " ").slice(0, 300);
-    sys.log(`[deploy] peringatan: ${what} tidak dapat dibuat: ${text}`);
+    const text = String(reason instanceof Error ? reason.message : reason).slice(0, 300);
+    sys.log(`[deploy] peringatan: ${what} tidak dapat dibuat: ${text}`.replace(/\p{Cc}+/gu, " "));
   };
   try {
-    const failed = new Map(asAppUser(sys, app).call("mkdirs", { base: path.join(app.shared, "storage"), folders: LARAVEL_FOLDERS }));
-    for (const folder of LARAVEL_FOLDERS) if (failed.has(folder)) warn(`folder storage/${folder}`, failed.get(folder));
+    const failed = new Map(asAppUser(sys, app).call("mkdirs", { base: app.shared, folders }));
+    for (const folder of folders) if (failed.has(folder)) warn(`folder ${folder}`, failed.get(folder));
   } catch (error) {
-    warn("subfolder storage", error);
+    warn("subfolder di folder shared", error);
   }
 }
 
@@ -543,8 +718,9 @@ function startsWithShebang(file) {
 }
 
 /**
- * Versi runtime di server harus sama dengan deploy.json (Node: mayor; PHP dan Python: mayor.minor,
- * karena wheel di vendor/ dibangun untuk satu versi Python). App binary tidak butuh runtime.
+ * The server must have the runtime of deploy.json (Node: major; PHP and Python: major.minor, because the wheels in vendor/
+ * are built for one version of Python). PHP: all of its packages, because the CLI alone answers as well when PHP-FPM or an
+ * extension is missing. Binary apps need no runtime.
  * @param {PlatformPaths} paths
  * @param {System} sys
  * @param {import("./manifest.js").ServiceManifest} manifest
@@ -559,8 +735,7 @@ function checkRuntime(paths, sys, manifest) {
     const version = sys.run(`${home}/bin/node`, ["--version"]).stdout.trim();
     found = /^v(\d+)\./.exec(version)?.[1] ?? "";
   } else if (spec.lang === "php") {
-    // Lewat pembungkus php yang dipakai ExecStart/worker/release dan PHP_BINARY: tanpa pembungkus = belum terpasang.
-    found = sys.run(phpBinary(paths, spec.version), ["-r", 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;']).stdout.trim();
+    if (installedPhp({ paths, sys }, spec.version) !== null) found = spec.version;
   } else {
     const version = sys.run(`${paths.pythonPrefix}${spec.version}`, ["--version"]).stdout.trim();
     found = /^Python (\d+\.\d+)\./.exec(version)?.[1] ?? "";
@@ -749,15 +924,38 @@ function snapshot(paths, name, app) {
   };
 }
 
+/** A step in a stack trace of PHP, not a numbered line of the app itself. */
+const TRACE_LINE_RE = /^\s*#\d+ (?:\/|\[internal function\]|\{main\}|phar:\/\/)/;
+
+/**
+ * What a unit wrote last, in the log of the deployment. One error of a PHP framework has more lines of stack trace
+ * ("#12 /srv/…") than are printed here, and the message is above them: those lines are left out.
+ * @param {System} sys
+ * @param {string} unit
+ * @param {boolean} isPhp
+ * @param {string} command shows the whole log
+ */
+function logLastLines(sys, unit, isPhp, command) {
+  sys.log(`[deploy] log terakhir ${unit}:`);
+  const { stdout } = sys.run("journalctl", ["-u", unit, "-n", "400", "--no-pager", "-o", "cat"]);
+  if (stdout.trim() === "") return;
+  const all = stdout.trimEnd().split("\n");
+  const lines = isPhp ? all.filter((line) => !TRACE_LINE_RE.test(line)) : all;
+  if (lines.length > 0) sys.log(lines.slice(-40).join("\n"));
+  if (lines.length < all.length) sys.log(`[deploy] Baris jejak PHP (#0, #1, dan seterusnya) tidak ditampilkan. Log lengkapnya ada di halaman Log aplikasi ini di panel, atau: ${command}`);
+}
+
 /**
  * Kembalikan kondisi sebelum activate(). Error di sini hanya dicatat, supaya error aslinya
  * tetap yang dilaporkan. In a frozen space nothing is started: the units are only enabled, by which freezing knows that
  * they belong to the version that is current again (stopApp in space-freeze.js).
  * @param {DeployOptions & { app: AppPaths, name: string }} ctx
  * @param {Snapshot} before
+ * @param {Manifest} failed of the version that did not work
  */
-async function restore(ctx, before) {
+async function restore(ctx, before, failed) {
   const { sys, app, paths, name } = ctx;
+  const isPhp = failed.type === "php";
   const frozen = knownFrozen(paths, name);
   const attempt = async (/** @type {string} */ label, /** @type {() => unknown} */ fn) => {
     try {
@@ -767,9 +965,7 @@ async function restore(ctx, before) {
     }
   };
   if (isService(before.manifest) || fs.existsSync(app.dropIn)) {
-    sys.log(`[deploy] log terakhir ${app.unit}:`);
-    const logs = sys.run("journalctl", ["-u", app.unit, "-n", "40", "--no-pager", "-o", "cat"]);
-    if (logs.stdout.trim()) sys.log(logs.stdout.trimEnd());
+    logLastLines(sys, app.unit, isPhp, `sudo shiplite logs ${name}`);
   }
   await attempt("current", () => pointCurrent(app, before.release));
   // Back to what the restored version needs: a service that was briefly a static site is closed again, and the other way.
@@ -792,9 +988,7 @@ async function restore(ctx, before) {
   for (const worker of installedWorkers(paths, name)) {
     const unit = workerUnit(name, worker);
     if (workerHealthy(sys, unit)) continue;
-    sys.log(`[deploy] log terakhir ${unit}:`);
-    const logs = sys.run("journalctl", ["-u", unit, "-n", "40", "--no-pager", "-o", "cat"]);
-    if (logs.stdout.trim()) sys.log(logs.stdout.trimEnd());
+    logLastLines(sys, unit, isPhp, `sudo shiplite logs ${name} --worker ${worker}`);
   }
   await attempt("worker", async () => {
     await restoreWorkers(ctx, name, before.workers, before.release !== null && !frozen);
@@ -892,7 +1086,7 @@ export async function deploy(opts) {
     } catch (error) {
       const failure = failureOf(ctx, error);
       sys.log(`[deploy] GAGAL: ${failure.message}`);
-      await restore(ctx, before);
+      await restore(ctx, before, manifest);
       fs.rmSync(dir, { recursive: true, force: true });
       writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: failure.message.slice(0, 300) }] });
       throw failure;
@@ -912,6 +1106,7 @@ export async function deploy(opts) {
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);
     return owner;
   });
+  removeUnusedFranken(opts);
   measureSoon(opts, space);
 }
 
@@ -970,16 +1165,25 @@ export async function rollback(opts) {
     const manifest = readManifestIn(path.join(app.releases, target.release), name);
     if (manifest === null) throw new DeployError(`deploy.json release ${target.release} rusak`);
     checkOldRelease(path.join(app.releases, target.release), target.release);
+    // A release from before 0.6.1 ran without the PHP packages, so nothing says that they are there.
+    if (manifest.type === "php") checkRuntime(paths, sys, manifest);
     // Another space may have taken a domain or the port since. Within the space the health check and Caddy decide, as before.
     const taken = [...suffixProblems(manifest.domains), ...foreignConflicts(ctx.paths, manifest)];
     if (taken.length > 0) throw new DeployError(`rollback ditolak:\n  - ${taken.join("\n  - ")}`);
+    // Before activate(): what fails here has not touched the running version, so that one is not restarted.
+    try {
+      writePhpFiles({ paths, sys }, path.join(app.releases, target.release), manifest);
+      giveSharedBack(sys, app, manifest);
+    } catch (error) {
+      throw failureOf(ctx, error);
+    }
     const current = readActiveManifest(paths, name);
     const before = snapshot(paths, name, app);
     try {
       await activate(ctx, manifest, target.release);
     } catch (error) {
       const failure = failureOf(ctx, error);
-      await restore(ctx, before);
+      await restore(ctx, before, manifest);
       throw failure;
     }
     const ref = { ...target, at: sys.now().toISOString() };

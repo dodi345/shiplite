@@ -2,6 +2,7 @@
 // Daftar app di /srv/apps: lokasi file per app, manifest aktif, dan state deploy.
 import fs from "node:fs";
 import path from "node:path";
+import { DeployError } from "./errors.js";
 import { NAME_RE, parseManifest } from "./manifest.js";
 import { must } from "./system.js";
 
@@ -118,6 +119,30 @@ export function protectReleases(sys, app, served) {
   if (!fs.existsSync(app.releases)) return;
   if (process.getuid?.() === 0) must(sys.run, "chown", [`root:${app.user}`, app.releases]);
   fs.chmodSync(app.releases, (served ?? servesFiles(app)) ? 0o755 : 0o750);
+}
+
+/** The paths of the folders above a relative path, from the top. @param {string} rel */
+export const foldersAbove = (rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
+
+/** @param {string} folder relative to shared/ */
+export const notAFolder = (folder) => new DeployError(`shared/${folder} bukan folder biasa; periksa folder itu di server`);
+
+/**
+ * The folders above a nested shared folder, in shared/: of root, and the app can only pass through. One that belonged to
+ * the app before may hold links it made, so each is closed before anything in it is looked at.
+ * @param {System} sys
+ * @param {AppPaths} app
+ * @param {string} shared
+ */
+export function makeSharedParents(sys, app, shared) {
+  for (const parent of foldersAbove(shared)) {
+    const folder = path.join(app.shared, parent);
+    const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+    if (stat === undefined) fs.mkdirSync(folder, { mode: 0o700 });
+    else if (!stat.isDirectory()) throw notAFolder(parent);
+    must(sys.run, "chown", [`root:${app.user}`, folder]);
+    fs.chmodSync(folder, 0o750);
+  }
 }
 
 const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang bisa membaca.

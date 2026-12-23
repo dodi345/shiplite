@@ -12,5 +12,7 @@ SyslogIdentifier=shiplite-backup
 Nice=10
 IOSchedulingClass=idle
 MemoryMax=300M
+# Kehabisan memori mematikan satu proses, misalnya tar untuk satu app; backup app lainnya tetap jalan.
+OOMPolicy=continue
 # Termasuk menunggu backup manual yang sedang jalan (paling lama 30 menit).
 TimeoutStartSec=1h30min

@@ -93,8 +93,11 @@ const USES = {
     script: `python3 -m venv ${HOME}/python && echo ${HOME}/python/bin >> "$GITHUB_PATH" && ${expectVersion("python3 -c 'import platform; print(platform.python_version())'")}`,
   },
   "actions/setup-go": { version: "go-version", script: expectVersion("go env GOVERSION | sed s/^go//") },
-  // Ubuntu's PHP, whatever version is asked for: it only runs Composer here. The app runs on the server's own PHP.
-  "shivammathur/setup-php": { version: "php-version", script: 'php -r "echo PHP_VERSION, PHP_EOL;" && composer --version' },
+  // Composer checks the lock file against the PHP that runs it, so this has to be the version that was asked for.
+  "shivammathur/setup-php": {
+    version: "php-version",
+    script: `mkdir ${HOME}/php && ln -s "/usr/bin/php$WANTED" ${HOME}/php/php && echo ${HOME}/php >> "$GITHUB_PATH" && ${expectVersion(`${HOME}/php/php -r 'echo PHP_VERSION;'`)} && composer --version`,
+  },
 };
 
 /** @param {any[]} steps @throws {Error} a step has a key this runner would silently ignore */

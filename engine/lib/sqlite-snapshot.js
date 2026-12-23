@@ -8,12 +8,23 @@
 // Keluaran: satu baris JSON { ok, integrity, bytes } atau { ok: false, error }.
 import fs from "node:fs";
 import { backup, DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+
+/** How long to wait for an app that is writing right now. */
+const WAIT_MS = 10_000;
 
 const [source, target] = process.argv.slice(2);
 try {
   if (!source || !target) throw new Error("pemakaian: sqlite-snapshot <sumber> <tujuan>");
-  const db = new DatabaseSync(source);
+  // mode=rw: never make a file that is gone by now.
+  const address = pathToFileURL(source);
+  address.searchParams.set("mode", "rw");
+  const db = new DatabaseSync(address, { timeout: WAIT_MS });
   try {
+    // One read transaction for the whole copy. Without it SQLite starts again after every write of the app, and never
+    // finishes for a large database that is written to all the time. With WAL the app goes on writing meanwhile; without
+    // WAL its writes wait until the copy is done.
+    db.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
     await backup(db, target);
   } finally {
     db.close();
