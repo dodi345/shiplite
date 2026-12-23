@@ -362,11 +362,18 @@ describe("github-setup", () => {
     github.repos.delete(REPO);
     repo().push({ "package.json": "{}\n", "src/index.js": "// code\n" });
     writeAppOrigin(env.paths, "words", { repo: null });
+    repo().organizationSecrets = [];
     const at = (/** @type {any} */ request) => request.path.endsWith("/actions/organization-secrets");
     github.hook = (request) => (at(request) ? answer(403, { message: "API rate limit exceeded" }) : undefined);
     refused(await setup(), /Aman dijalankan lagi/);
     github.hook = (request) => (at(request) ? answer(403, { message: "Resource not accessible by integration" }) : undefined);
     ok(await setup());
+  });
+
+  it("repository of a personal account: organisation secrets are never requested, GitHub refuses that with 422", async () => {
+    assert.equal((await call({ op: "app-register", name: "kata", port: 4501, key: false, origin: { repo: { id: REPO } } })).ok, true);
+    assert.equal(readAppOrigin(env.paths, "kata").repo?.id, REPO);
+    assert.equal(github.requests.some((request) => request.path.endsWith("/actions/organization-secrets")), false);
   });
 
   it("a bound app cannot be moved to another repository from the panel", async () => {

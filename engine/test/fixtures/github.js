@@ -280,7 +280,8 @@ export class FakeContents {
     }
     if (area === "actions" && rest[0] === "organization-secrets" && method === "GET") {
       if (!can("secrets")) return refused;
-      if (this.organizationSecrets === null) return missing();
+      // Measured on github.com on 2026-12-23: a repository of a personal account gets 422, not 404.
+      if (this.organizationSecrets === null) return answer(422, { message: "Validation Failed" });
       const from = (Number(query.page ?? 1) - 1) * Number(query.per_page ?? 30);
       const page = this.organizationSecrets.slice(from, from + Number(query.per_page ?? 30));
       return answer(200, { total_count: this.organizationSecrets.length, secrets: page.map((name) => ({ name })) });
@@ -414,7 +415,10 @@ export function fakeGithub(options = {}) {
       return answer(200, { total_count: repos.length, repositories: repos.slice(start, start + size) });
     }
     const byId = repos.find((r) => path === `/repositories/${r.id}`);
-    if (method === "GET" && byId !== undefined) return answer(200, { default_branch: "main", archived: false, disabled: false, ...byId });
+    if (method === "GET" && byId !== undefined) {
+      const owner = { login: byId.full_name.split("/")[0], type: contents(byId.id).organizationSecrets === null ? "User" : "Organization" };
+      return answer(200, { default_branch: "main", archived: false, disabled: false, owner, ...byId });
+    }
     const [, owner = "", name = ""] = /^\/repos\/([^/]+)\/([^/]+)/.exec(path) ?? [];
     if (github.oldNames.has(`${owner}/${name}`)) return answer(301, { message: "Moved Permanently" });
     const repo = repos.find((r) => r.full_name === `${owner}/${name}`);

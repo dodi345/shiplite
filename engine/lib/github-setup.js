@@ -22,7 +22,7 @@ import { sealSecret } from "./sealed-box.js";
 /** @typedef {import("./github.js").Permissions} Permissions */
 /** @typedef {import("./registry.js").AppRepo} AppRepo */
 /** @typedef {import("./github-admin.js").GithubContext & { detectIp?: () => Promise<string> }} SetupContext */
-/** @typedef {{ id: number, fullName: string, branch: string, archived: boolean, path: string }} Repo branch: the default branch; path: API path prefix */
+/** @typedef {{ id: number, fullName: string, branch: string, archived: boolean, organization: boolean, path: string }} Repo branch: the default branch; organization: owned by one, not by a person; path: API path prefix */
 /** @typedef {{ path: string, type: string, mode: string, sha: string, size: number }} TreeEntry */
 /** @typedef {{ host: string, hostKey: string, port: number }} ServerAddress */
 
@@ -63,8 +63,9 @@ async function readRepo(client, id) {
   const raw = await client.request("GET", `/repositories/${id}`);
   const { id: actual, fullName } = checkRepo(raw);
   const { default_branch: branch } = raw;
-  if (actual !== id || typeof branch !== "string" || branch === "" || branch.length > 255) throw unknownAnswer("repositori");
-  return { id, fullName, branch, archived: raw.archived === true || raw.disabled === true, path: `/repos/${fullName}` };
+  const owner = raw.owner?.type;
+  if (actual !== id || typeof branch !== "string" || branch === "" || branch.length > 255 || typeof owner !== "string") throw unknownAnswer("repositori");
+  return { id, fullName, branch, archived: raw.archived === true || raw.disabled === true, organization: owner === "Organization", path: `/repos/${fullName}` };
 }
 
 /** Like readRepo, for operations that are going to write. @param {RepoClient} client @param {number} id */
@@ -238,6 +239,8 @@ async function ownSecrets(client, repo) {
  */
 async function deploySecrets(client, repo) {
   const own = await ownSecrets(client, repo);
+  // GitHub refuses the question with 422 for a repository of a personal account.
+  if (!repo.organization) return { own, shared: [] };
   /** @type {unknown[]} */
   const names = [];
   try {
@@ -248,7 +251,7 @@ async function deploySecrets(client, repo) {
       if (some.length < 100) break;
     }
   } catch (error) {
-    // A personal repository, or an organisation that does not let the App see them.
+    // An organisation that does not let the App see them.
     if (!(error instanceof GithubError) || (error.code !== "forbidden" && error.code !== "not_found")) throw error;
   }
   return { own, shared: SECRETS.filter((name) => names.includes(name)) };

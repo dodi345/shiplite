@@ -228,6 +228,12 @@ function Row({ repo: { id, fullName, private: isPrivate, pushedAt, app } }: { re
           {pushedAt === null ? "Belum ada push" : `Push terakhir ${ago(pushedAt)}`}
         </span>
       </div>
+      {/* Only shows that the row can be chosen: the link in the name covers the whole row. */}
+      {app === null && (
+        <span className="btn sm" aria-hidden="true">
+          Pilih
+        </span>
+      )}
       {app !== null && (
         <span className="sm-t">
           Dipakai <Link to={`/apps/${app}`}>{app}</Link>
