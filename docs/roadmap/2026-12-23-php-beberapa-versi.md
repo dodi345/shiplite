@@ -149,5 +149,6 @@ Di container Ubuntu 24.04 dengan systemd, memakai unit `app@.service` dari 0.6:
 - **Repositori PHP tetap terpasang** selama masih ada paket darinya, misalnya `libpcre2-8-0` setelah versi PHP terakhir dihapus. Tanpa sumber itu, pustaka tersebut tidak mendapat pembaruan keamanan. Versinya tidak diturunkan, karena program lain dapat terganggu.
 - **Tanpa `composer.lock`, versi yang diusulkan adalah yang tertinggi kedua.** Kecocokan pustaka tidak dapat diperiksa, dan sebagian belum mendukung versi terbaru.
 - **Folder data boleh bertingkat**, dan satu aturan menentukan mana yang dapat dibuka pengunjung (`engine/README.md` bagian 3). Kode PHP di dalamnya tidak pernah dijalankan. Basis data SQLite, cadangan SQL, dan salinan kode PHP tidak pernah disajikan.
+- **Aturan apt mencakup semua paket PCRE2** (`libpcre2-*`), bukan hanya `libpcre2-8-0`. Di server yang memiliki `libpcre2-dev`, PHP tidak dapat dipasang jika hanya satu paketnya yang diganti. Paket yang belum terpasang tidak ditambahkan.
 - **Field baru `path_param`** untuk aplikasi PHP lama yang membaca alamat dari `index.php?url=…`.
 - **Folder data yang diusulkan ikut diusulkan untuk cadangan harian**, tanpa cache dan log. Basis data SQLite di dalamnya disalin dengan aman walaupun aplikasi sedang menulis.

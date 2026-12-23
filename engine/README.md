@@ -1021,8 +1021,8 @@ sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release akti
 - `setup.json` mencatat pilihan pemilik. Entri yang tercatat tapi sudah tidak didukung dilewati dengan
   peringatan `!` beserta cara menghapusnya (`sudo shiplite runtime remove …`); `install.sh` tidak ikut gagal.
 - **Memasang PHP:** `sudo shiplite runtime add php 8.4` memasang PHP-FPM, perintah `php8.4`, dan semua ekstensi di bagian 3.
-  Shiplite menambahkan sumber paketnya beserta kuncinya, dan membatasinya: hanya paket PHP dan pustaka `libpcre2-8-0` yang
-  menggantikan paket Ubuntu. needrestart ikut dipasang; ia memulai ulang app dan layanan lain setelah pembaruan otomatis.
+  Shiplite menambahkan sumber paketnya beserta kuncinya, dan membatasinya: hanya paket PHP dan pustaka PCRE2 (`libpcre2-*`)
+  yang menggantikan paket Ubuntu. needrestart ikut dipasang; ia memulai ulang app dan layanan lain setelah pembaruan otomatis.
 - **Memperbarui PHP sekarang juga:** `sudo shiplite runtime update php 8.4`. App yang masih memakai PHP lama dimulai ulang
   satu per satu dengan health check, dan yang gagal disebut di akhir. Paket PHP tidak dapat dikembalikan ke versi sebelumnya.
 - **Menghapus PHP:** `sudo shiplite runtime remove php 8.4` hanya menghapus paket versi itu. Sesudah versi PHP yang terakhir

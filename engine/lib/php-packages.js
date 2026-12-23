@@ -28,12 +28,16 @@ const APT_OPTIONS = [
   "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 ];
 
-/** The repository is for PHP only: from Ubuntu's own packages it replaces nothing but libpcre2-8-0, which PHP needs newer. */
+/**
+ * The repository is for PHP only: from Ubuntu's own packages it replaces nothing but the library PCRE2, which PHP needs
+ * newer. All its packages, because libpcre2-dev needs exactly the version of libpcre2-8-0: with only that one replaced,
+ * PHP cannot be installed on a server that has libpcre2-dev. What is not installed is not added.
+ */
 const PIN = `Package: *
 Pin: origin packages.sury.org
 Pin-Priority: 100
 
-Package: php-common php8.* libpcre2-8-0
+Package: php-common php8.* libpcre2-*
 Pin: origin packages.sury.org
 Pin-Priority: 600
 `;

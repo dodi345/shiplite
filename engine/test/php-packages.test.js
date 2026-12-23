@@ -113,7 +113,7 @@ describe("installPhp", () => {
     assert.equal(
       fs.readFileSync(pinFile(), "utf8"),
       "Package: *\nPin: origin packages.sury.org\nPin-Priority: 100\n\n" +
-        "Package: php-common php8.* libpcre2-8-0\nPin: origin packages.sury.org\nPin-Priority: 600\n",
+        "Package: php-common php8.* libpcre2-*\nPin: origin packages.sury.org\nPin-Priority: 600\n",
     );
     for (const file of files) assert.equal(fs.statSync(file).mode & 0o777, 0o644, file);
     assert.deepEqual(aptFiles().sort(), ["shiplite-php", "shiplite-php.sources"]);
@@ -365,7 +365,7 @@ describe("another PHP repository on the server", () => {
       const file = addSource(name, text);
       assert.equal(await installPhp(ctx, "8.4"), "8.4.29");
       assert.deepEqual(traces(), [pinFile(), maskFile()], text);
-      assert.match(fs.readFileSync(pinFile(), "utf8"), /^Package: php-common php8\.\* libpcre2-8-0\nPin: origin packages\.sury\.org\nPin-Priority: 600$/m);
+      assert.match(fs.readFileSync(pinFile(), "utf8"), /^Package: php-common php8\.\* libpcre2-\*\nPin: origin packages\.sury\.org\nPin-Priority: 600$/m);
       assert.ok(fake.logs.includes(`! ${file} sudah berisi repositori packages.sury.org, jadi berkas itu yang dipakai.`), fake.logs.join("\n"));
       removePhp(ctx, "8.4");
       assert.deepEqual(traces(), [pinFile()]);

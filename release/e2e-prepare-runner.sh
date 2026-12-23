@@ -15,5 +15,6 @@ sudo mkdir -p /etc/needrestart/conf.d
 echo '$nrconf{override_rc}{qr(^(?!app(-worker)?@))} = 0;' | sudo tee /etc/needrestart/conf.d/90-ci.conf
 
 sudo apt-get update -q
+# GitHub's image also has libpcre2-dev. It stays: a real server can have it too, and PHP must install beside it.
 # One PHP of Ubuntu, with its service and dozens of extensions.
 sudo apt-get purge -y -q 'php*' > /dev/null
