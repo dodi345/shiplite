@@ -129,11 +129,12 @@ describe("kunci privat yang salah", () => {
     const server = generateBackupKeys();
     const other = generateBackupKeys();
     const header = headerOf(await encrypted(server.publicKey, "x"));
+    // Started one by one: a rejection nobody waits for yet fails the whole run.
     for (const request of [
-      checkPrivateKey(other.privateKey, server.publicKey),
-      fileKeyFor(other.privateKey, server.publicKey, header),
+      () => checkPrivateKey(other.privateKey, server.publicKey),
+      () => fileKeyFor(other.privateKey, server.publicKey, header),
     ]) {
-      const message = await failure(request);
+      const message = await failure(request());
       expect(message).toMatch(/^Kunci privat tidak cocok/);
       expect(message).not.toContain(other.privateKey.slice(9, 20));
     }
