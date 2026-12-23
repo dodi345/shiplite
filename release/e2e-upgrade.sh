@@ -137,12 +137,25 @@ untouched() {
   site_answers "$stage"
 }
 
+# The front page of a static site through Caddy. Right after a first deployment Caddy still makes the certificate and ends
+# the handshake (curl: 35). Only that is tried again: a wrong answer, such as 403, fails at once.
+site_page() {
+  local code try
+  for try in {1..15}; do
+    code=0
+    curl -fsS --max-time 10 --cacert /usr/local/share/ci-s3-ca.crt --resolve "$1.example.test:443:127.0.0.1" "https://$1.example.test/" || code=$?
+    if [[ "$code" != 35 ]]; then return "$code"; fi
+    echo "    no certificate for $1 yet (try $try)" >&2
+    sleep 2
+  done
+  return 35
+}
+
 # Caddy reads the files of a static site itself.
 site_answers() {
   local page site
   for site in "${SITES[@]}"; do
-    page="$(curl -fsS --max-time 10 --cacert /usr/local/share/ci-s3-ca.crt --resolve "$site.example.test:443:127.0.0.1" "https://$site.example.test/")" \
-      || fail "$site tidak menjawab setelah $1"
+    page="$(site_page "$site")" || fail "$site tidak menjawab setelah $1"
     if [[ "$page" != *"static site"* ]]; then fail "$site menjawab halaman lain setelah $1"; fi
   done
 }

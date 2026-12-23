@@ -223,9 +223,18 @@ answer() {
   curl -fsS --max-time 20 "http://127.0.0.1:${PORT[$1]}$2" || fail "$1 does not answer $2"
 }
 
-# Status of the app through Caddy.
+# Status of the app through Caddy. Right after a first deployment Caddy still makes the certificate and ends the handshake
+# (curl: 35). Only that is tried again.
 through_caddy() {
-  curl -sS --max-time 20 --cacert "$CA" --resolve "$(domain "$1"):443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$(domain "$1")/health"
+  local code status try
+  for try in {1..15}; do
+    code=0
+    status="$(curl -sS --max-time 20 --cacert "$CA" --resolve "$(domain "$1"):443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$(domain "$1")/health")" || code=$?
+    if [[ "$code" != 35 ]]; then break; fi
+    echo "    no certificate for $1 yet (try $try)" >&2
+    sleep 2
+  done
+  printf '%s' "$status"
 }
 
 # Open Variabel and Perintah of an app for some minutes. This can wait for the next 2FA code. Argument: app.
