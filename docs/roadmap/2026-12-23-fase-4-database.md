@@ -1,8 +1,8 @@
 # Shiplite Fase 4: Database (rancangan teknis)
 
-Status: **menunggu persetujuan pemilik.** Ditulis 2026-12-23 atas permintaannya ("iya, tulis"). Isinya dicocokkan dengan kode
-`v0.6.0` yang sedang dikerjakan. Rilis sasaran: `v0.7.0`, sesudah Ruang dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah
-server).
+Status: **disetujui pemilik** pada 2026-12-23: rancangan pukul 19:56, alur Database sebelum Variabel pukul 23:21. Berikutnya
+pembuktian yang tersisa dan rencana kerja, yang memerlukan persetujuan sendiri sebelum ada kode. Isinya dicocokkan dengan kode
+`v0.6.0`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1` dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah server).
 
 ## Tujuan
 
@@ -56,10 +56,10 @@ user pake db local vm".
 
 ### 1. Dua jenis database
 
-| | Dibuat Shiplite | Dihubungkan |
+| | Buat di server ini | Pakai yang sudah ada |
 |---|---|---|
 | Letak | Server ini | Server ini (paket, Docker, pemasangan sendiri) atau layanan lain (Supabase, Neon, hosting) |
-| Yang diisi pengguna | Nama | Alamat, port, nama database, pengguna, kata sandi, atau satu alamat lengkap |
+| Yang diisi pengguna | Nama database saja. Pengguna dan kata sandi selalu otomatis | Alamat, port, nama database, pengguna, kata sandi, atau satu alamat lengkap |
 | Jenis yang didukung | PostgreSQL, MariaDB | PostgreSQL, MariaDB, MySQL |
 | Tes koneksi | ya | ya |
 | Cadangan | nyala | Pilihan. Diusulkan nyala jika di server ini, mati jika di layanan lain |
@@ -67,13 +67,16 @@ user pake db local vm".
 | Reset kata sandi, hapus database | ya | Tidak. **Lepaskan** hanya menghapus catatannya di Shiplite |
 
 - **MariaDB dipasang untuk aplikasi MySQL**, karena RAM-nya jauh lebih kecil dan berjalan dengan Laravel serta sebagian besar aplikasi MySQL.
-  Panel menamainya "MariaDB (untuk aplikasi MySQL)". Aplikasi yang harus memakai MySQL asli memakai jalur **Dihubungkan**.
+  Panel menamainya "MariaDB (untuk aplikasi MySQL)". Aplikasi yang harus memakai MySQL asli memakai jalur **Pakai yang sudah ada**.
 - Satu database milik satu ruang dan dapat dipakai beberapa aplikasi di ruang itu, misalnya API dan halaman adminnya.
+- **Setiap database memiliki satu pengguna sendiri.** Satu pengguna untuk semua database ditolak: satu aplikasi yang bocor akan
+  membuka data semua aplikasi.
 
 ### 2. Memasang layanan
 
-- Pengelola menekan **Pasang PostgreSQL** atau **Pasang MariaDB**, seperti memasang runtime. Setelah itu anggota setiap ruang dapat
-  membuat database sendiri.
+- Pengelola memasang PostgreSQL atau MariaDB dari menu Database, seperti memasang runtime, **atau langsung saat menambah aplikasi**
+  jika layanannya belum ada. Setelah itu anggota setiap ruang dapat membuat database sendiri. Anggota yang bukan pengelola
+  melihat bahwa layanan itu belum terpasang dan siapa yang dapat memasangnya.
 - Versi mengikuti Ubuntu 24.04: PostgreSQL 16 dan MariaDB 10.11. Unduhannya 91 MB dan 35 MB; ruang disk 353 MB dan 265 MB.
 - Sebelum memasang, panel menampilkan RAM yang tersedia dan perkiraan sesudahnya. Jika tersisa kurang dari 200 MB, panel
   memperingatkan dan meminta persetujuan terpisah.
@@ -83,15 +86,17 @@ user pake db local vm".
   mengubah pengaturannya.
 - **Jika MySQL sudah terpasang, MariaDB tidak dapat dipasang**, karena apt akan menghapus MySQL itu. Shiplite selalu memasang dengan
   larangan menghapus paket, dan memakai MySQL yang ada untuk database baru.
-- Jika port 5432 atau 3306 dipakai hal lain, misalnya Docker, pemasangan ditolak dan panel mengusulkan jalur **Dihubungkan**.
+- Jika port 5432 atau 3306 dipakai hal lain, misalnya Docker, pemasangan ditolak dan panel mengusulkan jalur **Pakai yang sudah ada**.
 - Melepas layanan hanya mungkin jika tidak ada database di dalamnya, dan hanya layanan yang dipasang Shiplite.
 
 ### 3. Pemisahan
 
 - Setiap database memiliki pengguna sendiri dengan kata sandi acak. Izin bawaan PostgreSQL yang membolehkan semua pengguna masuk ke
   semua database dicabut.
-- **PostgreSQL memperlihatkan nama semua database kepada setiap pengguna.** Karena itu nama aslinya netral, misalnya `d_k3f9x2`,
-  dan nama yang mudah dibaca hanya ada di panel. MariaDB tidak memperlihatkannya, tetapi memakai aturan yang sama.
+- **PostgreSQL memperlihatkan nama semua database kepada setiap pengguna.** Nama yang diketik pengguna tetap dipakai apa adanya,
+  karena aplikasi dan alat database memakainya. Di server yang dipakai bersama, panel menyebutkan hal ini saat membuat database
+  PostgreSQL. MariaDB tidak memperlihatkannya. Jika namanya sudah dipakai, ditambahkan akhiran, misalnya `toko_2`, dan panel
+  menampilkannya sebelum membuat. Nama penggunanya acak.
 - Batas koneksi per database: 15. Server kecil memiliki 40 seluruhnya. Pengelola dapat mengubahnya.
 - **Semua pekerjaan SQL dijalankan sebagai pemilik database itu, tidak pernah sebagai admin**: cadangan, pemulihan, dan impor.
   Berkas SQL dapat berisi perintah, dan admin database dapat menjalankan program di server.
@@ -101,18 +106,51 @@ user pake db local vm".
 
 ### 4. Menyambungkan ke aplikasi
 
-- Panel mengisi variabel aplikasi. Bentuknya dipilih dari `.env.example` dan framework:
+**Database adalah bagian sendiri, sebelum Variabel.** Permintaan pemilik: pilihannya jelas, isiannya terpisah, dan pengguna serta
+kata sandi database tidak masuk lewat `.env`.
 
-| Aplikasi | Variabel |
+| Pilihan saat menambah aplikasi | Yang diisi |
 |---|---|
-| Laravel, atau yang menyebut `DB_HOST` | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` |
-| Lainnya | `DATABASE_URL` |
+| Tidak pakai database | Tidak ada |
+| **Buat di server ini** | Nama database. Diisi lebih dahulu dari `DB_DATABASE` atau alamat di `.env.example`, dan dapat diubah |
+| **Pakai yang sudah ada** | Database Shiplite di ruang itu, atau alamat, port, nama, pengguna, dan kata sandi, atau satu alamat lengkap |
 
-- Nama variabel dapat diubah sebelum disimpan. Jika variabelnya sudah berisi, panel menyebut namanya dan meminta persetujuan
-  sebelum menggantinya. Aplikasi lalu dimulai ulang.
-- **Saat menambah aplikasi**, langkah Variabel mendapat pilihan **Database: tidak perlu, buat baru, atau pakai yang ada**, supaya
-  migrasi di deployment pertama langsung berjalan. Pilihan ini diusulkan jika repositori menyebut `DB_HOST` atau `DATABASE_URL`.
-- Untuk Laravel dengan SQLite, saran yang sekarang tetap ada; database server bukan bawaan.
+- Pilihan pertama diusulkan jika repositori tidak menunjukkan database server; Laravel dengan SQLite termasuk di sini. Tombol
+  **Tambah database** selalu ada, juga jika Shiplite tidak mengenali apa pun, dan juga untuk database kedua.
+- "Pakai yang sudah ada", bukan "eksternal", karena database yang dipasang sendiri di server yang sama juga masuk di sini.
+- Database dibuat dan koneksinya dites sebelum pull request dibuat, supaya migrasi di deployment pertama langsung berjalan. Jika
+  penambahan aplikasi dibatalkan, database itu tetap ada di menu Database dengan keterangan "belum dipakai".
+
+**Nama variabel**
+- Ditebak dengan urutan: `.env.example` (nama seperti `DB_HOST` atau `MYSQL_HOST`, dan nilai seperti `mysql://` atau `postgres://`),
+  `url = env("…")` milik Prisma, lalu framework dan pustaka (`mysql2`, `pg`, `PyMySQL`, `psycopg`).
+- Bentuknya dua: isian terpisah (`DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`) atau satu alamat
+  (`DATABASE_URL`). Jika aplikasi memakai keduanya, keduanya diisi untuk database yang sama.
+- Setiap nama dapat diubah. Nama yang tidak ada di `.env.example` diberi peringatan, bukan ditolak.
+
+**Menempel `.env`**
+- Baris database tidak masuk ke variabel. Baris lainnya masuk seperti biasa; **tempelan tidak ditolak seluruhnya**, karena satu berkas
+  dapat berisi puluhan variabel. Panel menyebut nama baris yang dikeluarkan, tidak pernah nilainya.
+
+| Pilihan database | Baris database di tempelan |
+|---|---|
+| Buat di server ini | Nama database mengisi isiannya jika masih kosong atau belum diubah. Alamat, pengguna, dan kata sandi dibuang |
+| Pakai yang sudah ada | Mengisi alamat, port, nama, pengguna, dan kata sandi, lalu dites |
+| Tidak pakai database | Panel menyebut bahwa ada baris database dan meminta pilihannya diperiksa. Alamat lokal mengusulkan "Buat di server ini", alamat lain "Pakai yang sudah ada" |
+
+- Alamat lokal adalah `localhost`, `127.0.0.1`, `::1`, dan nama tanpa titik seperti `mysql` atau `db`, yang biasa dipakai Docker.
+- Jika `DB_*` dan `DATABASE_URL` menunjuk database yang berbeda, panel menanyakan yang dipakai. Tambahan di belakang alamat, misalnya
+  `?schema=public`, dipertahankan.
+- Baris yang salah dikenali dapat dikembalikan dengan **Jadikan variabel biasa**.
+
+**Setelah aplikasi berjalan**
+- Variabel milik database terkunci di daftar variabel dengan keterangan "Diatur di Database". Mengubah, menghapus, atau menempelnya
+  ditolak, disertai tautan ke halaman database. Engine menolaknya juga, supaya terminal mengikuti aturan yang sama.
+- Kata sandi hanya berganti lewat reset. Mengganti database aplikasi dilakukan di halaman database, dengan persetujuan, lalu aplikasi
+  dimulai ulang.
+- Aplikasi yang sudah berjalan sebelum `v0.7.0` tidak berubah. Variabel databasenya tetap variabel biasa sampai pemiliknya memilih
+  **Hubungkan database** di halaman aplikasi.
+- Isi database tidak ikut lewat `.env`. Panel mengarahkannya ke Impor (bagian 7).
 - Build berjalan di GitHub, jadi **build tidak dapat membaca database di server ini**. Panduan menyebutnya.
 
 ### 5. Tes koneksi
@@ -156,7 +194,7 @@ user pake db local vm".
   **Pengaturan** (alamat, reset kata sandi, hapus).
 - **Tampilkan alamat** meminta kode 2FA dan tercatat di Aktivitas.
 - **Buka dari laptop:** perintah SSH siap salin dan isian untuk TablePlus atau DBeaver. Hanya bagi yang memiliki akses SSH ke server.
-- Reset kata sandi mengganti variabel di semua aplikasi yang memakainya, lalu memulai ulang aplikasi itu.
+- Reset kata sandi (hanya untuk database buatan Shiplite) mengganti variabel di semua aplikasi yang memakainya, lalu memulai ulang aplikasi itu.
 - Menghapus meminta nama database diketik, membuat cadangan terakhir, dan ditolak selama masih dipakai aplikasi.
 - Halaman aplikasi menampilkan database yang dipakainya. Menghapus aplikasi tidak menghapus databasenya, dan panel menyebutnya.
 - **Kondisi server** menampilkan layanan database dan RAM yang dipakainya, dengan warna sendiri di Pembagian RAM.
@@ -238,9 +276,11 @@ disarankan, dan panel menyebutnya.
 
 - Matriks akses 0.6 mencakup semua rute dan operasi database.
 - Tes di container dengan layanan sungguhan: pasang, buat, sambungkan, cadangkan, pulihkan, impor, reset kata sandi, hapus, untuk
-  PostgreSQL dan MariaDB; database di Docker dan MySQL paket lewat jalur **Dihubungkan**.
+  PostgreSQL dan MariaDB; database di Docker dan MySQL paket lewat jalur **Pakai yang sudah ada**.
 - Berkas SQL jahat: perintah shell, permintaan hak admin, dan akses ke database lain tidak berhasil.
 - Gagal di tengah pemulihan, disk penuh, layanan mati, dan sandi salah: aplikasi tetap memakai database lama, dan pesannya jelas.
+- Tempelan `.env` dari Laravel, Prisma, Django, dan PHP tanpa framework: baris database dikenali, baris lain utuh, dan variabel yang
+  mirip (`MAIL_PASSWORD`, `REDIS_URL`) tidak ikut dikeluarkan. Mengubah variabel yang terkunci ditolak di panel dan di terminal.
 - Kata sandi tidak muncul di log, daftar proses, riwayat pekerjaan, notifikasi, atau pesan galat.
 - Database 1 GB dicadangkan dan dipulihkan di server 1 GB tanpa kehabisan RAM.
 - Tes 0.6 lolos tanpa diubah pada server tanpa database. Halaman baru diperiksa di 360, 800, dan 1280 px, terang dan gelap.
@@ -253,7 +293,7 @@ disarankan, dan panel menyebutnya.
   peringatan sebelum memasang, dan batas koneksi.
 - **Satu layanan dipakai bersama.** Query berat satu aplikasi memperlambat yang lain. Panel menampilkan jumlah koneksi; pemisahan
   penuh memerlukan server lain.
-- **Database aplikasi lama tidak cocok dengan MariaDB.** Jalur **Dihubungkan** tetap menerima MySQL asli.
+- **Database aplikasi lama tidak cocok dengan MariaDB.** Jalur **Pakai yang sudah ada** tetap menerima MySQL asli.
 - **Pemulihan memerlukan ruang disk dua kali.** Diperiksa lebih dahulu dan ditolak dengan angka yang jelas.
 
 ## Pengaruh ke fase lain
