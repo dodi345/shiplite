@@ -21,8 +21,11 @@ if [[ -z "$jobs" ]]; then echo "no job failed"; exit 0; fi
 
 others=0
 while IFS=$'\t' read -r id conclusion name; do
-  # Into a variable first: with "grep -q" at the end of a pipe, gh could fail because nobody reads on.
-  log="$(gh api "repos/$GH_REPO/actions/jobs/$id/logs" 2> /dev/null || true)"
+  # "gh api" refuses the colours in a log (seen with 2.106), and "gh run view" of older versions leaves the log empty: the
+  # second is for those. Into a variable first: with "grep -q" at the end of a pipe, gh could fail because nobody reads on.
+  log="$(gh run view "$RUN" --job "$id" --log || true)"
+  if [[ -z "$log" ]]; then log="$(gh api "repos/$GH_REPO/actions/jobs/$id/logs" || true)"; fi
+  if [[ -z "$log" ]]; then echo "the log cannot be read: $name"; fi
   if [[ "$conclusion" == "failure" && "$log" == *"$REASON"* ]]; then
     echo "port conflict on GitHub's machine: $name"
   else
