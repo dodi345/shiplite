@@ -357,9 +357,9 @@ main:focus {
 }
 .shell main {
   width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 32px 40px 80px;
+  /* Next to the sidebar, not in the middle of what is left. The limit only matters on very wide screens. */
+  max-width: 1720px;
+  padding: 24px 20px 80px;
 }
 
 .crumb {
@@ -1200,10 +1200,6 @@ summary {
 }
 
 /* Tambah aplikasi: tiga langkah dan pilihan bahasa. */
-.wiz {
-  max-width: 720px;
-  margin: 0 auto;
-}
 .steps {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1584,9 +1580,6 @@ dialog::backdrop {
 /* ---- Layar sempit --------------------------------------------------------------------------- */
 
 @media (width < 1080px) {
-  .shell main {
-    padding: 26px 24px 80px;
-  }
   .grid2 {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2187,6 +2180,67 @@ dialog[open]::backdrop,
 .steps-now {
   display: none;
 }
+/* Beside the page: the same two columns as the page of an app. */
+@media (width >= 1080px) {
+  .new-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 0 20px;
+    align-items: start;
+  }
+  .new-cols > div > :first-child,
+  .new-cols > div > form:first-child > .card:first-child {
+    margin-top: 0;
+  }
+  .new-steps {
+    position: sticky;
+    top: 20px;
+    order: 1;
+    padding: 6px 22px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+  .new-steps .steps {
+    display: block;
+    margin: 0;
+    counter-reset: step;
+  }
+  .new-steps .steps li {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 13px 0;
+    border-top: 1px solid var(--line);
+    counter-increment: step;
+  }
+  .new-steps .steps li:first-child {
+    border: 0;
+  }
+  .new-steps .steps li::before {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--line2);
+    border-radius: 50%;
+    font-size: 13px;
+    content: counter(step);
+  }
+  .new-steps .steps li.done::before {
+    border-color: transparent;
+    background: var(--soft);
+    color: var(--accent);
+    content: "\2713" / "";
+  }
+  .new-steps .steps li[aria-current]::before {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--card);
+  }
+}
 .new-search {
   flex: 1;
   max-width: none;
@@ -2253,7 +2307,7 @@ dialog[open]::backdrop,
 .new-env:empty {
   display: none;
 }
-.wiz > .new-paste > .pad {
+.new-cols > div > .new-paste > .pad {
   padding-inline: 0;
 }
 .new-stages p {

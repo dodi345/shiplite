@@ -27,10 +27,15 @@ export function durationText(ms: number): string {
   return `${Math.floor(hours / 24)} hari`;
 }
 
+const CERT_MISSING = /ALERT_INTERNAL_ERROR$/;
+/** Caddy answers, but has no certificate for the domain (yet). */
+export const isCertMissing = (error: string | null): boolean =>
+  error !== null && CERT_MISSING.test(error);
+
 const CERT_WORDS: [RegExp, string][] = [
   [/^ECONNREFUSED$/, "Caddy tidak menjawab di port 443"],
   [/^(ECONNRESET|EPIPE)$/, "Koneksi terputus sebelum sertifikat diterima"],
-  [/ALERT_INTERNAL_ERROR$/, "Caddy belum memiliki sertifikat untuk domain ini"],
+  [CERT_MISSING, "Caddy belum memiliki sertifikat untuk domain ini"],
   [/^CERT_HAS_EXPIRED$/, "Sertifikat sudah kedaluwarsa"],
   [/^CERT_NOT_YET_VALID$/, "Sertifikat belum berlaku"],
   [/^ERR_TLS_CERT_ALTNAME_INVALID$/, "Sertifikat yang disajikan bukan untuk domain ini"],

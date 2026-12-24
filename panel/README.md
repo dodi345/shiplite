@@ -98,7 +98,7 @@ Monitor jalan di proses panel yang sama, tiap menit:
 | Deploy gagal / rollback | hasil deploy terakhir | kritis / peringatan |
 | RAM hampir habis | tersedia < 10% selama 5 menit (pulih ≥ 15%) | peringatan |
 | Disk hampir penuh | terpakai ≥ 85% (≥ 95% kritis; pulih < 80%) | peringatan |
-| Sertifikat | dicek tiap 12 jam di Caddy lokal: < 14 hari (< 7 kritis) atau error | peringatan / kritis |
+| Sertifikat | dicek tiap 12 jam di Caddy lokal: < 14 hari (< 7 kritis) atau error (belum ada sertifikat: setelah 10 menit); yang bermasalah dicek lagi tiap 5 menit | peringatan / kritis |
 | Agent | tidak bisa dihubungi 3 menit | kritis |
 | Tunnel panel | terputus dua pemeriksaan berturut-turut | kritis |
 | Backup off-site | gagal, atau tidak ada yang berhasil > 26 jam | kritis / peringatan |

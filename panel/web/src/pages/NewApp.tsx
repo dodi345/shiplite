@@ -234,72 +234,77 @@ export function NewAppPage() {
               : TITLES[step](app)
         }
       />
-      <StepList steps={steps} place={place} />
-      {app === null && !manual && repoId === null && <RepoStep />}
-      {manual && (
-        <InfoStep
-          key="new"
-          registered={null}
-          reserved={null}
-          form={null}
-          dns={[]}
-          busy={wanted !== null}
-          onDone={(form, dns) => setWanted({ form, dns, repo: null, framework: null })}
-        />
-      )}
-      {user && <InUse app={user} />}
-      {repoId !== null && !user && (
-        <Inspected key={repoId} state={repository}>
-          {(inspection) => {
-            const owner = appOfFile(inspection, apps);
-            return owner ? (
-              <AppThere
-                app={owner}
-                repo={inspection.repo.fullName}
-                checking={repository.loading}
-                onCheck={repository.reload}
-              />
-            ) : (
-              <InfoStep
-                registered={null}
-                reserved={null}
-                form={null}
-                dns={[]}
-                inspection={inspection}
-                busy={wanted !== null}
-                onDone={(form, dns) =>
-                  setWanted({
-                    form,
-                    dns,
-                    repo: inspection.repo,
-                    framework: form.language === inspection.language ? inspection.framework : null,
-                  })
-                }
-              />
-            );
-          }}
-        </Inspected>
-      )}
-      {app !== null && (
-        <Registered
-          key={app}
-          app={app}
-          step={step}
-          form={form}
-          dns={dns}
-          repo={repo}
-          deployKey={key?.name === app ? key : null}
-          keyLost={keyLost === app}
-          onKey={receiveKey}
-          onKeyLost={() => setKeyLost(app)}
-          onBusy={setPending}
-          onInfo={(info) => {
-            saveForm(info.form, info.dns, info.repo);
-            setMade(info);
-          }}
-          onLeave={leave}
-        />
-      )}
+      <div className="new-cols">
+        <StepList steps={steps} place={place} />
+        <div>
+          {app === null && !manual && repoId === null && <RepoStep />}
+          {manual && (
+            <InfoStep
+              key="new"
+              registered={null}
+              reserved={null}
+              form={null}
+              dns={[]}
+              busy={wanted !== null}
+              onDone={(form, dns) => setWanted({ form, dns, repo: null, framework: null })}
+            />
+          )}
+          {user && <InUse app={user} />}
+          {repoId !== null && !user && (
+            <Inspected key={repoId} state={repository}>
+              {(inspection) => {
+                const owner = appOfFile(inspection, apps);
+                return owner ? (
+                  <AppThere
+                    app={owner}
+                    repo={inspection.repo.fullName}
+                    checking={repository.loading}
+                    onCheck={repository.reload}
+                  />
+                ) : (
+                  <InfoStep
+                    registered={null}
+                    reserved={null}
+                    form={null}
+                    dns={[]}
+                    inspection={inspection}
+                    busy={wanted !== null}
+                    onDone={(form, dns) =>
+                      setWanted({
+                        form,
+                        dns,
+                        repo: inspection.repo,
+                        framework:
+                          form.language === inspection.language ? inspection.framework : null,
+                      })
+                    }
+                  />
+                );
+              }}
+            </Inspected>
+          )}
+          {app !== null && (
+            <Registered
+              key={app}
+              app={app}
+              step={step}
+              form={form}
+              dns={dns}
+              repo={repo}
+              deployKey={key?.name === app ? key : null}
+              keyLost={keyLost === app}
+              onKey={receiveKey}
+              onKeyLost={() => setKeyLost(app)}
+              onBusy={setPending}
+              onInfo={(info) => {
+                saveForm(info.form, info.dns, info.repo);
+                setMade(info);
+              }}
+              onLeave={leave}
+            />
+          )}
+        </div>
+      </div>
       {wanted && (
         <FormDialog
           title={`Buat aplikasi ${wanted.form.name}?`}
@@ -324,12 +329,12 @@ export function NewAppPage() {
   );
 }
 
-/** All steps; on a phone only the current one is written out. */
+/** All steps: a list beside the page, above it when there is no room, and on a phone only the current one written out. */
 function StepList({ steps, place }: { steps: [Place, string][]; place: Place }) {
   const at = steps.findIndex(([id]) => id === place);
   const many = steps.length > 3;
   return (
-    <>
+    <div className="new-steps">
       <ol className={many ? "steps many" : "steps"}>
         {steps.map(([, text], i) => (
           <li
@@ -346,7 +351,7 @@ function StepList({ steps, place }: { steps: [Place, string][]; place: Place }) 
           Langkah {at + 1} dari {steps.length}: {steps[at]?.[1]}
         </p>
       )}
-    </>
+    </div>
   );
 }
 

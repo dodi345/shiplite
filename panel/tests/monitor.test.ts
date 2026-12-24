@@ -648,6 +648,58 @@ describe("monitor: sertifikat", () => {
     expect(sent.join("\n")).toContain("✅ Pulih: Sertifikat words.example.test tinggal 10 hari");
   });
 
+  it("a new domain without a certificate yet: looked at every minute, and no alert when it arrives within 10 minutes", async () => {
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    apps.push(nodeApp("baru", 4301));
+    health[4301] = 200;
+    certs["baru.example.test"] = {
+      validTo: null,
+      issuer: null,
+      error: "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR",
+    };
+    await minutes(monitor, 9);
+    expect(store.findOpenAlert("cert:baru.example.test")).toBeNull();
+    certs["baru.example.test"] = { validTo: now + 90 * DAY, issuer: "LE", error: null };
+    await minutes(monitor, 1);
+    expect(store.listCerts().find((c) => c.domain === "baru.example.test")?.error).toBeNull();
+    await minutes(monitor, 10);
+    expect(allAlerts()).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("an alert about a missing certificate: after 10 minutes, and over within 5 minutes after the repair, also after a restart", async () => {
+    certs["words.example.test"] = {
+      validTo: null,
+      issuer: null,
+      error: "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR",
+    };
+    const checked: string[] = [];
+    const checkCert = async (domain: string) => {
+      checked.push(domain);
+      return certs[domain] ?? { validTo: now + 60 * DAY, issuer: "LE", error: null };
+    };
+    const first = makeMonitor({ checkCert });
+    await minutes(first, 10);
+    expect(store.findOpenAlert("cert:words.example.test")).toBeNull();
+    await minutes(first, 1);
+    expect(store.findOpenAlert("cert:words.example.test")).toMatchObject({ level: "critical" });
+    expect(sent).toHaveLength(1);
+
+    // Still broken: every 5 minutes, and the others are left alone.
+    const monitor = makeMonitor({ checkCert });
+    checked.length = 0;
+    await minutes(monitor, 30);
+    expect(new Set(checked)).toEqual(new Set(["words.example.test"]));
+    expect(checked).toHaveLength(6);
+    expect(sent).toHaveLength(1);
+
+    delete certs["words.example.test"];
+    await minutes(monitor, 5);
+    expect(store.findOpenAlert("cert:words.example.test")).toBeNull();
+    expect(sent).toHaveLength(2);
+  });
+
   it("sertifikat makin dekat habis: 13 hari (peringatan) → 6 hari (kritis, dikirim lagi, judul terbaru)", async () => {
     certs["words.example.test"] = { validTo: START + 13 * DAY + HOUR, issuer: "LE", error: null };
     const monitor = makeMonitor();

@@ -18,6 +18,7 @@ import {
   certProblem,
   dateText,
   durationText,
+  isCertMissing,
   localClock,
   percent,
   resolvedText,
@@ -61,6 +62,10 @@ export const RULES = {
   certWarnDays: 14,
   certCriticalDays: 7,
   certIntervalMs: 12 * HOUR,
+  /** "No certificate yet" is only an alert after 10 minutes: Caddy needs a moment to get one for a new domain. */
+  certMissingMs: 10 * MINUTE,
+  /** A certificate with an alert is looked at this often, so that the alert ends soon after the repair. */
+  certRetryMs: 5 * MINUTE,
   /** Quota of a space: from 90% a warning, over below 85%. */
   quotaHigh: 0.9,
   quotaOk: 0.85,
@@ -141,6 +146,8 @@ export function createMonitor(deps: MonitorDeps) {
   let lastHeartbeat = Number.NEGATIVE_INFINITY;
   let running = false;
   let lastTickAt: number | null = null;
+  /** Since when Caddy has no certificate for a domain. */
+  const certMissingSince = new Map<string, number>();
   const lastLogged = new Map<string, number>();
 
   // Database 0.3 belum menyimpan sidik jari: saluran yang sekarang dianggap saluran yang dulu dikabari.
@@ -637,11 +644,19 @@ export function createMonitor(deps: MonitorDeps) {
   async function checkCerts(now: number, apps: AgentApp[], frozen: Set<string>) {
     const owners = domainSpaces(apps);
     const domains = [...owners.keys()];
-    const checkedAt = new Map(store.listCerts().map((c) => [c.domain, c.checkedAt]));
+    const known = new Map(store.listCerts().map((c) => [c.domain, c]));
     const isDue = (at: number) => now - at >= RULES.certIntervalMs;
+    /** One that could not be read: every round while there is no alert about it yet, then every 5 minutes. */
+    const isRetry = (domain: string) => {
+      const cert = known.get(domain);
+      if (!cert || cert.error === null) return false;
+      return !store.findOpenAlert(`cert:${domain}`) || now - cert.checkedAt >= RULES.certRetryMs;
+    };
     const due = isDue(Number(store.getValue("certs-checked-at") ?? 0));
     // Also one that was skipped when the others were checked, because its owner was not known or its space was frozen.
-    const toCheck = due ? domains : domains.filter((d) => isDue(checkedAt.get(d) ?? 0));
+    const toCheck = due
+      ? domains
+      : domains.filter((d) => isDue(known.get(d)?.checkedAt ?? 0) || isRetry(d));
 
     for (const domain of toCheck) {
       const space = owners.get(domain) ?? null;
@@ -650,6 +665,9 @@ export function createMonitor(deps: MonitorDeps) {
       store.upsertCert({ domain, checkedAt: now, ...result });
       const key = `cert:${domain}` as const;
       const days = certDaysLeft(result, now);
+      if (!isCertMissing(result.error)) certMissingSince.delete(domain);
+      else if (!certMissingSince.has(domain)) certMissingSince.set(domain, now);
+      if (now - (certMissingSince.get(domain) ?? 0) < RULES.certMissingMs) continue;
       if (result.error !== null || days === null) {
         open(
           now,
@@ -677,6 +695,9 @@ export function createMonitor(deps: MonitorDeps) {
     if (due) store.setValue("certs-checked-at", String(now));
 
     store.retainCerts(domains);
+    for (const domain of certMissingSince.keys())
+      if (!domains.includes(domain) || frozen.has(owners.get(domain) ?? ""))
+        certMissingSince.delete(domain);
     for (const alert of store.listOpenAlerts()) {
       if (alert.key.startsWith("cert:") && !domains.includes(alert.key.slice(5)))
         resolve(now, alert.key);
