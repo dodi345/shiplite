@@ -7,6 +7,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/shiplite backup-run
+# Isi database yang tidak terenkripsi tidak boleh tertinggal kalau prosesnya dihentikan paksa.
+ExecStopPost=-/usr/local/bin/shiplite-job --after-backup
 SyslogIdentifier=shiplite-backup
 # Jangan mengganggu app yang sedang melayani pengunjung.
 Nice=10
@@ -14,5 +16,7 @@ IOSchedulingClass=idle
 MemoryMax=300M
 # Kehabisan memori mematikan satu proses, misalnya tar untuk satu app; backup app lainnya tetap jalan.
 OOMPolicy=continue
-# Termasuk menunggu backup manual yang sedang jalan (paling lama 30 menit).
-TimeoutStartSec=1h30min
+# Untuk semua ruang bersama-sama. Menunggu pencadangan atau pemulihan lain paling lama 30 menit; ruang yang tidak mendapat
+# giliran tercatat gagal. Mengunggah dan mengekspor satu database besar dapat memakan beberapa jam: yang belum selesai
+# dihentikan di batas ini, dan mendapat giliran pertama malam berikutnya.
+TimeoutStartSec=3h

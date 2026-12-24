@@ -25,6 +25,15 @@ export const blocking = (jobs: JobView[], shared: boolean, app?: string): JobVie
     ({ type, target }) => type !== "app-exec" || !shared || (app !== undefined && target === app),
   );
 
+/** Must work on a database wait? It changes and restarts the apps that use it. */
+export const databaseWaits = (
+  jobs: JobView[],
+  shared: boolean,
+  links: { app: string }[],
+): boolean =>
+  blocking(jobs, shared).length > 0 ||
+  links.some(({ app }) => blocking(jobs, shared, app).length > 0);
+
 export function watchJobs(deps: {
   list: () => Promise<JobView[]>;
   /** Satu pekerjaan yang tidak lagi ada di daftar; null = memang sudah tidak ada. */

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
@@ -12,14 +13,25 @@ import {
   type Session,
   unlinkDatabase,
 } from "../../web/src/api";
+import { dateTime } from "../../web/src/format";
 import {
+  backupWords,
   chosenVariables,
   databaseNameProblem,
+  failedFirst,
   isMissingDatabase,
   isUsable,
+  KEEP_DAYS,
   limitHint,
   namesVisible,
+  nearestBackup,
+  nearestText,
+  passwordText,
   placeOf,
+  previousText,
+  restoreCommands,
+  restoreEffects,
+  switchText,
   tunnelCommand,
   unreadableSpaces,
   variableRows,
@@ -27,20 +39,27 @@ import {
 } from "../../web/src/lib/database-words";
 import * as unlocks from "../../web/src/lib/unlock";
 import { OverviewProvider } from "../../web/src/overview";
+import { RestoreForm, RestoreStep } from "../../web/src/pages/AppBackups";
 import { keptDatabases, untouchedDatabases } from "../../web/src/pages/databases/AppDatabases";
+import { nextStep, restoreResult } from "../../web/src/pages/databases/Backups";
 import {
   type ConnectionDraft,
   ConnectionFields,
   connectionBody,
   connectionProblem,
   emptyConnection,
+  familyOf,
   readConnection,
   ServicePicker,
   serviceReady,
   TestResultView,
+  targetText,
   testPassed,
 } from "../../web/src/pages/databases/parts";
+import { RemoveDialog } from "../../web/src/pages/databases/RemoveDialog";
+import { SettingsTab } from "../../web/src/pages/databases/Settings";
 import { SessionProvider } from "../../web/src/session";
+import { ConfirmProvider } from "../../web/src/ui/dialog";
 import { JobProvider } from "../../web/src/ui/jobs";
 
 // Reads the open dialogs of the browser.
@@ -92,7 +111,7 @@ const SESSION: Session = {
   notice: null,
 };
 const html = (element: ReactElement) => {
-  const jobs = createElement(JobProvider, null, element);
+  const jobs = createElement(JobProvider, null, createElement(ConfirmProvider, null, element));
   const children = createElement(OverviewProvider, null, jobs);
   const session = { session: SESSION, active: "main", onSwitch: () => {}, children };
   return renderToStaticMarkup(
@@ -112,6 +131,96 @@ const byUrl = (url: string, part: Partial<ConnectionDraft> = {}) =>
   draft({ mode: "url", url, ...part });
 const noop = () => {};
 const SECRET_URL = "postgres://toko_user:s3cret-example@db.example.com:5432/toko?schema=public";
+
+describe("choosing a backup", () => {
+  const files = [
+    { key: "databases/dabcd1234/b", file: "b", at: "2026-12-24T20:00:00.000Z", bytes: 10 },
+    { key: "databases/dabcd1234/a", file: "a", at: "2026-12-23T20:00:00.000Z", bytes: 10 },
+  ];
+  it("shows only the list at first, with what can be done with the chosen one", () => {
+    const never = () => Promise.reject(new Error("not asked here"));
+    const page = html(
+      createElement(RestoreForm, {
+        name: "toko",
+        files,
+        publicKey: "",
+        blocked: false,
+        header: never,
+        verify: never,
+        restore: noop,
+        effects: (_, when) => `Akibat ${when}`,
+        before: () => "Database tujuan",
+        commands: () => "sudo shiplite",
+        failed: () => ({ status: "bad" as const, title: "", text: "" }),
+      }),
+    );
+    expect(page).toContain("Pilih cadangan");
+    expect(page).toMatch(/<footer>.*Periksa.*Pulihkan.*<\/footer>/s);
+    for (const later of ["Kunci privat", "Akibat", "Database tujuan", "sudo shiplite"])
+      expect(page).not.toContain(later);
+  });
+
+  it("asks only for the key to check it, and everything else to restore it", () => {
+    const step = (kind: "verify" | "restore") =>
+      html(
+        createElement(RestoreStep, {
+          kind,
+          title: `${kind} toko 24 Des`,
+          action: "Pulihkan",
+          risky: true,
+          busy: null,
+          waiting: false,
+          effects: "Akibat",
+          before: "Database tujuan",
+          keyField: "Kunci privat",
+          problem: null,
+          onCancel: noop,
+        }),
+      );
+    expect(step("verify")).toMatch(/verify toko 24 Des.*Kunci privat.*Batal.*Periksa/s);
+    expect(step("verify")).not.toMatch(/Akibat|Database tujuan|Pulihkan/);
+    expect(step("restore")).toMatch(
+      /aria-label="restore toko 24 Des".*Akibat.*Database tujuan.*Kunci privat.*Batal.*Pulihkan/s,
+    );
+  });
+});
+
+describe("the target of a restore", () => {
+  const fields = (engine: "postgres" | "mariadb" | "mysql") =>
+    html(
+      createElement(ConnectionFields, {
+        value: emptyConnection(engine),
+        engines: familyOf(engine),
+        onChange: noop,
+      }),
+    );
+  it("offers only what the backup fits in", () => {
+    expect(fields("postgres")).toContain("PostgreSQL");
+    expect(fields("postgres")).not.toMatch(/<option value="(postgres|mysql|mariadb)"/);
+    for (const engine of ["mysql", "mariadb"] as const) {
+      expect(fields(engine)).toContain('<option value="mysql"');
+      expect(fields(engine)).toContain('<option value="mariadb"');
+      expect(fields(engine)).not.toContain("PostgreSQL");
+    }
+    // Everywhere else all of them.
+    const all = html(
+      createElement(ConnectionFields, { value: emptyConnection("mysql"), onChange: noop }),
+    );
+    expect(all).toContain('<option value="postgres"');
+  });
+
+  it("refuses an address of the other kind before anything is sent", () => {
+    const mysql = byUrl("mysql://toko:s3cret-example@db.example.com/toko");
+    expect(connectionProblem(byUrl(SECRET_URL), familyOf("postgres"))).toBeNull();
+    expect(connectionProblem(mysql, familyOf("mariadb"))).toBeNull();
+    expect(connectionProblem(mysql, familyOf("postgres"))).toBe(
+      "Cadangan ini berisi PostgreSQL, jadi alamat harus diawali postgres://.",
+    );
+    expect(connectionProblem(byUrl(SECRET_URL), familyOf("mysql"))).toBe(
+      "Cadangan ini berisi MySQL atau MariaDB, jadi alamat harus diawali mysql://.",
+    );
+  });
+});
 
 describe("the connection form", () => {
   it("says what is missing, and never repeats what was typed", () => {
@@ -314,24 +423,26 @@ it("the SSH command opens the port of the database at a free port of the laptop"
   expect(at("mysql", "::1", 3307, null)).toBe("ssh -N -L 13306:[::1]:3307 <pengguna>@<ip-server>");
 });
 
+const BASE = {
+  id: "dabcd1234",
+  name: "toko",
+  origin: "connected" as const,
+  engine: "postgres" as const,
+  tls: "verify" as const,
+  backup: false,
+  connectionLimit: null,
+  connections: null,
+  bytes: null,
+  createdAt: "2026-12-24T00:00:00.000Z",
+  links: [],
+  lastBackup: null,
+};
+
 it("words about a database", () => {
-  const base = {
-    id: "dabcd1234",
-    name: "toko",
-    origin: "connected" as const,
-    engine: "postgres" as const,
-    tls: "verify" as const,
-    backup: false,
-    connectionLimit: null,
-    connections: null,
-    bytes: null,
-    createdAt: "2026-12-24T00:00:00.000Z",
-    links: [],
-  };
-  expect(placeOf({ ...base, local: true, host: "127.0.0.1" })).toBe("Server ini");
-  expect(placeOf({ ...base, local: false, host: "db.example.com" })).toBe("db.example.com");
+  expect(placeOf({ ...BASE, local: true, host: "127.0.0.1" })).toBe("Server ini");
+  expect(placeOf({ ...BASE, local: false, host: "db.example.com" })).toBe("db.example.com");
   // A manager gets no address of another space.
-  expect(placeOf({ ...base, local: false })).toBe("Di luar server");
+  expect(placeOf({ ...BASE, local: false })).toBe("Di luar server");
   expect(keptDatabases([{ name: "toko" }, { name: "blog" }])).toContain(
     "Database toko, blog tidak",
   );
@@ -409,5 +520,222 @@ describe("a service that was on the server before Shiplite", () => {
     // Another cluster than the one Shiplite installed, or not known yet.
     expect(limitHint({ engine: "postgres", port: 5433 }, [service({})])).toBe(single);
     expect(limitHint(database, null)).toBe(single);
+  });
+});
+
+describe("backups of a database", () => {
+  const last = (ok: boolean) => ({ ok, at: "2026-12-24T20:00:00.000Z" });
+
+  it("a word for every state; without storage nothing else counts", () => {
+    const label = (...args: Parameters<typeof backupWords>) => backupWords(...args).label;
+    expect(label({ backup: true, lastBackup: last(true) }, false)).toBe("Belum dicadangkan");
+    expect(label({ backup: true, lastBackup: null }, true)).toBe("Belum pernah");
+    expect(label({ backup: true, lastBackup: last(true) }, true)).toBe("Berhasil");
+    expect(label({ backup: true, lastBackup: last(false) }, null)).toBe("Gagal");
+    expect(label({ backup: false, lastBackup: null }, true)).toBe("Tidak dicadangkan");
+    // One made by hand that failed is still a failure.
+    expect(label({ backup: false, lastBackup: last(false) }, true)).toBe("Gagal");
+    const noted = { ...last(true), warnings: ["Tampilan a dilewati."] };
+    expect(backupWords({ backup: true, lastBackup: noted }, true)).toMatchObject({
+      status: "warn",
+      label: "Berhasil, ada catatan",
+    });
+  });
+
+  it("finds the backup closest to the one of the app, before or after it", () => {
+    const at = "2026-12-24T20:00:00.000Z";
+    const files = [
+      "2026-12-25T20:00:00.000Z",
+      "2026-12-24T20:12:00.000Z",
+      "2026-12-23T19:00:00.000Z",
+    ];
+    const found = nearestBackup(
+      files.map((time) => ({ at: time })),
+      at,
+    );
+    expect(found?.at).toBe(files[1]);
+    expect(nearestText({ at: files[1] ?? "" }, at)).toMatch(/, 12 menit sesudah cadangan ini$/);
+    expect(nearestText({ at: files[2] ?? "" }, at)).toMatch(/, 25 jam sebelum cadangan ini$/);
+    expect(nearestBackup([], at)).toBeNull();
+  });
+
+  it("says what a restore does to the data, the apps, the old database and the disk", () => {
+    const links = [{ app: "kasir", variables: [] }];
+    const made = restoreEffects({ origin: "created", links }, "24 Des").join("\n");
+    for (const text of ["database baru", "kasir diarahkan", "dimulai ulang", "7 hari", "dua kali"])
+      expect(made).toContain(text);
+    const connected = restoreEffects({ origin: "connected", links: [] }, "24 Des").join("\n");
+    expect(connected).toContain("database kosong yang Anda sediakan");
+    expect(connected).not.toMatch(/dua kali|dimulai ulang/);
+    const until = "2026-12-31T20:00:00.000Z";
+    const old = { database: "toko", server: "db.example.com:5432", until };
+    expect(switchText({ origin: "created", links }, old)).toContain("dimulai ulang");
+    expect(switchText({ origin: "created", links }, old)).toContain("tidak ada di toko.");
+    expect(switchText({ origin: "connected", links }, old)).toContain(
+      "tidak ada di toko (db.example.com:5432).",
+    );
+    expect(passwordText({ links })).toContain("kasir");
+    expect(passwordText({ links: [] })).not.toContain("dimulai ulang");
+  });
+
+  it("keeps a previous database as long as the engine does", () => {
+    const engine = readFileSync(
+      new URL("../../../engine/lib/db-switch.js", import.meta.url),
+      "utf8",
+    );
+    expect(engine).toContain(`KEEP_DAYS = ${KEEP_DAYS};`);
+  });
+
+  it("says why a database that is over is still there", () => {
+    const until = "2026-12-20T20:00:00.000Z";
+    expect(previousText({ until })).toMatch(/^Disimpan sampai /);
+    const kept = previousText({ until, keptFor: ["kasir", "blog"] });
+    expect(kept).toContain("Masa simpannya sudah berakhir");
+    expect(kept).toContain("kasir dan blog");
+  });
+
+  it("names the apps that are not linked and still use it, before it is removed", () => {
+    const dialog = (apps: string[] | undefined) =>
+      html(
+        createElement(RemoveDialog, {
+          database: {
+            ...BASE,
+            ...{ local: true, host: "127.0.0.1", port: 5432, database: "toko", user: "toko" },
+            previous: [],
+            ...(apps && { unlinkedUsers: apps }),
+          },
+          onEnded: noop,
+          onClose: noop,
+        }),
+      );
+    expect(dialog(["blog", "kasir"])).toContain("blog dan kasir masih memakai database ini");
+    for (const none of [undefined, []])
+      expect(dialog(none)).not.toContain("masih memakai database ini");
+  });
+
+  it("offers no way back to one that is only kept for its apps", () => {
+    const until = "2026-12-31T20:00:00.000Z";
+    const page = html(
+      createElement(SettingsTab, {
+        database: {
+          ...BASE,
+          ...{ local: false, host: "db.example.com", port: 5432, database: "toko", user: "toko" },
+          previous: [
+            { database: "toko_2", server: "db.example.com:5432", until },
+            { database: "toko_1", server: "db.example.com:5432", until, keptFor: ["blog"] },
+          ],
+        },
+        busy: false,
+        reload: noop,
+      }),
+    );
+    expect(page).toContain("masih tercantum di variabel blog");
+    expect(page.match(/Pakai kembali/g)).toHaveLength(1);
+  });
+
+  it("shows the server of previous databases, only when they can be on different ones", () => {
+    const page = (origin: "created" | "connected") =>
+      html(
+        createElement(SettingsTab, {
+          database: {
+            ...BASE,
+            ...{ local: false, host: "db.example.com", port: 5432, database: "toko", user: "toko" },
+            origin,
+            previous: ["lama.example.com:5432", "baru.example.com:5432"].map((server, i) => ({
+              database: "toko",
+              server,
+              until: `2026-12-3${i}T20:00:00.000Z`,
+            })),
+          },
+          busy: false,
+          reload: noop,
+        }),
+      );
+    for (const server of ["lama.example.com:5432", "baru.example.com:5432"]) {
+      expect(page("connected")).toContain(server);
+      expect(page("created")).not.toContain(server);
+    }
+  });
+
+  it("removing once more: says of when the backup is, and what is not in it", () => {
+    const at = "2026-12-23T20:00:00.000Z";
+    const page = html(
+      createElement(RemoveDialog, {
+        database: {
+          ...BASE,
+          ...{ local: true, host: "127.0.0.1", port: 5432, database: "toko", user: "toko" },
+          previous: [],
+          removalProblem: "ditolak",
+          lastBackup: {
+            ...{ ok: true, at, key: null, bytes: 1, error: null, warnings: [] },
+            lastSuccessAt: at,
+          },
+        },
+        onEnded: noop,
+        onClose: noop,
+      }),
+    );
+    expect(page).toContain(dateTime(at));
+    expect(page).toContain("Perubahan setelah itu tidak ada di dalamnya");
+  });
+
+  it("the confirmation of a restore names the target", () => {
+    const text = (part: Parameters<typeof draft>[0]) => targetText(draft(part));
+    expect(text({ host: " db.example.com ", port: "5433", database: "kosong" })).toBe(
+      "kosong di db.example.com:5433",
+    );
+    const url = "postgres://toko:rahasia-sekali@db.example.com/kosong";
+    expect(targetText(byUrl(url))).toBe("kosong di db.example.com");
+  });
+
+  it("a failed restore: the text fits what happened to the apps", () => {
+    const text = (error: string) =>
+      html(createElement("p", null, restoreResult("toko", error).text));
+    expect(text("ditolak")).toContain("Database yang dipakai tidak berubah.");
+    expect(text("a: x. Nilai lama dikembalikan, tapi kasir tetap tidak sehat: EACCES.")).toContain(
+      "tetapi kasir belum sehat",
+    );
+    const open = text(
+      "a: x. Belum selesai: .env aplikasi kasir tidak dapat ditulis (EROFS). Aplikasi itu masih memakai nilai yang baru, jadi database baru tetap disimpan. Dicoba lagi setiap malam.",
+    );
+    expect(open).toContain("Periksa aplikasi kasir");
+    expect(open).not.toMatch(/coba lagi/);
+  });
+
+  it("says to empty the target when a failed restore left something in it", () => {
+    const text = "Database tujuan mungkin sudah terisi sebagian";
+    const engine = readFileSync(
+      new URL("../../../engine/lib/db-backup.js", import.meta.url),
+      "utf8",
+    );
+    expect(engine).toContain(text);
+    expect(nextStep(`koneksi terputus. ${text}; kosongkan dahulu sebelum mencoba lagi`)).toBe(
+      "Kosongkan database tujuan, atasi penyebabnya, lalu coba lagi.",
+    );
+    expect(nextStep("koneksi terputus")).toBe("Atasi penyebabnya, lalu coba lagi.");
+  });
+
+  it("gives commands that the terminal knows, by ID, so that nothing has to be quoted", () => {
+    const file = "2026-12-20T20-00-03Z.tar.gz.spb";
+    expect(restoreCommands("dtoko0001", file, "main")).toEqual([
+      `sudo shiplite db verify dtoko0001 ${file}`,
+      `sudo shiplite db restore dtoko0001 ${file}`,
+    ]);
+    expect(restoreCommands("dhapus001", file, "s3f9k2", "arsip")[1]).toBe(
+      `sudo shiplite db restore dhapus001 ${file} --as arsip --space s3f9k2`,
+    );
+    const engine = readFileSync(new URL("../../../engine/lib/cli-db.js", import.meta.url), "utf8");
+    expect(engine).toContain("db verify <nama> [latest|berkas]");
+    expect(engine).toContain("db restore <nama> [latest|berkas] --as <nama baru>");
+  });
+
+  it("puts what failed first", () => {
+    const row = (name: string, planned: boolean, ok: boolean | null) => ({
+      name,
+      planned,
+      last: ok === null ? null : { ok },
+    });
+    const rows = [row("a", true, true), row("b", false, false), row("c", true, false)];
+    expect(failedFirst(rows).map(({ name }) => name)).toEqual(["c", "a", "b"]);
   });
 });

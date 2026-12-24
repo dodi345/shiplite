@@ -239,12 +239,37 @@ it("says what is in a backup, and its limit, as the engine has it", () => {
   expect(text).toMatch(/halaman Cadangan menyebut folder data yang belum tercantum/i);
   expect(text).toMatch(/basis data SQLite di dalam folder yang tercantum disalin dengan aman/i);
   expect(text).toMatch(/Yang berada di luarnya tidak ikut/);
-  const engine = readFileSync(new URL("../../../engine/lib/backup.js", import.meta.url), "utf8");
-  expect(engine).toContain("const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;");
-  expect(text).toMatch(/paling besar 256 MB setelah dikompresi/);
+  const engine = readFileSync(
+    new URL("../../../engine/lib/backup-crypto.js", import.meta.url),
+    "utf8",
+  );
+  expect(engine).toContain("const MAX_CONTENT_BYTES = 2 ** 36 - 32;");
+  expect(text).toMatch(/Satu berkas cadangan paling besar 64 GB/);
+  expect(text).not.toContain("256 MB");
 });
 
-it("the database topic says when SQLite is enough, how to begin, and what it cannot do yet", () => {
+it("says how the backups of a removed space can be used again", () => {
+  const text = words("sharing", MANAGER);
+  expect(text).toContain("salin foldernya di penyimpanan ke folder ruang tujuan");
+  expect(text).toContain("db backups --found");
+  expect(text).toContain("selalu sebagai database baru");
+});
+
+it("says how databases are backed up, restored, and removed", () => {
+  const text = words("backups");
+  for (const part of [
+    "Database dicadangkan pada jadwal yang sama",
+    "di layanan lain hanya jika dipilih",
+    "dipasang ke database baru",
+    "disimpan 7 hari",
+    "Pakai kembali",
+    "cadangan terakhir dibuat lebih dahulu",
+    "dipulihkan sebagai database baru",
+  ])
+    expect(text, part).toContain(part);
+});
+
+it("the database topic says when SQLite is enough, how to begin, and what it cannot do", () => {
   const text = words("database");
   for (const part of [
     "Kapan SQLite cukup",
@@ -254,7 +279,15 @@ it("the database topic says when SQLite is enough, how to begin, and what it can
     "Jadikan variabel biasa",
     "satu menit",
     "Buka dari laptop",
-    "belum dicadangkan",
+    "dicadangkan setiap hari",
+    "mulai versi ini",
+    "Cadangkan isinya setiap hari",
+    "Hentikan",
+    "Ganti kata sandi",
+    "db verify",
+    "db auto-backup",
+    "lebih baru dari versi 16",
+    "tidak dapat dipindahkan",
     "build tidak dapat membaca database",
     "Redis dan MongoDB",
     ".env.example",
@@ -266,6 +299,6 @@ it("the database topic says when SQLite is enough, how to begin, and what it can
     "belum dihitung ke jatah disk ruang",
   ])
     expect(text, part).toContain(part);
-  expect(text).not.toMatch(/laravel/i);
+  expect(text).not.toMatch(/laravel|belum dicadangkan|tidak dapat dihapus/i);
   expect(html("database")).toContain('href="/databases"');
 });

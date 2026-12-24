@@ -168,6 +168,8 @@ export const databaseView = (id: string, name: string, app: string, space: strin
   bytes: 1,
   createdAt: STARTED_AT,
   links: [{ app, variables: [{ name: "DATABASE_URL", part: "url", scheme: "postgres" }] }],
+  previous: [] as { database: string; server: string; until: string }[],
+  lastBackup: null as object | null,
 });
 
 // ---- A server with three spaces ---------------------------------------------------------------
@@ -321,7 +323,10 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
   };
   /** One database per space that has one; the fake keeps to the protocol and hides those of other spaces. */
   const databases = [
-    databaseView("dtoko0001", "toko", "kedai", TOKO),
+    {
+      ...databaseView("dtoko0001", "toko", "kedai", TOKO),
+      previous: [{ database: "toko_0", server: "127.0.0.1:5432", until: STARTED_AT }],
+    },
     // Connected and linked to nothing: what `db-forget` is for.
     { ...databaseView("dtoko0002", "lama", "kedai", TOKO), origin: "connected", links: [] },
     databaseView("dblog0001", "warta", "warta", BLOG),
@@ -335,6 +340,14 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     const found = visibleDatabases(request).find(({ id }) => id === request.id);
     if (!found) throw noDatabase();
     return found;
+  };
+  /** Removed with a last backup: no database any more, but its backups are still of its space. */
+  const removedDatabases = [{ id: "dtoko0009", space: TOKO }];
+  const openBackups = (request: AgentRequest) => {
+    const space = oneSpace(request);
+    const known = [...databases, ...removedDatabases];
+    if (!known.some((entry) => entry.id === request.id && entry.space === space))
+      throw noDatabase();
   };
   const changed = (request: AgentRequest) => ({
     database: openDatabase(request),
@@ -379,7 +392,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       server(request);
       return {
         services: [{ ...service, memoryMb: 72, databases: 2, estimate: null }],
-        databases: databases.map(({ host, port, user, database, links, ...view }) => ({
+        databases: databases.map(({ host, port, user, database, links, previous, ...view }) => ({
           ...view,
           links: links.map(({ app }) => ({ app })),
         })),
@@ -400,7 +413,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       server(request);
       const found = databases.find(({ id }) => id === request.id);
       if (!found) throw noDatabase();
-      const { host, port, user, database, space, links, ...view } = found;
+      const { host, port, user, database, space, links, previous, ...view } = found;
       return { ...view, links: links.map(({ app }) => ({ app })) };
     },
     "db-test": (request: AgentRequest) => {
@@ -416,6 +429,15 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       const { engine, host, port, database, user } = openDatabase(request);
       const url = `postgres://${user}:sandi-rahasia@${host}:${port}/${database}`;
       return { engine, host, port, database, user, password: "sandi-rahasia", url };
+    },
+    "db-health": () => ({ backups: [] }),
+    "db-backup-list": (request: AgentRequest) => {
+      openBackups(request);
+      return [];
+    },
+    "db-backup-header": (request: AgentRequest) => {
+      openBackups(request);
+      return { header: "" };
     },
     "db-forget": (request: AgentRequest) => {
       openDatabase(request);

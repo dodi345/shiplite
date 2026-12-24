@@ -82,15 +82,54 @@ describe("cadangan", () => {
       target: null,
     });
     expect(some).toMatchObject({ tone: "warn", title: "Pencadangan: gagal untuk kasir, blog" });
-    expect(some.description).toContain("aplikasi lain");
+    expect(some.description).toContain("Cadangan lain");
     const many = result("backup-now", "pencadangan gagal: a, b, c, d; lihat log", { target: null });
-    expect(many.title).toBe("Pencadangan: gagal untuk 4 aplikasi");
+    expect(many.title).toBe("Pencadangan: 4 cadangan gagal");
     expect(many.description).toContain("a, b, c, d");
     expect(result("backup-now", "pencadangan gagal: kasir; lihat log")).toMatchObject({
       tone: "bad",
       title: "Pencadangan kasir: gagal",
     });
   });
+});
+
+describe("a database that gets another connection", () => {
+  it.each(["db-restore", "db-switch", "db-password"])("%s: says which one the apps use", (type) => {
+    const of = (error: string | null, status?: string) => result(type, error, { status });
+    expect(of("toko-api: health check gagal").title).toMatch(/: tidak selesai, .* tidak berubah$/);
+    const mixed = of(
+      "kasir: tidak menyala. Nilai lama dikembalikan, kasir sehat lagi. Belum selesai: .env aplikasi toko-api tidak dapat ditulis (EROFS). Aplikasi itu masih memakai nilai yang baru, jadi database baru tetap disimpan. Dicoba lagi setiap malam.",
+    );
+    expect(mixed.title).toMatch(/: belum selesai$/);
+    expect(mixed.description).toContain("Periksa aplikasi toko-api");
+    expect(mixed.description).not.toMatch(/mencoba lagi/);
+    expect(of(KILLED)).toMatchObject({ tone: "warn" });
+    expect(of(null, "lost").title).toMatch(/: terhenti$/);
+    // The engine finishes it or takes it back after it was cut off, and says where to look.
+    const hint =
+      "Periksa halaman Database: pekerjaan ini mungkin sudah diselesaikan atau dibatalkan oleh Shiplite";
+    for (const cut of ["melewati batas waktu", KILLED]) {
+      const { title, description } = of(`${cut}. ${hint}`);
+      expect(title).toMatch(/: terhenti$/);
+      expect(description).toBe(`${hint}.`);
+    }
+  });
+});
+
+it("what did not change fits the job", () => {
+  const title = (type: string) => result(type, "ditolak").title;
+  expect(title("db-switch")).toMatch(/: tidak selesai, database yang dipakai tidak berubah$/);
+  expect(title("db-password")).toMatch(/: tidak selesai, kata sandi tidak berubah$/);
+  // The target can be an existing database that is partly filled now, so only the one in use is named.
+  expect(title("db-restore")).toMatch(
+    /: tidak selesai, database yang dipakai aplikasi tidak berubah$/,
+  );
+  const down = result(
+    "db-switch",
+    "kasir: tidak menyala. Nilai lama dikembalikan, tapi kasir tetap tidak sehat: EACCES.",
+  );
+  expect(down.title).toMatch(/: tidak selesai, kasir belum sehat$/);
+  expect(down.description).toContain("Nilai lama dikembalikan");
 });
 
 describe("pekerjaan lain", () => {
@@ -282,4 +321,43 @@ describe("jobs that end well with something left to do", () => {
     const source = readFileSync(new URL("../../../engine/lib/jobs.js", import.meta.url), "utf8");
     expect(source).toContain("! Secret");
   });
+});
+
+describe("database jobs", () => {
+  const job = (type: JobView["type"], extra: Partial<JobView> = {}): JobView => ({
+    id: "20261224100000-000001",
+    type,
+    target: "toko",
+    actor: "admin",
+    startedAt: "2026-12-24T10:00:00.000Z",
+    finishedAt: null,
+    status: "failed",
+    error: "penyimpanan menolak",
+    ...extra,
+  });
+
+  it("a backup that failed changed nothing", () => {
+    expect(jobResult(job("db-backup"))).toEqual({
+      tone: "bad",
+      title: "Cadangkan database toko: gagal",
+      description: "penyimpanan menolak.",
+    });
+  });
+
+  it("reads a failed check like that of an app", () => {
+    expect(jobResult(job("db-verify", { error: "tidak bisa dibuka: kunci salah" }))).toMatchObject({
+      tone: "bad",
+      title: "Periksa cadangan database toko: cadangan tidak dapat dibuka",
+    });
+  });
+
+  it.each(["db-backup", "db-restore", "db-switch", "db-password"] as const)(
+    "says what may have happened when %s was cut off",
+    (type) => {
+      const { tone, description } = jobResult(job(type, { status: "lost", error: null }));
+      expect(tone).toBe("warn");
+      expect(description).toContain("Hasilnya belum pasti.");
+      expect(description).toContain("atabase");
+    },
+  );
 });

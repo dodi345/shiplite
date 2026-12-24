@@ -33,9 +33,10 @@ export const ENGINE_LABELS: Record<DatabaseEngine, string> = {
   mariadb: "MariaDB",
   mysql: "MySQL",
 };
-/** Until databases have backups of their own. */
-export const NOT_BACKED_UP =
-  "Database ini belum dicadangkan. Cadangan aplikasi tidak memuat isinya.";
+const ENGINES = Object.keys(ENGINE_LABELS) as DatabaseEngine[];
+/** What a backup of this engine can be restored into; the same rule as serviceOf in the engine of Shiplite. */
+export const familyOf = (engine: DatabaseEngine): DatabaseEngine[] =>
+  engine === "postgres" ? ["postgres"] : ["mysql", "mariadb"];
 const PORTS: Record<DatabaseEngine, string> = { postgres: "5432", mariadb: "3306", mysql: "3306" };
 
 // ---- An existing database ---------------------------------------------------------------------
@@ -74,17 +75,28 @@ export const readConnection = ({ mode, url, host, database }: ConnectionDraft) =
   mode === "url"
     ? readUrl(url)
     : splitDatabase({ DB_HOST: host.trim(), DB_DATABASE: database.trim() }, []).database;
+/** Its name and server in one line, for a question about it. */
+export function targetText(draft: ConnectionDraft): string {
+  const { database, host, port } = readConnection(draft)?.connection ?? {};
+  const at = draft.mode === "url" ? port : draft.port.trim();
+  return `${database} di ${host}${at ? `:${at}` : ""}`;
+}
 const isLoopback = (host: string) => /^(?:localhost|127(?:\.\d{1,3}){3}|::1)$/i.test(host.trim());
 /** Traffic that never leaves the server is not encrypted, so there is nothing to choose. */
 const staysHere = ({ mode, host, url }: ConnectionDraft) =>
   isLoopback(mode === "url" ? (readUrl(url)?.connection.host ?? "") : host);
 
 /** The first thing to correct; null = it can be sent. Never repeats what was typed. */
-export function connectionProblem(draft: ConnectionDraft): string | null {
+export function connectionProblem(
+  draft: ConnectionDraft,
+  engines: DatabaseEngine[] = ENGINES,
+): string | null {
   if (draft.mode === "url") {
     if (draft.url.trim() === "") return "Isi alamat database.";
     const read = readUrl(draft.url);
     if (!read?.engine) return "Alamat harus diawali postgres:// atau mysql://.";
+    if (!engines.includes(read.engine))
+      return `Cadangan ini berisi ${engines.map((engine) => ENGINE_LABELS[engine]).join(" atau ")}, jadi alamat harus diawali ${engines[0]}://.`;
     if (!read.connection.host) return "Alamat itu belum memuat alamat server.";
     if (!read.connection.user) return "Alamat itu belum memuat nama pengguna.";
     if (!read.connection.database) return "Alamat itu belum memuat nama database.";
@@ -129,10 +141,13 @@ const PLAIN = { autoComplete: "off", autoCapitalize: "none", spellCheck: false }
 
 export function ConnectionFields({
   value,
+  engines = ENGINES,
   onChange,
   disabled = false,
 }: {
   value: ConnectionDraft;
+  /** What can be chosen; a single one is only said. */
+  engines?: DatabaseEngine[];
   onChange: (next: ConnectionDraft) => void;
   disabled?: boolean;
 }) {
@@ -165,23 +180,29 @@ export function ConnectionFields({
         </Field>
       ) : (
         <>
-          <Field label="Jenis">
-            <select
-              value={value.engine}
-              disabled={disabled}
-              onChange={(event) => {
-                const engine = event.target.value as DatabaseEngine;
-                const usual = value.port === "" || value.port === PORTS[value.engine];
-                set({ engine, ...(usual ? { port: PORTS[engine] } : {}) });
-              }}
-            >
-              {Object.entries(ENGINE_LABELS).map(([engine, label]) => (
-                <option key={engine} value={engine}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {engines.length === 1 ? (
+            <p className="db-engine">
+              Jenis: <strong>{ENGINE_LABELS[value.engine]}</strong>
+            </p>
+          ) : (
+            <Field label="Jenis">
+              <select
+                value={value.engine}
+                disabled={disabled}
+                onChange={(event) => {
+                  const engine = event.target.value as DatabaseEngine;
+                  const usual = value.port === "" || value.port === PORTS[value.engine];
+                  set({ engine, ...(usual ? { port: PORTS[engine] } : {}) });
+                }}
+              >
+                {engines.map((engine) => (
+                  <option key={engine} value={engine}>
+                    {ENGINE_LABELS[engine]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <div className="pair db-address">
             <Field label="Alamat server">
               <input placeholder="db.example.com" {...text("host")} />
@@ -682,4 +703,88 @@ export function useDatabaseTest() {
     setInstalling(false);
   }, [nextTurn]);
   return { result, testing, installing, error, busy, run, reset };
+}
+
+/** The address of an existing database, typed and tested. A test counts only for what is filled in now. */
+export function useTestedConnection(engine: DatabaseEngine, engines?: DatabaseEngine[]) {
+  const [draft, setDraft] = useState(() => emptyConnection(engine));
+  const [problem, setProblem] = useState<string | null>(null);
+  const [passed, setPassed] = useState(false);
+  const { reset, run, ...test } = useDatabaseTest();
+  const change = (next: ConnectionDraft) => {
+    setDraft(next);
+    // The answer was about another address.
+    setProblem(null);
+    setPassed(false);
+    reset();
+  };
+  return {
+    ...test,
+    draft,
+    engines,
+    problem,
+    passed,
+    failed: test.error !== null || (test.result !== null && !passed),
+    change,
+    clear: () => change(emptyConnection(engine)),
+    test: async () => {
+      const found = connectionProblem(draft, engines);
+      setProblem(found);
+      if (found === null) setPassed(await run({ connection: connectionBody(draft) }));
+    },
+  };
+}
+
+export function TestedConnection({
+  form,
+  disabled,
+  hint,
+  problem = null,
+  children,
+}: {
+  form: ReturnType<typeof useTestedConnection>;
+  disabled: boolean;
+  /** Said beside the button until there is an answer. */
+  hint: string;
+  problem?: string | null;
+  /** Between the address and the test. */
+  children?: ReactNode;
+}) {
+  const { draft, engines, testing, installing, passed, failed, error, result } = form;
+  const wrong = form.problem ?? error ?? problem;
+  return (
+    <>
+      <ConnectionFields
+        value={draft}
+        {...(engines && { engines })}
+        disabled={testing || disabled}
+        onChange={form.change}
+      />
+      {children}
+      <div className="acts db-try">
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={testing}
+          onClick={() => testing || void form.test()}
+        >
+          {testing && <Spinner />}
+          Tes koneksi
+        </button>
+        <span className="dim" role="status">
+          {installing
+            ? "Memasang alat database di server…"
+            : testing
+              ? "Menguji koneksi…"
+              : !passed && !failed && hint}
+        </span>
+      </div>
+      {wrong && (
+        <p className="err" role="alert">
+          {wrong}
+        </p>
+      )}
+      {result && <TestResultView result={result} />}
+    </>
+  );
 }

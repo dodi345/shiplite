@@ -7,14 +7,15 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { withBackupLock } from "../lib/backup.js";
+import { readDatabases, updateDatabases } from "../lib/databases.js";
 import { DeployError } from "../lib/errors.js";
-import { JOB_ID_RE, listJobs, pruneJobs, readJob, runJob, startJob, stopJob } from "../lib/jobs.js";
+import { afterJob, JOB_ID_RE, listJobs, pruneJobs, readJob, runJob, startJob, stopJob } from "../lib/jobs.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { writeSetup } from "../lib/runtime.js";
-import { updateSpace } from "../lib/spaces.js";
+import { createSpace, inSpace, spacePaths, updateSpace } from "../lib/spaces.js";
 import { measureDisk } from "../lib/space-units.js";
 import { realStream } from "../lib/system.js";
-import { fakeApt, fakeCloudflare, createTestEnv, fakeProcesses, fakeSystem, holdLock, nodeManifest, phpManifest } from "./helpers.js";
+import { fakeApt, fakeCloudflare, createTestEnv, fakeProcesses, fakeSystem, holdLock, nodeManifest, phpManifest, withStreams } from "./helpers.js";
 
 const SEGMENT = 512 * 1024;
 const CHUNK = 64 * 1024;
@@ -755,13 +756,13 @@ describe("runJob", () => {
     fs.writeFileSync(env.paths.backupConfig, JSON.stringify({ endpoint: "https://s3.example.com", bucket: "b", accessKeyId: "a", secretAccessKey: "s", publicKey: "p" }));
     /** @type {string[][]} */
     const during = [];
-    const s3 = /** @type {any} */ ({
+    const s3 = /** @type {any} */ (withStreams({
       listObjects: async () => {
         during.push(secrets());
         return [{ key: BACKUP_KEY, size: 200, lastModified: "" }];
       },
       getObject: async () => crypto.randomBytes(200),
-    });
+    }));
     const { ctx, calls, logs } = context(undefined, { s3: () => s3 });
     const job = await startJob(ctx, verify());
     assert.deepEqual(secrets(), [job.id]);
@@ -957,7 +958,7 @@ describe("runJob", () => {
         const paths = platformPaths(${JSON.stringify(env.root)});
         const s3 = {
           listObjects: async () => [{ key: ${JSON.stringify(BACKUP_KEY)}, size: 200, lastModified: "" }],
-          getObject: async () => {
+          downloadTo: async () => {
             console.log(fs.readdirSync(paths.backupTmp, { recursive: true }).filter((f) => /restore-words-/.test(f)).length);
             await new Promise((r) => setTimeout(r, 60_000));
           },
@@ -1001,6 +1002,198 @@ describe("runJob", () => {
     // Penyebab aslinya (mis. hasil pengembalian data pada pemulihan) tidak boleh hilang: dicatat di log lebih dulu.
     const { text } = readJob(ctx, id, 0);
     assert.match(text, /✗ caddy validate .* gagal \(kode 1\):\nTerminated\n✗ dihentikan sebelum selesai [^\n]*\n$/);
+  });
+});
+
+describe("jobs of databases", () => {
+  const ID = "dtoko0001";
+  const KEY = `databases/${ID}/2026-12-24T03-00-00Z.tar.gz.spb`;
+  /** @type {import("../lib/databases.js").Connection} */
+  const OUTSIDE = { engine: "postgres", host: "db.example.test", port: 5432, database: "luar", user: "pemilik", password: "s@ndi-luar", tls: "off", ca: null, options: "" };
+  const TARGET = { ...OUTSIDE, database: "luar_baru", password: "s@ndi-tujuan" };
+  /** @param {Partial<import("../lib/databases.js").Database>} [over] @param {string} [space] */
+  const addDatabase = (over = {}, space = "main") =>
+    updateDatabases(inSpace(context().ctx, space), (databases) => [
+      ...databases,
+      { id: ID, name: "toko", origin: "connected", connection: OUTSIDE, backup: true, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null, ...over },
+    ]);
+  const connectStorage = (space = "main") => {
+    const { backupConfig } = spacePaths(env.paths, space);
+    fs.mkdirSync(path.dirname(backupConfig), { recursive: true });
+    fs.writeFileSync(backupConfig, JSON.stringify({ endpoint: "https://s3.example.com", bucket: "b", accessKeyId: "a", secretAccessKey: "s", publicKey: "p" }));
+  };
+  const restore = (over = {}) => ({ ...plain("db-restore", null, { id: ID, key: KEY }), secret: { fileKey: Buffer.from(FILE_KEY), connection: TARGET }, ...over });
+
+  it("db-restore: the key and the connection only go through the file that is deleted first", async () => {
+    await addDatabase();
+    connectStorage();
+    /** @type {string[][]} */
+    const during = [];
+    const s3 = /** @type {any} */ (withStreams({ listObjects: async () => (during.push(secrets()), [{ key: KEY, size: 200, lastModified: "" }]), getObject: async () => crypto.randomBytes(200) }));
+    const { ctx, calls, logs } = context(undefined, /** @type {any} */ ({ s3: () => s3, dumps: { isEmptyTarget: async () => true } }));
+    const job = await startJob(ctx, restore());
+    assert.equal(job.target, "toko");
+    const file = path.join(env.paths.jobSecrets, job.id);
+    assert.deepEqual([mode(file), fs.readFileSync(file, "utf8").includes(TARGET.password)], [0o600, true]);
+    const done = await runJob(ctx, job.id);
+    assert.deepEqual([during, done.status, secrets()], [[[]], "failed", []], String(done.error));
+    const everything = [fs.readFileSync(jobFile(job.id), "latin1"), readAll(ctx, job.id).text, ...calls, ...logs, String(done.error)].join("\n");
+    for (const form of [...KEY_FORMS, TARGET.password, OUTSIDE.password, "s%40ndi"]) assert.ok(!everything.includes(form), form);
+    assert.ok(logs.some((line) => line.endsWith(`db-restore toko oleh budi: ${ID} ${KEY}`)), logs.join("\n"));
+  });
+
+  it("a secret that is cut off is not repeated in the error", async () => {
+    await addDatabase();
+    connectStorage();
+    const { ctx } = context();
+    const { id } = await startJob(ctx, restore());
+    const file = path.join(env.paths.jobSecrets, id);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").slice(0, -20));
+    const { error } = await runJob(ctx, id);
+    assert.match(String(error), /kunci berkas cadangan tidak dapat dibaca/);
+    assert.ok(!String(error).includes("s@ndi"));
+  });
+
+  it("db-switch takes the previous database that is meant", async () => {
+    const [older, newer] = ["2098-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"];
+    await addDatabase({ previous: [older, newer].map((until, index) => ({ connection: { ...OUTSIDE, host: `db${index}.example.test`, database: "toko_0" }, until })) });
+    const { ctx } = context();
+    const start = (/** @type {Record<string, unknown>} */ args) => startJob(ctx, plain("db-switch", null, { id: ID, database: "toko_0", ...args }));
+    await assert.rejects(start({}), /ada beberapa database sebelumnya bernama "toko_0"/);
+    await assert.rejects(start({ until: "2097-01-01T00:00:00.000Z" }), /nama dan masa simpan itu/);
+    await assert.rejects(start({ until: 5 }), /argumen until wajib berupa teks/);
+    assert.deepEqual(jobIds(), []);
+    const job = await startJob(ctx, plain("db-switch", null, { id: ID, database: "toko_0", until: older }));
+    const done = await runJob(ctx, job.id);
+    assert.equal(done.error, null, String(done.error));
+    assert.equal(readDatabases(ctx.paths)[0]?.connection.host ?? null, "db0.example.test");
+  });
+
+  it("wrong arguments are refused before anything is written", async () => {
+    await addDatabase();
+    connectStorage();
+    const { ctx } = context();
+    const db = (/** @type {any} */ type, /** @type {unknown} */ args, secret = null) => ({ ...plain(type, null, args), secret });
+    const key = /** @type {any} */ (Buffer.from(FILE_KEY));
+    for (const [request, error] of /** @type {[any, RegExp][]} */ ([
+      [db("db-backup", { id: "dhantu001" }), /tidak ditemukan/],
+      [db("db-backup", { id: ID, lain: 1 }), /tidak dikenal/],
+      // One of a lost server is only for the terminal.
+      [db("db-verify", { id: "dhantu001", key: KEY.replace(ID, "dhantu001") }, key), /tidak ditemukan/],
+      [db("db-restore", { id: "dhantu001", key: KEY.replace(ID, "dhantu001"), as: "baru" }, key), /tidak ditemukan/],
+      [db("db-backup", { id: ID }, key), /tidak menerima rahasia/],
+      [db("db-verify", { id: ID, key: KEY }), /32 byte/],
+      [db("db-verify", { id: ID, key: KEY.replace(ID, "dlain0001") }, key), /bukan milik database tersebut/],
+      [db("db-verify", { id: ID, key: `${KEY}/../x` }, key), /bukan milik database tersebut/],
+      [{ ...db("db-verify", { id: ID, key: KEY }), secret: { fileKey: key, connection: TARGET } }, /tidak menerima rahasia/],
+      [db("db-restore", { id: ID, key: KEY }, key), /isi koneksi database kosong/],
+      [db("db-restore", { id: ID, key: KEY, as: 5 }, key), /as/],
+      [restore({ args: { id: ID, key: KEY, as: "baru" } }), /koneksi tujuan tidak dipakai/],
+      [restore({ secret: { connection: TARGET } }), /32 byte/],
+      [db("db-switch", { id: ID, database: "toko_0" }), /tidak memiliki database sebelumnya/],
+      [db("db-password", { id: ID }), /dibuat Shiplite/],
+    ])) {
+      await assert.rejects(startJob(ctx, request), (/** @type {any} */ e) => (assert.match(e.message, error), assert.ok(!e.message.includes("s@ndi")), true), `${request.type} ${JSON.stringify(request.args)}`);
+    }
+    assert.deepEqual([jobIds(), secrets()], [[], []]);
+  });
+
+  it("a space with databases gets hours for its backup and its removal", async () => {
+    const id = (await createSpace(context().ctx, { name: "Budi", limits: null })).id;
+    const limits = async () => {
+      const found = [];
+      for (const request of [{ ...plain("backup-now"), space: id }, plain("space-remove", null, { space: id, withoutBackup: true })]) {
+        const { ctx, calls } = context();
+        const job = await startJob(ctx, request);
+        found.push(Number(/RuntimeMaxSec=(\d+)/.exec(started(calls)[0] ?? "")?.[1]));
+        writeJob(job.id);
+      }
+      return found;
+    };
+    assert.deepEqual(await limits(), [1800, 10_800]);
+    await addDatabase({}, id);
+    assert.deepEqual(await limits(), [21_600, 43_200]);
+  });
+
+  it("what a killed job left is finished when its unit has ended, not while the server stops; its limit grows with the apps", async () => {
+    const links = ["kedai", "lain"].map((app) => ({ app, variables: [{ name: "DB_HOST", part: /** @type {const} */ ("host") }] }));
+    await addDatabase({ links });
+    connectStorage();
+    const { ctx, calls } = context();
+    const { id } = await startJob(ctx, restore());
+    assert.match(started(calls)[0] ?? "", new RegExp(`--property=RuntimeMaxSec=23400 --property=TimeoutStopSec=900 --property=ExecStopPost=/usr/local/bin/shiplite-job ${id} --after -- /usr/local/bin/shiplite-job ${id}$`));
+    const switching = { ...TARGET, maker: { pid: 999_999_999, start: 1 }, kind: /** @type {const} */ ("restore") };
+    const left = () => readDatabases(env.paths)[0]?.switching ?? null;
+    await updateDatabases(ctx, ([database]) => [{ .../** @type {any} */ (database), links: [], switching }]);
+    await afterJob(context({ runHook: (_cmd, args) => (args[0] === "is-system-running" ? { status: 1, stdout: "stopping\n", stderr: "" } : undefined) }).ctx, id);
+    assert.notEqual(left(), null);
+    // Of another kind of job: nothing to do with it.
+    const other = "20261124090000-aaaaaa";
+    writeJob(other, { type: "db-backup", target: "toko", space: "main", args: { id: ID } });
+    fs.mkdirSync(path.join(env.paths.backupTmp, `job-${other}`, `${ID}-AbC123`), { recursive: true });
+    await afterJob(ctx, other);
+    assert.notEqual(left(), null);
+    assert.deepEqual(fs.readdirSync(env.paths.backupTmp), [], "but its dump goes");
+    fs.mkdirSync(path.join(env.paths.backupTmp, `job-${id}`, "restore-x"), { recursive: true });
+    await afterJob(ctx, id);
+    assert.equal(left(), null);
+    assert.deepEqual(fs.readdirSync(env.paths.backupTmp), []);
+  });
+
+  it("every job that dumps or opens a database cleans up after its unit", async () => {
+    await addDatabase({ origin: "created", connection: { ...OUTSIDE, host: "127.0.0.1", user: "u_aaaabbbbcccc" }, connectionLimit: 15 });
+    connectStorage();
+    const secret = Buffer.from(FILE_KEY);
+    for (const request of [plain("db-backup", null, { id: ID }), { ...plain("db-verify", null, { id: ID, key: KEY }), secret }, plain("db-remove", null, { id: ID, name: "toko", withoutBackup: false }), plain("backup-now")]) {
+      const { ctx, calls } = context();
+      const { id } = await startJob(ctx, request);
+      assert.match(started(calls)[0] ?? "", new RegExp(`--property=TimeoutStopSec=60 --property=ExecStopPost=/usr/local/bin/shiplite-job ${id} --after -- `), request.type);
+      writeJob(id);
+    }
+  });
+
+  it("a job that changes a database and was cut off says where to look", async () => {
+    await addDatabase();
+    const id = "20261124090000-bbbbbb";
+    const { ctx } = context({ runHook: (_cmd, args) => (args[0] === "is-active" ? { status: 3, stdout: "inactive\n", stderr: "" } : undefined) });
+    for (const type of ["db-restore", "db-switch", "db-password", "db-backup"]) {
+      writeJob(id, { type, target: "toko", space: "main", status: "running", finishedAt: null, args: { id: ID } });
+      const { status, error } = readJob(ctx, id, 0).job;
+      assert.equal(status, "lost");
+      assert.equal(/\. Periksa halaman Database: pekerjaan ini mungkin sudah diselesaikan atau dibatalkan oleh Shiplite$/.test(String(error)), type !== "db-backup", String(error));
+    }
+  });
+
+  it("a command does not run beside a change of the database its app uses, and does beside a backup", async () => {
+    const id = (await createSpace(context().ctx, { name: "Budi", limits: null })).id;
+    for (const name of ["kedai", "lain"]) {
+      createAppAccount(context().ctx, name, { space: id });
+      const app = appPaths(env.paths, name);
+      fs.mkdirSync(path.join(app.releases, "r1"));
+      fs.writeFileSync(path.join(app.releases, "r1", "deploy.json"), JSON.stringify(nodeManifest(name)));
+      fs.symlinkSync(path.join("releases", "r1"), app.current);
+    }
+    await addDatabase({ links: [{ app: "kedai", variables: [{ name: "DB_HOST", part: "host" }] }] }, id);
+    const command = (/** @type {string} */ target) => startJob(context().ctx, { ...exec(), target, space: id });
+    const running = "20261124090000-aaaaaa";
+    const during = (/** @type {string} */ type) => writeJob(running, { type, target: "toko", space: id, status: "running", finishedAt: null, args: { id: ID } });
+    for (const type of ["db-restore", "db-switch", "db-password"]) {
+      during(type);
+      await assert.rejects(command("kedai"), { message: `Pekerjaan lain sedang berjalan: ${type} toko` });
+      const { id: beside } = await command("lain");
+      writeJob(beside); // done
+    }
+    for (const type of ["db-backup", "db-verify"]) {
+      during(type);
+      const { id: beside } = await command("kedai");
+      writeJob(beside);
+    }
+    // The other way around, and two heavy ones never.
+    writeJob(running, { target: "kedai", space: id, status: "running", finishedAt: null });
+    connectStorage(id);
+    await assert.rejects(startJob(context().ctx, { ...restore(), space: id }), { message: "Pekerjaan lain sedang berjalan: app-exec kedai" });
+    during("db-restore");
+    for (const type of /** @type {const} */ (["backup-now", "dns-sync"])) await assert.rejects(startJob(context().ctx, plain(type)), /db-restore toko/);
   });
 });
 

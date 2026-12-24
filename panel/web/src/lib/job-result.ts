@@ -2,8 +2,17 @@ import type { JobView } from "../api";
 import { followed, jobTitle, sentence } from "../format";
 import type { ToastInput } from "../toast";
 import type { Status } from "../ui/controls";
-import { interrupted, restoreFailure, verifyFailure } from "./backup-outcome";
+import {
+  appsDown,
+  appsToCheck,
+  databaseChangeFailure,
+  interrupted,
+  restoreFailure,
+  unfinishedChange,
+  verifyFailure,
+} from "./backup-outcome";
 import { moveRefusal } from "./move-words";
+import { joinWords } from "./runtime-rules";
 
 // Hasil pekerjaan dalam kata-kata, untuk notifikasi, log, dan daftar. "gagal" hanya jika tidak ada yang berubah; selain itu disebut keadaan yang sebenarnya.
 // Engine hanya mengirim teks: tests/web/job-result.test.ts memastikan teks yang dikenali memang ditulis engine.
@@ -45,6 +54,22 @@ const PARTLY: Record<string, string> = {
     "Layanan database mungkin sudah berhenti. Data database tidak ikut dihapus. Baca log sebelum mencoba lagi.",
   "db-remove":
     "Jika database masih tercantum di halaman Database, penghapusannya belum selesai dan dapat diulang dari sana.",
+  "db-backup":
+    "Cadangan mungkin belum tersimpan. Periksa daftar cadangan database itu sebelum mencoba lagi.",
+  "db-restore":
+    "Database yang dipakai mungkin sudah diganti. Periksa halaman database itu dan baca log sebelum mencoba lagi.",
+  "db-switch":
+    "Database yang dipakai mungkin sudah diganti. Periksa halaman database itu dan baca log sebelum mencoba lagi.",
+  "db-password":
+    "Kata sandi database mungkin sudah diganti. Periksa aplikasi yang memakainya dan baca log sebelum mencoba lagi.",
+};
+
+/** Jobs that put another connection behind the apps of a database, and what stays when they fail. */
+const DATABASE_CHANGES: Record<string, string> = {
+  // Not "yang ada": a connected target can be partly filled. As a new database it is true too: no app uses one.
+  "db-restore": "database yang dipakai aplikasi",
+  "db-switch": "database yang dipakai",
+  "db-password": "kata sandi",
 };
 
 const NOT_UNDONE = "Yang sudah dikerjakan perintah itu tidak dibatalkan.";
@@ -88,7 +113,29 @@ const STOPPED_BY_FREEZE = "dihentikan karena ruang dibekukan";
 const CUT_OFF =
   /^(?:melewati batas waktu|(?:dihentikan sebelum selesai|pekerjaan terhenti tanpa hasil) \([^)]*\))\. (.+)$/s;
 const afterCutOff = (type: string, error: string | null): string | null =>
-  (type.startsWith("space-") && CUT_OFF.exec(error ?? "")?.[1]) || null;
+  ((type.startsWith("space-") || type in DATABASE_CHANGES) && CUT_OFF.exec(error ?? "")?.[1]) ||
+  null;
+
+function databaseChangeResult(type: string, error: string): Result | null {
+  switch (databaseChangeFailure(error)) {
+    case "same": {
+      const down = appsDown(error);
+      const state =
+        down.length > 0
+          ? `${joinWords(down)} belum sehat`
+          : `${DATABASE_CHANGES[type]} tidak berubah`;
+      return { tone: "bad", state: `tidak selesai, ${state}`, description: sentence(error) };
+    }
+    case "mixed": {
+      // Most of these errors say themselves that it goes on at night.
+      const isTold = /setiap malam|perapian berikutnya/.test(error);
+      const next = isTold ? appsToCheck(error) : unfinishedChange(error);
+      return { tone: "bad", state: "belum selesai", description: followed(error, next) };
+    }
+    default:
+      return null;
+  }
+}
 
 /** Hasil yang dikenali untuk satu jenis pekerjaan; null = pakai aturan umum. */
 function knownResult(type: string, target: string | null, error: string): Result | null {
@@ -108,6 +155,9 @@ function knownResult(type: string, target: string | null, error: string): Result
     return error.startsWith(MOVED)
       ? { tone: "warn", state: "sudah pindah, tetapi belum selesai", description: FINISH_MOVE }
       : { tone: "bad", state: "gagal", description: moveRefusal(error) };
+  // A backup only reads the database: what failed changed nothing.
+  if (type === "db-backup") return { tone: "bad", state: "gagal", description: sentence(error) };
+  if (type in DATABASE_CHANGES) return databaseChangeResult(type, error);
   if (type === "dns-sync" && error.startsWith("sebagian DNS tidak dapat diterapkan"))
     return {
       tone: "warn",
@@ -122,8 +172,8 @@ function knownResult(type: string, target: string | null, error: string): Result
     const count = names.split(", ").length;
     return {
       tone: "warn",
-      state: `gagal untuk ${count > 3 ? `${count} aplikasi` : names}`,
-      description: `${count > 3 ? `Gagal: ${names}. ` : ""}Cadangan aplikasi lain yang dijadwalkan, jika ada, berhasil dibuat.`,
+      state: count > 3 ? `${count} cadangan gagal` : `gagal untuk ${names}`,
+      description: `${count > 3 ? `Gagal: ${names}. ` : ""}Cadangan lain yang dijadwalkan, jika ada, berhasil dibuat.`,
     };
   }
   if (type === "runtime-update") {
@@ -139,7 +189,7 @@ function knownResult(type: string, target: string | null, error: string): Result
 }
 
 function failure({ type, target, status, error }: JobView): Result {
-  if (type === "backup-verify") return verifyResult(error);
+  if (type === "backup-verify" || type === "db-verify") return verifyResult(error);
   if (type === "backup-restore") return restoreResult(status === "lost" ? null : error);
   const told = afterCutOff(type, error);
   if (told !== null) return { tone: "warn", state: "terhenti", description: sentence(told) };

@@ -405,7 +405,11 @@ function appsNamed(names: string[]): string {
 
 /** What removing a space leaves alone: it belongs to the accounts of its members. */
 export const REMOVAL_KEEPS =
-  "Yang tidak dihapus: cadangan yang sudah ada di penyimpanan ruang ini beserta bucket-nya, repositori GitHub, dan GitHub App.";
+  "Yang tidak dihapus: cadangan yang sudah ada di penyimpanan ruang ini beserta bucket-nya, database yang dihubungkan beserta isinya, repositori GitHub, dan GitHub App.";
+
+/** How the backups that remain can be used again. */
+export const AFTER_REMOVAL =
+  "Simpan kunci cadangannya agar cadangan itu dapat dipakai lagi di ruang lain. Database hanya dapat dipulihkan melalui terminal, sebagai database baru; caranya ada di Panduan.";
 
 /** How old the backups are that remain when the last one is skipped; null = there is no app. */
 export function lastBackupText({
@@ -434,7 +438,7 @@ export const freezeWaits = (
 
 /** A removal with a last backup deletes nothing when that backup is incomplete. */
 export const LAST_BACKUP_COMPLETE =
-  "Cadangan itu harus memuat semua berkas dan variabel setiap aplikasi; jika tidak, tidak ada yang dihapus. Lengkapi isian “backup” di deploy.json aplikasinya, atau hapus tanpa cadangan terakhir.";
+  "Cadangan itu harus memuat semua database yang dibuat di ruang ini, serta semua berkas dan variabel setiap aplikasi; jika tidak, tidak ada yang dihapus. Lengkapi isian “backup” di deploy.json aplikasinya, atau hapus tanpa cadangan terakhir.";
 
 /** What is deleted together with a space, one line each. */
 export function removalEffects({ apps, members }: Pick<SpaceView, "apps" | "members">): string[] {
@@ -444,6 +448,7 @@ export function removalEffects({ apps, members }: Pick<SpaceView, "apps" | "memb
     names.length === 0
       ? "Data dan variabel yang masih tersimpan dari aplikasi yang sudah dihapus"
       : `${appsNamed(names)}, beserta semua data dan variabelnya`,
+    "Database yang dibuat di ruang ini, beserta isinya",
     ...(names.length === 0 ? [] : ["Record DNS yang dibuat Shiplite untuk aplikasinya"]),
     "Sambungan GitHub, Cloudflare, penyimpanan cadangan, dan notifikasi ruang ini",
     ...(people === "" ? [] : [`Akses ${people} ke ruang ini; akunnya tidak dihapus`]),

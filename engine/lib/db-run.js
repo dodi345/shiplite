@@ -310,6 +310,12 @@ export const withoutPassword = (text, { password }) => (password === "" ? text :
 const START = 'IFS= read -r PGPASSWORD; MYSQL_PWD=$PGPASSWORD; export PGPASSWORD MYSQL_PWD; exec "$@"';
 
 /**
+ * For a program without input, such as a dump: nothing else tells it that who asked for it is gone, and it would go on for
+ * hours. Its input ends when that process ends, however that happens, because realPipe holds it open (hold).
+ */
+const START_WATCHED = 'IFS= read -r PGPASSWORD; MYSQL_PWD=$PGPASSWORD; export PGPASSWORD MYSQL_PWD; exec 3<&0 </dev/null; "$@" 3<&- & program=$!; { read -r _ <&3; kill -9 "$program"; } >/dev/null 2>&1 & wait "$program"; exit $?';
+
+/**
  * In front of START: the program of lib/db-probe.js looks at the greeting of the server. It runs before the password is
  * read, and without the input.
  */
@@ -391,6 +397,7 @@ async function* withPassword(password, input) {
  * @property {string | AsyncIterable<Buffer>} [input]
  * @property {string} [output] a new file for its output, 600; removed unless the work succeeded
  * @property {number} limitSec
+ * @property {AbortSignal} [signal] ends it; its reason is then thrown
  */
 /**
  * @typedef {{ status: "ok" | "failed" | "timeout" | "out-of-memory", stdout: string, stderr: string }} ClientResult
@@ -418,7 +425,7 @@ export function runClient(ctx, request) {
  * @param {string[]} [check] five words: the command that must succeed first
  * @returns {Promise<ClientResult>}
  */
-export async function runUnit({ paths, sys }, { space, connection, argv, input, output, limitSec }, check = []) {
+export async function runUnit({ paths, sys }, { space, connection, argv, input, output, limitSec, signal }, check = []) {
   requireSpace(paths, space);
   checkConnection(connection);
   const { ca, password } = connection;
@@ -439,7 +446,10 @@ export async function runUnit({ paths, sys }, { space, connection, argv, input, 
   const parent = path.dirname(paths.jobSecrets);
   removeLeftFolders(parent);
   let folder = "";
+  const abort = () => void stop().catch(() => {}); // logged there
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", abort);
     /** @type {string[]} */
     const mounts = connection.engine !== "postgres" && mayBeOpen(connection) ? safePlugins(paths) : [];
     if (ca !== null) {
@@ -466,17 +476,20 @@ export async function runUnit({ paths, sys }, { space, connection, argv, input, 
         "--",
         "/bin/sh",
         "-c",
-        check.length === 0 ? START : `${CHECK_GREETING}${START}`,
+        `${check.length === 0 ? "" : CHECK_GREETING}${input === undefined ? START_WATCHED : START}`,
         "sh",
         ...check,
         ...argv,
       ],
-      { source: withPassword(password, input), output, stop },
+      { source: withPassword(password, input), output, stop, hold: input === undefined },
     );
     const { status, stderr } = outcome(result);
+    if (signal?.aborted && output !== undefined) fs.rmSync(output, { force: true });
+    signal?.throwIfAborted();
     if (status !== "ok" && output !== undefined) fs.rmSync(output, { force: true });
     return { status, stdout: result.stdout, stderr: withoutPassword(stderr, connection) };
   } finally {
+    signal?.removeEventListener("abort", abort);
     if (folder !== "") fs.rmSync(folder, { recursive: true, force: true });
   }
 }

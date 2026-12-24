@@ -605,10 +605,14 @@ for person in "${PEOPLE[@]}"; do
         /api/github/repos/:id) target="${path/:id/${REPO[$app]}}" expected=424 ;;
         /api/connections/:kind | /api/connections/:kind/test) continue ;; # names no app; the account is that of the space
         /api/databases/:id | /api/databases/:id/test | /api/databases/:id/links | /api/databases/:id/links/:app | /api/databases/:id/reveal | \
-          /api/databases/:id/forget | /api/databases/:id/remove)
+          /api/databases/:id/forget | /api/databases/:id/remove | /api/databases/:id/backups | /api/databases/:id/backups/header | \
+          /api/databases/:id/backups/verify | /api/databases/:id/backups/restore | /api/databases/:id/previous | /api/databases/:id/password)
           target="${path/:id/${DATABASE_OF[$app]}}"
           target="${target/:app/$app}"
-          json="{\"app\":\"$app\",\"variables\":[{\"name\":\"DATABASE_URL\",\"part\":\"url\"}],\"keepValues\":true,\"backup\":true,\"name\":\"data $app\",\"withoutBackup\":true}" ;;
+          backup="databases/${DATABASE_OF[$app]}/2026-12-23T00-00-00Z.tar.gz.spb"
+          if [[ "$path" == */header ]]; then target+="?key=$backup"; fi
+          json="$(jq -nc --arg app "$app" --arg key "$backup" '{app: $app, variables: [{name: "DATABASE_URL", part: "url"}], keepValues: true,
+            backup: true, name: "data \($app)", withoutBackup: true, database: $app, key: $key, fileKey: ("A" * 43)}')" ;;
         *)
           if [[ "$scope" != "manager" ]]; then fail "this test does not know what to put into $method $path"; fi
           if [[ "$person" == "andi" ]]; then continue; fi

@@ -1,9 +1,12 @@
 import {
   type Agent,
   type AgentApp,
+  AgentError,
   agentAppListSchema,
+  databaseHealthSchema,
   isServiceType,
   spaceUsageSchema,
+  unreadableSpacesSchema,
 } from "../agent.js";
 import type { Channel, ChannelName } from "../notify.js";
 import type { CertResult, CpuTimes, HealthResult } from "../probe.js";
@@ -423,7 +426,9 @@ export function createMonitor(deps: MonitorDeps) {
         if (kind === "cert" && subject !== null) store.forgetCert(subject);
         continue;
       }
-      if (subject === null || AUDIENCE[kind as AlertKind] !== "space") continue;
+      // Who has a database is not in the list of apps: checkDatabaseBackups follows that.
+      if (subject === null || kind === "db-backup" || AUDIENCE[kind as AlertKind] !== "space")
+        continue;
       const owner = (kind === "cert" ? domains : owners).get(subject);
       if (owner === null || owner === space) continue;
       // With one space nothing changes hands, except a domain between an app and the panel.
@@ -515,6 +520,7 @@ export function createMonitor(deps: MonitorDeps) {
       samples.map((s) => [s.app, store.lastAppSamples(s.app, 1)[0] ?? null] as const),
     );
     store.insertAppSamples(samples);
+    const awaited = awaitedBackups(now, "backup-since");
 
     for (const app of apps) {
       const sample = samples.find((s) => s.app === app.name);
@@ -559,8 +565,12 @@ export function createMonitor(deps: MonitorDeps) {
         }
       }
       checkDeploy(now, app);
-      checkBackup(now, app);
+      checkBackup(now, app, awaited);
     }
+    // The nightly backup goes on in a frozen space.
+    for (const { name, space, backup } of listed)
+      if (backup?.enabled && frozen.has(space ?? "")) awaited.keep(`backup:${name}`);
+    awaited.save();
 
     // App yang sudah dihapus dari platform: peringatannya ditutup.
     const names = new Set(listed.map((a) => a.name));
@@ -569,41 +579,167 @@ export function createMonitor(deps: MonitorDeps) {
     }
   }
 
+  /**
+   * Since when each backup is awaited, by the key of its alert, kept in kv: after a pause (daily backup switched off, no
+   * storage) the last success is old, but nothing is late until a nightly run has passed. The rest is forgotten by save().
+   */
+  function awaitedBackups(now: number, name: "backup-since" | "db-backup-since") {
+    const text = store.getValue(name);
+    const before = new Map<string, { space: string; since: number }>(
+      Object.entries(JSON.parse(text ?? "{}")),
+    );
+    const next = new Map<string, { space: string; since: number }>();
+    return {
+      before,
+      since(key: AlertKey, space: string): number {
+        // Not written down before this version: then as if it was always awaited.
+        const isOld = text === null || store.findOpenAlert(key) !== null;
+        const entry = before.get(key) ?? { space, since: isOld ? 0 : now };
+        next.set(key, entry);
+        return entry.since;
+      },
+      keep(key: string) {
+        const entry = before.get(key);
+        if (entry) next.set(key, entry);
+      },
+      save() {
+        const written = JSON.stringify(Object.fromEntries(next));
+        if (written !== text) store.setValue(name, written);
+      },
+    };
+  }
+
   /** Backup off-site: gagal → kritis; tidak ada yang berhasil > 26 jam → peringatan. */
-  function checkBackup(now: number, app: OwnedApp) {
-    const key = `backup:${app.name}` as const;
-    const backup = app.backup;
-    const backupLink = panelLink(`/backups/${app.name}`);
-    if (!backup?.enabled || backup.lastAt === null) {
-      resolve(now, key);
-      return;
-    }
-    if (backup.ok === false) {
+  function reportBackup(
+    now: number,
+    key: AlertKey,
+    space: string,
+    what: string,
+    last: { ok: boolean | null; error: string | null; lastSuccessAt: string | null; since: number },
+    /** Where to look and where the button to try again is. */
+    page: { link: string | null; failed: string; late: string },
+  ) {
+    if (last.ok === false) {
       open(
         now,
         key,
-        app.space,
+        space,
         "critical",
-        `Cadangan ${app.name} gagal`,
-        `${sentence(backup.error)} Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.`,
-        backupLink,
+        `Cadangan ${what} gagal`,
+        `${sentence(last.error)} ${page.failed}`,
+        page.link,
       );
       return;
     }
-    const last = backup.lastSuccessAt === null ? Number.NaN : Date.parse(backup.lastSuccessAt);
-    if (!Number.isNaN(last) && now - last > RULES.backupStaleMs) {
+    const success = last.lastSuccessAt === null ? Number.NaN : Date.parse(last.lastSuccessAt);
+    if (!Number.isNaN(success) && now - Math.max(success, last.since) > RULES.backupStaleMs) {
       open(
         now,
         key,
-        app.space,
+        space,
         "warning",
-        `Cadangan ${app.name} terlambat`,
-        `Cadangan terakhir yang berhasil dibuat ${durationText(now - last)} yang lalu. Pilih Cadangkan sekarang di halaman Cadangan. Jika besok masih terlambat, periksa jadwalnya di server: systemctl status shiplite-backup.timer`,
-        backupLink,
+        `Cadangan ${what} terlambat`,
+        `Cadangan terakhir yang berhasil dibuat ${durationText(now - success)} yang lalu. ${page.late} Jika besok masih terlambat, periksa jadwalnya di server: systemctl status shiplite-backup.timer`,
+        page.link,
       );
       return;
     }
     resolve(now, key);
+  }
+
+  function checkBackup(now: number, app: OwnedApp, awaited: ReturnType<typeof awaitedBackups>) {
+    const key = `backup:${app.name}` as const;
+    const backup = app.backup;
+    if (!backup?.enabled) {
+      resolve(now, key);
+      return;
+    }
+    const since = awaited.since(key, app.space);
+    if (backup.lastAt === null) {
+      resolve(now, key);
+      return;
+    }
+    reportBackup(
+      now,
+      key,
+      app.space,
+      app.name,
+      { ...backup, since },
+      {
+        link: panelLink(`/backups/${app.name}`),
+        failed: "Buka Cadangan di panel untuk melihat penyebabnya dan mencoba lagi.",
+        late: "Pilih Cadangkan sekarang di halaman Cadangan.",
+      },
+    );
+  }
+
+  /** The same for the databases that are backed up; the engine names only those. */
+  async function checkDatabaseBackups(now: number, frozen: Set<string>) {
+    let answer: unknown;
+    try {
+      answer = await deps.agent.call<unknown>({ op: "db-health", actor: "monitor" });
+    } catch (error) {
+      // An older engine does not know it; then there are no database backups to watch either.
+      if (error instanceof AgentError && error.message === "operasi tidak dikenal") return;
+      throw error;
+    }
+    const { backups } = databaseHealthSchema.parse(answer);
+    const awaited = awaitedBackups(now, "db-backup-since");
+    const watched = new Set<string>();
+    for (const database of backups) {
+      const { space, id, name, at } = database;
+      const key = `db-backup:${id}` as const;
+      const since = awaited.since(key, space);
+      if (frozen.has(space)) continue;
+      watched.add(key);
+      const former = store.findOpenAlert(key);
+      if (former && former.space !== space) store.resolveAlert(key, now);
+      if (at === null) resolve(now, key);
+      else
+        reportBackup(
+          now,
+          key,
+          space,
+          `database ${name}`,
+          { ...database, since },
+          {
+            link: panelLink(`/databases/${id}`),
+            failed:
+              "Buka halaman database itu di panel untuk melihat penyebabnya dan mencoba lagi.",
+            late: "Pilih Cadangkan sekarang di halaman database itu.",
+          },
+        );
+    }
+    const alerts = store
+      .listOpenAlerts()
+      .filter(({ key }) => parseAlertKey(key).kind === "db-backup" && !watched.has(key));
+    const present = new Set(backups.map(({ space }) => space));
+    const absent = [...alerts, ...awaited.before.values()].some(
+      ({ space }) => space !== null && !present.has(space),
+    );
+    const isUnread = absent ? await unreadDatabases() : () => false;
+    for (const [key, { space }] of awaited.before)
+      if (!present.has(space) && isUnread(space)) awaited.keep(key);
+    // Removed, or not backed up any more: closed without a message.
+    for (const { key, space } of alerts)
+      if (space === null || present.has(space) || !isUnread(space)) store.resolveAlert(key, now);
+    awaited.save();
+  }
+
+  /**
+   * db-health leaves a space out when it has nothing to back up, but also when its list cannot be read. Only then is
+   * nothing known about its databases.
+   */
+  async function unreadDatabases(): Promise<(space: string) => boolean> {
+    const known = new Set(spaces.listSpaces().map(({ id }) => id));
+    try {
+      const answer = await deps.agent.call<unknown>({ op: "db-overview", actor: "monitor" });
+      const { unreadable = [] } = unreadableSpacesSchema.parse(answer);
+      return (space) => known.has(space) && unreadable.includes(space);
+    } catch (error) {
+      logOnce("db-overview", `[monitor] daftar database: ${errorText(error)}`);
+      return (space) => known.has(space);
+    }
   }
 
   /** Deploy gagal atau rollback (lastDeploy). Pertama kali = patokan. */
@@ -910,6 +1046,7 @@ export function createMonitor(deps: MonitorDeps) {
         const apps = followed ? listed : null;
         if (apps) await step("app", () => sampleApps(now, ts, apps, frozen));
         if (stats) await step("heartbeat", () => sendHeartbeat(now));
+        if (apps) await step("cadangan database", () => checkDatabaseBackups(now, frozen));
         if (apps) await step("sertifikat", () => checkCerts(now, apps, frozen));
         if (apps) await step("jatah", () => checkQuotas(now, ts, frozen));
         // Not sent in a round without owners: the next one is still in time.

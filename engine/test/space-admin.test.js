@@ -20,7 +20,7 @@ import { moveApp, planMove } from "../lib/space-admin.js";
 import { allowDomain } from "../lib/space-domains.js";
 import { createSpace, inSpace, ownerOf, spacePaths, updateSpace } from "../lib/spaces.js";
 import { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 const IP = "203.0.113.10";
 const NOT_FOUND = { ok: false, code: "not-found", error: "aplikasi tidak ditemukan" };
@@ -91,12 +91,12 @@ function buckets() {
   const of = (/** @type {string} */ name) => all.get(name) ?? /** @type {Map<string, Buffer<ArrayBuffer>>} */ (all.set(name, new Map()).get(name));
   const s3 = (/** @type {{ bucket: string }} */ { bucket }) => {
     const objects = of(bucket);
-    return /** @type {any} */ ({
+    return /** @type {any} */ (withStreams({
       putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => void objects.set(key, Buffer.from(body)),
       getObject: async (/** @type {string} */ key) => objects.get(key),
       deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
       listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" })),
-    });
+    }));
   };
   return { of, s3 };
 }

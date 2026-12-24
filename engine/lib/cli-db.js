@@ -2,10 +2,16 @@
 // `shiplite db …`: what the Database pages do, from the terminal. Passwords and addresses that contain one are never
 // arguments: they are typed without being shown, or read from stdin.
 import fs from "node:fs";
-import { checkRemoval, connectExisting, createFor, forget, link, list, requireReady, reveal, unlink, update } from "./db-admin.js";
+import path from "node:path";
+import { openStorage } from "./backup-admin.js";
+import { fileKeyFor, parsePrivateKey } from "./backup-crypto.js";
+import { readBackupConfig, setupCommand } from "./backup.js";
+import { connectExisting, createFor, forget, link, list, requireReady, reveal, serverOf, unlink, update } from "./db-admin.js";
+import { checkRemove, checkRestore, checkRestoreRemoved, databaseHeader, databasesOverview, foundDatabases, listDatabaseBackups } from "./db-backup.js";
 import { testConnection } from "./db-probe.js";
 import { readConnection } from "./db-run.js";
 import { installEstimate, requireEngine, serviceDetails, serviceLabel, services } from "./db-service.js";
+import { checkSwitch, findPrevious, requireCreated } from "./db-switch.js";
 import { SCHEME_RE, variablePart } from "./db-variables.js";
 import { checkEnvFile, envValue } from "./envfile.js";
 import { DeployError } from "./errors.js";
@@ -19,7 +25,8 @@ import { connectionSpace, inSpace, inSpaceOf, MAIN_SPACE, readSpaces, requireAct
 /**
  * What cli.js lends to these commands.
  * @typedef {object} Tools
- * @property {(type: "db-install" | "db-uninstall" | "db-tools" | "db-remove", args: Record<string, unknown>, space: string | null, what: string) => Promise<void>} job
+ * @property {(type: "db-install" | "db-uninstall" | "db-tools" | "db-remove" | "db-backup" | "db-verify" | "db-restore" | "db-switch" | "db-password", args: Record<string, unknown>, space: string | null, what: string, secret?: { fileKey: Buffer, connection?: import("./databases.js").Connection }) => Promise<void>} job
+ * @property {(keyFile: string | null) => Promise<string>} readKey the private key of the backups, as for `backup-restore`
  * @property {(rows: string[][]) => void} table
  * @property {() => Promise<string>} ask
  * @property {(prompt?: string) => Promise<string>} secret
@@ -30,7 +37,7 @@ export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berla
   db install <postgres|mariadb> [--setuju]
                                   pasang layanan di server ini (--setuju: tetap pasang walau RAM sisa sedikit)
   db uninstall <postgres|mariadb> lepas layanan yang dipasang Shiplite dan tidak berisi database
-  db list                         database di satu ruang
+  db list                         database di satu ruang, beserta cadangan terakhirnya
   db create <nama> [--engine postgres|mariadb]
                                   buat database di server ini, lalu tes koneksinya
   db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]
@@ -42,16 +49,32 @@ export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berla
                                   lepaskan database dari aplikasi
   db test <nama>                  tes koneksi
   db show <nama> [--sandi]        rincian dan alamat (--sandi: sertakan kata sandi)
-  db remove <nama> --tanpa-cadangan
-                                  hapus database beserta isinya (yang dihubungkan hanya dikeluarkan dari daftar)
+  db backup <nama>                cadangkan sekarang
+  db backups <nama>               daftar cadangan, juga milik database yang sudah dihapus
+  db backups --found              cadangan di penyimpanan ruang ini milik server lama atau ruang yang sudah dihapus;
+                                  ID-nya dapat dipakai di db backups, db verify, dan db restore --as
+  db verify <nama> [latest|berkas] [--key-file <berkas>]
+                                  periksa apakah cadangan dapat dibuka dan isinya utuh
+  db auto-backup <nama> on|off    nyalakan atau matikan cadangan harian
+  db restore <nama> [latest|berkas] [--key-file <berkas>] [--tls off|verify|unverified] [--ca <berkas>]
+                                  pulihkan ke database baru, lalu alihkan aplikasinya; untuk database yang
+                                  dihubungkan, alamat database kosong tujuan diketik tanpa tampil
+  db restore <nama> [latest|berkas] --as <nama baru> [--key-file <berkas>]
+                                  buat lagi database yang sudah dihapus, dari cadangannya
+  db previous <nama> [database] [--until <waktu>]
+                                  daftar database sebelumnya, atau pakai kembali salah satunya; --until memilih
+                                  di antara yang namanya sama
+  db password <nama>              ganti kata sandi database buatan Shiplite
+  db remove <nama> [--without-backup]
+                                  buat cadangan terakhir, lalu hapus database beserta isinya
+                                  (yang dihubungkan hanya dikeluarkan dari daftar)
   db remove <nama> --lupakan      hanya untuk yang gagal dihapus: keluarkan dari daftar, database-nya tetap di server
 `;
 
 const ENGINES = { postgres: "PostgreSQL", mariadb: "MariaDB", mysql: "MySQL" };
-const NOT_BACKED_UP = "! Database ini belum dicadangkan di versi ini. Simpan sendiri cadangan isinya jika penting.";
 const NO_SECRETS = "kata sandi dan alamat database tidak boleh ditulis sebagai argumen, karena tersimpan di riwayat terminal dan terlihat oleh proses lain; alamatnya diminta secara tersembunyi, atau dibaca dari stdin";
 
-/** Options of every subcommand: flags without a value, and with one. Names: how many words it takes. */
+/** Options of every subcommand: flags without a value, and with one. Names: how many words it takes; optional: more. */
 const COMMANDS = /** @type {const} */ ({
   install: { names: 1, flags: ["--setuju"], values: [], form: " <postgres|mariadb> [--setuju]" },
   uninstall: { names: 1, flags: [], values: [], form: " <postgres|mariadb>" },
@@ -62,7 +85,15 @@ const COMMANDS = /** @type {const} */ ({
   unlink: { names: 2, flags: ["--simpan-variabel"], values: ["--space"], form: " <nama> <aplikasi> [--simpan-variabel]" },
   test: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
   show: { names: 1, flags: ["--sandi"], values: ["--space"], form: " <nama> [--sandi]" },
-  remove: { names: 1, flags: ["--tanpa-cadangan", "--lupakan"], values: ["--space"], form: " <nama> --tanpa-cadangan | --lupakan" },
+  backup: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
+  backups: { names: 0, optional: 1, flags: ["--found"], values: ["--space"], form: " <nama> | --found" },
+  verify: { names: 1, optional: 1, flags: [], values: ["--space", "--key-file"], form: " <nama> [latest|berkas] [--key-file <berkas>]" },
+  "auto-backup": { names: 2, flags: [], values: ["--space"], form: " <nama> on|off" },
+  restore: { names: 1, optional: 1, flags: [], values: ["--space", "--key-file", "--as", "--tls", "--ca"], form: " <nama> [latest|berkas] [--key-file <berkas>] [--as <nama baru>]" },
+  previous: { names: 1, optional: 1, flags: [], values: ["--space", "--until"], form: " <nama> [database] [--until <waktu>]" },
+  password: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
+  // --tanpa-cadangan: the name of --without-backup in 0.7.0-rc.2.
+  remove: { names: 1, flags: ["--without-backup", "--tanpa-cadangan", "--lupakan"], values: ["--space"], form: " <nama> [--without-backup | --lupakan]" },
 });
 
 /** @param {string} message @returns {never} */
@@ -97,7 +128,8 @@ function parse(args) {
     else if (arg.startsWith("-")) fail(usage);
     else names.push(arg);
   }
-  if (names.length !== command.names) fail(names.length > command.names ? `${usage}\n${NO_SECRETS}` : usage);
+  const most = command.names + ("optional" in command ? command.optional : 0);
+  if (names.length < command.names || names.length > most) fail(names.length > most ? `${usage}\n${NO_SECRETS}` : usage);
   return { sub: /** @type {keyof typeof COMMANDS} */ (sub), names, flags, values };
 }
 
@@ -107,8 +139,13 @@ function parse(args) {
  * @param {{ id: string, name: string }} database
  */
 function inCommand({ id, name }) {
-  if (name.startsWith("-") || name.includes("://")) return id;
-  return /^[A-Za-z0-9_.-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
+  return asWord(name) ?? id;
+}
+
+/** A value of a user as one word of a suggested command; null = it cannot be an argument. @param {string} value */
+function asWord(value) {
+  if (value.startsWith("-") || value.includes("://")) return null;
+  return /^[A-Za-z0-9_.-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -134,7 +171,7 @@ function find(ctx, wanted) {
 function contextOf(ctx, space, tools) {
   const own = inSpace(ctx, space);
   const log = (/** @type {string} */ line) => (line.startsWith("[agent] ") ? void tools.audit(line.slice("[agent] ".length)) : ctx.sys.log(line));
-  return { ...own, sys: { ...own.sys, log } };
+  return { ...own, isTerminal: true, sys: { ...own.sys, log } };
 }
 
 // ---- Services ----------------------------------------------------------------------------------
@@ -203,15 +240,22 @@ async function runTest(ctx, tools, connection) {
 /** @param {CliContext} ctx @param {Tools} tools @param {(bytes: number | null) => string} size */
 function listCommand(ctx, tools, size) {
   const databases = list(ctx);
+  const { removed } = databasesOverview(ctx.paths);
+  const listRemoved = () => {
+    for (const database of removed) {
+      ctx.sys.log(`Sudah dihapus, cadangannya masih ada: ${database.name} (ID ${database.id}). Lihat: sudo shiplite db backups ${database.id}${spaceOption(ctx.paths)}`);
+    }
+  };
   if (databases.length === 0) {
     ctx.sys.log(`Belum ada database. Buat: sudo shiplite db create <nama>${spaceOption(ctx.paths)}`);
+    listRemoved();
     return;
   }
   // A database that could not be dropped is not a healthy one: its size and connections mean nothing.
   const broken = databases.filter(({ removalProblem }) => removalProblem !== undefined);
   const state = (/** @type {DatabaseView} */ d) => (broken.length === 0 ? [] : [d.removalProblem === undefined ? "siap" : "gagal dihapus"]);
   tools.table([
-    ["NAMA", "ID", "JENIS", "ASAL", "UKURAN", "KONEKSI", "APLIKASI", ...(broken.length === 0 ? [] : ["STATUS"])],
+    ["NAMA", "ID", "JENIS", "ASAL", "UKURAN", "KONEKSI", "APLIKASI", "CADANGAN", ...(broken.length === 0 ? [] : ["STATUS"])],
     ...databases.map((d) => [
       d.name,
       d.id,
@@ -220,13 +264,27 @@ function listCommand(ctx, tools, size) {
       d.removalProblem === undefined ? size(d.bytes) : "-",
       d.removalProblem !== undefined || d.connections === null ? "-" : `${d.connections}${d.connectionLimit === null ? "" : `/${d.connectionLimit}`}`,
       d.links.map(({ app }) => app).join(", ") || "-",
+      lastBackupOf(d),
       ...state(d),
     ]),
   ]);
+  for (const { name, lastBackup } of databases) {
+    if (lastBackup !== null && !lastBackup.ok) ctx.sys.log(`! ${name}: cadangan terakhir gagal: ${lastBackup.error}${lastBackup.lastSuccessAt ? ` (terakhir berhasil ${lastBackup.lastSuccessAt})` : ""}`);
+  }
+  if (readBackupConfig(ctx.paths) === null) ctx.sys.log(`! ${NO_STORAGE} ${setupCommand(ctx.paths)}`);
   for (const database of broken) {
     const { name, removalProblem } = database;
-    ctx.sys.log(`! ${name}: ${removalProblem}. Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --tanpa-cadangan${spaceOption(ctx.paths)}, atau keluarkan dari daftar: sudo shiplite db remove ${inCommand(database)} --lupakan${spaceOption(ctx.paths)}`);
+    ctx.sys.log(`! ${name}: ${removalProblem}. Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)}, atau keluarkan dari daftar: sudo shiplite db remove ${inCommand(database)} --lupakan${spaceOption(ctx.paths)}`);
   }
+  listRemoved();
+}
+
+const NO_STORAGE = "Penyimpanan cadangan ruang ini belum diatur, jadi database tidak dicadangkan. Atur:";
+
+/** @param {DatabaseView} database */
+function lastBackupOf({ lastBackup, backup }) {
+  if (lastBackup !== null) return `${lastBackup.ok ? "✓" : "✗"} ${lastBackup.at}`;
+  return backup ? "belum pernah" : "tidak dipilih";
 }
 
 /** @param {CliContext} ctx @param {string | undefined} wanted */
@@ -247,18 +305,15 @@ async function create(ctx, tools, name, wanted) {
   if (database.name !== name.trim()) ctx.sys.log(`Nama "${name.trim()}" sudah dipakai di ruang ini, jadi database ini dicatat sebagai "${database.name}".`);
   if (database.database !== database.name) ctx.sys.log(`Nama sebenarnya di server: ${database.database}`);
   if (engine === "postgres" && readSpaces(ctx.paths).length > 1) ctx.sys.log("! PostgreSQL memperlihatkan nama semua database kepada setiap penggunanya, juga dari ruang lain.");
-  ctx.sys.log(NOT_BACKED_UP);
+  ctx.sys.log(readBackupConfig(ctx.paths) === null ? `! ${NO_STORAGE} ${setupCommand(ctx.paths)}` : "Database ini dicadangkan setiap hari.");
   if (!(await runTest(ctx, tools, requireReady(ctx, database.id).connection))) {
     fail(`database sudah dibuat, tetapi tes koneksinya gagal. Ulangi: sudo shiplite db test ${inCommand(database)}${spaceOption(ctx.paths)}`);
   }
   ctx.sys.log(`Berikutnya: sudo shiplite db link ${inCommand(database)} <aplikasi>${spaceOption(ctx.paths)}`);
 }
 
-/** @param {CliContext} ctx @param {Tools} tools @param {string} name @param {{ tls?: string, ca?: string, keep: boolean }} opts */
-async function connect(ctx, tools, name, { tls, ca, keep }) {
-  requireActive(ctx.paths, connectionSpace(ctx.paths));
-  // Before the address is typed and tested for nothing; connectExisting refuses it as well.
-  if (list(ctx).some((database) => database.name === name.trim())) fail(`nama "${name.trim()}" sudah dipakai database lain di ruang ini; pilih nama lain`);
+/** The fields of a connection, with the address typed without being shown. @param {Tools} tools @param {string | undefined} tls @param {string | undefined} ca */
+async function askConnection(tools, tls, ca) {
   let certificate;
   if (ca !== undefined) {
     try {
@@ -269,7 +324,15 @@ async function connect(ctx, tools, name, { tls, ca, keep }) {
   }
   const url = (await tools.secret("Alamat database postgresql://… atau mysql://… (tidak tampil): ")).trim();
   if (url === "") fail("alamat database wajib diisi");
-  const input = { url, ...(tls === undefined ? {} : { tls }), ...(certificate === undefined ? {} : { ca: certificate }) };
+  return { url, ...(tls === undefined ? {} : { tls }), ...(certificate === undefined ? {} : { ca: certificate }) };
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} name @param {{ tls?: string, ca?: string, keep: boolean }} opts */
+async function connect(ctx, tools, name, { tls, ca, keep }) {
+  requireActive(ctx.paths, connectionSpace(ctx.paths));
+  // Before the address is typed and tested for nothing; connectExisting refuses it as well.
+  if (list(ctx).some((database) => database.name === name.trim())) fail(`nama "${name.trim()}" sudah dipakai database lain di ruang ini; pilih nama lain`);
+  const input = await askConnection(tools, tls, ca);
   if (!(await runTest(ctx, tools, readConnection(input)))) {
     if (!keep) fail("tes koneksi gagal, jadi tidak ada yang disimpan. Perbaiki, atau tambahkan --tetap untuk menyimpannya juga");
     ctx.sys.log("! Tes koneksi gagal; disimpan karena --tetap.");
@@ -279,6 +342,9 @@ async function connect(ctx, tools, name, { tls, ca, keep }) {
   if (database.local) await update(ctx, database.id, { backup: true });
   tools.audit(`db-connect ${database.name} (${database.id})`);
   ctx.sys.log(`✓ Database "${database.name}" dihubungkan (ID ${database.id}).`);
+  if (readBackupConfig(ctx.paths) === null) ctx.sys.log(`! ${NO_STORAGE} ${setupCommand(ctx.paths)}`);
+  else if (database.local) ctx.sys.log("Database ini dicadangkan setiap hari.");
+  else ctx.sys.log(`Database di layanan lain tidak dicadangkan setiap hari, kecuali dipilih. Pilih: sudo shiplite db auto-backup ${inCommand(database)} on${spaceOption(ctx.paths)}`);
   ctx.sys.log(`Berikutnya: sudo shiplite db link ${inCommand(database)} <aplikasi>${spaceOption(ctx.paths)}`);
 }
 
@@ -387,39 +453,271 @@ function show(ctx, tools, wanted, withPassword, size) {
     ...(problem === undefined ? [/** @type {[string, string]} */ (["Alamat", withPassword ? url : url.replace(`:${encodeURIComponent(password)}@`, "@")])] : []),
   ];
   for (const [label, value] of rows) ctx.sys.log(`${label.padEnd(10)}${value}`);
-  if (problem !== undefined) ctx.sys.log(`Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --tanpa-cadangan${spaceOption(ctx.paths)} (atau --lupakan untuk mengeluarkannya dari daftar saja).`);
+  if (problem !== undefined) ctx.sys.log(`Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)} (atau --lupakan untuk mengeluarkannya dari daftar saja).`);
   else if (!withPassword) ctx.sys.log(`Dengan kata sandi: sudo shiplite db show ${inCommand(database)} --sandi${spaceOption(ctx.paths)}`);
+}
+
+/**
+ * A database that was removed and still has backups, by its id or its name.
+ * @param {CliContext} ctx in that space
+ * @param {string} wanted
+ */
+function findRemoved(ctx, wanted) {
+  const found = databasesOverview(ctx.paths).removed.filter(({ id, name }) => id === wanted || name === wanted);
+  if (found.length > 1) fail(`ada beberapa database bernama "${wanted}" yang sudah dihapus; sebutkan ID-nya (lihat: sudo shiplite db list${spaceOption(ctx.paths)})`);
+  return found[0];
+}
+
+/**
+ * One of a lost server or a removed space, by its id. Its name is only inside the backup.
+ * @param {CliContext} ctx in the space whose storage has it
+ * @param {string} wanted
+ */
+async function findForeign(ctx, wanted) {
+  return readBackupConfig(ctx.paths) !== null && (await foundDatabases(ctx)).some(({ id }) => id === wanted) ? { id: wanted, name: wanted } : undefined;
+}
+
+/** One in the list, or else one that was removed, here or with its server. @param {CliContext} ctx @param {string} wanted */
+async function findBackedUp(ctx, wanted) {
+  const listed = list(ctx).some(({ id, name }) => id === wanted || name === wanted);
+  const removed = listed ? undefined : (findRemoved(ctx, wanted) ?? (await findForeign(ctx, wanted)));
+  return removed === undefined ? { ...find(ctx, wanted), removed: false } : { ...removed, removed: true };
+}
+
+/** Names are unique only within a space, so a confirmation says which one this is. @param {CliContext} ctx */
+function spaceOfDatabase(ctx) {
+  const spaces = readSpaces(ctx.paths);
+  return spaces.length === 1 ? "" : ` di ruang "${spaces.find(({ id }) => id === connectionSpace(ctx.paths))?.name}"`;
+}
+
+/** @param {Tools} tools @param {CliContext} ctx @param {string} name */
+async function confirmName(tools, ctx, name) {
+  ctx.sys.log(`Ketik nama database (${name}) untuk konfirmasi:`);
+  if ((await tools.ask()).trim() !== name) fail("konfirmasi tidak cocok; tidak ada yang diubah");
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} wanted */
+async function backupNow(ctx, tools, wanted) {
+  const { id, name } = find(ctx, wanted);
+  requireReady(ctx, id);
+  openStorage(ctx); // refused before a job starts
+  await tools.job("db-backup", { id }, connectionSpace(ctx.paths), `${name} (${id})`);
+}
+
+/** @param {CliContext} ctx @param {string} wanted @param {(bytes: number | null) => string} size */
+async function listBackupsCommand(ctx, wanted, size) {
+  const database = await findBackedUp(ctx, wanted);
+  const backups = await listDatabaseBackups(ctx, database.id);
+  if (backups.length === 0) {
+    ctx.sys.log(`Belum ada cadangan untuk database "${database.name}".`);
+    return;
+  }
+  for (const { key, size: bytes, time } of backups) ctx.sys.log(`${new Date(time).toISOString()}  ${size(bytes).padStart(9)}  ${path.basename(key)}`);
+  const restore = `sudo shiplite db restore ${database.removed ? database.id : inCommand(database)}`;
+  ctx.sys.log(`Pulihkan yang terbaru: ${restore}${database.removed ? " --as <nama baru>" : ""}${spaceOption(ctx.paths)}`);
+}
+
+/** Backups of databases that this server does not know. @param {CliContext} ctx @param {Tools & { size: (bytes: number | null) => string }} tools */
+async function listFound(ctx, tools) {
+  const found = await foundDatabases(ctx);
+  if (found.length === 0) {
+    ctx.sys.log("Tidak ada cadangan database milik server atau ruang lain di penyimpanan ini.");
+    return;
+  }
+  tools.table([["ID", "CADANGAN", "TERBARU", "TOTAL"], ...found.map(({ id, count, time, bytes }) => [id, String(count), new Date(time).toISOString(), tools.size(bytes)])]);
+  const id = found.length === 1 ? found[0]?.id : "<id>";
+  ctx.sys.log(`Nama dan jenis database hanya ada di dalam berkasnya. Lihat: sudo shiplite db verify ${id} latest --key-file <berkas>${spaceOption(ctx.paths)}`);
+  ctx.sys.log(`Pulihkan sebagai database baru: sudo shiplite db restore ${id} --as <nama baru> --key-file <berkas>${spaceOption(ctx.paths)}`);
+}
+
+/**
+ * The key of one backup file, from the private key, which goes no further than this.
+ * @param {CliContext} ctx
+ * @param {Tools} tools
+ * @param {string} id
+ * @param {string} key
+ * @param {string | null} keyFile
+ */
+async function fileKeyOf(ctx, tools, id, key, keyFile) {
+  const header = Buffer.from(await databaseHeader(ctx, id, key), "base64");
+  const secret = await tools.readKey(keyFile);
+  if (parsePrivateKey(secret).publicKey !== readBackupConfig(ctx.paths)?.publicKey) fail("kunci privat ini bukan pasangan kunci publik di config backup server");
+  return fileKeyFor(secret, header);
+}
+
+/** @param {CliContext} ctx @param {string} id @param {string} which */
+async function chooseBackup(ctx, id, which) {
+  const backups = await listDatabaseBackups(ctx, id);
+  const found = which === "latest" ? backups[0] : backups.find(({ key }) => key === which || path.basename(key) === which);
+  if (found === undefined) fail(which === "latest" ? "belum ada cadangan untuk database ini" : "berkas cadangan tidak ditemukan");
+  return { key: found.key, made: new Date(found.time).toISOString() };
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {string} which @param {string | null} keyFile */
+async function verify(ctx, tools, wanted, which, keyFile) {
+  openStorage(ctx); // refused before anything is asked
+  const { id, name } = await findBackedUp(ctx, wanted);
+  const { key } = await chooseBackup(ctx, id, which);
+  const fileKey = await fileKeyOf(ctx, tools, id, key, keyFile);
+  await tools.job("db-verify", { id, key }, connectionSpace(ctx.paths), `${name} (${id})`, { fileKey });
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {string} word */
+async function autoBackup(ctx, tools, wanted, word) {
+  if (word !== "on" && word !== "off") fail("pemakaian: sudo shiplite db auto-backup <nama> on|off");
+  const view = await update(ctx, find(ctx, wanted).id, { backup: word === "on" });
+  tools.audit(`db-update ${view.name} (${view.id})`);
+  ctx.sys.log(`✓ Database "${view.name}" ${view.backup ? "dicadangkan" : "tidak lagi dicadangkan"} setiap hari.`);
+  if (view.backup && readBackupConfig(ctx.paths) === null) ctx.sys.log(`! ${NO_STORAGE} ${setupCommand(ctx.paths)}`);
+}
+
+/**
+ * @param {CliContext} ctx
+ * @param {Tools} tools
+ * @param {string} wanted
+ * @param {string} which
+ * @param {{ as?: string, keyFile: string | null, tls?: string, ca?: string }} opts
+ */
+async function restore(ctx, tools, wanted, which, { as, keyFile, tls, ca }) {
+  openStorage(ctx); // refused before anything is asked
+  const space = connectionSpace(ctx.paths);
+  const noTarget = () => {
+    if (tls !== undefined || ca !== undefined) fail("--tls dan --ca hanya untuk memulihkan database yang dihubungkan");
+  };
+  if (as !== undefined) {
+    noTarget();
+    const removed = findRemoved(ctx, wanted) ?? (await findForeign(ctx, wanted));
+    if (removed === undefined) fail(`--as hanya untuk database yang sudah dihapus; lihat: sudo shiplite db list${spaceOption(ctx.paths)}, atau untuk server lama: sudo shiplite db backups --found${spaceOption(ctx.paths)}`);
+    const name = checkRestoreRemoved(ctx, removed.id, as);
+    const { key, made } = await chooseBackup(ctx, removed.id, which);
+    ctx.sys.log(`Database baru "${name}"${spaceOfDatabase(ctx)} dibuat di server ini dari cadangan "${removed.name}" tanggal ${made}. Belum ada aplikasi yang memakainya.`);
+    await confirmName(tools, ctx, name);
+    const fileKey = await fileKeyOf(ctx, tools, removed.id, key, keyFile);
+    await tools.job("db-restore", { id: removed.id, key, as: name }, space, `${removed.name} (${removed.id})`, { fileKey });
+    return;
+  }
+  if (!list(ctx).some(({ id, name }) => id === wanted || name === wanted)) {
+    const removed = findRemoved(ctx, wanted);
+    if (removed === undefined && (await findForeign(ctx, wanted)) !== undefined) fail(`database ${wanted} tidak ada di server ini; pulihkan sebagai database baru: sudo shiplite db restore ${wanted} --as <nama baru>${spaceOption(ctx.paths)}`);
+    if (removed !== undefined) fail(`database "${removed.name}" sudah dihapus; pulihkan sebagai database baru: sudo shiplite db restore ${removed.id} --as <nama baru>${spaceOption(ctx.paths)}`);
+  }
+  const database = find(ctx, wanted);
+  const { id, name } = database;
+  const { origin } = checkSwitch(ctx, id);
+  const { key, made } = await chooseBackup(ctx, id, which);
+  let target = null;
+  if (origin === "created") {
+    noTarget();
+    checkRestore(ctx, id, null);
+  } else {
+    ctx.sys.log(`Database "${name}" tidak dibuat Shiplite, jadi cadangannya dipulihkan ke database lain yang kosong. Siapkan database itu lebih dahulu.`);
+    target = readConnection(await askConnection(tools, tls, ca));
+    checkRestore(ctx, id, target);
+    if (!(await runTest(ctx, tools, target))) fail("tes koneksi database tujuan gagal; tidak ada yang diubah");
+  }
+  const apps = database.links.map(({ app }) => app).join(", ");
+  ctx.sys.log(`Cadangan tanggal ${made} dipulihkan ke ${target === null ? "database baru di server ini" : "database tujuan"}${spaceOfDatabase(ctx)}.`);
+  ctx.sys.log(apps === "" ? `Sesudah itu "${name}" memakai database tersebut.` : `Sesudah itu aplikasi ${apps} dialihkan ke database tersebut dan dimulai ulang. Data yang ditulis sesudah cadangan dibuat tidak ada di sana.`);
+  ctx.sys.log(`Database yang sekarang disimpan 7 hari${target === null ? "" : " dalam daftar"}, jadi masih dapat dipakai kembali.`);
+  await confirmName(tools, ctx, name);
+  const fileKey = await fileKeyOf(ctx, tools, id, key, keyFile);
+  await tools.job("db-restore", { id, key }, space, `${name} (${id})`, { fileKey, ...(target !== null && { connection: target }) });
+  ctx.sys.log(`✓ Database "${name}" dipulihkan.`);
+  // One without tables is not kept.
+  if (find(ctx, id).previous.length > 0) ctx.sys.log(`Database sebelumnya: sudo shiplite db previous ${inCommand(database)}${spaceOption(ctx.paths)}`);
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {string | undefined} real @param {string | undefined} given of --until */
+async function previousCommand(ctx, tools, wanted, real, given) {
+  const database = find(ctx, wanted);
+  const { id, name, previous } = database;
+  const usable = previous.filter(({ keptFor }) => keptFor === undefined);
+  const namesakes = (/** @type {string} */ wantedName) => usable.filter((old) => old.database === wantedName);
+  if (real === undefined) {
+    if (given !== undefined) fail(`pemakaian: sudo shiplite db previous${COMMANDS.previous.form}`);
+    if (previous.length === 0) ctx.sys.log(`Database "${name}" tidak memiliki database sebelumnya.`);
+    for (const old of previous) {
+      if (old.keptFor !== undefined) {
+        ctx.sys.log(`${old.database} di ${old.server}: masa simpannya habis; tetap disimpan selama aplikasi ${old.keptFor.join(", ")} masih menyebut penggunanya.`);
+        continue;
+      }
+      const word = asWord(old.database);
+      const back = word === null ? "pakai kembali lewat panel" : `sudo shiplite db previous ${inCommand(database)} ${word}${namesakes(old.database).length > 1 ? ` --until ${old.until}` : ""}${spaceOption(ctx.paths)}`;
+      ctx.sys.log(`${old.database} di ${old.server}: disimpan sampai ${old.until}. Pakai kembali: ${back}`);
+    }
+    return;
+  }
+  const record = checkSwitch(ctx, id);
+  let until = given;
+  const choices = namesakes(real);
+  if (until === undefined && choices.length > 1) {
+    ctx.sys.log(`Ada beberapa database sebelumnya bernama "${real}":`);
+    for (const [index, old] of choices.entries()) ctx.sys.log(`${index + 1}. ${old.server}, disimpan sampai ${old.until}`);
+    ctx.sys.log(`Ketik nomornya (1-${choices.length}):`);
+    const answer = (await tools.ask()).trim();
+    until = choices.find((_old, index) => answer === String(index + 1))?.until ?? fail("nomor itu tidak ada dalam daftar; tidak ada yang diubah");
+  }
+  const server = serverOf(findPrevious(ctx, record, real, until).connection);
+  const apps = database.links.map(({ app }) => app).join(", ");
+  ctx.sys.log(`"${name}"${spaceOfDatabase(ctx)} memakai kembali database "${real}" di ${server}${apps === "" ? "" : `, dan aplikasi ${apps} dimulai ulang. Data yang ditulis sesudah database itu diganti tidak ada di sana`}.`);
+  ctx.sys.log("Database yang sekarang disimpan 7 hari.");
+  await confirmName(tools, ctx, name);
+  await tools.job("db-switch", { id, database: real, ...(until !== undefined && { until }) }, connectionSpace(ctx.paths), `${name} (${id})`);
+  ctx.sys.log(`✓ Database "${name}" memakai kembali "${real}".`);
+}
+
+/** @param {CliContext} ctx @param {Tools} tools @param {string} wanted */
+async function password(ctx, tools, wanted) {
+  const database = find(ctx, wanted);
+  const { id, name } = database;
+  requireCreated(checkSwitch(ctx, id));
+  const apps = database.links.map(({ app }) => app).join(", ");
+  ctx.sys.log(`Kata sandi database "${name}"${spaceOfDatabase(ctx)} diganti${apps === "" ? "" : `, variabel aplikasi ${apps} diisi ulang, lalu aplikasinya dimulai ulang`}. Program di luar Shiplite yang memakai kata sandi lama perlu diberi yang baru.`);
+  await confirmName(tools, ctx, name);
+  await tools.job("db-password", { id }, connectionSpace(ctx.paths), `${name} (${id})`);
+  ctx.sys.log(`✓ Kata sandi diganti. Lihat: sudo shiplite db show ${inCommand(database)} --sandi${spaceOption(ctx.paths)}`);
 }
 
 /** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {{ withoutBackup: boolean, leave: boolean }} opts */
 async function remove(ctx, tools, wanted, { withoutBackup, leave }) {
-  if (withoutBackup && leave) fail("pilih salah satu: --tanpa-cadangan (hapus database) atau --lupakan (keluarkan dari daftar)");
+  if (withoutBackup && leave) fail("pilih salah satu: --without-backup (hapus database) atau --lupakan (keluarkan dari daftar)");
   const database = find(ctx, wanted);
+  const { id, name } = database;
   // With --lupakan the database stays on the server, so it only leaves the list, like a connected one.
   if (leave && database.origin === "created" && database.removalProblem === undefined) fail("--lupakan hanya untuk database yang gagal dihapus");
   const made = database.origin === "created" && !leave;
   if (database.links.length > 0) {
-    fail(`database "${database.name}" masih dipakai aplikasi ${database.links.map(({ app }) => app).join(", ")}; lepas dahulu: sudo shiplite db unlink ${inCommand(database)} <aplikasi>${spaceOption(ctx.paths)}`);
+    fail(`database "${name}" masih dipakai aplikasi ${database.links.map(({ app }) => app).join(", ")}; lepas dahulu: sudo shiplite db unlink ${inCommand(database)} <aplikasi>${spaceOption(ctx.paths)}`);
   }
-  // Names are unique only within a space, so the confirmation says which one this is.
-  const spaces = readSpaces(ctx.paths);
-  const where = spaces.length === 1 ? "" : ` di ruang "${spaces.find(({ id }) => id === connectionSpace(ctx.paths))?.name}"`;
+  const where = spaceOfDatabase(ctx);
   if (made) {
-    if (!withoutBackup) fail("database belum dapat dicadangkan di versi ini; tambahkan --tanpa-cadangan jika isinya boleh hilang");
-    checkRemoval(ctx, { id: database.id, name: database.name });
-    ctx.sys.log(`HAPUS database "${database.name}"${where} beserta isinya, TANPA cadangan. Tidak bisa dibatalkan.`);
+    let needsBackup;
+    try {
+      ({ needsBackup } = checkRemove(ctx, { id, name, withoutBackup }));
+    } catch (error) {
+      if (error instanceof DeployError && error.message.includes("tanpa cadangan")) fail(`${error.message}. Di terminal: tambahkan --without-backup`);
+      throw error;
+    }
+    if (needsBackup) ctx.sys.log("Cadangan terakhir dibuat lebih dahulu. Jika gagal, database tidak dihapus.");
+    ctx.sys.log(`HAPUS database "${name}"${where} beserta isinya dan database sebelumnya${withoutBackup ? ", TANPA cadangan terakhir" : ""}. Tidak bisa dibatalkan.`);
+    const { unlinkedUsers = [] } = database;
+    if (unlinkedUsers.length > 0) {
+      ctx.sys.log(`! Aplikasi ${unlinkedUsers.join(", ")} tidak tertaut, tetapi pengguna database ini atau database sebelumnya masih ada di variabelnya (atau variabel itu tidak dapat dibaca). Aplikasi itu tidak dapat lagi memakai database ini setelah dihapus.`);
+    }
   } else {
-    ctx.sys.log(`Keluarkan "${database.name}"${where} dari Shiplite. Database-nya sendiri tidak dihapus${leave ? ", begitu juga penggunanya" : ""}.`);
+    ctx.sys.log(`Keluarkan "${name}"${where} dari Shiplite. Database-nya sendiri tidak dihapus${leave ? ", begitu juga penggunanya" : ""}.`);
   }
-  ctx.sys.log(`Ketik nama database (${database.name}) untuk konfirmasi:`);
-  if ((await tools.ask()).trim() !== database.name) fail("konfirmasi tidak cocok; tidak ada yang dihapus");
+  await confirmName(tools, ctx, name);
   if (made) {
-    await tools.job("db-remove", { id: database.id, name: database.name, withoutBackup: true }, connectionSpace(ctx.paths), `${database.name} (${database.id})`);
+    await tools.job("db-remove", { id, name, withoutBackup }, connectionSpace(ctx.paths), `${name} (${id})`);
+    if (databasesOverview(ctx.paths).removed.some((item) => item.id === id)) {
+      ctx.sys.log(`Cadangannya tetap ada. Untuk membuatnya lagi: sudo shiplite db restore ${id} --as <nama baru>${spaceOption(ctx.paths)}`);
+    }
     return;
   }
-  await forget(ctx, database.id);
-  tools.audit(`db-forget ${database.name} (${database.id})`);
-  ctx.sys.log(`✓ Database "${database.name}" dikeluarkan dari daftar.`);
+  await forget(ctx, id);
+  tools.audit(`db-forget ${name} (${id})`);
+  ctx.sys.log(`✓ Database "${name}" dikeluarkan dari daftar.`);
 }
 
 /**
@@ -431,7 +729,8 @@ async function remove(ctx, tools, wanted, { withoutBackup, leave }) {
  */
 export async function dbCommand(ctx, args, space, tools) {
   const { sub, names, flags, values } = parse(args);
-  const [name = "", app = ""] = names;
+  const [name = "", second] = names;
+  const app = sub === "link" || sub === "unlink" ? (second ?? "") : "";
   if (sub === "install") return install(ctx, tools, name, flags.has("--setuju"));
   if (sub === "uninstall") return uninstall(ctx, tools, name);
 
@@ -463,6 +762,22 @@ export async function dbCommand(ctx, args, space, tools) {
     case "show":
       return show(own, tools, name, flags.has("--sandi"), tools.size);
     case "remove":
-      return remove(own, tools, name, { withoutBackup: flags.has("--tanpa-cadangan"), leave: flags.has("--lupakan") });
+      return remove(own, tools, name, { withoutBackup: flags.has("--without-backup") || flags.has("--tanpa-cadangan"), leave: flags.has("--lupakan") });
+    case "backup":
+      return backupNow(own, tools, name);
+    case "backups":
+      if (flags.has("--found") === (name !== "")) fail(`pemakaian: sudo shiplite db backups${COMMANDS.backups.form}`);
+      if (flags.has("--found")) return listFound(own, tools);
+      return listBackupsCommand(own, name, tools.size);
+    case "restore":
+      return restore(own, tools, name, second ?? "latest", { as: values.get("--as"), keyFile: values.get("--key-file") ?? null, tls: values.get("--tls"), ca: values.get("--ca") });
+    case "verify":
+      return verify(own, tools, name, second ?? "latest", values.get("--key-file") ?? null);
+    case "auto-backup":
+      return autoBackup(own, tools, name, second ?? "");
+    case "previous":
+      return previousCommand(own, tools, name, second, values.get("--until"));
+    case "password":
+      return password(own, tools, name);
   }
 }

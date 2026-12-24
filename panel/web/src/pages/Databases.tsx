@@ -7,14 +7,15 @@ import {
   getSpaces,
   type ManagedDatabase,
 } from "../api";
-import { bytes, sentence } from "../format";
-import { appsOf, isUsable, placeOf, unreadableSpaces } from "../lib/database-words";
+import { ago, bytes, sentence } from "../format";
+import { appsOf, backupWords, isUsable, placeOf, unreadableSpaces } from "../lib/database-words";
 import { useSession } from "../session";
 import { Card, Empty, Notice, PageHead, Pill } from "../ui/controls";
 import { useJobsEnded } from "../ui/jobs";
 import { type Column, RowLink, Table } from "../ui/table";
 import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
+import { NoStorageNotice, useStored } from "./databases/BackupNote";
 import { ConnectDialog } from "./databases/Connect";
 import { CreateDialog } from "./databases/Create";
 import { databasePage } from "./databases/LinkApp";
@@ -22,8 +23,9 @@ import { capital, ENGINE_LABELS } from "./databases/parts";
 import { ServicesCard } from "./databases/Services";
 
 const EVERY_MS = 30_000;
-const sizeOf = ({ bytes: size }: ManagedDatabase) =>
-  size === null ? "Tidak diketahui" : bytes(size);
+const sizeOf = ({ bytes: size }: ManagedDatabase) => (
+  <span className="one-line">{size === null ? "Tidak diketahui" : bytes(size)}</span>
+);
 
 /** Below the name of a database that had to go and is still there. */
 function Marked({ removalProblem }: Pick<ManagedDatabase, "removalProblem">) {
@@ -36,7 +38,26 @@ function Marked({ removalProblem }: Pick<ManagedDatabase, "removalProblem">) {
   );
 }
 
-const COLUMNS: Column<DatabaseView>[] = [
+/** What went well is only a time. */
+function LastBackup({
+  database,
+  stored,
+}: {
+  database: Pick<ManagedDatabase, "backup" | "lastBackup">;
+  stored: boolean | null;
+}) {
+  const { status, label, at } = backupWords(database, stored);
+  if (status === "ok") return <span className="one-line">{ago(at)}</span>;
+  if (status === "off") return <span className="dim">{label}</span>;
+  return (
+    <div className="backup-result">
+      <Pill status={status}>{label}</Pill>
+      {at !== null && <p className="dim sm-t one-line">{ago(at)}</p>}
+    </div>
+  );
+}
+
+const columnsFor = (stored: boolean | null): Column<DatabaseView>[] => [
   {
     label: "Nama",
     cell: (database) => (
@@ -55,6 +76,10 @@ const COLUMNS: Column<DatabaseView>[] = [
       <span className={database.links.length === 0 ? "dim" : undefined}>{appsOf(database)}</span>
     ),
   },
+  {
+    label: "Cadangan terakhir",
+    cell: (database) => <LastBackup database={database} stored={stored} />,
+  },
 ];
 
 export function DatabasesPage() {
@@ -62,6 +87,7 @@ export function DatabasesPage() {
   const navigate = useNavigate();
   const manager = session.role === "manager";
   const { data, error, loading, reload } = useLive(getDatabases, EVERY_MS);
+  const stored = useStored();
   const all = useLive(
     useCallback(
       () =>
@@ -109,11 +135,14 @@ export function DatabasesPage() {
       {!data && loading && <p className="page-state">Memuat…</p>}
       {databases.length > 0 && (
         <>
-          <Notice status="warn" title="Isi database belum dicadangkan">
-            Cadangan aplikasi tidak memuat isi database.
-          </Notice>
+          {stored === false && <NoStorageNotice title="Isi database belum dicadangkan" />}
           <Card>
-            <Table label="Database" columns={COLUMNS} rows={databases} rowKey={({ id }) => id} />
+            <Table
+              label="Database"
+              columns={columnsFor(stored)}
+              rows={databases}
+              rowKey={({ id }) => id}
+            />
           </Card>
         </>
       )}
@@ -182,6 +211,11 @@ function AllSpaces({
     { label: "Jenis", cell: ({ engine }) => ENGINE_LABELS[engine] },
     { label: "Ukuran", kind: "num", cell: sizeOf },
     { label: "Aplikasi", cell: appsOf },
+    // Whether another space has a storage is not known here.
+    {
+      label: "Cadangan terakhir",
+      cell: (database) => <LastBackup database={database} stored={null} />,
+    },
   ];
   return (
     <Card

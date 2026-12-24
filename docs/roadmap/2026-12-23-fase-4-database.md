@@ -1,8 +1,8 @@
 # Shiplite Fase 4: Database (rancangan teknis)
 
 Status: **disetujui pemilik** pada 2026-12-23: rancangan pukul 19:56, alur Database sebelum Variabel pukul 23:21. Pembuktian
-selesai pada 2026-12-24, dan perubahan akibatnya sudah masuk ke bagian 2 sampai 7. Bagian 1 dari urutan kerja selesai dikerjakan
-pada 2026-12-24; bagian 2 dan 3 memerlukan persetujuan sendiri. Isinya dicocokkan dengan kode `v0.6.1`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1`
+selesai pada 2026-12-24, dan perubahan akibatnya sudah masuk ke bagian 2 sampai 7. Bagian 1 dari urutan kerja dirilis
+pada 2026-12-24 (`v0.7.0-rc.1`), dan bagian 2 selesai dikerjakan pada 2026-12-25; bagian 3 memerlukan persetujuan sendiri. Isinya dicocokkan dengan kode `v0.6.1`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1`
 dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah server).
 
 ## Tujuan
@@ -340,5 +340,5 @@ Tiga bagian (permintaan pemilik 2026-12-24), masing-masing dapat dipakai sendiri
 2. **Datanya aman:** unggahan bertahap, cadangan harian, pemulihan, kembali ke database lama, dan reset kata sandi.
 3. **Data lama masuk dan sisanya:** impor, pemindahan antar-ruang, peringatan, `periksa`, dan alat PostgreSQL 17 dan 18.
 
-Selama bagian 2 belum ada, database belum dicadangkan dan panel menyebutnya. Uji ujung ke ujung, tinjauan keamanan, dan uji
+Sejak bagian 2, database dicadangkan setiap hari. Uji ujung ke ujung, tinjauan keamanan, dan uji
 pembaruan dilakukan di setiap bagian. Rinciannya ada di rencana kerja.

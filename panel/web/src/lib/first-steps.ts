@@ -45,7 +45,7 @@ export function firstSteps(connections: Connections): StepView[] {
     {
       id: "backup",
       title: "Aktifkan cadangan",
-      text: "Salinan data aplikasi dikirim setiap hari ke penyimpanan Anda.",
+      text: "Salinan data aplikasi dan database dikirim setiap hari ke penyimpanan Anda.",
       to: "/connections/storage",
       state: stateOf(storage),
     },

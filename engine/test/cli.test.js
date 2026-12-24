@@ -14,6 +14,7 @@ import { listJobs, readJob, startJob } from "../lib/jobs.js";
 import { readPanelState } from "../lib/panel.js";
 import { appPaths, isRegistered, listAppNames, movingFrom, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
 import { allowedDomains, createSpace, readSpaces, sliceName, spaceOf, spacePaths } from "../lib/spaces.js";
+import { updateDatabases } from "../lib/databases.js";
 import { platformPaths } from "../lib/system.js";
 import {
   BINARY_FILES,
@@ -36,6 +37,7 @@ import {
   installCloudflared,
   TUNNEL_HOST,
   tunnelFetch,
+  withStreams,
 } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -1454,6 +1456,18 @@ describe("spaces in the terminal", () => {
     assert.match(refused.text, /Tidak dihapus: .*penyimpanan/);
     assert.match(refused.text, /konfirmasi tidak cocok; tidak ada yang dihapus/);
     assert.deepEqual([spaceNamed("Toko Budi")?.frozen, isRegistered(env.paths, "kedai")], [false, true]);
+    assert.doesNotMatch(refused.text, /[Dd]atabase/);
+
+    const own = { paths: spacePaths(env.paths, toko), sys: fakeSystem().sys };
+    const connection = { engine: /** @type {const} */ ("postgres"), host: "127.0.0.1", port: 5432, database: "toko", user: "u_aaaabbbbcccc", password: "x".repeat(32), tls: /** @type {const} */ ("off"), ca: null, options: "" };
+    const record = { id: "dtoko0001", name: "gudang", origin: /** @type {const} */ ("created"), connection, backup: true, connectionLimit: 15, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null };
+    await updateDatabases(own, () => [record, { ...record, id: "dluar0001", name: "luar", origin: "connected", connection: { ...connection, database: "luar", host: "db.example.test" }, backup: false, connectionLimit: null }]);
+    const named = await run(["space", "remove", "Toko Budi"], "salah");
+    assert.match(named.text, /^Dihapus: .*database gudang beserta isinya dan database sebelumnya/m);
+    assert.match(named.text, /^Dicadangkan lebih dahulu: database gudang\.$/m);
+    assert.match(named.text, /^Tidak dihapus: .*isi database yang dihubungkan \(luar\)/m);
+    assert.doesNotMatch((await run(["space", "remove", "Toko Budi", "--without-backup"], "salah")).text, /Dicadangkan lebih dahulu/);
+    await updateDatabases(own, () => []);
 
     // Its variables would be lost: there is no storage.
     fs.writeFileSync(appPaths(env.paths, "kedai").env, "A=satu\n");
@@ -1516,7 +1530,7 @@ describe("spaces in the terminal", () => {
 
     /** @type {Map<string, Buffer>} */
     const objects = new Map();
-    const s3 = () => ({
+    const s3 = () => withStreams({
       putObject: async (/** @type {string} */ key, /** @type {Buffer} */ data) => void objects.set(key, data),
       getObject: async (/** @type {string} */ key) => objects.get(key),
       deleteObject: async (/** @type {string} */ key) => void objects.delete(key),

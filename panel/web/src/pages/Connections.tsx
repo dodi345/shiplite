@@ -31,7 +31,7 @@ const CARDS: Record<AccountTab, { title: string; text: string; kind: AccountKind
   },
   backups: {
     title: "Cadangan",
-    text: "Tempat salinan data aplikasi disimpan, di luar server ini.",
+    text: "Tempat salinan data aplikasi dan database disimpan, di luar server ini.",
     kind: "storage",
   },
 };

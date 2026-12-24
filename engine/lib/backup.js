@@ -7,10 +7,13 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { createGunzip } from "node:zlib";
 import { asAppUser, CHILD_ENV, MAX_NAMED, operations } from "./app-files.js";
-import { checkFileKey, decryptFile, decryptFileWithKey, encryptFile, parsePrivateKey, parsePublic } from "./backup-crypto.js";
-import { withLock } from "./lock.js";
+import { checkFileKey, decryptFile, decryptFileWithKey, encryptStream, MAX_CONTENT_BYTES, parsePrivateKey, parsePublic } from "./backup-crypto.js";
+import { readDatabases } from "./databases.js";
+import { LockBusyError, withLock } from "./lock.js";
 import { isService, NAME_RE } from "./manifest.js";
 import { appPaths, makeSharedParents, readActiveManifest, readState } from "./registry.js";
 import { DEFAULT_RETENTION, backupTime, planRetention } from "./retention.js";
@@ -25,11 +28,9 @@ import { startWorkers, stopWorkers } from "./workers.js";
 
 export class BackupError extends Error {}
 
-/** Batas satu arsip (diunggah sekaligus; RAM server 1 GB). */
-const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MB = 1024 * 1024;
 /** Disk space that stays free for the apps while a large backup is made. */
-const RESERVE_BYTES = 200 * MB;
+export const RESERVE_BYTES = 200 * MB;
 /** For looking through the shared folders of one app. */
 const SURVEY_MS = 60_000;
 /** Databases found in folders that get a snapshot, and the time for all of them: each takes a process of its own. */
@@ -37,6 +38,8 @@ const MAX_DATABASES = 100;
 const DATABASES_MS = 5 * 60_000;
 /** Umur sisa folder kerja sebelum dibuang: backup-verify tidak memegang kunci, foldernya tidak boleh ikut hilang. */
 const LEFTOVER_MS = 24 * 3_600_000;
+/** Id of a database, as db-admin.js makes them. */
+export const DATABASE_ID_RE = /^d[a-z0-9]{8}$/;
 /** A database is one file with, next to it, those of SQLite itself. */
 const DATABASE_FILES = ["", "-wal", "-shm", "-journal"];
 const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.meta.url));
@@ -64,6 +67,20 @@ const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.met
  * @property {string | null} lastSuccessAt
  */
 
+/** @typedef {AppBackupResult} DatabaseBackupResult key: databases/<id>/… */
+/** Removed from this server, with a backup in the storage. @typedef {{ id: string, name: string, engine: import("./databases.js").Connection["engine"], removedAt: string }} RemovedDatabase */
+/**
+ * @typedef {object} BackupState
+ * @property {{ at: string, ok: boolean, missed?: true } | null} lastRun missed: the night that did not get the backup lock
+ * @property {string} [firstAt] when this space was the first of the night (backupAllSpaces); absent with one space
+ * @property {Record<string, AppBackupResult>} apps
+ * @property {Record<string, DatabaseBackupResult>} [databases] by id; absent = none was ever backed up. Versions before
+ *   0.7 read this file too, and drop these fields when they write it
+ * @property {RemovedDatabase[]} [removedDatabases]
+ * @property {Record<string, string>} [attempts] when the backup of an app ("apps/<name>") or a database ("databases/<id>")
+ *   began that has no result yet: it is going on, or was cut off. Only for the order of the next run (inTurn); not a result
+ */
+
 /**
  * What a backup has of the folder shared/ of an app. Not stored: for who is about to delete that folder.
  * @typedef {object} Captured
@@ -76,9 +93,8 @@ const SNAPSHOT_SCRIPT = fileURLToPath(new URL("./sqlite-snapshot.js", import.met
  * @typedef {object} BackupContext
  * @property {PlatformPaths} paths
  * @property {System} sys
- * @property {(config: BackupConfig) => S3Client} [s3]
+ * @property {(config: BackupConfig, deps?: Parameters<typeof createS3>[1]) => S3Client} [s3]
  * @property {(source: string, target: string, user: string, timeoutMs?: number) => SnapshotResult} [snapshot]
- * @property {number} [maxArchiveBytes] another limit, for tests
  */
 
 /** @typedef {{ ok: boolean, integrity?: string, bytes?: number, error?: string }} SnapshotResult */
@@ -170,11 +186,15 @@ export function writeKeptSettings(paths, { publicKey, includeEnv, retention, end
  * @returns {S3Client}
  */
 export function storageClient(ctx, config, deps) {
-  const s3 = ctx.s3?.(config) ?? createS3(config, deps);
+  const all = { sleep: (/** @type {number} */ ms) => ctx.sys.sleep(ms), ...deps };
+  const s3 = ctx.s3?.(config, all) ?? createS3(config, all);
   const space = connectionSpace(ctx.paths);
   if (space === MAIN_SPACE) return s3;
   const folder = `spaces/${space}/`;
   return {
+    uploadStream: (key, source) => s3.uploadStream(folder + key, source),
+    downloadTo: (key, file) => s3.downloadTo(folder + key, file),
+    abortUploads: (prefix, olderThanMs, isOurs = () => true) => s3.abortUploads(folder + prefix, olderThanMs, (key) => isOurs(key.slice(folder.length))),
     putObject: (key, body, type) => s3.putObject(folder + key, body, type),
     getObject: (key) => s3.getObject(folder + key),
     getRange: (key, start, end) => s3.getRange(folder + key, start, end),
@@ -192,23 +212,72 @@ export function setupCommand(paths) {
 
 /**
  * @param {PlatformPaths} paths
- * @returns {{ lastRun: { at: string, ok: boolean } | null, firstAt?: string, apps: Record<string, AppBackupResult> }}
- *   firstAt: when this space was the first of the night (backupAllSpaces); absent with one space
+ * @returns {BackupState}
  */
 export function readBackupState(paths) {
+  const missed = missedRun(paths);
   try {
     const raw = JSON.parse(fs.readFileSync(paths.backupState, "utf8"));
-    return { lastRun: raw.lastRun ?? null, ...(typeof raw.firstAt === "string" ? { firstAt: raw.firstAt } : {}), apps: raw.apps ?? {} };
+    return {
+      lastRun: missed !== null && !(Date.parse(raw.lastRun?.at) >= Date.parse(missed.at)) ? missed : (raw.lastRun ?? null),
+      ...(typeof raw.firstAt === "string" ? { firstAt: raw.firstAt } : {}),
+      apps: raw.apps ?? {},
+      ...(raw.databases ? { databases: raw.databases } : {}),
+      ...(Array.isArray(raw.removedDatabases) ? { removedDatabases: raw.removedDatabases } : {}),
+      ...(raw.attempts ? { attempts: raw.attempts } : {}),
+    };
   } catch {
-    return { lastRun: null, apps: {} };
+    return { lastRun: missed, apps: {} };
   }
 }
 
 /**
- * @param {PlatformPaths} paths
- * @param {ReturnType<typeof readBackupState>} state
+ * The state for who is going to write it, and so holds the backup lock. One that cannot be read is kept beside it: it may
+ * be the only list of the databases that were removed.
+ * @param {BackupContext} ctx
+ * @returns {BackupState}
  */
-function writeBackupState(paths, state) {
+export function openBackupState({ paths, sys }) {
+  const file = paths.backupState;
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error("bukan objek");
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") {
+      const aside = `${file}.rusak-${sys.now().toISOString().replaceAll(":", "-")}`;
+      fs.chmodSync(file, 0o600);
+      fs.renameSync(file, aside);
+      sys.log(`! Catatan cadangan rusak, jadi disimpan sebagai ${path.basename(aside)} dan dimulai lagi. Cadangan di penyimpanan tetap ada, tetapi daftar database yang sudah dihapus kini hanya ada di berkas itu.`);
+    }
+  }
+  return readBackupState(paths);
+}
+
+/** Not in the state itself: that belongs to who holds the backup lock, and a missed night is one without it. @param {PlatformPaths} paths */
+const missedFile = (paths) => `${paths.backupState}.missed`;
+
+/** @param {PlatformPaths} paths @returns {BackupState["lastRun"]} */
+function missedRun(paths) {
+  try {
+    const at = fs.readFileSync(missedFile(paths), "utf8").trim();
+    return Number.isNaN(Date.parse(at)) ? null : { at, ok: false, missed: true };
+  } catch {
+    return null;
+  }
+}
+
+/** This space had its turn at night, but another backup or a restore held the lock all the time. @param {BackupContext} ctx */
+export function noteMissed({ paths, sys }) {
+  fs.mkdirSync(path.dirname(paths.backupState), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(missedFile(paths), `${sys.now().toISOString()}\n`, { mode: 0o600 });
+}
+
+/**
+ * Only for who holds the backup lock: a run writes what it read at its start.
+ * @param {PlatformPaths} paths
+ * @param {BackupState} state
+ */
+export function writeBackupState(paths, state) {
   fs.mkdirSync(path.dirname(paths.backupState), { recursive: true, mode: 0o700 });
   const tmp = `${paths.backupState}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
@@ -247,9 +316,12 @@ export function backupPlan(paths, name, config) {
   return { files, shared, env };
 }
 
+/** @param {Date} date */
+export const objectName = (date) => `${date.toISOString().replace(/\.\d{3}Z$/, "Z").replace(/:/g, "-")}.tar.gz.spb`;
+
 /** apps/<app>/2026-11-25T20-00-03Z.tar.gz.spb, in the folder of the space (storageClient) */
 export function objectKey(/** @type {string} */ app, /** @type {Date} */ date) {
-  return `apps/${app}/${date.toISOString().replace(/\.\d{3}Z$/, "Z").replace(/:/g, "-")}.tar.gz.spb`;
+  return `apps/${app}/${objectName(date)}`;
 }
 
 /**
@@ -344,7 +416,7 @@ function ensureTrustedDir(dir) {
  * @param {PlatformPaths} paths
  * @param {string} prefix
  */
-function workDir(paths, prefix) {
+export function workDir(paths, prefix) {
   ensureTrustedDir(paths.backupTmp);
   fs.chmodSync(paths.backupTmp, 0o711);
   const dir = fs.mkdtempSync(path.join(paths.backupTmp, `${prefix}-`));
@@ -367,12 +439,44 @@ export function removeWork(sys, ...dirs) {
   sys.log(`! folder ${dirs[0]} tidak dapat dihapus (${(result.stderr || result.error?.message || "rm gagal").trim().split("\n")[0]}); hapus secara manual`);
 }
 
+/** The folder of a dump, as dumpToStorage makes it, and that of a job (lib/jobs.js). */
+const DUMP_DIR_RE = /^d[a-z0-9]{8}-[A-Za-z0-9]{6}$/;
+const JOB_DIR_RE = /^job-\d{14}-[0-9a-f]{6}$/;
+
+/**
+ * Dumps are only made by who holds the backup lock, so for who just took it every folder with one is left by a process that
+ * was killed: a whole database that is not encrypted. Also in the folders of jobs, which are inside the shared one.
+ * @param {BackupContext} ctx
+ */
+function removeDumps(ctx) {
+  const { backupTmp } = ctx.paths;
+  const shared = JOB_DIR_RE.test(path.basename(backupTmp)) ? path.dirname(backupTmp) : backupTmp;
+  if (!isTrustedDir(shared)) return;
+  const jobs = fs.readdirSync(shared).filter((name) => JOB_DIR_RE.test(name)).map((name) => path.join(shared, name));
+  for (const dir of [shared, ...jobs.filter(isTrustedDir)]) {
+    for (const name of fs.readdirSync(dir).filter((entry) => DUMP_DIR_RE.test(entry))) removeWork(ctx.sys, path.join(dir, name));
+  }
+}
+
+/**
+ * When the nightly unit has ended (ExecStopPost): taking the lock removes what a killed run left. Who has it does that too.
+ * @param {BackupContext} ctx
+ */
+export async function afterBackup(ctx) {
+  try {
+    await withBackupLock(ctx, "backup", 0, async () => {});
+  } catch (error) {
+    if (!(error instanceof LockBusyError)) throw error;
+  }
+}
+
 /**
  * Buang folder kerja yang tertinggal dari proses yang mati di tengah jalan: isinya data app yang tidak terenkripsi.
  * Symlink tidak pernah diikuti.
  * @param {BackupContext} ctx
  */
 function removeLeftovers(ctx) {
+  removeDumps(ctx);
   const { backupTmp } = ctx.paths;
   if (!isTrustedDir(backupTmp)) return;
   const now = ctx.sys.now().getTime();
@@ -594,7 +698,7 @@ const oneLine = (text) => text.replace(/\s+/g, " ").replace(/\p{C}/gu, "?").slic
 const listed = (names, more) => [...names.map(oneLine), ...(more > 0 ? [`dan ${more} lainnya`] : [])].join(", ");
 
 /** @param {number} bytes */
-const size = (bytes) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1).replace(".", ",")} GB` : `${Math.ceil(bytes / MB)} MB`);
+export const size = (bytes) => (bytes >= 1024 * MB ? `${(bytes / 1024 / MB).toFixed(1).replace(".", ",")} GB` : `${Math.ceil(bytes / MB)} MB`);
 
 /**
  * What is about to be copied, looked at with the rights of the app. Its answer can be anything, and only decides about
@@ -636,38 +740,76 @@ const largestOf = (parts) => {
   return `Bagian terbesar: ${name} (${size(bytes)})`;
 };
 
-/** @param {number} limit @param {{ path: string, bytes: number }[]} parts */
-const tooLarge = (limit, parts) =>
-  new BackupError(
-    `isinya melebihi batas ${size(limit)} setelah dikompresi. ${largestOf(parts)}. Keluarkan bagian itu dari "backup" di deploy.json, atau simpan berkas seperti itu di penyimpanan objek, misalnya Cloudflare R2`,
-  );
-
 /**
  * Before anything is copied: a backup that cannot succeed must not fill the disk of the server first, every night.
  * @param {string} dir where the copies go
  * @param {import("./app-files.js").AppUser} user
  * @param {string} base
  * @param {ReturnType<typeof survey>} found
- * @param {number} limit of the archive
  */
-function requireRoom(dir, user, base, { parts, largestDatabase, databases, isComplete }, limit) {
-  const total = parts.reduce((sum, { bytes }) => sum + bytes, 0);
-  // Pictures hardly shrink and text does, so only compressing it tells. That goes nowhere, and ends at the limit; a
-  // little more, because the archive is not made of exactly the same.
-  if (parts.length > 0 && (total > limit || !isComplete)) {
-    const most = Math.ceil(limit * 1.02);
+function requireRoom(dir, user, base, { parts, largestDatabase, databases, isComplete }) {
+  const { bavail, bsize } = fs.statfsSync(dir);
+  const free = bavail * bsize;
+  let total = parts.reduce((sum, { bytes }) => sum + bytes, 0);
+  if (!isComplete && parts.length > 0) {
+    // The survey did not see everything. What tar would copy tells, and counting ends where it does not fit anyway.
     const logs = databases.flatMap((name) => DATABASE_FILES.slice(1).map((suffix) => name + suffix));
-    const script = 'most=$1; shift; tar "$@" 2>/dev/null | gzip -c 2>/dev/null | head -c "$most" | wc -c';
-    const packed = user.run("/bin/sh", ["-c", script, "sh", String(most), ...tarArguments(base, parts.map((part) => part.path), logs)]);
-    if (Number(packed.stdout) >= most) throw tooLarge(limit, parts);
+    const script = 'most=$1; shift; tar "$@" 2>/dev/null | head -c "$most" | wc -c';
+    const counted = user.run("/bin/sh", ["-c", script, "sh", String(Math.max(1, free)), ...tarArguments(base, parts.map((part) => part.path), logs)]);
+    if (counted.status !== 0) throw new BackupError("ukuran isi folder data tidak dapat diketahui, sehingga tidak disalin");
+    total = Math.max(total, Number(counted.stdout));
   }
-  // Every part is there twice while it is unpacked, and a database three times. Then the archive, which is smaller.
+  // Every part is there twice while it is unpacked, and a database three times. Then the archive, which is smaller. It is
+  // encrypted while it is uploaded, so there is no third copy.
   const need = total + Math.max(total, 2 * largestDatabase);
   // A small backup also goes on when the disk is almost full: then it matters most.
   const wanted = need + Math.min(need, RESERVE_BYTES);
-  const { bavail, bsize } = fs.statfsSync(dir);
-  if (wanted <= bavail * bsize) return;
-  throw new BackupError(`ruang disk tidak cukup untuk membuat cadangan: perlu ${size(wanted)}, tersedia ${size(bavail * bsize)}. ${largestOf(parts)}. Kosongkan disk server, atau keluarkan bagian itu dari "backup" di deploy.json`);
+  if (wanted <= free) return;
+  throw new BackupError(`ruang disk tidak cukup untuk membuat cadangan: perlu ${size(wanted)}, tersedia ${size(free)}. ${largestOf(parts)}. Kosongkan disk server, atau keluarkan bagian itu dari "backup" di deploy.json`);
+}
+
+/**
+ * The archive, while it is uploaded. One that changes or ends early meanwhile must not become a backup.
+ * @param {string} file
+ * @returns {AsyncGenerator<Buffer, void, undefined>}
+ */
+async function* readArchive(file) {
+  const handle = await fs.promises.open(file, "r");
+  try {
+    const before = await handle.stat();
+    let bytes = 0;
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      bytes += chunk.length;
+      yield chunk;
+    }
+    const after = await handle.stat();
+    if (bytes !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new BackupError("arsip berubah selama diunggah");
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Retensi, mulai dari yang tertua. Gagal menghapus (mis. bucket lock) hanya jadi catatan.
+ * @param {S3Client} s3
+ * @param {string} prefix the backups of one app or database
+ * @param {string} key the new one
+ * @param {Date} at
+ * @param {import("./retention.js").RetentionPolicy} policy
+ * @returns {Promise<string[]>} warnings
+ */
+export async function applyRetention(s3, prefix, key, at, policy) {
+  const existing = (await s3.listObjects(prefix)).map((o) => o.key);
+  if (!existing.includes(key)) existing.push(key);
+  const { remove } = planRetention(existing, at.getTime(), policy);
+  for (const old of [...remove].reverse()) {
+    try {
+      await s3.deleteObject(old);
+    } catch (error) {
+      return [`tidak bisa menghapus backup lama ${path.basename(old)}: ${reasonOf(error)}`];
+    }
+  }
+  return [];
 }
 
 /**
@@ -683,7 +825,6 @@ async function backupApp(ctx, config, s3, name, plan) {
   const { paths, sys } = ctx;
   const app = appPaths(paths, name);
   const at = sys.now();
-  const limit = ctx.maxArchiveBytes ?? MAX_ARCHIVE_BYTES;
   /** @type {string[]} */
   const warnings = [];
   let whole = true;
@@ -703,7 +844,7 @@ async function backupApp(ctx, config, s3, name, plan) {
 
     const found = survey(user, app.shared, plan.files.map((rel) => path.posix.normalize(rel)), plan.shared);
     warnings.push(...found.warnings);
-    requireRoom(work, user, app.shared, found, limit);
+    requireRoom(work, user, app.shared, found);
 
     /** @param {string} inside @param {string} file @param {number} [timeoutMs] */
     const databaseCopy = (inside, file, timeoutMs) => {
@@ -838,25 +979,12 @@ async function backupApp(ctx, config, s3, name, plan) {
     const archive = path.join(fs.mkdtempSync(path.join(work, "arsip-")), "backup.tar.gz");
     must(sys.run, "tar", ["-czf", archive, "-C", stage, "."]);
     fs.rmSync(stage, { recursive: true });
-    const encrypted = `${archive}.spb`;
-    await encryptFile(archive, encrypted, config.publicKey);
-    const bytes = fs.statSync(encrypted).size;
-    if (bytes > limit) throw tooLarge(limit, found.parts);
+    const packed = fs.statSync(archive).size;
+    if (packed > MAX_CONTENT_BYTES) throw new BackupError(`arsip cadangan berukuran ${size(packed)}, melebihi batas 64 GB untuk satu berkas. ${largestOf(found.parts)}. Keluarkan bagian itu dari "backup" di deploy.json`);
     const key = objectKey(name, at);
-    await s3.putObject(key, fs.readFileSync(encrypted));
+    const { bytes } = await s3.uploadStream(key, encryptStream(readArchive(archive), config.publicKey));
 
-    // Retensi, mulai dari yang tertua. Gagal menghapus (mis. bucket lock) hanya jadi catatan.
-    const existing = (await s3.listObjects(`apps/${name}/`)).map((o) => o.key);
-    if (!existing.includes(key)) existing.push(key);
-    const { remove } = planRetention(existing, at.getTime(), config.retention);
-    for (const old of [...remove].reverse()) {
-      try {
-        await s3.deleteObject(old);
-      } catch (error) {
-        warnings.push(`tidak bisa menghapus backup lama ${path.basename(old)}: ${reasonOf(error)}`);
-        break;
-      }
-    }
+    warnings.push(...(await applyRetention(s3, `apps/${name}/`, key, at, config.retention)));
     const inside = captured.filter((copy) => !copy.found).flatMap((copy) => (copy.sqlite ? DATABASE_FILES : [""]).map((suffix) => copy.inside + suffix));
     return { at: at.toISOString(), ok: true, key, bytes, warnings, error: null, captured: { files: inside, env: plan.env, whole } };
   } catch (error) {
@@ -892,53 +1020,214 @@ export async function withBackupLock(ctx, kind, waitMs, fn) {
 }
 
 /**
- * Back up all apps of the space whose connections ctx.paths has, or one app, to the storage of its own space. Hasil
- * dicatat ke state (dibaca agent → panel). Hanya satu yang jalan pada satu waktu.
- * @param {BackupContext} ctx
- * @param {{ app?: string, waitMs?: number, takeTurn?: () => boolean }} [opts] waitMs: lama menunggu backup lain atau restore
- *   (default 0 = langsung ditolak); takeTurn: asked when the apps are about to be backed up, true = record that this
- *   space is the first of the night
- * @returns {Promise<Record<string, AppBackupResult & { captured: Captured }>>}
+ * @typedef {object} RunOptions
+ * @property {string} [app] only this app, to the storage of its own space
+ * @property {string} [database] only the database with this id, also when it is not in the plan
+ * @property {boolean} [everything] also databases that are not in the plan: the space is about to be removed
+ * @property {boolean} [removing] with `database`: when it has a backup, it is noted as removed. The caller then drops it
+ * @property {number} [waitMs] lama menunggu backup lain atau restore (default 0 = langsung ditolak)
+ * @property {() => boolean} [takeTurn] asked when the apps are about to be backed up, true = record that this space is the
+ *   first of the night
  */
-export async function runBackup(ctx, opts = {}) {
+/**
+ * @typedef {object} RunResult
+ * @property {Record<string, AppBackupResult & { captured: Captured }>} apps
+ * @property {Record<string, DatabaseBackupResult & { name: string }>} databases by id
+ * @property {string | null} problem why no database was backed up: their list cannot be read
+ */
+
+/**
+ * Back up the apps and databases of the space whose connections ctx.paths has, or one of them. Hasil dicatat ke state
+ * (dibaca agent → panel). Hanya satu yang jalan pada satu waktu.
+ * @param {BackupContext} ctx
+ * @param {RunOptions} [opts]
+ * @returns {Promise<RunResult>}
+ */
+export async function runSpaceBackup(ctx, opts = {}) {
   return withBackupLock(ctx, "backup", opts.waitMs ?? 0, () => runBackupUnlocked(opts.app ? inSpaceOf(ctx, opts.app) : ctx, opts));
 }
 
 /**
+ * runSpaceBackup, for who only asks about apps.
  * @param {BackupContext} ctx
- * @param {{ app?: string, takeTurn?: () => boolean }} opts
- * @returns {ReturnType<typeof runBackup>}
+ * @param {RunOptions} [opts]
+ */
+export const runBackup = async (ctx, opts) => (await runSpaceBackup(ctx, opts)).apps;
+
+/** Is everything there that had to be? @param {RunResult} result */
+export const isBackedUp = ({ apps, databases, problem }) => problem === null && [...Object.values(apps), ...Object.values(databases)].every(({ ok }) => ok);
+
+/**
+ * What a process that was killed left half uploaded still counts for the size of the storage. Not every provider lets us
+ * look for it, and that is no reason to make no backup.
+ * @param {BackupContext} ctx
+ * @param {S3Client} s3
+ * @param {BackupState} state
+ */
+async function abortLeftovers(ctx, s3, state) {
+  /** Of another server the storage can hold databases too (foundDatabases); nothing of those is touched. @type {Set<string>} */
+  let databases = new Set();
+  try {
+    databases = new Set([...readDatabases(ctx.paths), ...(state.removedDatabases ?? [])].map(({ id }) => id));
+  } catch {
+    // The run reports it (listedDatabases).
+  }
+  // Only names that a backup of ours has: others may use the same bucket, and a folder "apps" in it.
+  const isOurs = (/** @type {string} */ key) => {
+    const [kind, name = "", ...rest] = key.split("/");
+    return rest.length === 1 && backupTime(key) !== null && (kind === "apps" ? NAME_RE.test(name) : databases.has(name));
+  };
+  let count = 0;
+  /** @type {Set<string>} */
+  const problems = new Set();
+  for (const prefix of ["apps/", "databases/"]) {
+    try {
+      count += await s3.abortUploads(prefix, LEFTOVER_MS, isOurs);
+    } catch (error) {
+      problems.add(reasonOf(error));
+    }
+  }
+  if (count > 0) ctx.sys.log(`${count} sisa unggahan yang terputus dibersihkan dari penyimpanan`);
+  for (const problem of problems) ctx.sys.log(`! sisa unggahan yang terputus tidak dapat dibersihkan: ${problem}`);
+}
+
+/**
+ * @template {Omit<AppBackupResult, "lastSuccessAt">} T
+ * @param {BackupContext} ctx
+ * @param {string} label
+ * @param {T} result
+ * @param {AppBackupResult | undefined} before
+ * @returns {T & { lastSuccessAt: string | null }}
+ */
+function reported(ctx, label, result, before) {
+  const size = result.bytes === null ? "" : ` (${(result.bytes / 1024).toFixed(0)} KB)`;
+  ctx.sys.log(result.ok ? `✓ ${label}${size} → ${result.key}` : `✗ ${label}: ${result.error}`);
+  for (const warning of result.warnings) ctx.sys.log(`  ! ${warning}`);
+  return { ...result, lastSuccessAt: result.ok ? result.at : (before?.lastSuccessAt ?? null) };
+}
+
+/**
+ * @param {BackupContext} ctx
+ * @param {RunOptions} opts
+ * @returns {Promise<RunResult>}
  */
 async function runBackupUnlocked(ctx, opts) {
-  const config = readBackupConfig(ctx.paths);
-  if (config === null) throw new BackupError(`backup belum diatur: ${setupCommand(ctx.paths)}`);
+  const { paths } = ctx;
+  const config = readBackupConfig(paths);
+  if (config === null) throw new BackupError(`backup belum diatur: ${setupCommand(paths)}`);
   const s3 = storageClient(ctx, config);
-  const all = appsHere(ctx.paths);
-  const names = opts.app ? [opts.app] : all;
-  const state = readBackupState(ctx.paths);
-  if (opts.takeTurn?.()) writeBackupState(ctx.paths, Object.assign(state, { firstAt: ctx.sys.now().toISOString() }));
-  /** @type {Awaited<ReturnType<typeof runBackup>>} */
-  const results = {};
-  for (const name of names) {
-    const plan = backupPlan(ctx.paths, name, config);
-    if (plan === null) {
-      if (opts.app) throw new BackupError(`${name}: tidak ada yang di-backup (isi "backup" di deploy.json)`);
-      continue;
+  const all = appsHere(paths);
+  const isPart = opts.app !== undefined || opts.database !== undefined;
+  const state = openBackupState(ctx);
+  if (opts.takeTurn?.()) writeBackupState(paths, Object.assign(state, { firstAt: ctx.sys.now().toISOString() }));
+  /** @type {RunResult} */
+  const results = { apps: {}, databases: {}, problem: null };
+  await abortLeftovers(ctx, s3, state);
+  const databases = opts.app ? null : listedDatabases(ctx, results);
+  const wanted = (databases ?? []).filter((database) => (opts.database ? database.id === opts.database : isPlanned(database, opts.everything)));
+  const starts = (/** @type {Item} */ item) => {
+    if (wanted.length > 0) writeBackupState(paths, Object.assign(state, { attempts: { ...state.attempts, [attemptOf(item)]: ctx.sys.now().toISOString() } }));
+  };
+  // The state is written after each: systemd can stop a long night before the last one.
+  const isDone = (/** @type {Item} */ item) => {
+    delete state.attempts?.[attemptOf(item)];
+    writeBackupState(paths, state);
+  };
+  for (const item of inTurn(state, opts.app ? [opts.app] : isPart ? [] : all, wanted)) {
+    const { of, id } = item;
+    if (of === "databases") {
+      // Read again: the others took time.
+      const database = readDatabases(paths).find((one) => one.id === id && one.pending === null);
+      if (database === undefined) continue;
+      starts(item);
+      await runDatabase(ctx, config, s3, state, opts, results, database);
+    } else {
+      const plan = backupPlan(paths, id, config);
+      if (plan === null) {
+        if (opts.app) throw new BackupError(`${id}: tidak ada yang di-backup (isi "backup" di deploy.json)`);
+        continue;
+      }
+      starts(item);
+      const { captured, ...result } = await backupApp(ctx, config, s3, id, plan);
+      state.apps[id] = reported(ctx, id, result, state.apps[id]);
+      results.apps[id] = { ...state.apps[id], captured };
     }
-    const { captured, ...result } = await backupApp(ctx, config, s3, name, plan);
-    const lastSuccessAt = result.ok ? result.at : (state.apps[name]?.lastSuccessAt ?? null);
-    state.apps[name] = { ...result, lastSuccessAt };
-    results[name] = { ...result, lastSuccessAt, captured };
-    writeBackupState(ctx.paths, state); // systemd can stop a long night before the last app
-    const size = result.bytes === null ? "" : ` (${(result.bytes / 1024).toFixed(0)} KB)`;
-    ctx.sys.log(result.ok ? `✓ ${name}${size} → ${result.key}` : `✗ ${name}: ${result.error}`);
-    for (const warning of result.warnings) ctx.sys.log(`  ! ${warning}`);
+    isDone(item);
   }
+  if (databases !== null && state.databases) {
+    const ids = new Set(databases.map(({ id }) => id));
+    state.databases = Object.fromEntries(Object.entries(state.databases).filter(([id]) => ids.has(id)));
+  }
+  if (!isPart) delete state.attempts; // everything had its turn
   // App yang sudah dihapus dari platform tidak dilaporkan lagi.
   for (const name of Object.keys(state.apps)) if (!all.includes(name)) delete state.apps[name];
-  if (!opts.app) state.lastRun = { at: ctx.sys.now().toISOString(), ok: Object.values(results).every((r) => r.ok) };
-  writeBackupState(ctx.paths, state);
+  if (!isPart) state.lastRun = { at: ctx.sys.now().toISOString(), ok: isBackedUp(results) };
+  writeBackupState(paths, state);
+  if (!isPart) fs.rmSync(missedFile(paths), { force: true });
   return results;
+}
+
+/** One app or database of a run. @typedef {{ of: "apps" | "databases", id: string }} Item of: its field in the state */
+/** @param {Item} item */
+const attemptOf = ({ of, id }) => `${of}/${id}`;
+
+/**
+ * What a run backs up, in its order. The unit has a time limit, and one large app or database can use it up every night. So
+ * where databases are backed up too, the one that had its turn longest ago goes first, also when that turn was cut off.
+ * Without databases the apps keep the order of the list.
+ * @param {BackupState} state
+ * @param {string[]} apps
+ * @param {{ id: string }[]} databases
+ * @returns {Item[]}
+ */
+function inTurn(state, apps, databases) {
+  /** @type {Item[]} */
+  const items = [...apps.map((id) => ({ of: /** @type {const} */ ("apps"), id })), ...databases.map(({ id }) => ({ of: /** @type {const} */ ("databases"), id }))];
+  if (databases.length === 0) return items;
+  const turn = (/** @type {Item} */ item) => Math.max(...[state[item.of]?.[item.id]?.at, state.attempts?.[attemptOf(item)]].map((at) => Date.parse(at ?? "") || 0));
+  return items.sort((a, b) => turn(a) - turn(b));
+}
+
+/** @param {BackupContext} ctx @param {RunResult} results gets the problem @returns {import("./databases.js").Database[] | null} null: the list cannot be read */
+function listedDatabases(ctx, results) {
+  try {
+    return readDatabases(ctx.paths);
+  } catch (error) {
+    results.problem = reasonOf(error);
+    ctx.sys.log(`✗ database: ${results.problem}`);
+    return null;
+  }
+}
+
+/**
+ * @param {BackupContext} ctx
+ * @param {BackupConfig} config
+ * @param {S3Client} s3
+ * @param {BackupState} state
+ * @param {{ removing?: boolean }} opts
+ * @param {RunResult} results
+ * @param {import("./databases.js").Database} database
+ */
+async function runDatabase(ctx, config, s3, state, opts, results, database) {
+  // Loaded only for a space with databases.
+  const { dumpToStorage } = await import("./db-backup.js");
+  const { id, name, connection } = database;
+  const result = reported(ctx, `database ${oneLine(name)}`, await dumpToStorage(ctx, config, s3, database), state.databases?.[id]);
+  state.databases = { ...state.databases, [id]: result };
+  if (opts.removing && result.ok) noteRemoved(state, { id, name, engine: connection.engine, removedAt: ctx.sys.now().toISOString() });
+  results.databases[id] = { ...result, name };
+}
+
+/**
+ * Does a run of the whole space back it up? A connected one is not lost when its space goes.
+ * @param {import("./databases.js").Database} database
+ * @param {boolean} [everything]
+ */
+export const isPlanned = ({ backup, pending, origin }, everything = false) => pending === null && (backup || (everything && origin === "created"));
+
+/** @param {BackupState} state @param {RemovedDatabase} removed */
+export function noteRemoved(state, removed) {
+  state.removedDatabases = [...(state.removedDatabases ?? []).filter(({ id }) => id !== removed.id), removed];
 }
 
 // ---- Daftar, verify, restore --------------------------------------------------------------
@@ -1032,6 +1321,32 @@ function databasesIn({ files, databases = [] }) {
 /** @typedef {string | { fileKey: Buffer }} BackupSecret */
 
 /**
+ * Refuse a compressed archive whose contents do not fit on the disk, before any of it is unpacked. Its own size says
+ * nothing: a few megabytes can become as many gigabytes.
+ * @param {string} archive .tar.gz
+ * @param {string} dir where the contents go
+ * @returns {Promise<number>} bytes of the contents
+ */
+export async function requireUnpackedRoom(archive, dir) {
+  const { bavail, bsize } = fs.statfsSync(dir);
+  const free = bavail * bsize;
+  // As for a new backup: a small one may also be opened on a disk that is almost full.
+  const most = Math.max(free / 2, free - RESERVE_BYTES);
+  let bytes = 0;
+  try {
+    await pipeline(fs.createReadStream(archive), createGunzip({ chunkSize: 256 * 1024 }), async (contents) => {
+      for await (const chunk of contents) {
+        bytes += chunk.length;
+        if (bytes > most) throw new BackupError(`ruang disk tidak cukup untuk membuka cadangan: isinya lebih dari ${size(most)}, tersedia ${size(free)}. Kosongkan disk server`);
+      }
+    });
+  } catch (error) {
+    throw error instanceof BackupError ? error : new BackupError(`arsip tidak dapat dibaca: ${reasonOf(error)}`);
+  }
+  return bytes;
+}
+
+/**
  * Unduh + buka satu backup ke folder kerja (root-only). Isi dicek dengan sha256 di manifest.
  * @param {BackupContext} ctx
  * @param {S3Client} s3
@@ -1054,14 +1369,23 @@ export async function openBackup(ctx, s3, app, which, secret) {
   if (!chosen) throw new BackupError(which === "latest" ? `belum ada backup untuk ${app}` : `backup "${which}" tidak ditemukan`);
   const work = workDir(ctx.paths, `restore-${app}`);
   try {
+    // The file and the archive in it are there together. How large its contents are, only the archive itself tells.
+    const need = 2 * chosen.size;
+    const { bavail, bsize } = fs.statfsSync(work);
+    if (need + Math.min(need, RESERVE_BYTES) > bavail * bsize) {
+      throw new BackupError(`ruang disk tidak cukup untuk membuka cadangan: perlu ${size(need + Math.min(need, RESERVE_BYTES))}, tersedia ${size(bavail * bsize)}. Kosongkan disk server`);
+    }
     const encrypted = path.join(work, "backup.tar.gz.spb");
-    fs.writeFileSync(encrypted, await s3.getObject(chosen.key), { mode: 0o600 });
+    await s3.downloadTo(chosen.key, encrypted);
     const archive = path.join(work, "backup.tar.gz");
     if (typeof secret === "string") await decryptFile(encrypted, archive, secret);
     else await decryptFileWithKey(encrypted, archive, secret.fileKey);
+    fs.rmSync(encrypted);
+    await requireUnpackedRoom(archive, work);
     const out = path.join(work, "isi");
     fs.mkdirSync(out, { mode: 0o700 });
     unpack(ctx.sys, archive, out, "z");
+    fs.rmSync(archive);
     inspectTree(out);
     const manifest = readManifest(out, app);
     const problems = manifest.files.flatMap((file) => sourceProblems(out, file));

@@ -37,6 +37,15 @@ import { connectionSpace, spaceOf } from "./spaces.js";
  *   its user can remove it again or forget it
  */
 /**
+ * What a process works on beside the database in use, which stays usable. lib/db-switch.js finishes it when that process is
+ * gone. Not in `pending`: a version that does not know this would then drop or mark the database in use.
+ * @typedef {Connection & { maker: ReturnType<typeof import("./lock.js").thisProcess> | null, kind: "restore" | "password", made?: boolean, back?: Pick<Database, "connection" | "previous">, left?: string[] }} Switching
+ *   the database (restore) or the password that comes in place of the one in `connection`. The same as `connection`: the
+ *   list uses it already, and the apps are getting it. made: the database is there and is ours; without it, one of that name
+ *   with something in it is somebody else's. back: an app did not run with it, so all go back to this, whatever `connection`
+ *   says by now. left: only these apps still have to get the values; missing = nobody knows, so all
+ */
+/**
  * @typedef {object} Database
  * @property {string} id "d" + 8 lowercase letters or digits
  * @property {string} name shown to people; the real name is connection.database
@@ -48,6 +57,7 @@ import { connectionSpace, spaceOf } from "./spaces.js";
  * @property {Link[]} links
  * @property {{ connection: Connection, until: string }[]} previous databases it had before, kept until that time
  * @property {Pending | null} pending being made or removed, or it could not be removed; not in use by any app
+ * @property {Switching | null} [switching] missing = null: written by a version without it
  */
 
 const VERSION = 1;
@@ -83,6 +93,14 @@ function connectionProblem(connection) {
   return null;
 }
 
+/** @param {unknown} previous @returns {previous is { connection: unknown, until: string }[]} the connections are not checked */
+const isPreviousList = (previous) => Array.isArray(previous) && previous.every((old) => isObject(old) && isTime(old.until));
+
+/** @param {Connection} a @param {Connection} b */
+export const sameDatabase = (a, b) => a.host === b.host && a.port === b.port && a.database === b.database;
+/** @param {Connection} a @param {Connection} b */
+export const sameConnection = (a, b) => sameDatabase(a, b) && a.user === b.user && a.password === b.password;
+
 /** @param {unknown} link @returns {string | null} */
 function linkProblem(link) {
   if (!isObject(link) || typeof link.app !== "string" || !NAME_RE.test(link.app) || !Array.isArray(link.variables)) return "tautan aplikasi tidak valid";
@@ -99,7 +117,7 @@ function linkProblem(link) {
  */
 function databaseProblem(database) {
   if (!isObject(database)) return "isi database tidak valid";
-  const { id, name, origin, connection, backup, connectionLimit, createdAt, links, previous, pending } = database;
+  const { id, name, origin, connection, backup, connectionLimit, createdAt, links, previous, pending, switching = null } = database;
   if (typeof id !== "string" || !/^d[a-z0-9]{8}$/.test(id)) return "id database tidak valid";
   if (!isLine(name) || name !== name.trim() || name === "" || [...name].length > MAX_NAME) return `nama database: 1–${MAX_NAME} karakter dalam satu baris`;
   if (origin !== "created" && origin !== "connected") return "asal database tidak dikenal";
@@ -109,8 +127,16 @@ function databaseProblem(database) {
   }
   if (!isTime(createdAt)) return "createdAt database bukan waktu yang valid";
   if (!Array.isArray(links)) return "tautan aplikasi tidak valid";
-  if (!Array.isArray(previous) || !previous.every((old) => isObject(old) && isTime(old.until))) return "daftar database sebelumnya tidak valid";
-  const connections = [connection, ...previous.map((old) => old.connection), ...(pending === null ? [] : [pending])];
+  if (!isPreviousList(previous)) return "daftar database sebelumnya tidak valid";
+  if (switching !== null && !["restore", "password"].includes(switching?.kind)) return "pergantian database tidak valid";
+  const { back, left = [] } = switching ?? {};
+  if (!Array.isArray(left) || !(back === undefined || (isObject(back) && isPreviousList(back.previous)))) return "pergantian database tidak valid";
+  const connections = [
+    connection,
+    ...previous.map((old) => old.connection),
+    ...[pending, switching].filter((other) => other !== null),
+    ...(back === undefined ? [] : [back.connection, ...back.previous.map((/** @type {any} */ old) => old.connection)]),
+  ];
   return [...links.map(linkProblem), ...connections.map(connectionProblem)].find((problem) => problem !== null) ?? null;
 }
 

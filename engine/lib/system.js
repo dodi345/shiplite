@@ -49,11 +49,12 @@ export function realStream(cmd, args, onData) {
 }
 
 /**
- * @typedef {(cmd: string, args: string[], opts?: { source?: AsyncIterable<Buffer | string>, output?: string, stop?: () => Promise<void> }) => Promise<RunResult>} Pipe
+ * @typedef {(cmd: string, args: string[], opts?: { source?: AsyncIterable<Buffer | string>, output?: string, stop?: () => Promise<void>, hold?: boolean }) => Promise<RunResult>} Pipe
  *   source: written to its input while it runs; output: a new file for its stdout, 600, removed when the source breaks off;
  *   stop: for a command that only starts another process, such as systemd-run: ends that process when the source breaks
  *   off, before it can see the end of its input. When it fails, the input stays open until the command ends, so that
- *   process must have a time limit of its own
+ *   process must have a time limit of its own; hold: after the source the input stays open until the command ends, so that
+ *   whoever reads it knows when this process is gone
  */
 
 /** What is kept of stdout (its start) and of stderr (its end, where a failure is explained). */
@@ -64,7 +65,7 @@ const PIPE_KEEP_BYTES = 64 * 1024;
  * read everything is no failure of its own; a source that breaks off is: the command would take that for the end.
  * @type {Pipe}
  */
-export async function realPipe(cmd, args, { source, output, stop } = {}) {
+export async function realPipe(cmd, args, { source, output, stop, hold = false } = {}) {
   const { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } = fs.constants;
   const file = output === undefined ? null : fs.openSync(output, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
   try {
@@ -93,7 +94,7 @@ export async function realPipe(cmd, args, { source, output, stop } = {}) {
             throw error;
           }
         };
-        pipeline(watched, child.stdin).catch(() => {}); // in `broken`, or the command stopped reading
+        pipeline(watched, child.stdin, { end: !hold }).catch(() => {}); // in `broken`, or the command stopped reading
       }
       child.on("error", (error) => resolve({ status: 127, stdout: "", stderr: error.message }));
       child.on("close", (code) => {

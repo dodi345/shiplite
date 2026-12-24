@@ -11,7 +11,8 @@ import { useUnlock } from "../../ui/dialog";
 import { problemText } from "../../ui/jobs";
 import { Lines, Paste } from "../app/Env";
 import { useLive } from "../app/use-live";
-import { ENGINE_LABELS, NOT_BACKED_UP, TestResultView, useDatabaseTest } from "../databases/parts";
+import { BackupNote } from "../databases/BackupNote";
+import { ENGINE_LABELS, TestResultView, useDatabaseTest } from "../databases/parts";
 import { type Attach, CreateForm, ExistingForm, type Names, VariableNames } from "./DatabaseForms";
 import { DatabaseLines } from "./DatabaseLines";
 import {
@@ -409,8 +410,7 @@ export function DatabaseSection({
           </ul>
           <footer>
             <span>
-              {NOT_BACKED_UP} Jika penambahan aplikasi dibatalkan, databasenya tetap ada di menu
-              Database.
+              Jika penambahan aplikasi dibatalkan, databasenya tetap ada di menu Database.
             </span>
             {!adding && (
               <button
@@ -505,6 +505,7 @@ export function DatabaseSection({
               onServices={list.reload}
             >
               {variableNames}
+              <BackupNote />
             </CreateForm>
           )}
           {choice === "existing" && (

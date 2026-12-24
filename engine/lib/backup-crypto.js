@@ -76,13 +76,16 @@ function deriveKey(shared, ephemeral, recipient) {
   return Buffer.from(crypto.hkdfSync("sha256", shared, Buffer.concat([ephemeral, recipient]), INFO, 32));
 }
 
+/** AES-GCM protects no more than this with one key and nonce. */
+export const MAX_CONTENT_BYTES = 2 ** 36 - 32;
+
 /**
- * Enkripsi file `src` ke `dst` untuk pemegang kunci privat pasangan `publicKeyText`.
- * @param {string} src
- * @param {string} dst
+ * The .spb file of what `source` gives, for who holds the private key of `publicKeyText`.
+ * @param {AsyncIterable<Buffer>} source
  * @param {string} publicKeyText
+ * @returns {AsyncGenerator<Buffer, void, undefined>}
  */
-export async function encryptFile(src, dst, publicKeyText) {
+export async function* encryptStream(source, publicKeyText) {
   const recipient = parsePublic(publicKeyText);
   const ephemeral = crypto.generateKeyPairSync("x25519");
   const ephemeralRaw = rawPublic(ephemeral.publicKey);
@@ -92,10 +95,25 @@ export async function encryptFile(src, dst, publicKeyText) {
   const header = Buffer.concat([MAGIC, ephemeralRaw, nonce]);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(header);
-  const out = fs.createWriteStream(dst, { mode: 0o600 });
-  out.write(header);
-  await pipeline(fs.createReadStream(src), cipher, out, { end: false });
-  await new Promise((resolve, reject) => out.end(cipher.getAuthTag(), (/** @type {unknown} */ error) => (error ? reject(error) : resolve(undefined))));
+  yield header;
+  let bytes = 0;
+  for await (const chunk of source) {
+    bytes += chunk.length;
+    if (bytes > MAX_CONTENT_BYTES) throw new Error("isi cadangan melebihi batas 64 GB untuk satu berkas");
+    yield cipher.update(chunk);
+  }
+  cipher.final(); // GCM keeps nothing back
+  yield cipher.getAuthTag();
+}
+
+/**
+ * Enkripsi file `src` ke `dst` untuk pemegang kunci privat pasangan `publicKeyText`.
+ * @param {string} src
+ * @param {string} dst
+ * @param {string} publicKeyText
+ */
+export async function encryptFile(src, dst, publicKeyText) {
+  await pipeline(encryptStream(fs.createReadStream(src), publicKeyText), fs.createWriteStream(dst, { mode: 0o600 }));
 }
 
 /**
@@ -126,12 +144,21 @@ function readEnvelope(src) {
  * @param {string} privateKeyText
  */
 export async function decryptFile(src, dst, privateKeyText) {
+  await decryptFileWithKey(src, dst, fileKeyFor(privateKeyText, readEnvelope(src).header));
+}
+
+/**
+ * The key of one file, from the private key and the first HEADER_LENGTH bytes of that file, as the browser computes it.
+ * @param {string} privateKeyText
+ * @param {Buffer} header
+ */
+export function fileKeyFor(privateKeyText, header) {
   const { privateKey, publicKey } = parsePrivateKey(privateKeyText);
-  const ephemeralRaw = readEnvelope(src).header.subarray(4, 36);
+  const ephemeralRaw = header.subarray(4, 36);
   const ephemeral = crypto.createPublicKey({ key: { kty: "OKP", crv: "X25519", x: ephemeralRaw.toString("base64url") }, format: "jwk" });
   const shared = crypto.diffieHellman({ privateKey, publicKey: ephemeral });
   const recipientRaw = Buffer.from(publicKey.slice(PUBLIC_PREFIX.length), "base64url");
-  await decryptFileWithKey(src, dst, deriveKey(shared, ephemeralRaw, recipientRaw));
+  return deriveKey(shared, ephemeralRaw, recipientRaw);
 }
 
 /** Kunci satu file: tepat 32 byte. @param {unknown} fileKey */

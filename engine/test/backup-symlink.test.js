@@ -17,7 +17,7 @@ import { encryptFile, generateBackupKeys } from "../lib/backup-crypto.js";
 import { deploy } from "../lib/deploy.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
-import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
 let env;
@@ -45,12 +45,12 @@ function tar(args) {
 function storage() {
   /** @type {Map<string, Buffer>} */
   const objects = new Map();
-  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ ({
+  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ (withStreams({
     putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => void objects.set(key, Buffer.from(body)),
     getObject: async (/** @type {string} */ key) => objects.get(key),
     deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
     listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" })),
-  }));
+  })));
   return { objects, client };
 }
 

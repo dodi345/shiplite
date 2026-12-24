@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { services } from "../lib/db-service.js";
-import { createDatabase, databaseStats, dropDatabase, freeDatabaseName, isEmpty, setConnectionLimit, setPassword } from "../lib/db-sql.js";
+import { createDatabase, databaseStats, dropDatabase, freeDatabaseName, isEmpty, setConnectionLimit, restorePackets, setPassword, withLargerPackets } from "../lib/db-sql.js";
 import { DeployError } from "../lib/errors.js";
 import { createTestEnv, fakeSystem, holdLock } from "./helpers.js";
 
@@ -58,9 +58,9 @@ function context({ databases = [], grants = [], version = "10.11.14-MariaDB-0ubu
     }
     if (state.databases.get(text.startsWith("ALTER DATABASE") ? named : database)?.cut) throw "ERROR:  cannot connect to or alter invalid database";
     if (text.startsWith("SELECT pg_get_userbyid(datdba)")) return state.databases.get(database)?.owner ?? "";
-    if (text.startsWith("SELECT count(*) FROM pg_class")) return String(state.databases.get(database)?.tables ?? 0);
+    if (text.startsWith("WITH own AS")) return state.databases.get(database)?.tables ? "f" : "t";
+    if (text.startsWith("SELECT IF(EXISTS (SELECT 1 FROM information_schema.tables")) return state.databases.get(of(/table_schema = '([^']+)'/))?.tables ? "f" : "t";
     if (text.startsWith("SELECT IF(EXISTS")) return has(of(/\) = '([^']+)'/)) ? user : "-";
-    if (text.startsWith("SELECT COUNT(*) FROM information_schema.TABLES")) return String(state.databases.get(of(/TABLE_SCHEMA = '([^']+)'/))?.tables ?? 0);
     if (text.startsWith("SELECT 1 FROM pg_roles")) return state.users.has(user) ? "1" : "";
     if (/^CREATE (ROLE|USER)/.test(text)) state.users.add(user);
     if (/^DROP (ROLE|USER)/.test(text)) {
@@ -651,5 +651,103 @@ describe("databaseStats and isEmpty", () => {
       // Not told about a database of another user, empty or not.
       assert.throws(() => isEmpty(ctx, { ...made, user: "u_zzzzzzzzzzzz" }), /bukan milik/);
     }
+  });
+});
+
+describe("withLargerPackets", () => {
+  const MB = 1024 ** 2;
+  /** MariaDB with its limit; `installed` = by Shiplite. */
+  function maria({ installed = true, busy = false } = {}) {
+    const server = { packet: 16 * MB, sets: /** @type {number[]} */ ([]) };
+    const made = context({
+      answer: (sql) => {
+        if (sql.includes("SELECT @@GLOBAL.max_allowed_packet")) return ok(`${server.packet}\n`);
+        const [, value] = /SET GLOBAL max_allowed_packet=(\d+);/.exec(sql) ?? [];
+        if (value === undefined) return undefined;
+        if (busy && server.sets.length > 0) return failed("ERROR 2002 (HY000): Can't connect to local server");
+        server.packet = Number(value);
+        server.sets.push(server.packet);
+        return ok();
+      },
+    });
+    const { run } = made.ctx.sys;
+    made.ctx.sys.run = (cmd, args, opts) => (cmd === "dpkg-query" && args.at(-1)?.startsWith("mariadb") ? ok("mariadb-server installed 1:10.11.14-0ubuntu1\n") : run(cmd, args, opts));
+    if (installed) {
+      const file = path.join(env.root, "etc/mysql/mariadb.conf.d/90-shiplite.cnf");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "# shiplite: installation complete\n");
+    }
+    return { ...made, server };
+  }
+
+  it("raises the limit to what is needed for as long as the work takes, also when that fails", async () => {
+    const { ctx, server } = maria();
+    assert.equal(await withLargerPackets(ctx, 40 * MB + 5, async () => server.packet), 42 * MB);
+    assert.equal(server.packet, 16 * MB);
+    await assert.rejects(withLargerPackets(ctx, 20 * MB, async () => Promise.reject(new Error("gagal"))), /^Error: gagal$/);
+    assert.deepEqual(server.sets, [42 * MB, 16 * MB, 21 * MB, 16 * MB]);
+  });
+
+  it("changes nothing when it is enough, or when somebody else installed the service", async () => {
+    for (const [installed, need] of /** @type {const} */ ([[true, 15 * MB], [false, 40 * MB]])) {
+      const { ctx, server } = maria({ installed });
+      if (!installed) fs.rmSync(path.join(env.root, "etc/mysql"), { recursive: true, force: true });
+      assert.equal(await withLargerPackets(ctx, need, async () => "selesai"), "selesai");
+      assert.deepEqual(server.sets, []);
+    }
+  });
+
+  it("refuses more than the server can bear, before the work", async () => {
+    const { ctx, server } = maria();
+    await assert.rejects(withLargerPackets(ctx, 300 * MB, async () => assert.fail("no work")), /baris sebesar 300 MB.*paling besar 256 MB/);
+    assert.deepEqual(server.sets, []);
+  });
+
+  it("a server that is gone afterwards does not hide how the work ended", async () => {
+    const { ctx, logs } = maria({ busy: true });
+    assert.equal(await withLargerPackets(ctx, 40 * MB, async () => "selesai"), "selesai");
+    assert.match(logs.join("\n"), /max_allowed_packet.*belum dapat dikembalikan ke 16 MB.*Dicoba lagi/);
+  });
+
+  const note = () => path.join(env.root, "run/shiplite/max-allowed-packet.json");
+
+  it("what a killed process left raised is put back by the next one, and the note goes", async () => {
+    const { ctx, server } = maria();
+    let inside = "";
+    await withLargerPackets(ctx, 40 * MB, async () => void (inside = fs.readFileSync(note(), "utf8")));
+    assert.equal(fs.existsSync(note()), false);
+    const killed = () => {
+      server.packet = 41 * MB;
+      fs.writeFileSync(note(), inside.replace(/"pid":\d+/, '"pid":999999999'));
+    };
+    killed();
+    restorePackets(ctx);
+    assert.deepEqual([server.packet, fs.existsSync(note())], [16 * MB, false]);
+    // The next load knows the value from before the killed one.
+    killed();
+    assert.equal(await withLargerPackets(ctx, 50 * MB, async () => server.packet), 51 * MB);
+    assert.deepEqual([server.packet, fs.existsSync(note())], [16 * MB, false]);
+    // Changed by somebody, or by a restart of the service: then it is theirs.
+    killed();
+    server.packet = 64 * MB;
+    restorePackets(ctx);
+    assert.deepEqual([server.packet, fs.existsSync(note())], [64 * MB, false]);
+  });
+
+  it("stays raised while another load still runs", async () => {
+    const { ctx, server } = maria();
+    await withLargerPackets(ctx, 40 * MB, async () => {
+      await withLargerPackets(ctx, 20 * MB, async () => {});
+      await withLargerPackets(ctx, 60 * MB, async () => {});
+      restorePackets(ctx);
+      assert.equal(server.packet, 61 * MB);
+    });
+    assert.equal(server.packet, 16 * MB);
+  });
+
+  it("without a note nothing is asked", () => {
+    const { ctx, calls } = maria();
+    restorePackets(ctx);
+    assert.deepEqual(calls, []);
   });
 });

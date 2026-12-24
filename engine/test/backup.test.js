@@ -22,7 +22,7 @@ import { parseManifest } from "../lib/manifest.js";
 import { appPaths, readActiveManifest } from "../lib/registry.js";
 import { _isoWeek, backupTime, DEFAULT_RETENTION, planRetention } from "../lib/retention.js";
 import { createS3, S3Error, signV4 } from "../lib/s3.js";
-import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 const DAY = 86_400_000;
 const SECRET = "rahasiaR2rahasiaR2rahasiaR2xx";
@@ -33,7 +33,7 @@ function fakeS3(/** @type {{ failDelete?: boolean }} */ opts = {}) {
   const objects = new Map();
   /** @type {string[]} */
   const calls = [];
-  return {
+  return withStreams({
     objects,
     calls,
     async putObject(/** @type {string} */ key, /** @type {Buffer} */ body) {
@@ -57,7 +57,7 @@ function fakeS3(/** @type {{ failDelete?: boolean }} */ opts = {}) {
         .map(([key, body]) => ({ key, size: body.length, lastModified: "" }));
     },
     async createBucket() {},
-  };
+  });
 }
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -717,7 +717,7 @@ describe("CLI backup", () => {
 
   it("unit backup malam: batas waktu mencakup 30 menit menunggu kunci", () => {
     const unit = fs.readFileSync(new URL("../systemd/shiplite-backup.service", import.meta.url), "utf8");
-    assert.match(unit, /^TimeoutStartSec=1h30min$/m);
+    assert.match(unit, /^TimeoutStartSec=3h$/m);
     // A process of one app that runs out of memory must not end the backup of the others.
     assert.match(unit, /^OOMPolicy=continue$/m);
   });

@@ -164,6 +164,10 @@ main:focus {
 .num {
   font-variant-numeric: tabular-nums;
 }
+/* Ukuran dan waktu yang pendek: "312 MB" tidak terbelah. */
+.one-line {
+  white-space: nowrap;
+}
 .cut {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -781,6 +785,10 @@ tbody tr:first-child td {
 }
 td.end {
   text-align: right;
+}
+/* In a card; a dialog has its own distances. */
+.card .pad > .db-try ~ * {
+  margin-top: 10px;
 }
 td.end .acts {
   flex-wrap: nowrap;
@@ -1853,8 +1861,16 @@ dialog[open]::backdrop,
 .backup-note {
   display: block;
 }
-.backup-ago {
-  white-space: nowrap;
+.backup-do {
+  margin-left: auto;
+}
+.backup-step,
+.backup-work {
+  scroll-margin: 76px 0;
+  outline: none;
+}
+.backup-work > .alert {
+  margin: 20px 0 0;
 }
 .backup-tools {
   margin-top: 10px;
@@ -3040,6 +3056,10 @@ label.c.quota-switch {
   color: var(--ink2);
   font-size: 13.5px;
 }
+/* host:port has no space to break at. */
+.db-server {
+  overflow-wrap: anywhere;
+}
 .db-address {
   grid-template-columns: minmax(0, 1fr) 110px;
 }
@@ -3049,6 +3069,15 @@ label.c.quota-switch {
 }
 .db-ca > summary {
   padding: 0;
+}
+.pad > .db-laptop {
+  margin: 0;
+}
+.db-laptop > summary + p {
+  margin: 6px 0 18px;
+}
+.db-engine {
+  margin-top: 18px;
 }
 .db-choice {
   display: grid;

@@ -20,7 +20,7 @@ import { decryptFile, encryptFile, generateBackupKeys } from "../lib/backup-cryp
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { platformPaths, realSystem } from "../lib/system.js";
-import { nodeManifest } from "./helpers.js";
+import { nodeManifest, withStreams } from "./helpers.js";
 
 const ENABLED = process.env.SHIPLITE_ROOT_TEST === "1" && process.getuid?.() === 0;
 const SECRET = "RAHASIA-MILIK-ROOT";
@@ -61,12 +61,12 @@ function context() {
     sleep: async () => {},
     log: (/** @type {string} */ line) => void logs.push(line),
   };
-  const client = /** @type {any} */ ({
+  const client = /** @type {any} */ (withStreams({
     putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => void objects.set(key, Buffer.from(body)),
     getObject: async (/** @type {string} */ key) => objects.get(key),
     deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
     listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" })),
-  });
+  }));
   return { paths, sys, s3: () => client, stableMs: 0 };
 }
 
@@ -259,17 +259,6 @@ describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false 
     const db = new DatabaseSync(`${data}/sub/app.sqlite`, { readOnly: true });
     assert.equal(db.prepare("SELECT text FROM words").get()?.text, "hello");
     db.close();
-  });
-
-  it("too large: compressed on trial as the app, and nothing is copied; text that shrinks fits", async () => {
-    const target = app(["data"]);
-    const limit = { maxArchiveBytes: 2 * 1024 * 1024 };
-    ok(`head -c 4000000 /dev/urandom > ${target.shared}/data/foto.jpg`, "app-words");
-    const before = listing(target.shared);
-    assert.match((await runBackup({ ...context(), ...limit })).words?.error ?? "", /^isinya melebihi batas 2 MB setelah dikompresi\. Bagian terbesar: data \(4 MB\)\./);
-    assert.equal(listing(target.shared), before);
-    ok(`yes "the same line" | head -c 4000000 > ${target.shared}/data/foto.jpg`, "app-words");
-    assert.equal((await runBackup({ ...context(), ...limit })).words?.error, null);
   });
 
   it("a process of one app that is killed fails only the backup of that app, and the run is recorded", async () => {

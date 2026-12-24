@@ -63,6 +63,8 @@ function alertTarget(key: string): { to: string; action: string } {
   const [kind, name] = key.split(":");
   if (name && kind === "app") return { to: `/apps/${name}`, action: "Lihat aplikasi" };
   if (name && kind === "backup") return { to: `/backups/${name}`, action: "Lihat cadangan" };
+  if (name && kind === "db-backup")
+    return { to: `/databases/${name}/backups`, action: "Lihat cadangan" };
   if (kind === "cert") return { to: "/domains", action: "Lihat domain" };
   if (key === "ram" || key === "disk") return { to: "/server", action: "Lihat server" };
   return { to: "/activity", action: "Lihat detail" };

@@ -19,12 +19,13 @@ import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { allowDomain } from "../lib/space-domains.js";
 import { createSpace, inSpace, spacePaths } from "../lib/spaces.js";
 import { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, nodeManifest, withStreams } from "./helpers.js";
 
 const NOT_FOUND = { ok: false, code: "not-found", error: "aplikasi tidak ditemukan" };
 const BUSY = { ok: false, error: "Server sedang mengerjakan hal lain; coba lagi nanti" };
 const NO_CALLER = { ok: false, error: "pemanggil socket ini tidak dikenal" };
 const KEY = "apps/toko/2026-12-21T20-00-03Z.tar.gz.spb";
+const DATABASE_KEY = "databases/dtoko0001/2026-12-24T03-00-00Z.tar.gz.spb";
 const STORAGE = { endpoint: "https://s3.example.com", bucket: "example-backup", accessKeyId: "AKIA0123456789ABCDEF", secretAccessKey: "rahasiaR2rahasiaR2xx" };
 
 /** @type {ReturnType<typeof createTestEnv>} */
@@ -167,6 +168,8 @@ const SPACE_REQUESTS = {
   "db-update": { id: "dtoko0001", name: "toko lama" },
   "db-reveal": { id: "dtoko0001" },
   "db-forget": { id: "dtoko0001" },
+  "db-backup-list": { id: "dtoko0001" },
+  "db-backup-header": { id: "dtoko0001", key: DATABASE_KEY },
 };
 
 /** Connected, not linked. @param {string} space @param {string} id */
@@ -186,7 +189,7 @@ describe("scope of every operation", () => {
     assert.deepEqual(operations("app").sort(), Object.keys(APP_REQUESTS).sort());
     assert.deepEqual(operations("space").sort(), Object.keys(SPACE_REQUESTS).sort());
     assert.deepEqual(operations("move"), ["space-move-plan"]); // space-admin.test.js
-    assert.deepEqual(operations("any").sort(), ["job-get", "job-list", "job-start", "job-stop", "list", "space-usage"]);
+    assert.deepEqual(operations("any").sort(), ["db-health", "job-get", "job-list", "job-start", "job-stop", "list", "space-usage"]);
   });
 
   it("matrix: for every app operation, own space passes, another space and '*' get not-found", async () => {
@@ -288,14 +291,31 @@ describe("spaces", () => {
     const { databases } = spacePaths(env.paths, budi);
     const before = fs.readFileSync(databases, "utf8");
     const removal = { op: "job-start", type: "db-remove", args: { id: "dtoko0001", name: "arsip", withoutBackup: true } };
-    const requests = [...Object.entries(SPACE_REQUESTS).flatMap(([op, args]) => ("id" in args ? [{ op, ...args }] : [])), { op: "db-test", id: "dtoko0001" }, removal];
-    assert.equal(requests.length, 8);
+    const id = "dtoko0001";
+    const fileKey = Buffer.alloc(32, 7).toString("base64url");
+    const jobs = [
+      removal,
+      { op: "job-start", type: "db-backup", args: { id } },
+      { op: "job-start", type: "db-verify", args: { id, key: DATABASE_KEY }, fileKey },
+      { op: "job-start", type: "db-restore", args: { id, key: DATABASE_KEY }, fileKey },
+      { op: "job-start", type: "db-restore", args: { id, key: DATABASE_KEY, as: "baru" }, fileKey },
+    ];
+    for (const space of ["main", budi, sari]) connect(space, `token-of-${space}`);
+    const requests = [...Object.entries(SPACE_REQUESTS).flatMap(([op, args]) => ("id" in args ? [{ op, ...args }] : [])), { op: "db-test", id }, ...jobs];
+    assert.equal(requests.length, 14);
     for (const request of requests) {
-      const unknown = await answer(request.op === "job-start" ? { ...request, args: { ...removal.args, id: "dhantu001" } } : { ...request, id: "dhantu001" }, [budi]);
+      const args = "args" in request ? { args: { .../** @type {any} */ (request.args), id: "dhantu001" } } : { id: "dhantu001" };
+      const unknown = await answer({ ...request, ...args }, [budi]);
+      assert.equal(unknown.code, "not-found", `${request.op} ${"type" in request ? request.type : ""}`);
       for (const space of [sari, "main"]) assert.deepEqual(await answer(request, [space]), unknown, `${request.op} ${space}`);
       assert.equal(unknown.ok, false);
     }
     assert.deepEqual((await answer({ op: "db-list" }, [sari])).data, { databases: [] });
+    // Nor by what the panel asks every hour.
+    await updateDatabases(inSpace({ paths: env.paths, sys: fakeSystem().sys }, budi), ([database]) => [{ .../** @type {any} */ (database), backup: true }]);
+    const health = async (/** @type {unknown} */ spaces) => (await answer({ op: "db-health" }, spaces)).data.backups.map((/** @type {any} */ item) => [item.space, item.id]);
+    assert.deepEqual([await health([budi]), await health("*"), await health([sari, "main"]), await health([])], [[[budi, id]], [[budi, id]], [], []]);
+    await updateDatabases(inSpace({ paths: env.paths, sys: fakeSystem().sys }, budi), ([database]) => [{ .../** @type {any} */ (database), backup: false }]);
     assert.equal(fs.readFileSync(databases, "utf8"), before);
     // An app of another space cannot be linked, and is not told apart from one that does not exist.
     const link = (/** @type {string} */ app) => answer({ op: "db-link", ...SPACE_REQUESTS["db-link"], app }, [budi]);
@@ -467,6 +487,17 @@ describe("spaces", () => {
     assert.equal((await listed())[1][2], older);
     store({ toko: { lastSuccessAt: older }, kedai: { lastSuccessAt: newer } });
     assert.equal((await listed())[1][2], older);
+    // A database made here is lost with its space like an app; one of somebody else only counts when it is backed up.
+    const own = { paths: spacePaths(env.paths, budi), sys: context.sys };
+    const connection = { engine: "postgres", host: "127.0.0.1", port: 5432, database: "toko", user: "u_aaaabbbbcccc", password: "x", tls: "off", ca: null, options: "" };
+    const database = { id: "dtoko0001", name: "toko", origin: "created", connection, backup: true, connectionLimit: 15, createdAt: newer, links: [], previous: [], pending: null };
+    const outside = { ...database, id: "dluar0001", name: "luar", origin: "connected", backup: false, connectionLimit: null };
+    await updateDatabases(own, () => /** @type {any} */ ([database, outside]));
+    assert.equal((await listed())[1][2], null, "the database has none");
+    const oldest = "2026-12-19T20:00:00.000Z";
+    const state = JSON.parse(fs.readFileSync(own.paths.backupState, "utf8"));
+    fs.writeFileSync(own.paths.backupState, JSON.stringify({ ...state, databases: { dtoko0001: { lastSuccessAt: oldest } } }));
+    assert.equal((await listed())[1][2], oldest);
     await createSpace(context, { name: "Kosong", limits: null });
     assert.equal((await listed()).at(-1)[2], null, "without apps there is nothing to tell");
     // Members do not get them, of their own space neither.
@@ -763,7 +794,7 @@ describe("jobs", () => {
     connect("main", "token-of-main");
     /** @type {string[]} */
     const uploads = [];
-    const s3 = () => /** @type {any} */ ({ putObject: async (/** @type {string} */ key) => void uploads.push(key.split("/")[1] ?? ""), listObjects: async () => [] });
+    const s3 = () => /** @type {any} */ (withStreams({ putObject: async (/** @type {string} */ key) => void uploads.push(key.split("/")[1] ?? ""), listObjects: async () => [] }));
     const ctx = { paths: env.paths, sys: fakeSystem().sys, s3 };
     const backup = async (/** @type {string | null} */ target) => {
       const done = await runJob(ctx, (await startJob(ctx, { type: "backup-now", target, actor: "budi" })).id);
@@ -820,7 +851,7 @@ describe("jobs", () => {
     /** @type {[string, string][]} */
     const uploads = [];
     const s3 = (/** @type {{ bucket: string }} */ { bucket }) =>
-      /** @type {any} */ ({ putObject: async (/** @type {string} */ key) => void uploads.push([bucket, /(?:^|\/)apps\/([^/]+)\//.exec(key)?.[1] ?? ""]), listObjects: async () => [] });
+      /** @type {any} */ (withStreams({ putObject: async (/** @type {string} */ key) => void uploads.push([bucket, /(?:^|\/)apps\/([^/]+)\//.exec(key)?.[1] ?? ""]), listObjects: async () => [] }));
     const cf = fakeCloudflare();
     const ctx = { paths: env.paths, sys: fakeSystem().sys, s3, cloudflare: cf.factory };
     const run = async (/** @type {Parameters<typeof startJob>[1]} */ request) => {

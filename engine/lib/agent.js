@@ -98,6 +98,9 @@ export const OPERATION_SCOPES = {
   "db-limit": "server",
   "db-reveal": "space",
   "db-forget": "space",
+  "db-backup-list": "space",
+  "db-backup-header": "space",
+  "db-health": "any",
   "space-list": "server",
   "space-domain-allow": "server",
   "space-domain-disallow": "server",
@@ -425,7 +428,7 @@ export function writeEnv(file, text) {
  * @param {AgentContext} ctx
  * @param {unknown} error
  */
-function restartFailure(ctx, error) {
+export function restartFailure(ctx, error) {
   if (error instanceof DeployError || (ctx.admin === true && error instanceof CommandError)) return error.message;
   agentLog(ctx, `error restart: ${error instanceof Error ? error.message : String(error)}`);
   return "restart gagal (lihat journalctl -t shiplite-agent)";

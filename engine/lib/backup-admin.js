@@ -8,12 +8,14 @@ import {
   backupPlan,
   isBackupKey,
   listBackups,
+  noteMissed,
   normalizeEndpoint,
   readBackupConfig,
   readBackupState,
+  isBackedUp,
   readSettings,
   restoreBackup,
-  runBackup,
+  runSpaceBackup,
   setupCommand,
   storageClient,
   withBackupLock,
@@ -24,9 +26,11 @@ import { HEADER_LENGTH, MIN_FILE_LENGTH, parsePublic } from "./backup-crypto.js"
 import { notInBackup } from "./data-folders.js";
 import { databasesOfApp } from "./databases.js";
 import { pruneDatabases, restoreVariables } from "./db-admin.js";
+import { databasesOverview } from "./db-backup.js";
+import { restorePackets } from "./db-sql.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { DeployError } from "./errors.js";
-import { withLock } from "./lock.js";
+import { LockBusyError, withLock } from "./lock.js";
 import { isService } from "./manifest.js";
 import { isRegistered, readActiveManifest } from "./registry.js";
 import { DEFAULT_RETENTION } from "./retention.js";
@@ -59,7 +63,7 @@ const matching = (pattern, message) => (value) => {
   return trimmed;
 };
 
-const regionName = matching(/^[a-z0-9-]{0,40}$/, "region: huruf kecil, angka, '-' (kosong = auto)");
+const regionName = matching(/^(?:[a-z0-9][a-z0-9-]{0,39})?$/, "region: huruf kecil, angka, '-' (kosong = auto)");
 
 /** Pemeriksa tiap isian penyimpanan; mengembalikan nilai yang sudah dirapikan. */
 export const storageFields = {
@@ -256,7 +260,7 @@ export async function saveStorage(ctx, storage, publicKey) {
 function nightOrder({ paths }) {
   const turn = (/** @type {string} */ id) => {
     const { lastRun, firstAt } = readBackupState(inSpace({ paths }, id).paths);
-    return Math.max(...[lastRun?.at, firstAt].map((at) => Date.parse(at ?? "") || 0));
+    return Math.max(...[lastRun?.missed ? undefined : lastRun?.at, firstAt].map((at) => Date.parse(at ?? "") || 0));
   };
   return readSpaces(paths)
     .map((space) => ({ space, turn: turn(space.id) }))
@@ -289,18 +293,22 @@ export async function backupAllSpaces(ctx, { waitMs }) {
       log(`! Database ruang ${id} belum dapat dirapikan: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  restorePackets(ctx);
   let left = waitMs;
-  /** A backup sleeps only while it waits for the lock. @type {import("./system.js").System} */
+  // Once a space has the lock, it only sleeps between two attempts to reach its storage.
+  let isWaiting = false;
+  /** @type {import("./system.js").System} */
   const sys = {
     ...ctx.sys,
     sleep: (ms) => {
-      left -= ms;
+      if (isWaiting) left -= ms;
       return ctx.sys.sleep(ms);
     },
   };
   // Only a space that really starts has its turn: one with broken settings would otherwise keep it from the next, always.
   let taken = !several;
   const takeTurn = () => {
+    isWaiting = false;
     const isFirst = !taken;
     taken = true;
     return isFirst;
@@ -320,6 +328,7 @@ export async function backupAllSpaces(ctx, { waitMs }) {
     try {
       if (skipped()) continue;
       if (several) log(`${title}:`);
+      isWaiting = true;
       const done = await backupSpace(own, { waitMs: Math.max(0, left), takeTurn }).catch((error) => {
         // Penyimpanan bisa diputuskan selagi menunggu backup lain: bukan kegagalan.
         if (skipped()) return true;
@@ -327,6 +336,13 @@ export async function backupAllSpaces(ctx, { waitMs }) {
       });
       if (!done) ok = false;
     } catch (error) {
+      if (error instanceof LockBusyError) {
+        try {
+          noteMissed(own);
+        } catch (second) {
+          log(`! Malam yang terlewat di ruang ${space.id} tidak dapat dicatat: ${second instanceof Error ? second.message : String(second)}`);
+        }
+      }
       if (!several) throw error;
       ok = false;
       log(`✗ ${title}: ${error instanceof Error ? error.message : String(error)}`);
@@ -339,12 +355,13 @@ export async function backupAllSpaces(ctx, { waitMs }) {
  * Back up the space whose connections ctx.paths has.
  * @param {BackupContext} ctx
  * @param {{ waitMs: number, takeTurn?: () => boolean }} opts of runBackup
- * @returns {Promise<boolean>} false = an app was not backed up; the log says which
+ * @returns {Promise<boolean>} false = an app or a database was not backed up; the log says which
  */
 export async function backupSpace(ctx, opts) {
-  const results = Object.values(await runBackup(ctx, opts));
-  if (results.length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
-  return results.every((result) => result.ok);
+  const results = await runSpaceBackup(ctx, opts);
+  const { apps, databases, problem } = results;
+  if (problem === null && Object.keys(apps).length + Object.keys(databases).length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
+  return isBackedUp(results);
 }
 
 /** Log the apps nobody backs up because their space is unknown. @param {BackupContext} ctx @returns {boolean} true = none */
@@ -383,6 +400,8 @@ export function nextRun(sys) {
  * @property {{ at: string, ok: boolean } | null} lastRun
  * @property {{ name: string, planned: boolean, reason: "static" | "no-backup" | null, last: import("./backup.js").AppBackupResult | null, unlisted: string[] }[]} apps
  *   unlisted: shared folders with data that "backup" does not name
+ * @property {ReturnType<typeof databasesOverview>["databases"]} [databases] absent without databases, like `removed`
+ * @property {ReturnType<typeof databasesOverview>["removed"]} [removed] databases that were removed and can be restored
  */
 
 /**
@@ -399,6 +418,14 @@ export function backupOverview(ctx) {
     return kept === null ? { configured: false } : { configured: false, publicKey: kept.publicKey };
   }
   const state = readBackupState(paths);
+  /** @type {ReturnType<typeof databasesOverview>} */
+  let ofDatabases = { databases: [], removed: [] };
+  try {
+    ofDatabases = databasesOverview(paths);
+  } catch (error) {
+    if (!(error instanceof DeployError)) throw error;
+    sys.log(`! daftar database tidak dapat dibaca: ${error.message}`); // the backups of the apps are shown all the same
+  }
   return {
     configured: true,
     endpointHost: new URL(config.endpoint).host,
@@ -408,13 +435,15 @@ export function backupOverview(ctx) {
     includeEnv: config.includeEnv,
     retention: config.retention,
     nextRunAt: nextRun(sys).at,
-    lastRun: state.lastRun,
+    lastRun: state.lastRun && { at: state.lastRun.at, ok: state.lastRun.ok },
     apps: appsHere(paths).map((name) => {
       const planned = backupPlan(paths, name, config) !== null;
       const manifest = readActiveManifest(paths, name);
       const reason = planned ? null : manifest?.type === "static" ? "static" : "no-backup";
       return { name, planned, reason, last: state.apps[name] ?? null, unlisted: isService(manifest) ? notInBackup(manifest.shared, manifest.backup) : [] };
     }),
+    ...(ofDatabases.databases.length > 0 && { databases: ofDatabases.databases }),
+    ...(ofDatabases.removed.length > 0 && { removed: ofDatabases.removed }),
   };
 }
 

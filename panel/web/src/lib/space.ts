@@ -17,7 +17,7 @@ const SPACE_PAGES: Entry[] = [
   { to: "/", label: "Aplikasi", text: "Daftar aplikasi dan keadaannya" },
   { to: "/domains", label: "Domain", text: "Alamat aplikasi" },
   { to: "/databases", label: "Database", text: "PostgreSQL dan MySQL untuk aplikasi" },
-  { to: "/backups", label: "Cadangan", text: "Salinan data aplikasi" },
+  { to: "/backups", label: "Cadangan", text: "Salinan data aplikasi dan database" },
   { to: "/activity", label: "Aktivitas", text: "Peringatan, proses, dan riwayat" },
 ];
 const CONNECTIONS: Entry = {

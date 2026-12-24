@@ -1,4 +1,5 @@
 import { ApiError } from "../api";
+import { joinWords } from "./runtime-rules";
 
 // Apa yang benar-benar diketahui setelah sebuah tindakan cadangan gagal. Engine hanya mengirim teks, jadi teksnya
 // dikenali di sini; tests/web/backup-outcome.test.ts memastikan teks itu memang ditulis engine. Yang tidak dikenali
@@ -29,8 +30,11 @@ const DAMAGED = [
   "daftar isi backup rusak",
   "isi backup milik app",
   "arsip berisi ",
+  "arsip tidak dapat dibaca: ",
   "file backup terlalu pendek",
   "bukan file backup",
+  "berkas cadangan terlalu pendek",
+  "isi cadangan tidak lengkap",
 ];
 
 /** closed = tidak terbuka dengan kunci ini; damaged = isinya bermasalah; unfinished = cadangannya belum dinilai. */
@@ -72,6 +76,54 @@ export function restoreFailure(error: string | null): RestoreFailure {
   }
   // Tanpa penanda di atas, kegagalannya terjadi sebelum data disentuh, kecuali penandanya ikut terpotong.
   return error.length >= MAX_ERROR ? unknown : { data: "same", appDown: false };
+}
+
+/** Written by engine/lib/db-switch.js when not everything is back; it goes on with it at night. */
+const NOT_ALL_BACK = [
+  "Belum selesai: ",
+  "nilai lama belum dapat dikembalikan",
+  "memakai nilai yang baru",
+];
+/** The way back could not be written down, so that work at night goes on to the new values instead. */
+const GOES_FORWARD = /juga di (\S+) yang tidak sehat dengannya/;
+
+/**
+ * After a restore, a switch or a new password of a database that failed. same = the apps use what they used before;
+ * mixed = an app may have the new values, or keep them; unknown = it was cut off.
+ */
+export function databaseChangeFailure(error: string | null): "same" | "mixed" | "unknown" {
+  if (error === null || interrupted(error) || error.length >= MAX_ERROR) return "unknown";
+  return NOT_ALL_BACK.some((text) => error.includes(text)) ? "mixed" : "same";
+}
+
+/** For a "mixed" failure: which apps to look at. */
+export function appsToCheck(error: string): string {
+  const names = [
+    ...[...error.matchAll(/\.env aplikasi (\S+) tidak dapat di(?:tulis|baca)/g)].map(
+      ([, app]) => app,
+    ),
+    /^(\S+): .*Aplikasi ini tidak sehat, dan nilai lama/s.exec(error)?.[1],
+    GOES_FORWARD.exec(error)?.[1],
+  ].filter((name) => name !== undefined);
+  return names.length === 0
+    ? "Periksa aplikasi yang memakai database ini."
+    : `Periksa aplikasi ${joinWords([...new Set(names)])}.`;
+}
+
+/** The same, and what happens next without anybody doing something. */
+export const unfinishedChange = (error: string): string =>
+  `${appsToCheck(error)} ${
+    GOES_FORWARD.test(error)
+      ? "Pada perapian setiap malam, Shiplite memasang nilai yang baru di semua aplikasi."
+      : "Shiplite melanjutkan penyelesaiannya setiap malam."
+  }`;
+
+/** Apps that did not start again, although they have their old values back. */
+export function appsDown(error: string): string[] {
+  const own = /Nilai lama dikembalikan, tapi (\S+) tetap tidak sehat: /.exec(error)?.[1];
+  const others = error.split("Aplikasi lain yang belum sehat setelah kembali: ")[1] ?? "";
+  const names = others.split("; ").map((part) => /^([a-z0-9][a-z0-9-]*): /.exec(part)?.[1]);
+  return [own, ...names].filter((name) => name !== undefined);
 }
 
 /** Nama host penyimpanan seperti yang disimpan engine (normalizeEndpoint); null = tidak dapat dibaca. */

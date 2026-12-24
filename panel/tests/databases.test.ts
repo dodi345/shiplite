@@ -19,6 +19,10 @@ const FIELDS = {
 };
 const VARIABLES = [{ name: "DATABASE_URL", part: "url", scheme: "postgres" }];
 const DB = "/api/databases/dtoko0001";
+const FILE_KEY = Buffer.alloc(32, 7).toString("base64url");
+const keyOf = (id: string) => `databases/${id}/2026-12-20T20-00-03Z.tar.gz.spb`;
+const KEY = keyOf("dtoko0001");
+const RESTORE = { key: KEY, fileKey: FILE_KEY };
 const NOT_FOUND = { status: 404, body: { error: "Database tidak ditemukan." } };
 
 /** Everything the panel keeps on disk, as text. */
@@ -306,12 +310,12 @@ describe("database routes", () => {
     expect(stored(panel.store)).not.toContain("sandi-rahasia");
   });
 
-  it("removes only with the typed name and the consent to do it without a backup", async () => {
+  it("removes only with the typed name and a choice about the last backup", async () => {
     const panel = makeSharedPanel();
     for (const body of [
       { name: "salah", withoutBackup: true },
       { name: "toko" },
-      { name: "toko", withoutBackup: false },
+      { name: "toko", withoutBackup: "ya" },
     ]) {
       const code = panel.code("budi");
       const answer = await panel.send("POST", `${DB}/remove`, { ...body, code }, panel.budi);
@@ -486,6 +490,269 @@ describe("database routes", () => {
     const panel = makeSharedPanel();
     const answer = await panel.send("GET", DB, {}, panel.token, BLOG);
     expect(answer.status).toBe(404);
+  });
+
+  describe("backups, restore and previous databases", () => {
+    const last = (panel: ReturnType<typeof makeSharedPanel>) => {
+      const { actor, spaces, ...request } = panel.state.calls.at(-1) as AgentRequest;
+      return request;
+    };
+
+    it("sends the requests of the contract to the agent", async () => {
+      const panel = makeSharedPanel();
+      const sent = async (method: string, path: string, body?: object) => {
+        panel.state.calls.length = 0;
+        const code = panel.code("budi");
+        const answer = await panel.send(method, path, { ...body, code }, panel.budi);
+        expect([path, answer.status]).toEqual([path, 200]);
+        return last(panel);
+      };
+      expect(await sent("GET", `${DB}/backups`)).toEqual({
+        op: "db-backup-list",
+        id: "dtoko0001",
+      });
+      expect(await sent("GET", `${DB}/backups/header?key=${encodeURIComponent(KEY)}`)).toEqual({
+        op: "db-backup-header",
+        id: "dtoko0001",
+        key: KEY,
+      });
+      const job = (type: string, args: object, extra: object = {}) => ({
+        op: "job-start",
+        type,
+        args: { id: "dtoko0001", ...args },
+        ...extra,
+      });
+      expect(await sent("POST", `${DB}/backups`)).toEqual(job("db-backup", {}));
+      expect(await sent("POST", `${DB}/backups/verify`, RESTORE)).toEqual(
+        job("db-verify", { key: KEY }, { fileKey: FILE_KEY }),
+      );
+      expect(await sent("POST", `${DB}/backups/restore`, RESTORE)).toEqual(
+        job("db-restore", { key: KEY }, { fileKey: FILE_KEY }),
+      );
+      expect(
+        await sent("POST", `${DB}/backups/restore`, { ...RESTORE, connection: FIELDS }),
+      ).toEqual(job("db-restore", { key: KEY }, { fileKey: FILE_KEY, connection: FIELDS }));
+      expect(await sent("POST", `${DB}/previous`, { database: "toko_0" })).toEqual(
+        job("db-switch", { database: "toko_0" }),
+      );
+      // Two on different servers can have the same name: then the time says which one is meant.
+      const { previous } = (await panel.send("GET", DB, undefined, panel.budi)).body as {
+        previous: { database: string; server: string; until: string }[];
+      };
+      const row = previous[0];
+      expect(row?.server).toBe("127.0.0.1:5432");
+      const which = { database: "toko_0", until: row?.until };
+      expect(await sent("POST", `${DB}/previous`, which)).toEqual(job("db-switch", which));
+      expect(await sent("POST", `${DB}/password`)).toEqual(job("db-password", {}));
+      expect(await sent("POST", `${DB}/remove`, { name: "toko", withoutBackup: false })).toEqual(
+        job("db-remove", { name: "toko", withoutBackup: false }),
+      );
+      expect(panel.audits("db-remove")).toMatchObject([{ target: "toko", detail: null }]);
+    });
+
+    it("restores a removed database as a new one, and only as that", async () => {
+      const panel = makeSharedPanel();
+      const path = "/api/databases/dtoko0009/backups/restore";
+      const body = { key: keyOf("dtoko0009"), fileKey: FILE_KEY };
+      const plain = await panel.send(
+        "POST",
+        path,
+        { ...body, code: panel.code("budi") },
+        panel.budi,
+      );
+      expect(plain).toEqual(NOT_FOUND);
+      const as = { ...body, as: "toko baru", code: panel.code("budi") };
+      expect((await panel.send("POST", path, as, panel.budi)).status).toBe(200);
+      expect(last(panel)).toMatchObject({
+        type: "db-restore",
+        args: { id: "dtoko0009", key: body.key, as: "toko baru" },
+      });
+      expect(panel.audits("db-restore")).toMatchObject([
+        { target: "toko baru", detail: body.key, space: TOKO },
+      ]);
+      // Its backups are listed and verified like those of any other.
+      const list = await panel.send("GET", "/api/databases/dtoko0009/backups", {}, panel.budi);
+      expect(list.status).toBe(200);
+      const verify = "/api/databases/dtoko0009/backups/verify";
+      expect((await panel.send("POST", verify, body, panel.budi)).status).toBe(200);
+    });
+
+    it("needs a 2FA code to restore, to go back and to change the password", async () => {
+      const panel = makeSharedPanel();
+      for (const [path, body] of [
+        [`${DB}/backups/restore`, RESTORE],
+        [`${DB}/previous`, { database: "toko_0" }],
+        [`${DB}/password`, {}],
+      ] as const)
+        for (const code of [undefined, panel.wrongCode("budi")]) {
+          const answer = await panel.send("POST", path, { ...body, code }, panel.budi);
+          expect([path, answer.status >= 400]).toEqual([path, true]);
+        }
+      expect(panel.ops()).not.toContain("job-start");
+    });
+
+    it("takes only a backup of the database in the path", async () => {
+      const panel = makeSharedPanel();
+      const keys = [
+        keyOf("dtoko0002"),
+        keyOf("dblog0001"),
+        "apps/kedai/2026-12-20T20-00-03Z.tar.gz.spb",
+        "databases/dtoko0001/../dblog0001/2026-12-20T20-00-03Z.tar.gz.spb",
+        "databases/dtoko0001/x.tar.gz.spb",
+        `spaces/s2blog/${KEY}`,
+        `${KEY}.lain`,
+        "",
+      ];
+      for (const key of keys) {
+        const header = `${DB}/backups/header?key=${encodeURIComponent(key)}`;
+        expect((await panel.send("GET", header, {}, panel.budi)).status).toBe(400);
+        for (const path of [`${DB}/backups/verify`, `${DB}/backups/restore`]) {
+          const body = { key, fileKey: FILE_KEY, code: panel.code("budi") };
+          const answer = await panel.send("POST", path, body, panel.budi);
+          expect([key, path, answer.status]).toEqual([key, path, 400]);
+        }
+      }
+      expect(panel.ops()).toEqual([]);
+    });
+
+    it("answers an id of another space as not found, without using a 2FA code", async () => {
+      const panel = makeSharedPanel();
+      for (const id of ["dblog0001", "dtidakada", "DTOKO0001"]) {
+        const key = keyOf(id);
+        for (const [method, rest, body] of [
+          ["GET", "/backups"],
+          ["GET", `/backups/header?key=${encodeURIComponent(key)}`],
+          ["POST", "/backups"],
+          ["POST", "/backups/verify", { key, fileKey: FILE_KEY }],
+          ["POST", "/backups/restore", { key, fileKey: FILE_KEY }],
+          ["POST", "/backups/restore", { key, fileKey: FILE_KEY, as: "curi" }],
+          ["POST", "/previous", { database: "warta_0" }],
+          ["POST", "/password"],
+        ] as const) {
+          const path = `/api/databases/${id}${rest}`;
+          const code = panel.code("budi");
+          const answer = await panel.send(method, path, { ...body, code }, panel.budi);
+          expect({ path, answer }).toEqual({ path, answer: NOT_FOUND });
+        }
+      }
+      expect(panel.ops()).not.toContain("job-start");
+    });
+
+    it("answers a job that the agent refuses as not found the same way", async () => {
+      const panel = makeSharedPanel();
+      panel.state.answers["job-start"] = () => {
+        throw new AgentError("database tidak ditemukan", "not-found");
+      };
+      expect(await panel.send("POST", `${DB}/backups`, {}, panel.budi)).toEqual(NOT_FOUND);
+    });
+
+    it("goes back only to a database that is listed as previous", async () => {
+      const panel = makeSharedPanel();
+      for (const which of [
+        { database: "warta" },
+        { database: "toko_0", until: "2026-01-01T00:00:00.000Z" },
+      ]) {
+        const body = { ...which, code: panel.code("budi") };
+        const answer = await panel.send("POST", `${DB}/previous`, body, panel.budi);
+        expect(answer.status).toBe(400);
+      }
+      expect(panel.ops()).not.toContain("job-start");
+    });
+
+    it.each([
+      ["fields", FIELDS, [PASSWORD]],
+      ["short password", { ...FIELDS, password: "k9!" }, ["k9!"]],
+      ["url", { url: URL_TEXT }, [ENCODED, "p@ss-rahasia-sekali", URL_TEXT]],
+    ])("keeps the file key and a password sent as %s out of everything", async (...row) => {
+      const [, connection, secrets] = row;
+      const lines: string[] = [];
+      const panel = makeSharedPanel({ log: (line) => lines.push(line) });
+      const answers: unknown[] = [];
+      const send = async (body: object) => {
+        const code = panel.code("budi");
+        const path = `${DB}/backups/restore`;
+        answers.push((await panel.send("POST", path, { ...body, code }, panel.budi)).body);
+      };
+      await send({ ...RESTORE, connection });
+      panel.state.failures["job-start"] = `gagal: ${secrets.join(" dan ")} ${FILE_KEY}`;
+      await send({ ...RESTORE, connection });
+      await send({ ...RESTORE, connection: { ...connection, port: "x", url: 1 } });
+      await send({ ...RESTORE, fileKey: `${FILE_KEY}x`, connection });
+      expect(panel.audits("db-restore")).toHaveLength(2);
+      const all = [JSON.stringify(answers), lines.join("\n"), stored(panel.store)].join("\n");
+      for (const secret of [...secrets, FILE_KEY]) expect(all).not.toContain(secret);
+    });
+
+    it("refuses bodies that the contract does not allow", async () => {
+      const panel = makeSharedPanel();
+      for (const [rest, body] of [
+        ["/backups/verify", { key: KEY }],
+        ["/backups/verify", { key: KEY, fileKey: "pendek" }],
+        ["/backups/restore", { key: KEY }],
+        ["/backups/restore", { ...RESTORE, connection: { engine: "postgres" } }],
+        ["/backups/restore", { ...RESTORE, as: "" }],
+        ["/backups/restore", { ...RESTORE, as: "x", connection: FIELDS }],
+        ["/previous", {}],
+        ["/previous", { database: "toko_0", until: 7 }],
+      ] as const) {
+        const code = panel.code("budi");
+        const answer = await panel.send("POST", `${DB}${rest}`, { ...body, code }, panel.budi);
+        expect([rest, body, answer.status]).toEqual([rest, body, 400]);
+      }
+      expect(panel.ops()).not.toContain("job-start");
+    });
+
+    it("shows a database that is only kept for its apps, and does not go back to it", async () => {
+      const panel = makeSharedPanel();
+      const kept = {
+        database: "toko_9",
+        server: "127.0.0.1:5432",
+        until: "2026-12-01T00:00:00.000Z",
+        keptFor: ["blog"],
+      };
+      const list = panel.state.answers["db-get"] as (r: AgentRequest) => Record<string, unknown>;
+      const unlinkedUsers = ["blog"];
+      panel.state.answers["db-get"] = (r: AgentRequest) => ({
+        ...list(r),
+        previous: [kept],
+        unlinkedUsers,
+      });
+      const member = await panel.send("GET", DB, undefined, panel.budi);
+      expect(member.body).toMatchObject({ previous: [kept], unlinkedUsers });
+      const body = { database: "toko_9", code: panel.code("budi") };
+      const answer = await panel.send("POST", `${DB}/previous`, body, panel.budi);
+      expect(answer.status).toBe(400);
+      expect(panel.state.calls.some(({ op }) => op === "job-start")).toBe(false);
+    });
+
+    it("passes previous names and the last backup to members, and only its outcome to managers", async () => {
+      const panel = makeSharedPanel();
+      const lastBackup = {
+        ok: true,
+        at: "2026-12-23T20:00:00.000Z",
+        key: KEY,
+        bytes: 10,
+        error: null,
+        warnings: ["satu"],
+        lastSuccessAt: "2026-12-23T20:00:00.000Z",
+      };
+      const view = (panel.state.answers["db-get"] as (r: AgentRequest) => object)({
+        op: "db-get",
+        id: "dtoko0001",
+        spaces: [TOKO],
+      });
+      panel.state.answers["db-get"] = { ...view, lastBackup };
+      panel.state.answers["db-overview"] = {
+        services: [],
+        databases: [{ ...view, lastBackup, space: TOKO }],
+      };
+      const member = await panel.send("GET", DB, {}, panel.budi);
+      expect(member.body).toMatchObject({ lastBackup, previous: [{ database: "toko_0" }] });
+      const overview = await panel.send("GET", "/api/databases/overview");
+      const [shown] = overview.body.databases as Record<string, unknown>[];
+      expect(shown?.lastBackup).toEqual({ ok: true, at: lastBackup.at });
+      expect(shown).not.toHaveProperty("previous");
+    });
   });
 
   describe("running connection tests", () => {

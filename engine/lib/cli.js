@@ -12,7 +12,7 @@ import { DB_USAGE, dbCommand } from "./cli-db.js";
 import { CloudflareError, detectPublicIp } from "./cloudflare.js";
 import { moveOrigins, originPlan, saveDnsConfig, syncDns, testDnsToken } from "./dns-admin.js";
 import { formatChecks, runChecks } from "./doctor.js";
-import { lockedVariables, refuseLocked } from "./databases.js";
+import { lockedVariables, readDatabases, refuseLocked } from "./databases.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, rollback, withAppLock } from "./deploy.js";
 import { modeSpaces, setDnsMode, storeDnsMode } from "./dns-modes.js";
 import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig, setupHint } from "./dns.js";
@@ -30,7 +30,7 @@ import { planMove } from "./space-admin.js";
 import { allowDomain, disallowDomain } from "./space-domains.js";
 import { checkSpaceWork } from "./space-freeze.js";
 import { measureDisk, readSpaceUsage, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
-import {
+import { spacePaths,
   appsHere,
   appsOf,
   appsWithoutSpace,
@@ -113,8 +113,9 @@ Ruang (beberapa orang memakai satu server; <ruang> = nama atau id-nya):
 
 ${DB_USAGE}
 Backup off-site (penyimpanan S3, mis. Cloudflare R2; terenkripsi; otomatis tiap hari 03:00 WIB):
-  backup-setup [--keep-key | --public-key <spb-pub-...>]
-                                  atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali)
+  backup-setup [--keep-key | --public-key <spb-pub-...>] [--region <region>]
+                                  atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali);
+                                  region hanya jika penyimpanannya meminta, mis. AWS S3 (R2: tidak perlu)
   backup-now [nama]               backup sekarang (semua app ruang utama, atau satu)
   backup-status                   hasil backup terakhir per app + jadwal berikutnya
   backup-list <nama>              daftar backup app di penyimpanan
@@ -935,7 +936,13 @@ async function spaceCommand(ctx, positional, flags, flagValue) {
  * @returns {Parameters<typeof dbCommand>[3]}
  */
 const dbTools = (ctx) => ({
-  job: (type, args, space, what) => asJob(space === null ? ctx : inSpace(ctx, space), type, null, args, what, space),
+  job: (type, args, space, what, secret) => {
+    // The journal lines of a switch are not for the terminal; the log of the job keeps them.
+    const log = (/** @type {string} */ line) => (line.startsWith("[agent] ") ? void audit(ctx, line.slice("[agent] ".length)) : ctx.sys.log(line));
+    const quiet = { ...ctx, sys: { ...ctx.sys, log } };
+    return asJob(space === null ? quiet : inSpace(quiet, space), type, null, args, what, space, secret);
+  },
+  readKey: (keyFile) => readPrivateKey(ctx, keyFile),
   table: (rows) => printTable(ctx, rows),
   ask: ctx.ask ?? askLine,
   secret: ctx.readSecret ?? readSecretLine,
@@ -946,15 +953,16 @@ const dbTools = (ctx) => ({
 /**
  * What the panel does with a job, in this terminal.
  * @param {CliContext} ctx
- * @param {Parameters<typeof runHere>[1]["type"] | "db-install" | "db-uninstall" | "db-tools" | "db-remove"} type
+ * @param {Parameters<typeof runHere>[1]["type"] | Parameters<Parameters<typeof dbCommand>[3]["job"]>[0]} type
  * @param {string | null} target
  * @param {Record<string, unknown>} args
  * @param {string} what for the journal
  * @param {string | null} [space] of a job without an app; not given = main
+ * @param {Parameters<typeof runHere>[1]["secret"]} [secret] of a job that opens a backup
  */
-const asJob = (ctx, type, target, args, what, space = null) =>
+const asJob = (ctx, type, target, args, what, space = null, secret = undefined) =>
   // runHere names only the job types of spaces, but takes any type and the space, as startJob does.
-  runHere(ctx, /** @type {Parameters<typeof runHere>[1]} */ (/** @type {unknown} */ ({ type, target, actor: "terminal", args, ...(space === null ? {} : { space }) })), {
+  runHere(ctx, /** @type {Parameters<typeof runHere>[1]} */ (/** @type {unknown} */ ({ type, target, actor: "terminal", args, ...(space === null ? {} : { space }), ...(secret && { secret }) })), {
     started: () => audit(ctx, `${type} ${what}`),
     report: (line) => {
       const cause = line.replace(/^\[job\] \S+ /, "");
@@ -1052,9 +1060,15 @@ async function spaceRemove(ctx, which, withoutBackup) {
   checkSpaceWork(paths, "remove", id);
   const apps = appsOf(paths, id);
   const left = leftFolders(paths).filter(({ space }) => space === id).map((folder) => folder.name);
+  const databases = readDatabases(spacePaths(paths, id));
+  const made = databases.filter(({ origin }) => origin === "created").map((database) => database.name);
+  const connected = databases.filter(({ origin }) => origin !== "created").map((database) => database.name);
+  // As the last backup takes them: every one that was made here, and a connected one that is backed up daily.
+  const saved = databases.filter(({ origin, backup, pending }) => pending === null && (backup || origin === "created")).map((database) => database.name);
   sys.log(`HAPUS ruang "${name}" (${id}). Tidak bisa dibatalkan.`);
-  sys.log(`Dihapus: ${apps.length === 0 ? "" : `app ${apps.join(", ")} beserta data, variabel, dan record DNS buatan Shiplite; `}${left.length === 0 ? "" : `sisa data app yang sudah dihapus: ${[...new Set(left)].join(", ")}; `}sambungan dan log pekerjaan ruang itu.`);
-  sys.log("Tidak dihapus: berkas cadangan di penyimpanan, repositori dan GitHub App di GitHub, record DNS yang tidak dibuat Shiplite, dan akun panel anggotanya.");
+  sys.log(`Dihapus: ${apps.length === 0 ? "" : `app ${apps.join(", ")} beserta data, variabel, dan record DNS buatan Shiplite; `}${made.length === 0 ? "" : `database ${made.join(", ")} beserta isinya dan database sebelumnya; `}${left.length === 0 ? "" : `sisa data app yang sudah dihapus: ${[...new Set(left)].join(", ")}; `}sambungan dan log pekerjaan ruang itu.`);
+  sys.log(`Tidak dihapus: berkas cadangan di penyimpanan, ${connected.length === 0 ? "" : `isi database yang dihubungkan (${connected.join(", ")}), `}repositori dan GitHub App di GitHub, record DNS yang tidak dibuat Shiplite, dan akun panel anggotanya.`);
+  if (!withoutBackup && saved.length > 0) sys.log(`Dicadangkan lebih dahulu: database ${saved.join(", ")}.`);
   sys.log(
     withoutBackup
       ? "TANPA cadangan terakhir: data yang belum dicadangkan hilang."
@@ -1194,7 +1208,7 @@ const size = (bytes) => (bytes === null || bytes === undefined ? "-" : bytes < 1
 
 /**
  * @param {CliContext} ctx
- * @param {{ keepKey: boolean, publicKey: string | null }} opts
+ * @param {{ keepKey: boolean, publicKey: string | null, region: string | null }} opts
  */
 async function backupSetup(ctx, opts) {
   const { paths, sys } = ctx;
@@ -1202,6 +1216,7 @@ async function backupSetup(ctx, opts) {
   const secret = ctx.readSecret ?? readSecretLine;
   if (opts.keepKey && previousSettings(ctx) === null) fail("--keep-key: belum ada config backup sebelumnya");
   if (opts.publicKey) parsePublic(opts.publicKey);
+  const region = opts.region === null ? {} : { region: storageFields.region(opts.region) };
 
   sys.log("Endpoint S3 (https://…; untuk Cloudflare R2 cukup account ID):");
   const endpoint = storageFields.endpoint(await ask());
@@ -1210,7 +1225,7 @@ async function backupSetup(ctx, opts) {
   sys.log("Access Key ID:");
   const accessKeyId = storageFields.accessKeyId(await ask());
   const secretAccessKey = storageFields.secretAccessKey(await secret("Secret Access Key (tidak tampil): "));
-  const storage = { endpoint, bucket, accessKeyId, secretAccessKey };
+  const storage = { endpoint, bucket, accessKeyId, secretAccessKey, ...region };
 
   sys.log("Mengetes koneksi ke penyimpanan…");
   await testStorage(ctx, storage);
@@ -1333,7 +1348,7 @@ async function askLine() {
 export async function main(argv, ctx) {
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith("-")));
-  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud", "--space", "--ram", "--disk"];
+  const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud", "--space", "--ram", "--disk", "--region"];
   const positional = rest.filter((a, i) => !a.startsWith("-") && !valueFlags.includes(rest[i - 1] ?? ""));
   /** @param {string} flag */
   const flagValue = (flag) => (rest.includes(flag) ? (rest[rest.indexOf(flag) + 1] ?? null) : null);
@@ -1468,7 +1483,7 @@ export async function main(argv, ctx) {
         await dnsMode(ctx, name, "auto", space);
         return 0;
       case "backup-setup":
-        await backupSetup(own, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key") });
+        await backupSetup(own, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key"), region: flags.has("--region") ? (flagValue("--region") ?? "-") : null });
         return 0;
       case "backup-now":
       case "backup-run": {

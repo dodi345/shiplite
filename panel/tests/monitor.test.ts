@@ -1,7 +1,7 @@
 import net from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Agent, AgentError } from "../src/agent.js";
+import { type Agent, AgentError, type AgentRequest } from "../src/agent.js";
 import { ConfigError, parseConfig } from "../src/config.js";
 import {
   certProblem,
@@ -94,6 +94,9 @@ function serverStats(overrides: Partial<ServerStats> = {}): ServerStats {
 let now: number;
 let store: MonitorStore;
 let apps: Record<string, unknown>[];
+/** Spaces whose list of databases cannot be read. */
+let unreadable: string[] | Error;
+let databaseBackups: Record<string, unknown>[];
 let health: Record<number, number>;
 let sites: Record<string, number>;
 let certs: Record<string, CertResult>;
@@ -111,6 +114,8 @@ beforeEach(() => {
   now = START;
   store = createMonitorStore(new DatabaseSync(":memory:"));
   apps = [nodeApp("words", 4300), staticApp("situs")];
+  databaseBackups = [];
+  unreadable = [];
   health = { 4300: 200 };
   sites = { "situs.example.test": 302 };
   certs = {};
@@ -128,8 +133,13 @@ const allAlerts = () => store.listVisibleAlerts({ spaces: ["main"], manager: tru
 
 function makeMonitor(overrides: Partial<MonitorDeps> = {}) {
   const agent: Agent = {
-    async call<T>(): Promise<T> {
+    async call<T>({ op }: AgentRequest): Promise<T> {
       if (agentDown) throw new AgentError("agent tidak dapat dihubungi");
+      if (op === "db-health") return structuredClone({ backups: databaseBackups }) as T;
+      if (op === "db-overview") {
+        if (unreadable instanceof Error) throw unreadable;
+        return { services: [], databases: [], unreadable } as T;
+      }
       return structuredClone(apps) as T;
     },
   };
@@ -482,6 +492,18 @@ describe("monitor: backup off-site", () => {
     });
   });
 
+  it("the storage was connected again: late only when the next nightly run has passed", async () => {
+    const old = new Date(START - 400 * HOUR).toISOString();
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    apps = [nodeApp("words", 4300, { backup: backup({ lastAt: old, lastSuccessAt: old }) })];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("backup:words")).toBeNull();
+    now = START + RULES.backupStaleMs + HOUR;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert("backup:words")).toMatchObject({ level: "warning" });
+  });
+
   it("pesan engine yang sudah diakhiri titik tidak mendapat titik kedua", async () => {
     apps = [nodeApp("words", 4300, { backup: backup({ ok: false, error: "Kunci ditolak." }) })];
     await minutes(makeMonitor(), 1);
@@ -531,6 +553,141 @@ describe("monitor: backup off-site", () => {
       "Cadangan: 3 aplikasi berhasil (6.0 KB). Ada catatan untuk words, toko; lihat halaman Cadangan\n",
     );
     expect(store.listOpenAlerts()).toEqual([]);
+  });
+});
+
+describe("monitor: database backups", () => {
+  const ago = (hours: number) => new Date(START - hours * HOUR).toISOString();
+  const database = (extra: Record<string, unknown> = {}) => ({
+    space: "main",
+    id: "dtoko0001",
+    name: "toko",
+    ok: true,
+    at: ago(1),
+    lastSuccessAt: ago(1),
+    error: null,
+    ...extra,
+  });
+  const KEY = "db-backup:dtoko0001";
+
+  it("failed: critical once, with the link to its page; succeeds again: solved", async () => {
+    databaseBackups = [database({ ok: false, error: "Penyimpanan menolak PUT" })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    expect(store.findOpenAlert(KEY)).toMatchObject({
+      level: "critical",
+      title: "Cadangan database toko gagal",
+      space: "main",
+    });
+    expect(sent).toEqual([expect.stringContaining(`${ORIGIN}/databases/dtoko0001`)]);
+    expect(sent[0]).toContain("Penyimpanan menolak PUT.");
+    databaseBackups = [database()];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toBeNull();
+    expect(sent.at(-1)).toContain("✅ Pulih: Cadangan database toko gagal");
+  });
+
+  it("no success for more than 26 hours: late, each database with its own key", async () => {
+    databaseBackups = [
+      database({ at: ago(30), lastSuccessAt: ago(30) }),
+      database({ id: "dtoko0002", name: "lama", ok: false, error: "Ditolak." }),
+    ];
+    await minutes(makeMonitor(), 1);
+    expect(store.findOpenAlert(KEY)).toMatchObject({
+      level: "warning",
+      title: "Cadangan database toko terlambat",
+    });
+    expect(store.findOpenAlert("db-backup:dtoko0002")).toMatchObject({ level: "critical" });
+  });
+
+  it("never run: no alert", async () => {
+    databaseBackups = [database({ ok: null, at: null, lastSuccessAt: null })];
+    await minutes(makeMonitor(), 1);
+    expect(store.listOpenAlerts()).toEqual([]);
+  });
+
+  it("no longer planned or removed: closed without a message", async () => {
+    databaseBackups = [database({ ok: false, error: "x" })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    databaseBackups = [];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a space that is missing because its list cannot be read keeps its alerts", async () => {
+    databaseBackups = [database({ ok: false, error: "x" })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    databaseBackups = [];
+    for (const answer of [["main"], new AgentError("agent tidak menjawab")]) {
+      unreadable = answer;
+      await minutes(monitor, 2);
+      expect(store.findOpenAlert(KEY)).not.toBeNull();
+    }
+    // Readable again, and really not there any more.
+    unreadable = [];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("backed up again after a pause: late only when the next nightly run has passed", async () => {
+    const paused = database({ at: ago(400), lastSuccessAt: ago(400) });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    databaseBackups = [paused];
+    await minutes(monitor, 2);
+    now = START + RULES.backupStaleMs - HOUR;
+    // The panel was started again in between.
+    await minutes(makeMonitor(), 1);
+    expect(store.listOpenAlerts()).toEqual([]);
+    now = START + RULES.backupStaleMs + HOUR;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toMatchObject({ title: "Cadangan database toko terlambat" });
+    // Switched off and on once more: the wait starts again.
+    databaseBackups = [];
+    await minutes(monitor, 1);
+    databaseBackups = [paused];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toBeNull();
+  });
+
+  it("an unreadable list does not start the wait again", async () => {
+    databaseBackups = [database({ at: ago(30), lastSuccessAt: ago(30) })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const listed = databaseBackups;
+    databaseBackups = [];
+    unreadable = ["main"];
+    await minutes(monitor, 1);
+    databaseBackups = listed;
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).toMatchObject({ level: "warning" });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("an engine without the operation: nothing is logged and the rest goes on", async () => {
+    const agent: Agent = {
+      async call<T>({ op }: AgentRequest): Promise<T> {
+        if (op === "db-health") throw new AgentError("operasi tidak dikenal");
+        return structuredClone(apps) as T;
+      },
+    };
+    await minutes(makeMonitor({ agent }), 3);
+    expect(logs).toEqual([]);
+    expect(store.lastAppSamples("words", 1)).toHaveLength(1);
+  });
+
+  it("an answer that cannot be read closes nothing, and is logged", async () => {
+    databaseBackups = [database({ ok: false, error: "x" })];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    databaseBackups = [{ id: 1 }];
+    await minutes(monitor, 1);
+    expect(store.findOpenAlert(KEY)).not.toBeNull();
+    expect(logs).toEqual([expect.stringContaining("cadangan database")]);
   });
 });
 

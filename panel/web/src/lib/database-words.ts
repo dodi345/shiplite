@@ -1,12 +1,17 @@
 import type {
+  BackupFile,
   DatabaseService,
   DatabaseVariable,
   DatabaseView,
   ManagedDatabase,
+  PreviousDatabase,
   ServiceEngine,
 } from "../api";
+import { ago, dateTime, durationBetween } from "../format";
+import type { Status } from "../ui/controls";
 import { envNameProblem } from "./dotenv";
 import { splitDatabase } from "./env-database";
+import { joinWords } from "./runtime-rules";
 
 // Words and small rules of the Database pages, without React so that they can be tested.
 
@@ -66,6 +71,126 @@ export function databaseNameProblem(name: string): string | null {
     ? null
     : "Nama database hanya boleh berisi huruf, angka, - dan _, diawali huruf atau angka, paling panjang 48 karakter.";
 }
+
+// ---- Backups ------------------------------------------------------------------------------------
+
+/** How long the engine keeps a database after another one took its place (KEEP_DAYS in engine/lib/db-switch.js). */
+export const KEEP_DAYS = 7;
+
+/** The state of the backups in a few words. `stored` = the space has a storage; null = not known. */
+export function backupWords(
+  {
+    backup,
+    lastBackup,
+  }: Pick<ManagedDatabase, "backup"> & {
+    /** A manager is not told of warnings in another space. */
+    lastBackup: { ok: boolean; at: string; warnings?: string[] } | null;
+  },
+  stored: boolean | null,
+): { status: Status; label: string; at: string | null } {
+  const at = lastBackup?.at ?? null;
+  // The page itself warns about that, once.
+  if (stored === false) return { status: "off", label: "Belum dicadangkan", at: null };
+  if (lastBackup?.ok === false) return { status: "bad", label: "Gagal", at };
+  if (!backup) return { status: "off", label: "Tidak dicadangkan", at };
+  if (lastBackup === null) return { status: "off", label: "Belum pernah", at };
+  if (lastBackup.warnings?.length) return { status: "warn", label: "Berhasil, ada catatan", at };
+  return { status: "ok", label: "Berhasil", at };
+}
+
+/** The backup made closest to `at`; null = there is none. */
+export function nearestBackup<T extends Pick<BackupFile, "at">>(files: T[], at: string): T | null {
+  const gap = (file: T) => Math.abs(Date.parse(file.at) - Date.parse(at));
+  return files.reduce<T | null>(
+    (best, file) => (best === null || gap(file) < gap(best) ? file : best),
+    null,
+  );
+}
+
+/** Its time, and how far that is from the backup at `at`. */
+export function nearestText(file: Pick<BackupFile, "at">, at: string): string {
+  const later = Date.parse(file.at) >= Date.parse(at);
+  const gap = later ? durationBetween(at, file.at) : durationBetween(file.at, at);
+  return `${dateTime(file.at)}, ${gap} ${later ? "sesudah" : "sebelum"} cadangan ini`;
+}
+
+type Used = Pick<DatabaseView, "origin" | "links">;
+/** What the apps notice when the database behind them changes; null = no app uses it. */
+const appsMove = ({ links }: Used): string | null =>
+  links.length === 0
+    ? null
+    : `${appsOf({ links })} diarahkan ke database tersebut, lalu dimulai ulang.`;
+
+/** What a restore does, one line each, before anything is asked. */
+export function restoreEffects(database: Used, when: string): string[] {
+  const made = database.origin === "created";
+  const moved = appsMove(database);
+  return [
+    `Isi cadangan ${when} dipasang ke ${made ? "database baru" : "database kosong yang Anda sediakan"}. Perubahan setelah waktu itu tidak ada di dalamnya.`,
+    ...(moved === null ? [] : [moved]),
+    made
+      ? `Database yang sekarang disimpan ${KEEP_DAYS} hari dan dapat dipakai kembali. Selama itu ruang disk terpakai dua kali.`
+      : `Database yang sekarang tidak diubah. Alamatnya disimpan ${KEEP_DAYS} hari, jadi dapat dipakai kembali.`,
+    "Jika pemulihan gagal, database yang sekarang tetap dipakai.",
+  ];
+}
+
+/** Where a previous database is; "" for one made here, which is always on this server. */
+export const previousServer = (
+  { origin }: Pick<Used, "origin">,
+  { server = "" }: PreviousDatabase,
+): string => (origin === "connected" ? server : "");
+
+/** What going back to the previous database does, for its dialog. */
+export function switchText(database: Used, previous: PreviousDatabase): string {
+  const server = previousServer(database, previous);
+  return [
+    `Data yang masuk setelah penggantian tidak ada di ${previous.database}${server && ` (${server})`}.`,
+    appsMove(database),
+    `Database yang sekarang disimpan ${KEEP_DAYS} hari.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** How long a previous database stays, or why it is still there. */
+export const previousText = ({
+  until,
+  keptFor,
+}: Pick<PreviousDatabase, "until" | "keptFor">): string =>
+  keptFor === undefined
+    ? `Disimpan sampai ${dateTime(until)}`
+    : `Masa simpannya sudah berakhir. Database ini belum dihapus karena penggunanya masih tercantum di variabel ${joinWords(keptFor)}.`;
+
+/** Check and restore one backup from the terminal; `as` = the name of a new database, for one that was removed. */
+export function restoreCommands(id: string, file: string, space: string, as?: string): string[] {
+  const where = space === "main" ? "" : ` --space ${space}`;
+  return [
+    `sudo shiplite db verify ${id} ${file}${where}`,
+    `sudo shiplite db restore ${id} ${file}${as === undefined ? "" : ` --as ${as}`}${where}`,
+  ];
+}
+
+/** What a new password does, for its dialog and its card. */
+export const passwordText = ({ links }: Pick<Used, "links">): string =>
+  links.length === 0
+    ? "Kata sandi baru dibuat otomatis. Kata sandi lama tidak berlaku lagi."
+    : `Kata sandi baru dibuat otomatis dan dipasang di ${appsOf({ links })}, lalu aplikasinya dimulai ulang. Kata sandi lama tidak berlaku lagi.`;
+
+/** Those that need attention first; otherwise as they came. */
+export const failedFirst = <T extends { planned: boolean; last: { ok: boolean } | null }>(
+  rows: T[],
+): T[] => [...rows.filter(isFailed), ...rows.filter((row) => !isFailed(row))];
+export const isFailed = ({
+  planned,
+  last,
+}: {
+  planned: boolean;
+  last: { ok: boolean } | null;
+}): boolean => planned && last?.ok === false;
+
+/** When a database was removed, for a list. */
+export const removedText = (removedAt: string): string => `Dihapus ${ago(removedAt)}`;
 
 // ---- From a laptop ------------------------------------------------------------------------------
 

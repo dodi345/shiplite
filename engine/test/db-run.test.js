@@ -2,6 +2,7 @@
 // Client programs of a database run in a unit without rights, inside the quota of the space. systemd-run is a fake here;
 // the proof with real services is in the report of the release (release/e2e-database.sh from part 1 on).
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -217,6 +218,52 @@ describe("runClient", () => {
     } finally {
       server.close();
     }
+  });
+
+  it("a program without input ends when whoever started it is gone; otherwise its own exit code counts", async () => {
+    const { command } = await run({ argv: ["PROGRAM"] });
+    const program = path.join(env.root, "program");
+    const pid = path.join(env.root, "pid");
+    const start = (/** @type {string} */ script) => {
+      fs.writeFileSync(program, `#!/bin/sh\necho $$ > ${pid}\n${script}\n`, { mode: 0o755 });
+      const child = spawn(command[0] ?? "", command.slice(1).map((word) => (word === "PROGRAM" ? program : word)), { stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (data) => (out += data));
+      const closed = new Promise((resolve) => child.on("close", (code) => resolve([code, out])));
+      child.stdin.write(`${PASSWORD}\n`);
+      return { child, closed };
+    };
+    assert.deepEqual(await start('echo "$PGPASSWORD $(cat)"; exit 7').closed, [7, `${PASSWORD} \n`], "its input is empty, not that of the unit");
+    const { child, closed } = start("exec sleep 60");
+    while (!fs.existsSync(pid) || !/^\d+\n$/.test(fs.readFileSync(pid, "utf8"))) await new Promise((resolve) => setTimeout(resolve, 20));
+    child.stdin.end();
+    assert.notDeepEqual((await closed)[0], 0);
+  });
+
+  it("realPipe can keep the input open until the program ends", async () => {
+    const source = async function* () {
+      yield "a\n";
+    };
+    const script = "read -r one; if read -r -t 1 two; then echo more; elif [ $? -gt 128 ]; then echo open; else echo closed; fi";
+    assert.equal((await realPipe("bash", ["-c", script], { source: source(), hold: true })).stdout, "open\n");
+    assert.equal((await realPipe("bash", ["-c", script], { source: source() })).stdout, "closed\n");
+  });
+
+  it("a signal stops the unit, removes what it wrote, and is the reason", async () => {
+    const stopping = new AbortController();
+    const output = path.join(env.root, "dump");
+    /** @type {string[]} */
+    const asked = [];
+    const fake = fakeSystem({
+      runHook: (_cmd, args) => void asked.push(args.slice(0, 1).join()),
+      pipe: async () => {
+        fs.writeFileSync(output, "sebagian");
+        stopping.abort(new Error("disk"));
+        return { status: 1, stderr: "" };
+      },
+    });
+    await assert.rejects(runClient({ paths: env.paths, sys: fake.sys }, { space: "main", connection: POSTGRES, argv: ["pg_dump"], output, limitSec: 5, signal: stopping.signal }), /^Error: disk$/);
+    assert.deepEqual([asked, fs.existsSync(output)], [["kill", "stop"], false]);
   });
 
   it("a source that breaks off: the unit is stopped by its name", async () => {

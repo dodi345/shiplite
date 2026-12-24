@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobView } from "../../web/src/api";
-import { blocking, findRunning, watchJobs } from "../../web/src/lib/job-watch";
+import { blocking, databaseWaits, findRunning, watchJobs } from "../../web/src/lib/job-watch";
 
 const job = (extra: Partial<JobView> = {}): JobView => ({
   id: "a",
@@ -291,5 +291,11 @@ describe("blocking: what a new job waits for", () => {
     expect(blocking([command], false)).toEqual([command]));
   it("other jobs always count", () => {
     expect(blocking([command, job()], true)).toEqual([job()]);
+  });
+  it("work on a database waits for a command of an app that uses it", () => {
+    expect(databaseWaits([command], true, [{ app: "blog" }])).toBe(false);
+    expect(databaseWaits([command], true, [{ app: "blog" }, { app: "toko" }])).toBe(true);
+    expect(databaseWaits([command], false, [])).toBe(true);
+    expect(databaseWaits([job()], true, [])).toBe(true);
   });
 });

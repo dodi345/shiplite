@@ -302,7 +302,8 @@ export const TOPICS: Topic[] = [
         <p>
           Pilih <strong>Pakai yang sudah ada</strong>, lalu isi alamatnya, baik database di server
           ini maupun di layanan lain, termasuk MySQL. Shiplite mengetes koneksinya dari server dan
-          menyebut langkah yang gagal.
+          menyebut langkah yang gagal. Pilih juga apakah isinya ikut dicadangkan, dengan{" "}
+          <strong>Cadangkan isinya setiap hari</strong>.
         </p>
         <h2>Menempel berkas .env</h2>
         <p>
@@ -329,12 +330,25 @@ export const TOPICS: Topic[] = [
           perintah SSH yang tampil, kemudian hubungkan TablePlus, DBeaver, atau sejenisnya ke
           127.0.0.1. Cara ini memerlukan akses SSH ke server.
         </p>
+        <h2>Cadangan database</h2>
+        <p>
+          Jika <Link to="/connections/storage">penyimpanan cadangan</Link> sudah dihubungkan,
+          database buatan Shiplite selalu dicadangkan setiap hari. Database yang dihubungkan
+          mengikuti pilihan Anda: sejak awal aktif untuk database di server ini, juga yang
+          dihubungkan sebelumnya mulai versi ini, dan tidak aktif untuk database di layanan lain.
+          Pilihan itu dapat diubah di tab <strong>Cadangan</strong> pada halaman database, dengan{" "}
+          <strong>Cadangkan setiap hari</strong> atau <strong>Hentikan</strong>. Cara memulihkannya
+          ada di <Link to="/guide/backups">Cadangan dan pemulihan</Link>.
+        </p>
+        <h2>Mengganti kata sandi</h2>
+        <p>
+          Untuk database buatan Shiplite, buka <strong>Pengaturan</strong> pada halaman database,
+          lalu pilih <strong>Ganti kata sandi</strong>. Variabel aplikasinya diisi ulang dan
+          aplikasinya dimulai ulang. Program di luar Shiplite perlu diberi kata sandi yang baru.
+        </p>
         <h2>Batas saat ini</h2>
         <ul>
-          <li>
-            <strong>Isi database belum dicadangkan</strong> di versi ini. Simpan sendiri
-            cadangannya.
-          </li>
+          <li>PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat dicadangkan.</li>
           <li>Build berjalan di GitHub, jadi build tidak dapat membaca database di server ini.</li>
           <li>Redis dan MongoDB diisi sebagai variabel biasa.</li>
           <li>
@@ -353,13 +367,17 @@ export const TOPICS: Topic[] = [
           </li>
           <li>Ukuran database belum dihitung ke jatah disk ruang.</li>
           <li>
-            Aplikasi yang terhubung ke database tidak dapat dipindahkan ke ruang lain, dan ruang
-            yang masih memiliki database tidak dapat dihapus.
+            Aplikasi yang terhubung ke database tidak dapat dipindahkan ke ruang lain; database
+            tetap di ruangnya.
           </li>
         </ul>
         <h2>Dari terminal</h2>
         <Command>sudo shiplite db list</Command>
-        <p>Semua perintah database tercantum di bantuan.</p>
+        <p>
+          Semua perintah database tercantum di bantuan, termasuk <code>db backup</code>,{" "}
+          <code>db verify</code>, <code>db restore</code>, dan <code>db auto-backup</code> untuk
+          cadangan harian.
+        </p>
         <Command>sudo shiplite help</Command>
       </>
     ),
@@ -458,9 +476,8 @@ export const TOPICS: Topic[] = [
           sedang menulis. Yang berada di luarnya tidak ikut, dan hasil pencadangan menyebutkannya.
         </p>
         <p>
-          Satu cadangan aplikasi paling besar 256 MB setelah dikompresi. Jika lebih, pencadangannya
-          gagal dan panel memperingatkan Anda. Keluarkan folder yang besar dari <code>backup</code>,
-          lalu salin folder itu dengan cara lain.
+          Satu berkas cadangan paling besar 64 GB. Jika pencadangan gagal, panel memperingatkan
+          Anda.
         </p>
         <p>
           <strong>Kunci privat yang hilang tidak dapat diganti.</strong> Tanpa kunci itu, cadangan
@@ -474,8 +491,28 @@ export const TOPICS: Topic[] = [
         <h2>Memeriksa dan memulihkan</h2>
         <p>
           Buka <Link to="/backups">Cadangan</Link>, pilih aplikasinya, pilih satu cadangan, lalu
-          masukkan kunci privat. <strong>Periksa</strong> hanya menguji cadangan.{" "}
-          <strong>Pulihkan</strong> mengganti data aplikasi saat ini dengan isi cadangan itu.
+          pilih <strong>Periksa</strong> atau <strong>Pulihkan</strong> dan masukkan kunci privat.{" "}
+          <strong>Periksa</strong> hanya menguji cadangan. <strong>Pulihkan</strong> mengganti data
+          aplikasi saat ini dengan isi cadangan itu.
+        </p>
+        <h2>Database</h2>
+        <p>
+          Database dicadangkan pada jadwal yang sama; yang di layanan lain hanya jika dipilih. Buka
+          database, pilih tab <strong>Cadangan</strong>, pilih satu cadangan, pilih{" "}
+          <strong>Pulihkan</strong>, lalu masukkan kunci privat. Isinya dipasang ke database baru,
+          kemudian aplikasinya dialihkan ke sana dan dimulai ulang. Data yang ditulis sesudah
+          cadangan itu dibuat tidak ada di database baru. Untuk database yang dihubungkan, siapkan
+          database kosong sebagai tujuan.
+        </p>
+        <p>
+          Database sebelumnya disimpan 7 hari. Untuk kembali, buka <strong>Pengaturan</strong> pada
+          halaman database, lalu pilih <strong>Pakai kembali</strong>.
+        </p>
+        <p>
+          Saat database buatan Shiplite dihapus, cadangan terakhir dibuat lebih dahulu, kecuali Anda
+          memilih menghapus tanpa cadangan. Cadangan itu tetap ada di halaman{" "}
+          <Link to="/backups">Cadangan</Link>, dan dapat dipulihkan sebagai database baru. Database
+          yang dihubungkan hanya dikeluarkan dari daftar, tanpa cadangan terakhir.
         </p>
       </>
     ),
@@ -629,10 +666,17 @@ export const TOPICS: Topic[] = [
             <strong>Pindahkan</strong>: aplikasi beserta datanya masuk ke ruang lain.
           </li>
           <li>
-            <strong>Hapus ruang</strong>: aplikasi dan datanya dihapus permanen, setelah cadangan
-            terakhir dibuat.
+            <strong>Hapus ruang</strong>: aplikasi, database, dan datanya dihapus permanen, setelah
+            cadangan terakhir dibuat.
           </li>
         </ul>
+        <p>
+          Cadangan ruang yang sudah dihapus tetap ada di penyimpanannya. Untuk memakainya lagi,
+          salin foldernya di penyimpanan ke folder ruang tujuan, dan atur penyimpanan ruang tujuan
+          dengan kunci cadangan yang lama. Aplikasi lalu dapat dipulihkan seperti biasa. Database
+          hanya dapat dipulihkan melalui terminal, selalu sebagai database baru;{" "}
+          <code>sudo shiplite db backups --found</code> menampilkan yang ditemukan.
+        </p>
         <p>
           Jika cadangan terakhir gagal atau ada data yang tidak termasuk di dalamnya, tidak ada yang
           dihapus dan ruangnya tetap beku. Lengkapi pengaturan cadangannya, lalu hapus sekali lagi,

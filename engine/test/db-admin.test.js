@@ -3,7 +3,10 @@
 // use them. The database servers here are a list of names that answers the SQL of lib/db-sql.js.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { handleRequest } from "../lib/agent.js";
@@ -11,13 +14,14 @@ import { removeApp } from "../lib/app-admin.js";
 import { backupAllSpaces } from "../lib/backup-admin.js";
 import { main } from "../lib/cli.js";
 import { readDatabases, updateDatabases } from "../lib/databases.js";
-import { pruneDatabases } from "../lib/db-admin.js";
+import { pruneDatabases, removeDatabase, sharedOfSpace } from "../lib/db-admin.js";
 import { deploy } from "../lib/deploy.js";
 import { envValue } from "../lib/envfile.js";
 import { runJob } from "../lib/jobs.js";
 import { thisProcess } from "../lib/lock.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { createSpace, setFrozen, spacePaths } from "../lib/spaces.js";
+import { CLOSED_TO_USER, installClients, loginReport } from "./db-fake.js";
 import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
 
 /** @typedef {import("../lib/databases.js").Database} Database */
@@ -106,9 +110,9 @@ function servers() {
     if (role) state.roles[role[1] === "CREATE" ? "add" : "delete"](role[2] ?? "");
     const asked = /FROM pg_roles WHERE rolname = '([^']+)';/.exec(sql);
     if (asked && sql.includes("SELECT 1")) return ok(state.roles.has(asked[1] ?? "") ? "1\n" : "");
-    // The owner, then the number of tables.
-    if (sql.includes("FROM pg_class")) return ok(`${databases.get(args.at(-1) ?? "")}\n${state.tables}\n`);
-    if (/SELECT COUNT\(\*\) FROM information_schema.TABLES/.test(sql)) return ok(`${/, '(u_\w+)', '-'/.exec(sql)?.[1]}\n${state.tables}\n`);
+    // The owner, then whether it is empty.
+    if (sql.includes("FROM pg_class")) return ok(`${databases.get(args.at(-1) ?? "")}\n${state.tables === 0 ? "t" : "f"}\n`);
+    if (sql.includes("FROM information_schema.routines")) return ok(`${/, '(u_\w+)', '-'/.exec(sql)?.[1]}\n${state.tables === 0 ? "t" : "f"}\n`);
     const granted = /GRANT ALL ON `([^`]+)`\.\* TO '([^']+)'/.exec(sql);
     if (granted) state.rights.set((granted[1] ?? "").replaceAll("\\", ""), granted[2] ?? "");
     const dropped = /DROP DATABASE IF EXISTS ["`]([^"`]+)["`]/.exec(sql);
@@ -216,7 +220,7 @@ describe("creating a database", () => {
       assert.match(user, /^u_[a-z0-9]{12}$/);
       assert.ok(!Number.isNaN(Date.parse(createdAt)));
       const known = engine === "postgres" ? { bytes: 8192, connections: 2 } : { bytes: null, connections: null };
-      assert.deepEqual(view, { name: `toko-${engine}`, origin: "created", engine, host: "127.0.0.1", port, database: `toko-${engine}`, local: true, tls: "off", backup: true, connectionLimit: 15, ...known, links: [] });
+      assert.deepEqual(view, { name: `toko-${engine}`, origin: "created", engine, host: "127.0.0.1", port, database: `toko-${engine}`, local: true, tls: "off", backup: true, connectionLimit: 15, ...known, links: [], previous: [], lastBackup: null });
       const [last] = stored().slice(-1);
       assert.equal(last?.pending, null);
       assert.ok(!JSON.stringify(database).includes(String(last?.connection.password)));
@@ -765,7 +769,7 @@ describe("connecting, updating, revealing, forgetting", () => {
     await addApp("kedai", { deployed: false });
     const { database } = await answer({ op: "db-connect", name: "Toko lama", connection: OUTSIDE, backup: false, app: "kedai", variables: [...PARTS, ...URL_ONLY] });
     const { id, createdAt: _at, links: _links, ...view } = database;
-    assert.deepEqual(view, { name: "Toko lama", origin: "connected", engine: "postgres", host: "db.example.test", port: 5433, database: "luar", user: "pemilik", local: false, tls: "off", backup: false, connectionLimit: null, connections: null, bytes: null });
+    assert.deepEqual(view, { name: "Toko lama", origin: "connected", engine: "postgres", host: "db.example.test", port: 5433, database: "luar", user: "pemilik", local: false, tls: "off", backup: false, connectionLimit: null, connections: null, bytes: null, previous: [], lastBackup: null });
     assert.match(envText("kedai"), /^DB_PASSWORD="s@ndi\/luar#1%"$/m);
     assert.equal(envValue(envText("kedai"), "DATABASE_URL"), "postgres://pemilik:s%40ndi%2Fluar%231%25@db.example.test:5433/luar");
     assert.deepEqual(await answer({ op: "db-reveal", id }), {
@@ -780,6 +784,240 @@ describe("connecting, updating, revealing, forgetting", () => {
     ])) {
       assert.match(await refused({ op: "db-connect", name: "x", connection: OUTSIDE, backup: true, ...over }), error);
     }
+  });
+
+  it("one that Shiplite has already is refused, in any space and by any name of this server, once the login works", async () => {
+    installClients(env.root);
+    const login = (works = true) => ({ pipe: () => loginReport(works) });
+    const { connection } = record();
+    const connect = (/** @type {object} */ over, works = true, space = budi) => call({ op: "db-connect", name: "lagi", connection: { ...connection, ...over }, backup: false, spaces: [space] }, login(works));
+    const old = { ...connection, database: "toko_lama" };
+    const filling = { ...connection, database: "toko_baru", maker: null, kind: /** @type {const} */ ("restore") };
+    const back = { connection: { ...connection, database: "toko_asal" }, previous: [{ connection: { ...connection, database: "toko_awal" }, until: "2026-12-30T00:00:00.000Z" }] };
+    await store([record({ previous: [{ connection: old, until: "2026-12-30T00:00:00.000Z" }], switching: { ...filling, back } })]);
+    await store([record({ id: "dluar0001", name: "luar", origin: "connected", connection: /** @type {any} */ (OUTSIDE), connectionLimit: null })], sari);
+    const own = Object.values(os.networkInterfaces()).flat().find((address) => address?.family === "IPv4" && !address.internal)?.address ?? "127.0.0.1";
+    const same = [
+      {}, { host: "localhost" }, { host: "LocalHost" }, { host: "::1" }, { host: "127.0.1.1" }, { host: own }, { user: "postgres" },
+      { database: "toko_lama" }, { database: "toko_baru" }, { database: "toko_asal" }, { database: "toko_awal" }, OUTSIDE, { ...OUTSIDE, host: "DB.example.test" },
+    ];
+    for (const over of same) {
+      for (const space of [budi, sari]) {
+        const { response } = await connect(over, true, space);
+        assert.equal(response.error, "database itu sudah dikelola Shiplite di server ini; pakai database lain", JSON.stringify(over));
+      }
+    }
+    assert.deepEqual([stored().length, stored(sari).length], [1, 1]);
+    // Somebody who cannot log in gets no answer about it: it is stored, as always.
+    assert.equal((await connect({ password: "tebakan" }, false, sari)).response.ok, true);
+    for (const over of [{ port: 5433 }, { database: "Toko" }, { host: "db.example.test" }, { engine: "mariadb" }]) {
+      const { response } = await connect(over);
+      assert.equal(response.ok, true, JSON.stringify([over, response]));
+      await answer({ op: "db-forget", id: response.data.database.id });
+    }
+  });
+
+  it("two connected records of one database from before stay usable", async () => {
+    const connected = (/** @type {string} */ id, /** @type {string} */ name) => record({ id, name, origin: "connected", connection: /** @type {any} */ (OUTSIDE), connectionLimit: null });
+    await store([connected("dluar0001", "satu"), connected("dluar0002", "dua")]);
+    await answer({ op: "db-update", id: "dluar0001", name: "tiga" });
+    assert.equal((await removal({ id: "dluar0002", name: "dua", withoutBackup: true })).status, "ok");
+    assert.deepEqual(stored().map(({ name }) => name), ["tiga"]);
+  });
+
+  it("a database made here is not dropped while another record uses its login", async () => {
+    db.postgres.set("toko", "u_aaaabbbbcccc");
+    db.roles.add("u_aaaabbbbcccc");
+    const { connection } = record();
+    const shared = record({ id: "dluar0001", name: "salinan", origin: "connected", connection: { ...connection, host: "server.example.test" }, connectionLimit: null });
+    for (const space of [budi, sari]) {
+      await store(space === budi ? [record(), shared] : [record()]);
+      await store(space === budi ? [] : [shared], sari);
+      const { status, error } = await removal({ id: "dtoko0001", name: "toko", withoutBackup: true });
+      assert.equal(status, "refused");
+      assert.match(String(error), /^database "toko" masih dipakai lewat koneksi lain yang dikelola Shiplite di server ini/);
+      assert.ok(!/Sari|salinan/.test(String(error)));
+      // Nor by the nightly run, when a removal of an earlier version was cut off.
+      await store([record({ pending: { ...connection, maker: DEAD, removing: true } }), ...(space === budi ? [shared] : [])]);
+      await pruneDatabases(context());
+      assert.deepEqual([db.postgres.has("toko"), db.sql.filter((sql) => /DROP|NOLOGIN/.test(sql))], [true, []]);
+    }
+    // The public address of the server is one of its names, too.
+    await store([record()]);
+    await store([{ ...shared, connection: { ...connection, host: "203.0.113.10" } }], sari);
+    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai lewat koneksi lain/);
+    // An account of somebody else, only when it works.
+    await store([record()]);
+    await store([{ ...shared, connection: { ...connection, user: "postgres" } }], sari);
+    installClients(env.root);
+    const attempt = async (/** @type {boolean} */ works) => {
+      const { response } = await call({ op: "job-start", type: "db-remove", args: { id: "dtoko0001", name: "toko", withoutBackup: true } });
+      const result = await runJob({ paths: env.paths, sys: system({ pipe: () => loginReport(works) }).sys }, response.data.id);
+      return [result.status, stored()[0]?.pending ?? null];
+    };
+    assert.deepEqual(await attempt(true), ["failed", null], "and it stays usable");
+    assert.deepEqual(await attempt(false), ["ok", null]);
+    // A list that cannot be read may hold one.
+    await store([record()]);
+    db.postgres.set("toko", "u_aaaabbbbcccc");
+    fs.writeFileSync(spacePaths(env.paths, sari).databases, "{rusak");
+    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /tidak dapat dipastikan/);
+  });
+
+  it("who only knows the names of a database cannot keep others from removing it", async () => {
+    installClients(env.root);
+    for (const engine of /** @type {const} */ (["postgres", "mariadb"])) {
+      const port = engine === "postgres" ? 5432 : 3306;
+      const connection = { ...record().connection, engine, port };
+      const made = () => {
+        db[engine].set("toko", connection.user);
+        if (engine === "postgres") db.roles.add(connection.user);
+        else db.rights.set("toko", connection.user);
+      };
+      const isThere = () => db[engine].has("toko");
+      // Every user of PostgreSQL can read these names. The password is not the one of the database.
+      const known = { ...connection, password: "tebakan" };
+      // Right on this server, but only for the database of who writes it down.
+      const own = { ...connection, user: "u_ssssssssssss", password: "sandi-sari" };
+      // The same, answered by a program of that space on another address of this server.
+      const answered = { ...own, host: "127.0.0.2" };
+      for (const [what, over, stderr] of /** @type {[string, Record<string, unknown>, string | undefined][]} */ ([
+        ["a wrong password", known, undefined],
+        ["a login for another database", own, CLOSED_TO_USER[engine]],
+        ["a server of its own", answered, CLOSED_TO_USER[engine]],
+      ])) {
+        const label = `${engine}: ${what}`;
+        // Only the program of that space takes it, at its own address.
+        const options = { pipe: (/** @type {string} */ _cmd, /** @type {string[]} */ _args, /** @type {string} */ input) => loginReport(input.includes("127.0.0.2"), stderr) };
+        made();
+        await store([record({ connection })]);
+        await store([], sari);
+        const { response } = await call({ op: "db-connect", name: "intip", connection: over, backup: false, spaces: [sari] }, options);
+        // Not told that somebody has it.
+        assert.equal(response.error, undefined, label);
+        assert.equal(stored(sari).length, 1);
+
+        const { response: started } = await call({ op: "job-start", type: "db-remove", args: { id: "dtoko0001", name: "toko", withoutBackup: true } }, options);
+        assert.equal(started.error, undefined, label);
+        const result = await runJob({ paths: env.paths, sys: system(options).sys }, started.data.id);
+        assert.deepEqual([result.status, stored(), isThere()], ["ok", [], false], `${label}: ${result.error}`);
+
+        // Nor from finishing a removal that was cut off.
+        made();
+        await store([record({ connection, pending: { ...connection, maker: DEAD, removing: true } })]);
+        await pruneDatabases({ paths: spacePaths(env.paths, budi), sys: system(options).sys });
+        assert.deepEqual([stored(), isThere()], [[], false], label);
+      }
+    }
+  });
+
+  describe("where a login is sent", () => {
+    const CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    const PORTS = { postgres: 5432, mariadb: 3306 };
+    /** Every login that a client program is started for. @type {{ hosts: string[], encrypted: boolean, text: string }[]} */
+    let sent = [];
+    /** Takes note of each, and says whether it works. @param {(login: { hosts: string[], encrypted: boolean, text: string }) => boolean} works */
+    const watch = (works) => ({
+      pipe: (/** @type {string} */ _cmd, /** @type {string[]} */ args, /** @type {string} */ input) => {
+        const text = `${args.join("\n")}\n${input}`;
+        const hosts = [...text.matchAll(/PGHOST=(\S+)|--host=([^"\s]+)|"host":"([^"]+)"/g)].map(([, ...found]) => String(found.find((host) => host !== undefined)));
+        sent.push({ hosts: [...new Set(hosts)], encrypted: /PGSSLMODE=(?:require|verify-full)|"--ssl"/.test(text), text });
+        const report = loginReport(works(/** @type {any} */ (sent.at(-1))));
+        // The first answer of MariaDB is about the encryption.
+        return { ...report, stdout: report.stdout.replace('"u_x"', '"Ssl_cipher\\tTLS_AES_256_GCM_SHA384"') };
+      },
+    });
+    const made = (/** @type {"postgres" | "mariadb"} */ engine) => {
+      const connection = { ...record().connection, engine, port: PORTS[engine] };
+      db[engine].set("toko", connection.user);
+      if (engine === "postgres") db.roles.add(connection.user);
+      else db.rights.set("toko", connection.user);
+      return connection;
+    };
+    const connected = (/** @type {any} */ connection) => record({ id: "dluar0001", name: "laporan", origin: "connected", connection, connectionLimit: null });
+
+    beforeEach(() => {
+      sent = [];
+      installClients(env.root);
+      // A name that points to this server, for now.
+      mock.method(dns, "lookup", async () => [{ address: "127.0.0.3", family: 4 }]);
+      syncBuiltinESMExports();
+    });
+    afterEach(() => {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    it("db-connect: to the address that was typed, never to that of a record that somebody else typed", async () => {
+      for (const engine of /** @type {const} */ (["postgres", "mariadb"])) {
+        const theirs = { ...record().connection, engine, port: PORTS[engine], user: "umpan", password: "umpan", tls: "verify", ca: CA, options: "application_name=umpan" };
+        for (const host of ["127.0.0.2", "evil.localhost", "db.example.test"]) {
+          await store([connected({ ...theirs, host })], sari);
+          for (const typed of ["localhost", "127.0.0.1"]) {
+            for (const tls of ["off", "unverified"]) {
+              const label = `${engine}: ${host}, typed ${typed}, ${tls}`;
+              sent = [];
+              const connection = { ...theirs, host: typed, user: "budi", password: "sandi-budi", tls, ca: null, options: "" };
+              const { response } = await call({ op: "db-connect", name: "punyaku", connection, backup: false }, watch(() => true));
+              assert.match(String(response.error), /sudah dikelola Shiplite/, label);
+              assert.deepEqual(sent.map(({ hosts, encrypted }) => [hosts, encrypted]), [[[typed], tls !== "off"]], label);
+              assert.ok(!/umpan|shiplite-ca/.test(String(sent[0]?.text)), label);
+            }
+          }
+        }
+      }
+    });
+
+    it("db-connect: for a database made here to its own service, with nothing of the record but its place", async () => {
+      for (const engine of /** @type {const} */ (["postgres", "mariadb"])) {
+        await store([connected({ ...made(engine), host: "127.0.0.2", user: "umpan" })], sari);
+        for (const typed of ["localhost", "127.0.0.1", "127.0.0.4"]) {
+          sent = [];
+          await store([record({ connection: made(engine) })]);
+          const connection = { ...made(engine), host: typed, user: "budi", password: "sandi-budi" };
+          await answer({ op: "db-connect", name: "punyaku", connection, backup: false, spaces: [budi] }, watch(() => false));
+          assert.deepEqual([...new Set(sent.flatMap(({ hosts }) => hosts))].sort(), [...new Set(["127.0.0.1", typed])].sort(), `${engine}: ${typed}`);
+        }
+      }
+    });
+
+    it("every removal: the logins of others only to the service here, and one that is only accepted encrypted still counts", async () => {
+      for (const engine of /** @type {const} */ (["postgres", "mariadb"])) {
+        for (const host of ["127.0.0.2", "evil.localhost", "localhost", "127.0.0.1"]) {
+          for (const tls of /** @type {const} */ (["off", "unverified", "verify"])) {
+            const label = `${engine}: ${host}, ${tls}`;
+            const connection = made(engine);
+            const isThere = () => db[engine].has("toko");
+            const options = watch(({ encrypted }) => encrypted === (tls !== "off"));
+            const ctx = { paths: spacePaths(env.paths, budi), sys: system(options).sys };
+            await store([connected({ ...connection, host, user: "pengelola", password: "sandi-uji", tls, ca: tls === "verify" ? CA : null, options: "application_name=lain" })], sari);
+            sent = [];
+
+            await store([record({ connection })]);
+            await assert.rejects(removeDatabase(ctx, { id: "dtoko0001", name: "toko" }), /masih dipakai lewat koneksi lain/, label);
+            // The whole space.
+            assert.match(String((await sharedOfSpace(ctx))?.cause.message), /masih dipakai lewat koneksi lain/, label);
+            // At night: one of before whose time is over.
+            await store([record({ connection: { ...connection, database: "toko_2" }, previous: [{ connection, until: "2020-01-01T00:00:00.000Z" }] })]);
+            await pruneDatabases(ctx);
+            assert.deepEqual([isThere(), stored()[0]?.previous.length], [true, 1], label);
+
+            assert.equal(sent.length, 3, label);
+            for (const { hosts, encrypted, text } of sent) assert.deepEqual([hosts, encrypted, /shiplite-ca|application_name/.test(text)], [["127.0.0.1"], tls !== "off", false], label);
+          }
+        }
+      }
+    });
+  });
+
+  it("who has the password of before keeps a database too, when the list has the new one", async () => {
+    db.postgres.set("toko", "u_aaaabbbbcccc");
+    db.roles.add("u_aaaabbbbcccc");
+    const { connection } = record();
+    const older = { ...connection, password: "q".repeat(32) };
+    await store([record({ previous: [{ connection: older, until: "2099-01-01T00:00:00.000Z" }] })]);
+    await store([record({ id: "dluar0001", name: "salinan", origin: "connected", connection: { ...older, host: "server.example.test" }, connectionLimit: null })], sari);
+    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai lewat koneksi lain/);
   });
 
   it("a connection that fails stays when another app was linked to it meanwhile", async () => {
@@ -882,13 +1120,14 @@ describe("db-remove", () => {
     const { database } = await answer({ op: "db-create", engine: "postgres", name: "toko", app: "kedai", variables: PARTS });
     const args = { id: database.id, name: "toko", withoutBackup: true };
     for (const [over, error] of /** @type {[object, RegExp][]} */ ([
-      [{ withoutBackup: false }, /tanpa cadangan/], [{ withoutBackup: undefined }, /withoutBackup/], [{ name: "tokoo" }, /tidak sama/], [{}, /masih dipakai aplikasi kedai/], [{ lain: 1 }, /tidak dikenal/],
+      [{ withoutBackup: undefined }, /withoutBackup/], [{ name: "tokoo" }, /tidak sama/], [{}, /masih dipakai aplikasi kedai/], [{ lain: 1 }, /tidak dikenal/],
     ])) {
       assert.match(String((await removal({ ...args, ...over })).error), error);
     }
     assert.equal((await removal(args, sari)).code, "not-found");
     assert.deepEqual([[...db.postgres.keys()], stored().length], [["toko"], 1]);
     await answer({ op: "db-unlink", id: database.id, app: "kedai", keepValues: true });
+    assert.match(String((await removal({ ...args, withoutBackup: false })).error), /penyimpanan cadangan ruang ini belum diatur.*tanpa cadangan$/);
     const done = await removal(args);
     assert.deepEqual([done.status, [...db.postgres], stored()], ["ok", [], []]);
     assert.match(done.log, /Database "toko" beserta isinya dihapus/);
@@ -1110,7 +1349,8 @@ describe("pruneDatabases", () => {
     const made = record();
     const left = { ...made, pending: /** @type {any} */ ({ ...made.connection, maker: DEAD }) };
     await store([left]);
-    await store([{ ...left, id: "dblog0001" }], sari);
+    const other = { ...made.connection, database: "blog", user: "u_ddddeeeeffff" };
+    await store([{ ...left, id: "dblog0001", connection: other, pending: { ...left.pending, ...other } }], sari);
     db.before = (sql) => (/pg_get_userbyid|DROP/.test(sql) && stored(budi).length === 1 && stored(sari).length === 1 ? { status: 1, stdout: "", stderr: "ERROR: busy" } : undefined);
     const fake = system();
     assert.equal(await backupAllSpaces({ paths: env.paths, sys: fake.sys }, { waitMs: 0 }), true);

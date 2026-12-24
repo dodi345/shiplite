@@ -10,17 +10,32 @@
 //   log.<n>    potongan log 512 KiB; hanya dua terakhir yang disimpan
 //   stop       penanda dari stopJob
 //
-// Kunci berkas cadangan tidak pernah masuk ke sini: lewat /run/shiplite/jobs/<id> (tmpfs), dihapus sebelum kerja dimulai.
+// Kunci berkas cadangan dan koneksi database tujuan (JobSecret) tidak pernah masuk ke sini: lewat /run/shiplite/jobs/<id> (tmpfs), dihapus sebelum kerja dimulai.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { removeApp } from "./app-admin.js";
 import { splitCommand } from "./argv.js";
-import { isBackupKey, removeWork, runBackup, verifyBackup } from "./backup.js";
+import { isBackupKey, readBackupState, removeWork, runSpaceBackup, verifyBackup } from "./backup.js";
 import { openStorage, restoreAndStart } from "./backup-admin.js";
 import { checkFileKey } from "./backup-crypto.js";
-import { checkRemoval, removeDatabase } from "./db-admin.js";
+import { readDatabases } from "./databases.js";
+import { pruneInterrupted, requireReady } from "./db-admin.js";
+import {
+  backupDatabase,
+  checkRemove,
+  checkRestore,
+  checkRestoreRemoved,
+  removeWithBackup,
+  requireDatabaseKey,
+  requireReachable,
+  restoreDatabase,
+  restoreRemoved,
+  verifyDatabaseBackup,
+} from "./db-backup.js";
 import { installService, installTools, removeService, requireEngine, requireTool, serviceLabel } from "./db-service.js";
+import { restorePackets } from "./db-sql.js";
+import { checkSwitch, findPrevious, finishSwitches, requireCreated, resetPassword, usePrevious } from "./db-switch.js";
 import { originMoveLines, readDnsConfig } from "./dns.js";
 import { moveOrigins, originPlan, syncDns } from "./dns-admin.js";
 import { DeployError, NotFoundError } from "./errors.js";
@@ -35,18 +50,20 @@ import { addRuntime, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { checkRoute, moveApp } from "./space-admin.js";
 import { checkSpaceWork, cutOff, freezeSpace, removeSpace, unfreezeSpace } from "./space-freeze.js";
 import { measureIfFull, megabytes } from "./space-units.js";
-import { appsOf, inSpace, knownFrozen, MAIN_SPACE, PANEL_SPACE, readSpaces, requireActive, requireSpace, sliceOf, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
+import { appsOf, inSpace, knownFrozen, MAIN_SPACE, PANEL_SPACE, readSpaces, requireActive, requireSpace, sliceOf, spaceOf, spacePaths, STOPPED_BY_FREEZE } from "./spaces.js";
 import { realStream } from "./system.js";
 import { appRunArgs, installedWorkers, workerUnit } from "./workers.js";
 
-/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"|"db-install"|"db-uninstall"|"db-tools"|"db-remove"} JobType */
+/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"|"db-install"|"db-uninstall"|"db-tools"|"db-remove"|"db-backup"|"db-verify"|"db-restore"|"db-switch"|"db-password"} JobType */
+/** Never in job.json or a log. @typedef {{ fileKey?: Buffer, connection?: import("./databases.js").Connection }} JobSecret fileKey: opens one backup; connection: where a database is restored to */
 /** @typedef {{ id: string, type: JobType, target: string | null, space: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView space: null = a job of the server */
 /** @typedef {JobView & { args: any, owner?: ReturnType<typeof thisProcess> }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan; owner: the terminal that does the work itself (runHere), no unit */
 /**
  * @typedef {import("./runtime-install.js").RuntimeContext & import("./backup.js").BackupContext & {
  *   stream?: import("./system.js").Stream,
  *   spaces?: readonly (string | null)[],
- * }} JobContext spaces: whose jobs the caller may see (null = the server's); not given = all
+ *   isTerminal?: boolean,
+ * }} JobContext spaces: whose jobs the caller may see (null = the server's); not given = all; isTerminal: set by runHere only
  */
 
 export const JOB_ID_RE = /^\d{14}-[0-9a-f]{6}$/;
@@ -95,13 +112,14 @@ const ARG_TYPES = {
   version: { js: "string", text: "teks" },
   number: { js: "number", text: "angka" },
   object: { js: "object", text: "objek" },
+  optional: { js: "string", text: "teks" },
 };
 
 /**
  * Arguments with exactly the known fields.
  * @param {unknown} args
- * @param {Record<string, "boolean" | "string" | "version" | "flag" | "number" | "object">} known version: text, or
- *   absent (Go); flag: true or false, absent = false
+ * @param {Record<string, "boolean" | "string" | "version" | "flag" | "number" | "object" | "optional">} known version: text, or
+ *   absent (Go); flag: true or false, absent = false; optional: text, and absent when it is absent
  * @returns {Record<string, any>}
  */
 function fields(args, known) {
@@ -117,6 +135,7 @@ function fields(args, known) {
     const value = raw[key];
     if (type === "version" && (value === undefined || value === null)) result[key] = null;
     else if (type === "flag" && value === undefined) result[key] = false;
+    else if (type === "optional" && value === undefined) continue;
     else if (typeof value === ARG_TYPES[type].js && value !== null && !Array.isArray(value)) result[key] = value;
     else throw new DeployError(`argumen ${key} wajib berupa ${ARG_TYPES[type].text}`);
   }
@@ -174,7 +193,7 @@ function runtimeArgs(args) {
  * @property {JobRecord} job
  * @property {string} app target sebagai nama app ("" kalau tidak ada)
  * @property {string} space the job's space; ctx has its connections ("" for a job of the server)
- * @property {{ fileKey: Buffer }} secret hanya untuk jenis dengan `secret`
+ * @property {{ fileKey: Buffer, connection?: JobSecret["connection"] }} secret hanya untuk jenis dengan `secret`
  * @property {(data: Buffer) => void} write tulis ke log apa adanya
  */
 
@@ -187,10 +206,17 @@ function runtimeArgs(args) {
  * @property {boolean} [changesApp] a command of the same app must not run beside it
  * @property {boolean} [changesRuntime] no command at all may run beside it
  * @property {boolean} [noPanel] app panel ditolak
+ * @property {boolean} [changesDatabase] another database or password for the one with args.id: no command may run beside it
+ *   in an app that uses that database. What it leaves when it is killed is finished by afterJob, and its limit grows
+ *   with the number of those apps
  * @property {boolean} [secret] butuh kunci berkas cadangan
+ * @property {boolean} [dumps] has a whole database in its work folder, which must go when it is killed; those with
+ *   limitWithDatabasesSec have it in a space with databases
+ * @property {boolean} [connection] with `secret`: may also have a connection
  * @property {number} limitSec batas waktu unit pelaksana
+ * @property {number} [limitWithDatabasesSec] the same in a space with databases, which may each take hours
  * @property {boolean} [github] talks to GitHub: its unit gets this process's SHIPLITE_GITHUB_API, when root has set it
- * @property {(args: unknown, app: string, ctx: JobContext) => any} args periksa dan rapikan argumen
+ * @property {(args: unknown, app: string, ctx: JobContext, secret: JobSecret) => any} args periksa dan rapikan argumen
  * @property {(ctx: JobContext, app: string) => unknown} [ready] syarat app; diperiksa saat dimulai dan sebelum dikerjakan
  * @property {(args: any, ctx: JobContext) => string} [label] target yang ditampilkan untuk pekerjaan tanpa app
  * @property {(work: Work) => Promise<"stopped" | void>} run melempar = gagal
@@ -211,6 +237,7 @@ const spaceJob = (what, work) => ({
   changesSpace: true,
   // A last backup of every app, and DNS and GitHub for each.
   limitSec: what === "remove" ? 10_800 : 1800,
+  ...(what === "remove" && { limitWithDatabasesSec: 43_200 }),
   github: what === "remove",
   args: (args, _app, ctx) => {
     const { space, withoutBackup } = fields(args, { space: "string", withoutBackup: "flag" });
@@ -233,6 +260,11 @@ const spaceJob = (what, work) => ({
 function installArgs(args) {
   const { engine, consent } = fields(args, { engine: "string", consent: "boolean" });
   return { engine: requireEngine(engine), consent };
+}
+
+/** @param {{ id: string, as?: string }} args @param {JobContext} ctx in the space of the job */
+function databaseLabel({ id, as }, { paths }) {
+  return as ?? readDatabases(paths).find((database) => database.id === id)?.name ?? (readBackupState(paths).removedDatabases ?? []).find((removed) => removed.id === id)?.name ?? id;
 }
 
 /** @type {Record<JobType, JobKind>} */
@@ -263,16 +295,98 @@ const KINDS = {
   },
   "db-remove": {
     app: null,
-    // Dropping alone may take 30 minutes (DROP_SECONDS in lib/db-sql.js); the rest is for sessions, locks and the user.
-    limitSec: 2700,
+    dumps: true,
+    // A last backup (db-backup). Dropping alone may take 30 minutes (DROP_SECONDS in lib/db-sql.js); the rest is for
+    // sessions, locks and the user.
+    limitSec: 17_100,
     args: (args, _app, ctx) => {
       const { id, name, withoutBackup } = fields(args, { id: "string", name: "string", withoutBackup: "boolean" });
-      if (!withoutBackup) throw new DeployError("database belum dapat dicadangkan; setujui penghapusan tanpa cadangan untuk melanjutkan");
-      checkRemoval(ctx, { id, name });
+      checkRemove(ctx, { id, name, withoutBackup });
       return { id, name, withoutBackup };
     },
     label: ({ name }) => name,
-    run: ({ ctx, job }) => removeDatabase(ctx, job.args),
+    run: ({ ctx, job }) => removeWithBackup(ctx, job.args),
+  },
+  "db-backup": {
+    app: null,
+    dumps: true,
+    // The dump may take 2 hours (WORK_SEC in lib/db-dump.js), then it is uploaded.
+    limitSec: 14_400,
+    args: (args, _app, ctx) => {
+      const { id } = fields(args, { id: "string" });
+      requireReady(ctx, id);
+      return { id };
+    },
+    label: databaseLabel,
+    run: async ({ ctx, job }) => {
+      const { ok, error } = await backupDatabase(ctx, job.args.id);
+      if (!ok) throw new DeployError(error ?? "pencadangan gagal");
+    },
+  },
+  "db-verify": {
+    app: null,
+    secret: true,
+    dumps: true,
+    limitSec: 7200,
+    args: (args, _app, ctx) => {
+      const { id, key } = fields(args, { id: "string", key: "string" });
+      requireReachable(ctx, id);
+      requireDatabaseKey(id, key);
+      return { id, key };
+    },
+    label: databaseLabel,
+    run: async ({ ctx, job, secret }) => {
+      const { key, manifest } = await verifyDatabaseBackup(ctx, job.args.id, job.args.key, secret);
+      ctx.sys.log(`${path.basename(key)}: dibuat ${manifest.createdAt}, ${manifest.dump.tables} tabel`);
+      ctx.sys.log("✓ Cadangan dapat dibuka dan isinya utuh.");
+    },
+  },
+  "db-restore": {
+    app: null,
+    secret: true,
+    connection: true,
+    changesDatabase: true,
+    // Loading may take 2 hours, like a dump; before it the download.
+    limitSec: 21_600,
+    args: (args, _app, ctx, { connection = null }) => {
+      const { id, key, as } = fields(args, { id: "string", key: "string", as: "optional" });
+      if (as === undefined) checkRestore(ctx, id, connection);
+      else if (connection !== null) throw new DeployError("database yang sudah dihapus dipulihkan ke database baru di server ini; koneksi tujuan tidak dipakai");
+      const name = as === undefined ? undefined : checkRestoreRemoved(ctx, id, as);
+      requireDatabaseKey(id, key);
+      return { id, key, ...(name !== undefined && { as: name }) };
+    },
+    label: databaseLabel,
+    run: async ({ ctx, job, secret }) => {
+      const { id, key, as } = job.args;
+      const { actor } = job;
+      if (as === undefined) await restoreDatabase(ctx, id, key, secret, secret.connection ?? null, { actor });
+      else await restoreRemoved(ctx, id, key, secret, as, { actor });
+    },
+  },
+  "db-switch": {
+    app: null,
+    changesDatabase: true,
+    limitSec: 1800,
+    args: (args, _app, ctx) => {
+      const { id, database, until } = fields(args, { id: "string", database: "string", until: "optional" });
+      findPrevious(ctx, checkSwitch(ctx, id), database, until);
+      return { id, database, ...(until !== undefined && { until }) };
+    },
+    label: databaseLabel,
+    run: ({ ctx, job }) => usePrevious(ctx, job.args.id, job.args.database, { actor: job.actor, until: job.args.until }),
+  },
+  "db-password": {
+    app: null,
+    changesDatabase: true,
+    limitSec: 1800,
+    args: (args, _app, ctx) => {
+      const { id } = fields(args, { id: "string" });
+      requireCreated(checkSwitch(ctx, id));
+      return { id };
+    },
+    label: databaseLabel,
+    run: ({ ctx, job }) => resetPassword(ctx, job.args.id, { actor: job.actor }),
   },
   "app-remove": {
     app: "required",
@@ -344,12 +458,15 @@ const KINDS = {
   "backup-now": {
     app: "optional",
     limitSec: 1800,
+    limitWithDatabasesSec: 21_600,
     args: (args) => fields(args, {}),
     run: async ({ ctx, app }) => {
       // Tidak memegang kunci app: pemulihan mengambil kunci app dulu, baru kunci pencadangan (lib/backup.js).
-      const results = Object.entries(await runBackup(ctx, app === "" ? {} : { app }));
-      if (results.length === 0) ctx.sys.log('Tidak ada yang dicadangkan. Isi "backup" di deploy.json aplikasi.');
-      const failed = results.filter(([, result]) => !result.ok).map(([name]) => name);
+      const { apps, databases, problem } = await runSpaceBackup(ctx, app === "" ? {} : { app });
+      const results = [...Object.entries(apps), ...Object.values(databases).map((result) => /** @type {const} */ ([`database ${result.name}`, result]))];
+      if (results.length === 0 && problem === null) ctx.sys.log('Tidak ada yang dicadangkan. Isi "backup" di deploy.json aplikasi.');
+      // The panel reads these names (panel/web/src/lib/job-result.ts).
+      const failed = [...results.filter(([, result]) => !result.ok).map(([name]) => name), ...(problem === null ? [] : ["semua database"])];
       if (failed.length > 0) throw new DeployError(`pencadangan gagal: ${failed.join(", ")}; lihat log`);
     },
   },
@@ -889,12 +1006,18 @@ export function readJob(ctx, id, offset = 0) {
 
 // ---- Mulai dan hentikan -------------------------------------------------------------------
 
-/** @param {JobContext} ctx @param {string} id @param {Buffer} secret */
-function writeSecret(ctx, id, secret) {
+/**
+ * Only a key is stored as its 32 bytes; with a connection it is JSON, which is always longer (takeSecret).
+ * @param {JobContext} ctx
+ * @param {string} id
+ * @param {JobSecret} secret
+ */
+function writeSecret(ctx, id, { fileKey, connection }) {
   // /run kosong setelah server menyala. Induknya juga tempat socket agent, jadi harus tetap bisa dilewati grupnya.
   fs.mkdirSync(path.dirname(ctx.paths.jobSecrets), { recursive: true, mode: 0o755 });
   fs.mkdirSync(ctx.paths.jobSecrets, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(secretFile(ctx, id), secret, { mode: 0o600, flag: "wx" });
+  const content = fileKey !== undefined && connection === undefined ? fileKey : JSON.stringify({ fileKey: fileKey?.toString("base64"), connection });
+  fs.writeFileSync(secretFile(ctx, id), content, { mode: 0o600, flag: "wx" });
 }
 
 /**
@@ -905,8 +1028,9 @@ function writeSecret(ctx, id, secret) {
  * another space can take hours. What both change, the list of spaces and the slices, has its own lock (withSpacesLock).
  * @param {Pick<JobRecord, "type" | "target" | "space" | "args">} a
  * @param {Pick<JobRecord, "type" | "target" | "space" | "args">} b
+ * @param {JobContext["paths"]} paths
  */
-function clashes(a, b) {
+function clashes(a, b, paths) {
   const freeze = [a, b].find(({ type }) => type === "space-freeze");
   if (freeze !== undefined) {
     const { type, args } = freeze === a ? b : a;
@@ -916,8 +1040,36 @@ function clashes(a, b) {
   if (command.type !== "app-exec") return true;
   if (other.type === "app-exec") return other.space === command.space;
   if (isSpaceJob(other.type)) return other.args.space === command.space;
-  const { changesApp = false, changesRuntime = false } = KINDS[other.type] ?? {};
-  return changesRuntime || (changesApp && other.target === command.target);
+  const { changesApp = false, changesRuntime = false, changesDatabase = false } = KINDS[other.type] ?? {};
+  return changesRuntime || (changesApp && other.target === command.target) || (changesDatabase && other.space === command.space && usesDatabase(paths, command, other.args.id));
+}
+
+/** @param {JobContext["paths"]} paths @param {Pick<JobRecord, "target" | "space">} command of an app @param {string} id */
+function usesDatabase(paths, { target, space }, id) {
+  try {
+    return readDatabases(spacePaths(paths, String(space))).some((database) => database.id === id && database.links.some(({ app }) => app === target));
+  } catch {
+    return true; // not known
+  }
+}
+
+/** For every app of a database that changes: 10 minutes for its lock (SWITCH_WAIT_MS in lib/db-switch.js), then it starts. */
+const APP_SEC = 900;
+/** For what afterJob does: locks and restarts of apps, and dropping a database that was half filled. */
+const AFTER_SEC = 900;
+
+/** @param {JobContext} ctx @param {Pick<JobRecord, "type" | "space" | "args">} job */
+function limitOf({ paths }, { type, space, args }) {
+  const { limitSec, limitWithDatabasesSec, changesDatabase = false } = KINDS[type];
+  const id = space ?? args?.space;
+  if ((limitWithDatabasesSec === undefined && !changesDatabase) || typeof id !== "string") return limitSec;
+  try {
+    const databases = readDatabases(spacePaths(paths, id));
+    if (changesDatabase) return limitSec + APP_SEC * (databases.find((database) => database.id === args.id)?.links.length ?? 0);
+    return databases.length > 0 ? (limitWithDatabasesSec ?? limitSec) : limitSec;
+  } catch {
+    return limitWithDatabasesSec ?? limitSec; // the work itself says what is wrong with the list
+  }
 }
 
 /**
@@ -959,25 +1111,29 @@ export async function whileIdle(ctx, blocks, fn) {
 /**
  * Periksa, catat, lalu nyalakan satu pekerjaan. Tidak menunggu pekerjaannya selesai.
  * @param {JobContext} ctx
- * @param {{ type: JobType, target: string | null, space?: string | null, actor: string, args?: unknown, secret?: Buffer | null }} request
- *   secret: kunci berkas cadangan (32 byte), hanya untuk backup-verify dan backup-restore
+ * @param {{ type: JobType, target: string | null, space?: string | null, actor: string, args?: unknown, secret?: JobSecret | Buffer | null }} request
+ *   secret: only for kinds with `secret`; a Buffer is the key of a backup (32 bytes)
  *   space: the space it was allowed for; not given = that of the app, or main for a job without an app
  * @returns {Promise<JobView>} status "failed" kalau unitnya tidak bisa dinyalakan
  * @throws {DeployError} permintaan ditolak; tidak ada yang ditulis
  */
 export function startJob(ctx, request) {
-  return accept(ctx, request, (record) => launch(ctx, record, request.secret ?? null));
+  return accept(ctx, request, (record) => launch(ctx, record, secretFrom(request.secret)));
 }
+
+/** @param {Parameters<typeof startJob>[1]["secret"]} secret @returns {JobSecret | null} */
+const secretFrom = (secret) => (Buffer.isBuffer(secret) ? { fileKey: secret } : (secret ?? null));
 
 /**
  * Do the work of a job in this process, for the terminal. Others see it as a job, so it holds up only what a job would;
  * when this process dies, it is `lost`.
- * @param {JobContext} ctx sys.log writes to the terminal, and what every manager may read also to the log of the job
- * @param {{ type: "space-freeze" | "space-unfreeze" | "space-remove" | "app-move", target: string | null, actor: string, args: unknown }} request
+ * @param {JobContext} context sys.log writes to the terminal, and what every manager may read also to the log of the job
+ * @param {{ type: "space-freeze" | "space-unfreeze" | "space-remove" | "app-move", target: string | null, actor: string, args: unknown, secret?: JobSecret }} request
  * @param {{ started: () => void, report: (cause: string) => void }} hooks report: causes that are not in the log of the job
  * @throws {DeployError} refused, or failed
  */
-export async function runHere(ctx, request, { started, report }) {
+export async function runHere(context, request, { started, report }) {
+  const ctx = { ...context, isTerminal: true };
   const record = await accept(ctx, request, (job) => {
     const own = { ...job, owner: thisProcess() };
     createRecord(ctx, own);
@@ -1000,7 +1156,7 @@ export async function runHere(ctx, request, { started, report }) {
       job: record,
       app: request.target ?? "",
       space: "",
-      secret: { fileKey: Buffer.alloc(0) },
+      secret: { fileKey: Buffer.alloc(0), ...secretFrom(request.secret) },
       write: log.write,
     });
   } catch (error) {
@@ -1023,20 +1179,21 @@ export async function runHere(ctx, request, { started, report }) {
  */
 async function accept(ctx, request, begin) {
   const { sys } = ctx;
-  const { type, actor, secret = null } = request;
+  const { type, actor } = request;
+  const secret = secretFrom(request.secret);
   const kind = kindOf(type);
   if (typeof actor !== "string" || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]{1,80}$/u.test(actor)) throw new DeployError("nama pelaku tidak valid");
   const app = checkApp(ctx, kind, request.target);
   const space = workSpace(ctx, kind, app, request.space);
-  const args = kind.args(request.args, app, space === null ? ctx : inSpace(ctx, space));
-  if (kind.secret) checkFileKey(secret);
-  else if (secret !== null) throw new DeployError("pekerjaan ini tidak menerima rahasia");
-  const target = app === "" ? (kind.label?.(args, ctx) ?? null) : app;
+  const args = kind.args(request.args, app, space === null ? ctx : inSpace(ctx, space), secret ?? {});
+  if (kind.secret) checkFileKey(secret?.fileKey);
+  if (secret !== null && (!kind.secret || (secret.connection !== undefined && !kind.connection))) throw new DeployError("pekerjaan ini tidak menerima rahasia");
+  const target = app === "" ? (kind.label?.(args, space === null ? ctx : inSpace(ctx, space)) ?? null) : app;
 
   const single = readSpaces(ctx.paths).length === 1; // then one job at a time, as in 0.5
 
   try {
-    return await whileIdle(ctx, (job) => single || clashes(job, { type, target, space, args }), async () => {
+    return await whileIdle(ctx, (job) => single || clashes(job, { type, target, space, args }, ctx.paths), async () => {
       const startedAt = sys.now().toISOString();
       const id = `${startedAt.replace(/\D/g, "").slice(0, 14)}-${crypto.randomBytes(3).toString("hex")}`;
       return begin({ id, type, target, space, actor, startedAt, finishedAt: null, status: "running", error: null, args });
@@ -1045,6 +1202,12 @@ async function accept(ctx, request, begin) {
     if (error instanceof DeployError) throw error;
     throw new DeployError(`pekerjaan tidak dapat dicatat: ${messageOf(error)}`); // mis. disk penuh
   }
+}
+
+/** Must something be cleaned up when it is killed (afterJob)? @param {JobContext} ctx @param {JobRecord} record */
+function leavesWork(ctx, record) {
+  const { changesDatabase = false, dumps = false, limitSec, limitWithDatabasesSec } = KINDS[record.type];
+  return changesDatabase || dumps || (limitWithDatabasesSec !== undefined && limitOf(ctx, record) !== limitSec);
 }
 
 /** @param {JobContext} ctx @param {JobRecord} record */
@@ -1063,7 +1226,7 @@ function createRecord(ctx, record) {
  * Catat pekerjaan baru lalu nyalakan unitnya; dipanggil sambil memegang jobs/.lock.
  * @param {JobContext} ctx
  * @param {JobRecord} record
- * @param {Buffer | null} secret
+ * @param {JobSecret | null} secret
  * @returns {JobView}
  */
 function launch(ctx, record, secret) {
@@ -1076,6 +1239,7 @@ function launch(ctx, record, secret) {
   if (type === "github-setup") detail = `: repositori ${args.repo}`; // its name follows once GitHub has given it (auditRepo)
   if (isSpaceJob(type)) detail = `: ${args.space}${args.withoutBackup ? ", tanpa cadangan terakhir" : ""}`;
   if (type === "app-move") detail = `: ${args.from} → ${args.to}`;
+  if (type.startsWith("db-") && args.id !== undefined) detail = `: ${[args.id, args.key ?? args.database].filter(Boolean).join(" ")}${args.withoutBackup ? ", tanpa cadangan terakhir" : ""}`;
   sys.log(`[job] ${id} ${[type, target].filter(Boolean).join(" ")} oleh ${actor}${detail}`);
   try {
     if (secret !== null) writeSecret(ctx, id, secret);
@@ -1086,8 +1250,10 @@ function launch(ctx, record, secret) {
       "--quiet",
       "--collect",
       `--unit=${jobUnit(id)}`,
-      `--property=RuntimeMaxSec=${KINDS[type].limitSec}`,
-      "--property=TimeoutStopSec=60",
+      `--property=RuntimeMaxSec=${limitOf(ctx, record)}`,
+      // Also when it was killed, and after its processes are gone (afterJob).
+      `--property=TimeoutStopSec=${KINDS[type].changesDatabase ? AFTER_SEC : 60}`,
+      ...(leavesWork(ctx, record) ? [`--property=ExecStopPost=${paths.jobBin} ${id} --after`] : []),
       ...(apiUrl ? [`--setenv=${API_ENV}=${apiUrl}`] : []),
       "--",
       paths.jobBin,
@@ -1145,13 +1311,18 @@ const isQuery = (/** @type {string} */ cmd, /** @type {string[]} */ [first = ""]
  * Baca lalu hapus rahasia pekerjaan.
  * @param {JobContext} ctx
  * @param {string} id
+ * @returns {JobSecret & { fileKey: Buffer }}
  */
 function takeSecret(ctx, id) {
   const file = secretFile(ctx, id);
   try {
-    return fs.readFileSync(file);
+    const content = fs.readFileSync(file);
+    if (content.length === 32) return { fileKey: content };
+    const { fileKey, connection } = JSON.parse(content.toString("utf8"));
+    return { fileKey: Buffer.from(fileKey, "base64"), connection };
   } catch (error) {
     if (hasCode(error, "ENOENT")) throw new DeployError("kunci berkas cadangan sudah tidak ada; mulai lagi pekerjaan ini");
+    if (error instanceof SyntaxError) throw new DeployError("kunci berkas cadangan tidak dapat dibaca; mulai lagi pekerjaan ini"); // its text has a part of the secret
     throw error;
   } finally {
     fs.rmSync(file, { force: true });
@@ -1171,11 +1342,13 @@ function stoppedAppHint(ctx, { type, target }) {
 }
 
 /**
- * For work on a space that was cut off: whether something was deleted, and what to do.
+ * For work on a space that was cut off: whether something was deleted, and what to do. For another database or password:
+ * where to look, because afterJob finishes it or takes it back after this was written.
  * @param {JobContext} ctx
  * @param {JobRecord} record
  */
 function cutOffHint(ctx, { type, args }) {
+  if (KINDS[type]?.changesDatabase) return ". Periksa halaman Database: pekerjaan ini mungkin sudah diselesaikan atau dibatalkan oleh Shiplite";
   if (!isSpaceJob(type)) return "";
   try {
     return `. ${cutOff(ctx.paths, /** @type {any} */ (type.replace("space-", "")), args.space)}`;
@@ -1200,6 +1373,7 @@ export async function runJob(ctx, id) {
   if (record === null) throw new DeployError("pekerjaan tidak ditemukan");
   if (record.status !== "running") throw new DeployError(`pekerjaan ${id} sudah selesai (${record.status})`);
   const kind = KINDS[record.type];
+  const limitSec = limitOf(ctx, record);
   const log = openLog(jobDir(ctx, id));
   /** @param {"ok" | "failed" | "stopped"} status @param {string | null} error */
   const finish = (status, error) => {
@@ -1219,7 +1393,7 @@ export async function runJob(ctx, id) {
     // Bisa memuat hasil pengembalian data pada pemulihan, jadi tidak boleh hilang di balik alasan berhentinya.
     if (failure !== null) log.line(`✗ ${failure}`);
     const elapsed = ctx.sys.now().getTime() - Date.parse(record.startedAt);
-    const reason = elapsed >= kind.limitSec * 1000 - LIMIT_TOLERANCE_MS ? TIMED_OUT : TERMINATED;
+    const reason = elapsed >= limitSec * 1000 - LIMIT_TOLERANCE_MS ? TIMED_OUT : TERMINATED;
     attempt(() => finish("failed", `${reason}${stoppedAppHint(ctx, record)}${cutOffHint(ctx, record)}`));
     attempt(cleanUp);
     if (record.type === "app-exec") attempt(() => ctx.sys.run("systemctl", ["stop", "--no-block", execUnit(id)]));
@@ -1244,7 +1418,7 @@ export async function runJob(ctx, id) {
     },
   };
   try {
-    const secret = { fileKey: kind.secret ? takeSecret(ctx, id) : Buffer.alloc(0) };
+    const secret = kind.secret ? takeSecret(ctx, id) : { fileKey: Buffer.alloc(0) };
     try {
       pruneJobs(ctx);
     } catch (error) {
@@ -1266,4 +1440,25 @@ export async function runJob(ctx, id) {
     attempt(cleanUp);
     process.off("SIGTERM", onTerminate);
   }
+}
+
+/**
+ * When the unit of a job with databases has ended, however that happened (ExecStopPost): without this a whole database that
+ * is not encrypted would stay in its work folder. After one that changes a database, apps could also be divided over the
+ * old and the new one until the night, and a half filled one would stay on the disk. Nothing is left to do after a job that
+ * ended by itself.
+ * @param {JobContext} ctx
+ * @param {string} id
+ */
+export async function afterJob(ctx, id) {
+  const { type, space } = requireJob(ctx, id);
+  const work = path.join(ctx.paths.backupTmp, `job-${id}`);
+  if (fs.existsSync(work)) removeWork(ctx.sys, work);
+  if (!KINDS[type].changesDatabase || space === null) return;
+  // Units cannot be started any more; the nightly run does it.
+  if (ctx.sys.run("systemctl", ["is-system-running"]).stdout.trim() === "stopping") return;
+  restorePackets(ctx);
+  const own = inSpace(ctx, space);
+  await pruneInterrupted(own);
+  await finishSwitches(own);
 }

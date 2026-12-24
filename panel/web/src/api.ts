@@ -371,7 +371,12 @@ export type JobType =
   | "db-install"
   | "db-uninstall"
   | "db-tools"
-  | "db-remove";
+  | "db-remove"
+  | "db-backup"
+  | "db-verify"
+  | "db-restore"
+  | "db-switch"
+  | "db-password";
 export type JobView = {
   id: string;
   type: JobType;
@@ -608,6 +613,15 @@ export type BackupStatus =
         /** Shared folders with data that are not in the backup; absent in older engines. */
         unlisted?: string[];
       }[];
+      /** Absent in older engines, like `removed`. */
+      databases?: {
+        id: string;
+        name: string;
+        planned: boolean;
+        last: DatabaseBackupResult | null;
+      }[];
+      /** Removed databases that can be restored as a new one. */
+      removed?: { id: string; name: string; engine: DatabaseEngine; removedAt: string }[];
     };
 export type BackupFile = { key: string; file: string; at: string; bytes: number };
 export type BackupStorage = {
@@ -906,12 +920,34 @@ export type DatabaseView = {
   /** Only when it had to go and is still there: why. It can then be removed again or forgotten, and nothing else. */
   removalProblem?: string;
   links: { app: string; variables: DatabaseVariable[] }[];
+  /** Databases it was switched away from, oldest last. */
+  previous: PreviousDatabase[];
+  /** Apps that are not linked but still use it, so they stop working when it is removed. */
+  unlinkedUsers?: string[];
+  lastBackup: DatabaseBackupResult | null;
+};
+/** It can be used again until then. keptFor: that is over, but these apps still have its user in their variables. */
+export type PreviousDatabase = {
+  database: string;
+  /** host:port; an older engine does not say it. */
+  server?: string;
+  until: string;
+  keptFor?: string[];
+};
+export type DatabaseBackupResult = {
+  at: string;
+  ok: boolean;
+  key: string | null;
+  bytes: number | null;
+  warnings: string[];
+  error: string | null;
+  lastSuccessAt: string | null;
 };
 /** What a manager sees of a database of any space. */
 export type ManagedDatabase = Omit<
   DatabaseView,
-  "host" | "port" | "database" | "user" | "links"
-> & { links: { app: string }[] };
+  "host" | "port" | "database" | "user" | "links" | "previous" | "lastBackup"
+> & { links: { app: string }[]; lastBackup: { ok: boolean; at: string } | null };
 export type DatabaseService = {
   engine: ServiceEngine;
   state: "absent" | "ours" | "existing" | "blocked";
@@ -994,6 +1030,9 @@ export const linkDatabase = (
 ) => guarded(body.app, post<DatabaseChanged>(databasePath(id, "/links"), body));
 export const unlinkDatabase = (id: string, app: string, keepValues: boolean) =>
   guarded(app, del<DatabaseChanged>(databasePath(id, `/links/${q(app)}`), { keepValues }));
+/** Whether a connected database is in the daily backup. */
+export const setDatabaseBackup = (id: string, backup: boolean) =>
+  api<DatabaseView>("PATCH", databasePath(id), { backup });
 export const revealDatabase = (id: string, code: string) =>
   post<DatabaseSecret>(databasePath(id, "/reveal"), { code });
 export const limitDatabase = (id: string, limit: number) =>
@@ -1001,6 +1040,35 @@ export const limitDatabase = (id: string, limit: number) =>
 /** One without apps, connected or with a `removalProblem`; the data stays where it is, `note` says what stays here. */
 export const forgetDatabase = (id: string) =>
   post<{ ok: true; note?: string }>(databasePath(id, "/forget"));
-/** `name` = as typed. There is no backup of databases yet, which the user has to accept. */
-export const removeDatabase = (id: string, name: string, code: string) =>
-  post<JobStarted>(databasePath(id, "/remove"), { name, withoutBackup: true, code });
+/** `name` = as typed. Without `withoutBackup` a last backup is made first. */
+export const removeDatabase = (id: string, name: string, code: string, withoutBackup: boolean) =>
+  post<JobStarted>(databasePath(id, "/remove"), { name, withoutBackup, code });
+/** Also for a removed database (`removed` of getBackup). */
+export const getDatabaseBackups = (id: string) => get<BackupFile[]>(databasePath(id, "/backups"));
+export const getDatabaseBackupHeader = (id: string, key: string) =>
+  get<{ header: string }>(databasePath(id, `/backups/header?key=${q(key)}`));
+export const backupDatabase = (id: string) => post<JobStarted>(databasePath(id, "/backups"));
+export const verifyDatabaseBackup = (id: string, body: { key: string; fileKey: string }) =>
+  post<JobStarted>(databasePath(id, "/backups/verify"), body);
+/**
+ * `connection` = the empty database to fill, required for a connected one (memory only, as every ConnectionInput).
+ * `as` = the name of the new database, only and always for a removed one.
+ */
+export const restoreDatabase = (
+  id: string,
+  body: {
+    key: string;
+    fileKey: string;
+    connection?: ConnectionInput;
+    as?: string;
+    code: string;
+  },
+) => post<JobStarted>(databasePath(id, "/backups/restore"), body);
+/** `until` as in the list: two on different servers can have the same name. */
+export const switchBackDatabase = (
+  id: string,
+  { database, until }: Pick<PreviousDatabase, "database" | "until">,
+  code: string,
+) => post<JobStarted>(databasePath(id, "/previous"), { database, until, code });
+export const resetDatabasePassword = (id: string, code: string) =>
+  post<JobStarted>(databasePath(id, "/password"), { code });

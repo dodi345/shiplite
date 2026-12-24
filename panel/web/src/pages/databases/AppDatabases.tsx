@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router";
-import { type DatabaseView, getDatabases } from "../../api";
-import { isUsable, usedBy } from "../../lib/database-words";
+import { type DatabaseView, getDatabaseBackups, getDatabases } from "../../api";
+import { isUsable, nearestBackup, nearestText, usedBy } from "../../lib/database-words";
 import { Card, Empty } from "../../ui/controls";
 import { useLive } from "../app/use-live";
-import { DatabaseLink, LinkDialog } from "./LinkApp";
+import { DatabaseLink, databasePage, LinkDialog } from "./LinkApp";
 import { ENGINE_LABELS } from "./parts";
 
 // What the pages of an app say about its databases.
@@ -34,6 +34,49 @@ export function untouchedDatabases(databases: Named, unreadable: boolean): strin
   return databases === null && unreadable
     ? "Daftar database aplikasi ini tidak dapat dibaca. Isi database tidak termasuk dalam cadangan aplikasi."
     : null;
+}
+
+/** Restoring an app leaves its databases alone: the backup of each that fits the chosen one of the app best. */
+export const NearestBackups = ({ databases, at }: { databases: DatabaseView[]; at: string }) => (
+  <Card
+    title="Database aplikasi ini"
+    text="Pulihkan juga sendiri jika isinya harus sesuai dengan data aplikasi yang dipulihkan."
+  >
+    <ul className="list">
+      {databases.map((database) => (
+        <Nearest key={database.id} database={database} at={at} />
+      ))}
+    </ul>
+  </Card>
+);
+
+function Nearest({ database: { id, name }, at }: { database: DatabaseView; at: string }) {
+  const { data, error } = useLive(
+    useCallback(() => getDatabaseBackups(id), [id]),
+    null,
+  );
+  const nearest = data && nearestBackup(data, at);
+  return (
+    <li>
+      <div>
+        <strong>{name}</strong>
+        <p className="dim">
+          {nearest
+            ? `Cadangan terdekat: ${nearestText(nearest, at)}.`
+            : data
+              ? "Belum memiliki cadangan."
+              : error === null
+                ? "Mencari cadangan terdekat…"
+                : "Daftar cadangannya tidak dapat dibaca."}
+        </p>
+      </div>
+      <div className="acts">
+        <Link className="btn sm" to={`${databasePage(id)}/backups`}>
+          Buka cadangan<span className="sr-only"> {name}</span>
+        </Link>
+      </div>
+    </li>
+  );
 }
 
 export function AppDatabases({ app, frozen }: { app: string; frozen: boolean }) {

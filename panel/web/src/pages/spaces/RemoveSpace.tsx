@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { type JobView, removeSpace, type SpaceView } from "../../api";
 import {
+  AFTER_REMOVAL,
   LAST_BACKUP_COMPLETE,
   lastBackupText,
   REMOVAL_KEEPS,
@@ -53,6 +54,7 @@ export function RemoveSpaceDialog({
             ))}
           </ul>
           <p className="space-note">{REMOVAL_KEEPS}</p>
+          <p className="space-note">{AFTER_REMOVAL}</p>
           <p className="space-note">
             {withoutBackup
               ? "Tidak ada cadangan terakhir. Data yang belum tercadangkan tidak dapat dipulihkan oleh siapa pun."

@@ -42,10 +42,11 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 | `/etc/shiplite/dns-mode-spaces.json` | hanya ada jika server memiliki beberapa ruang: ruang pemilik mode DNS sebuah domain; tanpa catatan = ruang utama, `null` = tidak ada pemiliknya; `waiting` = pilihan ruang lain untuk domain yang sama (root, 600) |
 | `/etc/shiplite/backup.json` | penyimpanan cadangan dan kredensialnya (root, 600), dari `shiplite backup-setup` |
 | `/etc/shiplite/backup-kept.json` | hanya ada setelah penyimpanan diputuskan dari panel: kunci publik, `.env` ikut, retensi, endpoint, dan region, tanpa kredensial (root, 600) |
+| `/etc/shiplite/databases.json` | daftar database ruang utama beserta alamat dan kata sandinya (root, 600); belum ada = belum ada database |
 | `/etc/shiplite/github.json` | GitHub App milik pengguna beserta kuncinya (root, 600), dari panel |
 | `/var/lib/shiplite/github-pending.json` | hash `state` yang menunggu GitHub kembali, paling lama satu jam (root, 600) |
 | `/etc/shiplite/spaces.json` | daftar ruang: nama, jatah, izin domain, dan keadaan beku (root, 600); belum ada = hanya ruang utama |
-| `/etc/shiplite/spaces/<id ruang>/` | sambungan satu ruang: `github.json`, `dns.json`, `backup.json` (root, 700); ruang utama memakai berkas di atas |
+| `/etc/shiplite/spaces/<id ruang>/` | sambungan satu ruang: `github.json`, `dns.json`, `backup.json`, `databases.json` (root, 700); ruang utama memakai berkas di atas |
 | `/var/lib/shiplite/spaces/<id ruang>/` | catatan satu ruang, misalnya hasil backup terakhirnya (root, 700) |
 | `/etc/systemd/system/shiplite-<id ruang>.slice` | batas RAM, CPU, dan proses satu ruang (bagian 12) |
 
@@ -530,7 +531,10 @@ sudo shiplite db install <postgres|mariadb> [--setuju] | uninstall <postgres|mar
 sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--sandi]
 sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]   alamat dari stdin
 sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti] | unlink <nama> <aplikasi> [--simpan-variabel]
-sudo shiplite db remove <nama> --tanpa-cadangan | --lupakan   (--lupakan: yang gagal dihapus, tetap ada di server)
+sudo shiplite db backup <nama> | backups <nama> | backups --found | password <nama> | previous <nama> [database] [--until <waktu>]
+sudo shiplite db verify <nama> [latest|berkas] [--key-file <berkas>] | auto-backup <nama> on|off
+sudo shiplite db restore <nama> [latest|berkas] [--key-file <berkas>] [--as <nama baru>] [--tls …] [--ca <berkas>]
+sudo shiplite db remove <nama> [--without-backup | --lupakan]   (--lupakan: yang gagal dihapus, tetap ada di server)
                                                        (--space <ruang> selain pada install dan uninstall)
 ```
 
@@ -656,9 +660,10 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   sebagai peringatan; basis data yang tercantum dengan jalurnya sendiri membuat backup gagal. Tanpa WAL, app menunggu untuk
   menulis selama basis datanya disalin. Basis data di folder `shared` yang tidak tercantum disebut di peringatan, kecuali yang
   ada di folder cache, log, dan sesi. Peringatan tampil di halaman Cadangan, dan ringkasan harian menyebut app-nya.
-- **Batas:** satu arsip paling besar 256 MB sesudah dikompresi. Backup yang akan melewatinya, atau yang salinannya tidak muat
-  di disk server, ditolak sebelum ada yang disalin. Salinan sementaranya memakai dua kali ukuran data (basis data tiga kali)
-  di `/var/tmp`.
+- **Batas:** arsip diunggah dan diunduh bertahap (bagian 8 MB), sehingga ukurannya hanya dibatasi disk server dan 64 GB per
+  arsip. Backup yang salinannya tidak muat di disk server ditolak sebelum ada yang disalin. Salinan sementaranya memakai dua
+  kali ukuran data (basis data tiga kali) di `/var/tmp`. Sisa unggahan yang terputus dibersihkan pada pencadangan berikutnya,
+  jika sudah lebih tua dari sehari.
 - **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**; isi backup di R2 tidak bisa
   dibaca dari server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan sekali saat
   setup dan hanya dipakai untuk restore/verify; simpan di password manager. Dari panel, kunci privat dibuat dan tetap
@@ -673,9 +678,20 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
 - **Ruang:** backup malam mengerjakan semua ruang bergantian, masing-masing ke penyimpanan dan dengan kunci publiknya
   sendiri. Ruang tanpa penyimpanan dilewati; ruang yang gagal tidak menghentikan yang lain, tetapi hasil akhirnya tetap
   gagal. Yang paling lama tidak selesai dikerjakan lebih dahulu. `backup-now` dan `dns-sync` tanpa nama app hanya untuk
-  ruang utama, atau ruang di `--space`. Nama objek ruang utama `apps/<app>/…`, ruang lain `spaces/<id ruang>/apps/<app>/…`, supaya dua ruang dengan
-  bucket yang sama tidak saling menghapus. Untuk memulihkan ruang lain di server baru (id-nya berbeda), pindahkan dulu
-  objeknya ke folder id yang baru.
+  ruang utama, atau ruang di `--space`. Nama objek ruang utama `apps/<app>/…` dan `databases/<id>/…`, ruang lain
+  `spaces/<id ruang>/apps/<app>/…` dan `spaces/<id ruang>/databases/<id>/…`, supaya dua ruang dengan bucket yang sama
+  tidak saling menghapus.
+- **Memulihkan ruang yang sudah dihapus**, atau ruang lain di server baru (id-nya berbeda): salin dulu
+  `spaces/<id lama>/apps/` dan `spaces/<id lama>/databases/` ke `spaces/<id baru>/` di penyimpanan, dan atur penyimpanan
+  ruang baru itu dengan kunci publik yang lama. Aplikasi lalu dipulihkan seperti biasa. Database hanya dari terminal,
+  selalu sebagai database baru, dan layanannya harus sudah terpasang:
+
+  ```bash
+  sudo shiplite db backups --found --space <ruang>       # ID, jumlah, waktu terbaru, ukuran; namanya terenkripsi
+  sudo shiplite db verify <id> latest --key-file <berkas> --space <ruang>      # menampilkan nama dan versinya
+  sudo shiplite db restore <id> latest --as <nama baru> --key-file <berkas> --space <ruang>
+  sudo shiplite db link <nama baru> <aplikasi> --ganti   # variabelnya diisi lagi dan aplikasinya dimulai ulang
+  ```
 
 **Setup (sekali):** buat bucket R2 (tanpa akses publik) dan API token **Object Read & Write** khusus bucket
 itu, lalu:
@@ -686,6 +702,8 @@ sudo shiplite backup-setup        # endpoint/account ID, bucket, Access Key ID, 
 sudo shiplite backup-now          # backup pertama
 sudo shiplite backup-status
 ```
+
+Penyimpanan yang memiliki region, seperti AWS S3, memerlukan `--region <region>` (di panel: isian Region); R2 tidak.
 
 Kredensial disimpan di `/etc/shiplite/backup.json` (root, 600). Ganti kredensial tanpa ganti kunci:
 `sudo shiplite backup-setup --keep-key`. Server baru dengan kunci lama: `--public-key spb-pub-…`.
@@ -711,7 +729,8 @@ Backup dari waktu folder `shared` masih berbeda juga ditolak tanpa mengubah data
 yang aktif. Pesannya menyebut berkasnya dan urutan perintah untuk memulihkannya.
 
 **VM hilang total:** install platform → `sudo shiplite register <nama>` → `sudo shiplite backup-setup --public-key …`
-→ `sudo shiplite backup-restore <nama> --with-env` → deploy ulang (Re-run job di GitHub).
+→ `sudo shiplite backup-restore <nama> --with-env` → pulihkan databasenya (langkah **Database** di **Pindah VM**, bagian 10)
+→ deploy ulang (Re-run job di GitHub).
 
 ## 8. Memperbarui platform
 
@@ -752,10 +771,31 @@ yang sama (PostgreSQL, MySQL, MariaDB, atau Redis dari paket Ubuntu), kalau ada.
   dapat ditolak. Penyebabnya ada di `sudo shiplite logs <nama>`.
 
 **Sesudah memperbarui dari 0.6.1** tidak ada app yang di-restart, dan tidak ada layanan database yang dipasang sebelum Anda
-memintanya. **Isi database belum dicadangkan di versi ini:** cadangan app dan backup malam tidak memuatnya.
+memintanya.
+
+**Cadangan database.** Jika penyimpanan cadangan ruangnya sudah diatur, backup malam memuat database buatan Shiplite dan
+database di server ini yang dihubungkan, juga yang dihubungkan di 0.7.0-rc.2. Database di layanan lain hanya jika dipilih di
+panel. Satu berkas cadangan paling besar 64 GB. PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat
+dicadangkan. Memulihkan mengisi database baru lalu mengalihkan aplikasinya; database sebelumnya disimpan 7 hari.
+`db remove` membuat cadangan terakhir lebih dahulu (kecuali `--without-backup`), dan hasilnya dapat dipulihkan dengan
+`db restore <id> --as <nama baru>`. Aplikasi yang terhubung ke database tetap tidak dapat dipindahkan ke ruang lain.
+Jika pemulihan gagal di sebuah trigger yang menulis pesan galatnya sendiri, nilai tanpa tanda kutip di pesan itu dapat muncul
+di log pekerjaan ruang yang sama.
+
+**Kembali ke 0.7.0-rc.2:** pastikan dahulu tidak ada pekerjaan atau backup malam yang sedang berjalan. Perintah ini tidak
+boleh menampilkan apa pun:
+
+```bash
+systemctl list-units --no-legend --state=active,activating,deactivating 'shiplite-job-*' shiplite-backup.service
+```
+
+Di sana database tidak dicadangkan, dan menghapus database meninggalkan database sebelumnya di server. Hapus database hanya
+sesudah kembali ke versi ini. Daftar database yang sudah dihapus hilang begitu backup berjalan di rc.2. Cadangannya tetap ada
+di penyimpanan; sesudah kembali ke versi ini, `sudo shiplite db backups --found` menampilkannya.
 
 **Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
-tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Jalur ini diuji oleh
+tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Database tidak
+dicadangkan di 0.6. Jalur ini diuji oleh
 `release/e2e-upgrade.sh`. Selama memakai 0.6.1:
 
 - **Jangan hapus ruang yang masih memiliki database.** 0.6.1 tidak mengenal daftarnya, jadi catatan dan kata sandinya ikut
@@ -992,12 +1032,31 @@ yang baru dibuang dan saat app dihapus. Mode tetap tersimpan setelah app dihapus
    pertama**: `sudo shiplite dns-manual <domain>` untuk tiap domain, atau salin `/etc/shiplite/dns-modes.json` dari server
    lama (root, 600). Tanpa itu domain tersebut dianggap otomatis. Lalu register + deploy semua app, pulihkan data.
    Deploy di sini **tidak** memindahkan trafik (origin tidak diubah; muncul peringatan "server lain").
-2. Salin storage sertifikat Caddy dari server lama (`/var/lib/caddy/.local/share/caddy`, milik user `caddy`).
+2. **Database** buatan Shiplite tidak ikut dalam data aplikasi. Kalau server lama masih hidup, hentikan dahulu aplikasi yang
+   menulis ke database itu, lalu buat cadangan terakhir di sana: `sudo shiplite db backup <nama>`. Di server baru,
+   penyimpanan cadangannya harus sudah diatur dengan kunci lama (`sudo shiplite backup-setup --public-key spb-pub-…`,
+   ditambah `--region <region>` untuk penyimpanan seperti AWS S3), lalu:
+
+   ```bash
+   sudo shiplite db backups --found                                    # ID, jumlah, waktu terbaru, dan ukuran
+   sudo shiplite db install <postgres|mariadb>                         # layanan yang dipakai di server lama
+   sudo shiplite db verify <id> latest --key-file <berkas>             # menyebut nama, jenis, dan versinya
+   sudo shiplite db restore <id> --as <nama> --key-file <berkas>       # selalu menjadi database baru
+   sudo shiplite db link <nama> <aplikasi> --ganti                     # isi ulang variabel, mulai ulang aplikasi
+   ```
+
+   `--found` menampilkan cadangan database yang tidak dikenal server ini, juga milik ruang yang sudah dihapus. Nama database
+   hanya ada di dalam berkas yang terenkripsi, jadi daftar itu hanya memuat ID. Untuk memilih cadangan yang lebih lama, lihat
+   `sudo shiplite db backups <id>` dan tulis nama berkasnya sesudah ID. Untuk ruang selain ruang utama, salin dahulu
+   `spaces/<id lama>/databases/` ke `spaces/<id baru>/databases/` di penyimpanan dan tambahkan `--space <ruang>`. Database
+   hasil pemulihan mendapat ID dan folder cadangan baru; folder lama tidak diubah atau dihapus oleh Shiplite. Panel tidak
+   menampilkan cadangan ini. Database di layanan lain (`db connect`) cukup dihubungkan lagi.
+3. Salin storage sertifikat Caddy dari server lama (`/var/lib/caddy/.local/share/caddy`, milik user `caddy`).
    Sebelum cutover server baru tidak bisa menerbitkan sertifikat sendiri, karena challenge dijawab server lama.
-3. Cutover: `sudo shiplite dns-origin` di server baru, ketik `PINDAH`. Perintah ini menolak kalau sertifikat domain
+4. Cutover: `sudo shiplite dns-origin` di server baru, ketik `PINDAH`. Perintah ini menolak kalau sertifikat domain
    app belum ada, atau kalau zone itu punya domain app yang belum di-deploy di server ini (`--force` untuk tetap
    lanjut). Batal pindah: jalankan `sudo shiplite dns-origin` di server lama.
-4. Domain manual dengan record sendiri tidak ikut pindah: ubah record `A`-nya ke IP server baru di penyedia DNS-nya.
+5. Domain manual dengan record sendiri tidak ikut pindah: ubah record `A`-nya ke IP server baru di penyedia DNS-nya.
 
 ## 11. Runtime bahasa
 
@@ -1126,14 +1185,17 @@ ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
   - **Jika terputus,** jalankan sekali lagi. Pesannya di panel menyebut apakah penghapusan sudah dimulai.
   - **Secret `DEPLOY_*`** dapat tertinggal di repositori jika penghapusan dimatikan tepat setelah sebuah app terhapus. Kuncinya
     sudah tidak berlaku; hapus sendiri di GitHub.
-- **Batas waktu dari panel:** menghapus ruang 3 jam; membekukan, mencairkan, dan memindahkan app 30 menit. Dari terminal tidak
-  ada batas waktu.
+- **Batas waktu dari panel:** menghapus ruang 3 jam, atau 12 jam jika ruang itu memiliki database; membekukan, mencairkan,
+  dan memindahkan app 30 menit. Dari terminal tidak ada batas waktu.
 - **Domain** yang sama dengan milik ruang lain, induknya, atau anaknya ditolak saat didaftarkan dan saat deploy: tanpa aturan
   ini, orang lain dapat memasang halaman palsu di subdomain Anda. Sesama subdomain (`toko.example.com` dan
   `blog.example.com`) tetap boleh. Pengelola dapat mengizinkan domain di atas atau di bawah domain ruang lain, di halaman
   ruangnya atau dengan `space domain allow`. Domain yang sama persis tidak dapat dipakai dua ruang. Akhiran umum seperti
   `co.id`, `web.id`, dan `co.uk` tidak dapat menjadi domain app, juga di server yang tidak dibagi. Daftarnya hanya memuat
   yang lazim.
+- **Satu database hanya dapat tercatat sekali di server ini,** juga database di layanan lain (`db connect`). Jika penolakannya
+  tidak terduga, pengelola server mencari catatan itu di ruang lain (`db list --space <ruang>`) dan mengeluarkannya
+  dari daftar dengan `db remove <nama> --space <ruang>`; database di layanan lain itu sendiri tidak dihapus.
 - **Mode DNS** disimpan per ruang, paling banyak 500 domain di setiap ruang. Jika beberapa ruang memilih mode untuk domain
   yang sama, yang berlaku adalah pilihan ruang yang melayaninya.
 - **Galat `caddy validate`** di log app hanya memuat baris tentang situs app itu; selengkapnya di `journalctl -t shiplite`.

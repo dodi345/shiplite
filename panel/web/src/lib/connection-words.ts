@@ -13,7 +13,7 @@ const PURPOSE: Record<AccountKind | "access", string> = {
   cloudflare:
     "Membuat catatan DNS setiap domain. Tanpa Cloudflare, catatan tersebut dibuat sendiri.",
   storage:
-    "Menyimpan salinan data aplikasi di luar server ini. Tanpa penyimpanan, data tidak dicadangkan.",
+    "Menyimpan salinan data aplikasi dan database di luar server ini. Tanpa penyimpanan, data tidak dicadangkan.",
   access:
     "Lapisan masuk tambahan untuk panel. Tanpa Access, panel dilindungi kata sandi dan kode 2FA.",
 };

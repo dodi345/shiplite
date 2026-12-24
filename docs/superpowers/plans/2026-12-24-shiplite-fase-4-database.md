@@ -46,9 +46,9 @@
 
 Permintaan pemilik 2026-12-24: dibagi tiga. Setiap bagian dapat dipakai sendiri, menjadi satu commit dan satu rilis kandidat, dan dimulai hanya dengan izin pemilik. Pelaksana hanya mengerjakan langkah milik bagian yang sedang berjalan.
 
-**Keadaan 2026-12-24:** bagian 1 selesai dikerjakan, ditinjau, dan diuji di laptop; belum dirilis. Bagian 2 dan 3 belum dimulai.
+**Keadaan 2026-12-25:** bagian 1 dirilis sebagai `v0.7.0-rc.1`; `v0.7.0-rc.2` hanya memuat perbaikan tampilan dan sertifikat. Bagian 2 selesai dikerjakan, ditinjau, dan diuji di laptop, dan menjadi kandidat `rc.3`. Bagian 3 belum dimulai dan menjadi kandidat berikutnya.
 
-| Task | Bagian 1: aplikasi dengan database berjalan (`rc.1`) | Bagian 2: datanya aman (`rc.2`) | Bagian 3: data lama masuk dan sisanya (`rc.3`) |
+| Task | Bagian 1: aplikasi dengan database berjalan (`rc.1`) | Bagian 2: datanya aman (`rc.3`) | Bagian 3: data lama masuk dan sisanya (`rc.4`) |
 |---|---|---|---|
 | 1 | | semua | |
 | 2 | semua; `databases.json` langsung memuat `previous` dan `pending`, supaya bentuknya tidak berubah | | |

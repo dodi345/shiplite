@@ -41,6 +41,7 @@ let now: number;
 let store: Store;
 let metrics: MonitorStore;
 let apps: App[];
+let databaseBackups: Record<string, unknown>[];
 let spaces: { id: string; name: string; frozen?: boolean }[];
 let usage: Usage[] | Error;
 /** Ports that do not answer. */
@@ -109,6 +110,7 @@ beforeEach(() => {
     app("warta", BLOG, 4303),
   ];
   usage = [];
+  databaseBackups = [];
   down = new Set();
   badCerts = new Set();
   sent = [];
@@ -136,6 +138,7 @@ function makeMonitor(overrides: Partial<MonitorDeps> = {}, channels = serverChan
         if (usage instanceof Error) throw usage;
         return structuredClone(usage) as T;
       }
+      if (request.op === "db-health") return structuredClone({ backups: databaseBackups }) as T;
       return structuredClone(apps) as T;
     },
   };
@@ -202,6 +205,7 @@ describe("audience", () => {
       crash: "space",
       deploy: "space",
       backup: "space",
+      "db-backup": "space",
       cert: "space",
       runtime: "space",
       "quota-ram": "both",
@@ -949,5 +953,47 @@ describe("alerts in the panel", () => {
     expect(keys(["main"], false)).toEqual([]);
     expect(performance.now() - started).toBeLessThan(500);
     expect(keys([BLOG], false)).toHaveLength(100);
+  });
+});
+
+describe("database backups", () => {
+  const failed = (space: string, id: string, name: string) => ({
+    space,
+    id,
+    name,
+    ok: false,
+    at: "2026-12-23T00:00:00.000Z",
+    lastSuccessAt: null,
+    error: "ditolak",
+  });
+
+  it("goes to its space only, keeps its alert between rounds, and names no other space", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, { telegram: null, discordWebhookUrl: webhook("blog") });
+    databaseBackups = [failed(TOKO, "dtoko0001", "toko"), failed(BLOG, "dblog0001", "warta")];
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    expect(sentTo("1")).toEqual(["🔴 Cadangan database toko gagal"]);
+    expect(sentTo("blog")).toEqual(["🔴 Cadangan database warta gagal"]);
+    expect(sentTo("9")).toEqual([]);
+    const toko = texts.find((text) => text.includes("database toko")) ?? "";
+    expect(toko).toContain(`${ORIGIN}/databases/dtoko0001`);
+    expect(toko).not.toMatch(/Blog Siti|warta|s2blog/);
+    expect(openKeys()).toEqual([
+      ["db-backup:dblog0001", BLOG],
+      ["db-backup:dtoko0001", TOKO],
+    ]);
+  });
+
+  it("closes without a message while its space is frozen", async () => {
+    store.saveChannels(TOKO, telegram("1"));
+    databaseBackups = [failed(TOKO, "dtoko0001", "toko")];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    spaces = spaces.map((space) => ({ ...space, frozen: space.id === TOKO }));
+    store.syncSpaces(spaces.map((space) => ({ frozen: false, ...space })));
+    await minutes(monitor, 2);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1")).toHaveLength(1);
   });
 });

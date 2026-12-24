@@ -10,6 +10,7 @@ import {
   agentAppListSchema,
   backupDisconnectSchema,
   connectionTestSchema,
+  databaseHealthSchema,
   dnsDisconnectSchema,
   domainCheckSchema,
   domainModeSchema,
@@ -30,6 +31,7 @@ import { deployKeySchema } from "../src/http/apps.js";
 import { configuredSchema } from "../src/http/connections.js";
 import { envChangeSchema, type Job, jobSchema } from "../src/http/context.js";
 import {
+  databaseBackupFilesSchema,
   databaseChangeSchema,
   databaseListSchema,
   databaseNameSchema,
@@ -83,6 +85,7 @@ const COMMAND = { type: "app-exec", name: "kedai", args: { command: "node cli.js
 /** Stored before the table runs: one database made here, and one connected. */
 const CREATED_DB = "dtoko0001";
 const CONNECTED_DB = "dtoko0002";
+const DB_KEY = `databases/${CREATED_DB}/2026-12-21T20-00-03Z.tar.gz.spb`;
 const CONNECTION = {
   engine: "postgres",
   host: "db.example.com",
@@ -185,12 +188,17 @@ async function openEngine() {
     previous: [],
     pending: null,
   });
+  const previous = {
+    connection: { ...MADE, database: "toko_0" },
+    until: "2027-12-22T00:00:00.000Z",
+  };
   await updateDatabases({ paths: spacePaths(env.paths, toko), sys: fake.sys }, () => [
-    stored(CREATED_DB, "toko", "created"),
+    { ...stored(CREATED_DB, "toko", "created"), previous: [previous] },
     stored(CONNECTED_DB, "lama", "connected"),
   ]);
   // Every space but main has its own folder in the bucket.
   objects.set(`spaces/${toko}/${KEY}`, Buffer.alloc(200, 1));
+  objects.set(`spaces/${toko}/${DB_KEY}`, Buffer.alloc(200, 1));
   const manifestOf = (name: string, port: number) =>
     helpers.nodeManifest(name, { port, required_env: name === "kedai" ? ["A"] : [] });
   const ship = (name: string, port: number, sha: string, title?: string) => {
@@ -511,6 +519,9 @@ const ROWS: Row[] = [
     connection: CONNECTION,
     backup: false,
   }),
+  row("db-health", databaseHealthSchema, {}, WHOLE),
+  row("db-backup-list", databaseBackupFilesSchema, { id: CREATED_DB }),
+  row("db-backup-header", z.object({ header: text }), { id: CREATED_DB, key: DB_KEY }),
   row("db-forget", forgottenSchema, { id: CONNECTED_DB }),
   row("github-disconnect", githubDisconnectSchema),
   row("github-status", githubStatusSchema, {}, about("disconnected")),
@@ -536,6 +547,11 @@ const JOBS: JobRow[] = [
   { type: "db-uninstall", args: () => ({ engine: "postgres" }), server: true },
   { type: "db-tools", args: () => ({ tool: "mariadb-client" }) },
   { type: "db-remove", args: () => ({ id: CREATED_DB, name: "toko lama", withoutBackup: true }) },
+  { type: "db-backup", args: () => ({ id: CREATED_DB }) },
+  { type: "db-verify", args: () => ({ id: CREATED_DB, key: DB_KEY }), fileKey: FILE_KEY },
+  { type: "db-restore", args: () => ({ id: CREATED_DB, key: DB_KEY }), fileKey: FILE_KEY },
+  { type: "db-switch", args: () => ({ id: CREATED_DB, database: "toko_0" }) },
+  { type: "db-password", args: () => ({ id: CREATED_DB }) },
   { type: "app-exec", name: "kedai", args: () => COMMAND.args },
   { type: "app-remove", name: "kedai", args: () => ({ purge: false, removeSecrets: false }) },
   { type: "github-setup", name: "kedai", args: () => ({ repo: REPO, manifest: {} }) },

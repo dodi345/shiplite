@@ -28,6 +28,7 @@ const CONNECTION = {
 };
 const VARIABLES = [{ name: "DATABASE_URL", part: "url" }];
 const DB = "/api/databases/dtoko0001";
+const DB_BACKUP = "databases/dtoko0001/2026-12-20T20-00-03Z.tar.gz.spb";
 
 type Row = {
   scope: Scope;
@@ -196,6 +197,28 @@ const MATRIX: Record<string, Row> = {
     path: `${DB}/remove`,
     body: { name: "toko", withoutBackup: true },
   },
+  "GET /api/databases/:id/backups": { scope: "space", path: `${DB}/backups` },
+  "GET /api/databases/:id/backups/header": {
+    scope: "space",
+    path: `${DB}/backups/header?key=${encodeURIComponent(DB_BACKUP)}`,
+  },
+  "POST /api/databases/:id/backups": { scope: "space", path: `${DB}/backups` },
+  "POST /api/databases/:id/backups/verify": {
+    scope: "space",
+    path: `${DB}/backups/verify`,
+    body: { key: DB_BACKUP, fileKey: FILE_KEY },
+  },
+  "POST /api/databases/:id/backups/restore": {
+    scope: "space",
+    path: `${DB}/backups/restore`,
+    body: { key: DB_BACKUP, fileKey: FILE_KEY },
+  },
+  "POST /api/databases/:id/previous": {
+    scope: "space",
+    path: `${DB}/previous`,
+    body: { database: "toko_0" },
+  },
+  "POST /api/databases/:id/password": { scope: "space", path: `${DB}/password` },
   "GET /api/metrics/server": { scope: "manager", path: "/api/metrics/server?range=24h" },
   "POST /api/alerts/test": { scope: "manager", ok: 400 },
   "GET /api/doors": { scope: "manager" },

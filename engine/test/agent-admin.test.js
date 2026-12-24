@@ -15,13 +15,14 @@ import { generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
 import { objectKey, readBackupConfig, writeBackupConfig } from "../lib/backup.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
+import { updateDatabases } from "../lib/databases.js";
 import { appComment, writeDnsConfig } from "../lib/dns.js";
 import { readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { PANEL_ENV_KEYS } from "../lib/envfile.js";
 import { appPaths, createAppAccount, writeAppOrigin } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
-import { createTestEnv, fakeApt, fakeCloudflare, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeApt, fakeCloudflare, fakeSystem, holdLock, nodeManifest, withStreams } from "./helpers.js";
 
 const IP = "203.0.113.10";
 const TOKEN = "cf-token-rahasia-123";
@@ -76,14 +77,14 @@ const read = (/** @type {string} */ file) => fs.readFileSync(file, "utf8");
 function fakeS3() {
   /** @type {Map<string, Buffer>} */
   const objects = new Map();
-  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ ({
+  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ (withStreams({
     putObject: async (/** @type {string} */ key, /** @type {Buffer} */ data) => void objects.set(key, Buffer.from(data)),
     getObject: async (/** @type {string} */ key) => objects.get(key),
     getRange: async (/** @type {string} */ key, /** @type {number} */ start, /** @type {number} */ end) => objects.get(key)?.subarray(start, end + 1),
     deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
     listObjects: async (/** @type {string} */ prefix) =>
       [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, data]) => ({ key, size: data.length, lastModified: "" })),
-  }));
+  })));
   return { objects, client };
 }
 
@@ -103,7 +104,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 53);
+    assert.equal(ADMIN_OPERATIONS.length, 56);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };
@@ -516,6 +517,40 @@ describe("server, DNS, cadangan, runtime", () => {
     assert.deepEqual((await call({ op: "backup-list", name: "words" }, undefined, { s3: () => refused })).response, { ok: false, error: "ditolak (403)" });
   });
 
+  it("db-backup-list, db-backup-header, and the jobs with the key and the target of a restore", async () => {
+    configureBackup();
+    const id = "dtoko0001";
+    const url = "postgres://pemilik:s%40ndi-luar@db.example.test/luar";
+    /** @type {import("../lib/databases.js").Connection} */
+    const connection = { engine: "postgres", host: "db.example.test", port: 5432, database: "luar", user: "pemilik", password: "s@ndi-luar", tls: "off", ca: null, options: "" };
+    const { sys } = fakeSystem();
+    await updateDatabases({ paths: env.paths, sys }, () => [{ id, name: "arsip", origin: "connected", connection, backup: true, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null }]);
+    const s3 = fakeS3();
+    const extra = { s3: () => s3.client };
+    const key = `databases/${id}/2026-12-24T03-00-00Z.tar.gz.spb`;
+    const content = crypto.randomBytes(100);
+    s3.objects.set(key, content);
+    assert.deepEqual((await call({ op: "db-backup-list", id }, undefined, extra)).response, { ok: true, data: [{ key, file: path.basename(key), at: "2026-12-24T03:00:00.000Z", bytes: 100 }] });
+    assert.deepEqual((await call({ op: "db-backup-header", id, key }, undefined, extra)).response, { ok: true, data: { header: content.subarray(0, HEADER_LENGTH).toString("base64") } });
+    for (const bad of [undefined, 5, key.replace(id, "dlain0001"), `databases/${id}/../x`]) assert.equal((await call({ op: "db-backup-header", id, key: bad }, undefined, extra)).response.ok, false, String(bad));
+
+    const fileKey = FILE_KEY.toString("base64url");
+    const target = url.replace("/luar", "/baru").replace("s%40ndi-luar", "s%40ndi-tujuan");
+    for (const [request, ok] of /** @type {[object, boolean][]} */ ([
+      [{ type: "db-restore", args: { id, key }, fileKey }, false],
+      [{ type: "db-restore", args: { id, key }, connection: { url: target } }, false],
+      [{ type: "db-restore", args: { id, key }, fileKey, connection: { url: "bukan alamat s@ndi-tujuan" } }, false],
+      [{ type: "db-verify", args: { id, key }, fileKey, connection: { url: target } }, false],
+      [{ type: "db-restore", args: { id, key }, fileKey, connection: { url: target } }, true],
+    ])) {
+      const { response, fake, log } = await call({ op: "job-start", ...request, actor: "budi" }, undefined, extra);
+      assert.equal(response.ok, ok, `${JSON.stringify(request)}: ${response.error}`);
+      for (const secret of [fileKey, "ndi-tujuan", "ndi-luar"]) assert.ok(!`${JSON.stringify(response)}${log}${fake.calls.join()}`.includes(secret), secret);
+    }
+    const [record] = fs.readdirSync(env.paths.jobs).filter((name) => /^\d/.test(name)).map((name) => fs.readFileSync(path.join(env.paths.jobs, name, "job.json"), "utf8"));
+    assert.ok(record !== undefined && !/ndi-tujuan|db\.example/.test(record), record);
+  });
+
   it("list dan status membawa bahasa, framework, dan repositori", async () => {
     addApp("lama");
     addApp("words", nodeManifest("words", { port: 4301 }));
@@ -819,7 +854,7 @@ describe("sambungan dan domain", () => {
     const kept = () => [env.paths.dnsConfig, env.paths.backupConfig].map((file) => fs.existsSync(file));
     for (const [op, types] of /** @type {[string, string[]][]} */ ([
       ["dns-disconnect", ["dns-sync", "dns-origin", "app-remove"]],
-      ["backup-disconnect", ["backup-now", "backup-verify", "backup-restore"]],
+      ["backup-disconnect", ["backup-now", "backup-verify", "backup-restore", "db-backup", "db-verify", "db-restore", "db-remove"]],
     ])) {
       for (const type of types) {
         running(type);

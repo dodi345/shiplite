@@ -38,7 +38,7 @@ const domainModeBody = z.object({ mode: domainModes });
 const domainModesBody = z.object({ modes: domainDnsList });
 const dnsOriginSchema = z.object({ confirm: z.literal("PINDAH"), force: z.boolean() });
 /** base64url dari tepat 32 byte, dalam bentuk bakunya. */
-const fileKeySchema = z
+export const fileKeySchema = z
   .string()
   .length(43)
   .refine((value) => {

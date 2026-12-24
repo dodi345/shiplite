@@ -19,7 +19,7 @@ import { platformPaths, realRun } from "../lib/system.js";
  * @property {string | null} [pythonVersion] output `python3.x --version`; null = tidak terpasang
  * @property {(unit: string) => string} [activeState] hasil `systemctl is-active` per unit
  * @property {(unit: string) => number} [restarts] NRestarts (restart otomatis karena crash) per unit
- * @property {(cmd: string, args: string[]) => import("../lib/system.js").RunResult | undefined} [runHook] paksa hasil perintah tertentu (undefined = biasa)
+ * @property {(cmd: string, args: string[], opts?: any) => import("../lib/system.js").RunResult | undefined} [runHook] paksa hasil perintah tertentu (undefined = biasa)
  * @property {(cmd: string, args: string[], input: string, output: string | undefined, stop: (() => Promise<void>) | undefined) => Partial<import("../lib/system.js").RunResult> | Promise<Partial<import("../lib/system.js").RunResult>>} [pipe]
  *   answer of `sys.pipe`; input is all that was sent (default: a program that succeeds without output)
  */
@@ -51,7 +51,7 @@ export function fakeSystem(options = {}) {
   const sys = {
     run: (cmd, args, opts) => {
       calls.push([cmd, ...args].join(" "));
-      const forced = options.runHook?.(cmd, args);
+      const forced = options.runHook?.(cmd, args, opts);
       if (forced !== undefined) return forced;
       if (cmd === "tar" || cmd === "ssh-keygen") return realRun(cmd, args, opts);
       const ok = (/** @type {string} */ stdout = "") => ({ status: 0, stdout, stderr: "" });
@@ -519,6 +519,31 @@ export function fakeCloudflare(opts = {}) {
     records,
     calls,
     tokens,
+  };
+}
+
+/**
+ * The streaming calls of the storage client, for a fake one that has only putObject and getObject. They go through those
+ * two, also when a test puts others in their place later.
+ * @template {object} T
+ * @param {T} client
+ */
+export function withStreams(client) {
+  return {
+    /** @this {any} @param {string} key @param {AsyncIterable<Buffer>} source */
+    async uploadStream(key, source) {
+      const chunks = [];
+      for await (const chunk of source) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      await this.putObject(key, body);
+      return { bytes: body.length };
+    },
+    /** @this {any} @param {string} key @param {string} file */
+    async downloadTo(key, file) {
+      fs.writeFileSync(file, await this.getObject(key), { mode: 0o600, flag: "wx" });
+    },
+    abortUploads: async () => 0,
+    ...client,
   };
 }
 

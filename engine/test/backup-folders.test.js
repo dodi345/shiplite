@@ -4,17 +4,21 @@ import assert from "node:assert/strict";
 import { fork, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream/promises";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { restoreBackup, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
+import { gzipSync } from "node:zlib";
+import { objectKey, openBackup, requireUnpackedRoom, restoreBackup, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
 import { decryptFile, encryptFile, generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { deploy } from "../lib/deploy.js";
 import { appPaths } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
+import { createS3 } from "../lib/s3.js";
 import { realRun } from "../lib/system.js";
-import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 const MB = 1024 * 1024;
 const keys = generateBackupKeys();
@@ -34,12 +38,12 @@ afterEach(() => {
   env.cleanup();
 });
 
-const s3 = /** @type {any} */ ({
+const s3 = /** @type {any} */ (withStreams({
   putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => void objects.set(key, Buffer.from(body)),
   getObject: async (/** @type {string} */ key) => objects.get(key),
   deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
   listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" })),
-});
+}));
 
 /** The app "words". @param {string[]} backup @param {string[]} [folders] */
 async function setup(backup, folders = ["data"]) {
@@ -310,26 +314,124 @@ describe("databases in a folder of the backup", () => {
   });
 });
 
-describe("a backup that is too large", () => {
+describe("a large backup", () => {
   const noise = (/** @type {number} */ bytes) => crypto.randomBytes(bytes);
+  const workDir = () => path.join(env.paths.backupTmp, fs.readdirSync(env.paths.backupTmp)[0] ?? "");
+  /** Files in the work folder whose name ends so. @param {string} name */
+  const inWork = (name) => fs.readdirSync(workDir(), { recursive: true, encoding: "utf8" }).filter((file) => path.basename(file).endsWith(name));
 
-  it("is refused before anything is copied, with the largest part and what to do; text that shrinks is not", async () => {
-    await setup(["data/uploads", "data/small", "data/note.txt"]);
-    write("data/small/a", noise(MB));
-    write("data/note.txt", "x");
-    for (let i = 0; i < 4; i += 1) write(`data/uploads/${i}.jpg`, noise(MB));
-    const copy = mock.method(fs, "copyFileSync");
-    const refused = await backup({ maxArchiveBytes: 4 * MB });
-    assert.equal(
-      refused.error,
-      'isinya melebihi batas 4 MB setelah dikompresi. Bagian terbesar: data/uploads (4 MB). Keluarkan bagian itu dari "backup" di deploy.json, atau simpan berkas seperti itu di penyimpanan objek, misalnya Cloudflare R2',
-    );
-    assert.equal(copy.mock.callCount(), 0);
+  it("is uploaded in parts, downloaded and verified", async () => {
+    await setup(["data"]);
+    const file = path.join(shared, "data/video.bin");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, noise(20 * MB));
+    const stored = path.join(env.root, "stored");
+    fs.mkdirSync(stored);
+    /** @type {number[]} */
+    const sent = [];
+    // A storage that keeps the parts as files, so that nothing large is in memory.
+    const server = http.createServer(async (req, res) => {
+      const query = new URL(req.url ?? "", "http://x").searchParams;
+      const part = query.get("partNumber");
+      if (part !== null) {
+        const name = path.join(stored, part.padStart(3, "0"));
+        await pipeline(req, fs.createWriteStream(name));
+        sent.push(fs.statSync(name).size);
+        return void res.writeHead(200, { etag: `"${part}"` }).end();
+      }
+      req.resume();
+      if (req.method === "POST") return void res.end(query.has("uploads") ? "<UploadId>u1</UploadId>" : "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
+      if (query.has("uploads")) return void res.end();
+      const names = fs.readdirSync(stored).sort();
+      const total = sent.reduce((sum, bytes) => sum + bytes, 0);
+      if (query.has("list-type")) return void res.end(`<Contents><Key>${objectKey("words", new Date(0))}</Key><Size>${total}</Size></Contents>`);
+      res.writeHead(200, { "content-length": total });
+      await pipeline(async function* () {
+        for (const name of names) yield* fs.createReadStream(path.join(stored, name));
+      }, res);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+      const client = createS3({ endpoint: `http://127.0.0.1:${port}`, bucket: "b", accessKeyId: "a", secretAccessKey: "s" });
+      const result = await backup({ s3: () => client });
+      assert.deepEqual([result.error, result.warnings], [null, []]);
+      assert.ok((result.bytes ?? 0) > 20 * MB);
+      assert.equal(sent.reduce((sum, bytes) => sum + bytes, 0), result.bytes);
+      assert.deepEqual(sent.slice(0, -1), [8 * MB, 8 * MB]);
+      const { problems } = await verifyBackup({ paths: env.paths, sys: fakeSystem().sys }, client, "words", "latest", keys.privateKey);
+      assert.deepEqual(problems, []);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 
-    for (let i = 0; i < 4; i += 1) write(`data/uploads/${i}.jpg`, "a line of text that is there again and again\n".repeat(200_000));
-    const fits = await backup({ maxArchiveBytes: 4 * MB });
-    assert.deepEqual([fits.error, fits.warnings], [null, []]);
-    assert.ok(copy.mock.callCount() > 0);
+  it("an archive that changes or ends early while it is uploaded is no backup", async () => {
+    await setup(["data"]);
+    write("data/a.jpg", noise(MB));
+    assert.equal((await backup()).error, null);
+    /** @type {[string, (file: string) => void][]} */
+    const changes = [
+      ["shorter", (file) => fs.truncateSync(file, 500_000)],
+      ["longer", (file) => fs.appendFileSync(file, "more")],
+      ["other content", (file) => fs.writeFileSync(file, noise(fs.statSync(file).size))],
+    ];
+    for (const [what, change] of changes) {
+      const result = await backup({
+        s3: () => ({ ...s3, uploadStream: async (/** @type {string} */ key, /** @type {AsyncIterable<Buffer>} */ source) => {
+          return s3.uploadStream(key, (async function* () {
+            let count = 0;
+            for await (const chunk of source) {
+              yield chunk;
+              count += 1;
+              // The second one is the first of the archive itself.
+              if (count === 2) change(path.join(workDir(), inWork(".tar.gz")[0] ?? ""));
+            }
+          })());
+        } }),
+      });
+      assert.deepEqual([result.ok, result.key, result.error], [false, null, "arsip berubah selama diunggah"], what);
+      assert.equal(objects.size, 0);
+    }
+  });
+
+  it("one that is too large for the encryption is refused before anything is uploaded", async () => {
+    await setup(["data"]);
+    write("data/a.txt", "x");
+    let isAsked = false;
+    const { sys } = fakeSystem({ runHook: (cmd, args) => {
+      if (cmd !== "tar" || args[0] !== "-czf") return undefined;
+      // Only its length: nothing is written to the disk.
+      fs.writeFileSync(args[1] ?? "", "");
+      fs.truncateSync(args[1] ?? "", 2 ** 36);
+      return { status: 0, stdout: "", stderr: "" };
+    } });
+    const result = await backup({ sys, s3: () => ({ ...s3, uploadStream: async () => void (isAsked = true) }) });
+    assert.match(result.error ?? "", /^arsip cadangan berukuran 64,0 GB, melebihi batas 64 GB untuk satu berkas\. Bagian terbesar: data /);
+    assert.equal(isAsked, false);
+  });
+
+  it("whose contents do not fit on the disk is refused before it is unpacked, however small it is itself", async () => {
+    await setup(["data"]);
+    write("data/zeros", Buffer.alloc(60 * MB));
+    assert.ok(((await backup()).bytes ?? 0) < MB);
+    let free = 100 * MB;
+    mock.method(fs, "statfsSync", () => ({ bavail: free / 4096, bsize: 4096 }));
+    const made = mock.method(fs, "mkdirSync");
+    await assert.rejects(verify(), /^Error: ruang disk tidak cukup untuk membuka cadangan: isinya lebih dari 50 MB, tersedia 100 MB\. Kosongkan disk server$/);
+    assert.ok(!made.mock.calls.some(({ arguments: [dir] }) => path.basename(String(dir)) === "isi"));
+    assert.deepEqual(fs.readdirSync(env.paths.backupTmp), []);
+    free = 130 * MB;
+    assert.deepEqual((await verify()).problems, []);
+  });
+
+  it("requireUnpackedRoom: the number of bytes; a damaged archive is an error", async () => {
+    const file = path.join(env.root, "a.gz");
+    fs.writeFileSync(file, Buffer.concat([gzipSync(Buffer.alloc(3 * MB)), gzipSync(Buffer.alloc(MB))]));
+    assert.equal(await requireUnpackedRoom(file, env.root), 4 * MB);
+    fs.truncateSync(file, 100);
+    await assert.rejects(requireUnpackedRoom(file, env.root), /^Error: arsip tidak dapat dibaca: /);
   });
 
   it("of the copies, only those still needed are on the disk", async () => {
@@ -337,10 +439,6 @@ describe("a backup that is too large", () => {
     for (const name of ["a", "b", "c"]) database(`data/${name}.db`).close();
     /** @type {string[]} */
     const seen = [];
-    const inWork = (/** @type {string} */ name) => {
-      const [work = ""] = fs.readdirSync(env.paths.backupTmp);
-      return fs.readdirSync(path.join(env.paths.backupTmp, work), { recursive: true, encoding: "utf8" }).filter((file) => path.basename(file) === name || path.basename(file).endsWith(name));
-    };
     const result = await backup({
       snapshot: (source, target) => {
         seen.push(...inWork(".db").map((file) => path.dirname(file)));
@@ -348,7 +446,7 @@ describe("a backup that is too large", () => {
         return { ok: true };
       },
       s3: () => ({ ...s3, putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => {
-        assert.deepEqual([inWork(".db"), inWork("manifest.json"), inWork(".spb").length], [[], [], 1]);
+        assert.deepEqual([inWork(".db"), inWork("manifest.json"), inWork(".tar.gz").length, inWork(".spb")], [[], [], 1, []]);
         return s3.putObject(key, body);
       } }),
     });
@@ -359,10 +457,6 @@ describe("a backup that is too large", () => {
   it("nor does a snapshot that failed stay there, or in backup-verify the copy of a database that was checked", async () => {
     await setup(["data"]);
     for (const name of ["a", "b", "c"]) database(`data/${name}.db`).close();
-    const inWork = () => {
-      const [work = ""] = fs.readdirSync(env.paths.backupTmp);
-      return path.join(env.paths.backupTmp, work);
-    };
     /** @type {string[][]} */
     const before = [];
     const failing = await backup({
@@ -372,7 +466,7 @@ describe("a backup that is too large", () => {
         return { ok: false, error: "disk full" };
       },
       s3: () => ({ ...s3, putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => {
-        before.push(fs.readdirSync(path.join(inWork(), "snap")));
+        before.push(fs.readdirSync(path.join(workDir(), "snap")));
         return s3.putObject(key, body);
       } }),
     });
@@ -383,18 +477,18 @@ describe("a backup that is too large", () => {
     /** @type {number[]} */
     const checking = [];
     const verified = await verifyBackup({ paths: env.paths, sys: fakeSystem().sys, snapshot: () => {
-      checking.push(fs.readdirSync(inWork()).filter((name) => name.startsWith("cek-")).length);
+      checking.push(fs.readdirSync(workDir()).filter((name) => name.startsWith("cek-")).length);
       return { ok: true };
     } }, s3, "words", "latest", keys.privateKey);
     assert.deepEqual([verified.problems, checking], [[], [1, 1, 1]]);
   });
 
-  it("the log of a database, which keeps its largest size, is not in the backup and does not count for the limit", async () => {
+  it("the log of a database, which keeps its largest size, is not in the backup", async () => {
     await setup(["data"]);
     database("data/app.db", "words", "PRAGMA journal_mode = WAL;").close();
     write("data/app.db-wal", noise(5 * MB));
-    const fits = await backup({ maxArchiveBytes: 4 * MB });
-    assert.deepEqual([fits.error, fits.warnings], [null, []]);
+    const made = await backup();
+    assert.deepEqual([made.error, made.warnings], [null, []]);
     assert.deepEqual(fs.readdirSync(path.join((await unpacked()).dir, "files/data")), ["app.db"]);
 
     // Listed by its own path, only the database itself is copied: twice, and its snapshot.
@@ -440,11 +534,34 @@ describe("a backup that is too large", () => {
     const now = performance.now.bind(performance);
     let calls = 0;
     mock.method(performance, "now", () => now() + (calls++ > 6 ? 61_000 : 0));
+    let free = 0;
+    mock.method(fs, "statfsSync", () => ({ bavail: free / 4096, bsize: 4096 }));
     const copy = mock.method(fs, "copyFileSync");
-    assert.match((await backup({ maxArchiveBytes: 4 * MB })).error ?? "", /^isinya melebihi batas 4 MB/);
+    for (free of [0, 4 * MB, 10 * MB]) {
+      calls = 0;
+      assert.match((await backup()).error ?? "", /^ruang disk tidak cukup untuk membuat cadangan/, String(free));
+    }
     assert.equal(copy.mock.callCount(), 0);
     calls = 0;
-    assert.deepEqual((await backup()).warnings, ["pemeriksaan isi folder data dihentikan sesudah 60 detik, sehingga basis data SQLite di dalamnya mungkin disalin sebagai berkas biasa"]);
+    free = 21 * MB;
+    const { error, warnings } = await backup();
+    assert.deepEqual([error, warnings], [null, ["pemeriksaan isi folder data dihentikan sesudah 60 detik, sehingga basis data SQLite di dalamnya mungkin disalin sebagai berkas biasa"]]);
+  });
+
+  it("is only downloaded when the disk has room for it and for the archive in it, and neither stays beside the contents", async () => {
+    await setup(["data"]);
+    write("data/a.jpg", noise(3 * MB));
+    await backup();
+    let free = 11 * MB;
+    const disk = mock.method(fs, "statfsSync", () => ({ bavail: free / 4096, bsize: 4096 }));
+    await assert.rejects(verify(), /^Error: ruang disk tidak cukup untuk membuka cadangan: perlu 13 MB, tersedia 11 MB\. Kosongkan disk server$/);
+    assert.deepEqual(fs.readdirSync(env.paths.backupTmp), []);
+    free = 13 * MB;
+    assert.deepEqual((await verify()).problems, []);
+    disk.mock.restore();
+    const opened = await openBackup({ paths: env.paths, sys: fakeSystem().sys }, s3, "words", "latest", keys.privateKey);
+    assert.deepEqual(fs.readdirSync(opened.work), ["isi"]);
+    fs.rmSync(opened.work, { recursive: true });
   });
 });
 

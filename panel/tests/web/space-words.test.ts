@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { JobView, SpaceView } from "../../web/src/api";
 import {
+  AFTER_REMOVAL,
   appState,
   belowUse,
   changedLimits,
   freezeWaits,
   invitationText,
+  LAST_BACKUP_COMPLETE,
   lastBackupText,
   leaveChoices,
   leftText,
@@ -468,6 +470,7 @@ describe("removing a space", () => {
     expect(effects).toMatch(/data dan variabel/);
     expect(effects).toMatch(/GitHub, Cloudflare/);
     expect(effects).toMatch(/budi/);
+    expect(effects).toContain("Database yang dibuat di ruang ini");
     expect(removalEffects(space({ apps: [], members: [] })).join("\n")).not.toMatch(
       /undefined|budi/,
     );
@@ -477,8 +480,17 @@ describe("removing a space", () => {
     expect(removalEffects(space()).join("\n")).toContain("Record DNS yang dibuat Shiplite");
     // Without apps there are none.
     expect(removalEffects(space({ apps: [] })).join("\n")).not.toContain("DNS");
-    for (const part of ["cadangan yang sudah ada", "bucket", "repositori GitHub", "GitHub App"])
+    for (const part of [
+      "cadangan yang sudah ada",
+      "bucket",
+      "repositori GitHub",
+      "GitHub App",
+      "database yang dihubungkan beserta isinya",
+    ])
       expect(REMOVAL_KEEPS).toContain(part);
+    expect(LAST_BACKUP_COMPLETE).toContain("semua database yang dibuat di ruang ini");
+    // The panel shows no backups of databases it has never had.
+    expect(AFTER_REMOVAL).toContain("melalui terminal, sebagai database baru");
   });
 
   it("many apps are counted, not listed", () => {

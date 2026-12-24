@@ -373,9 +373,11 @@ penyimpanan cadangan, dan notifikasinya sendiri, tanpa melihat milik ruang lain.
   bawahnya, pengelola dapat memberi izin per domain; domain yang sama persis tidak pernah dapat dipakai dua ruang.
 - **Membekukan ruang** adalah rem darurat: semua yang berjalan di ruang itu langsung dihentikan, dan datanya tetap. Dapat
   dicairkan lagi.
-- **Menghapus ruang** membuat cadangan terakhir lebih dahulu. Jika ada data yang tidak termasuk di dalamnya, tidak ada yang
-  dihapus, kecuali Anda memilih menghapus tanpa cadangan terakhir. Cadangan itu berada di folder `spaces/<id ruang lama>/`
-  di penyimpanannya. Untuk memulihkannya ke ruang baru, salin dahulu ke folder ruang baru itu.
+- **Menghapus ruang** membuat cadangan terakhir lebih dahulu, juga dari databasenya, lalu menghapus database itu. Jika ada
+  data yang tidak termasuk di dalamnya, tidak ada yang dihapus, kecuali Anda memilih menghapus tanpa cadangan terakhir.
+  Cadangan itu berada di folder `spaces/<id ruang lama>/` di penyimpanannya. Untuk memakainya lagi, salin dahulu ke folder
+  ruang tujuan, dan atur penyimpanan ruang itu dengan kunci cadangan yang lama. Aplikasi lalu dapat dipulihkan seperti
+  biasa; database hanya melalui terminal, selalu sebagai database baru ([engine/README.md](engine/README.md) bagian 7).
 - **Anggota keluar:** keluarkan dari halaman ruangnya. Jika ia anggota terakhir, bekukan ruangnya, pindahkan aplikasinya,
   atau hapus ruang itu beserta datanya.
 
@@ -471,8 +473,23 @@ Proyek PHP apa pun, dengan atau tanpa framework. Laravel hanya salah satunya.
 Aplikasi yang memerlukan PostgreSQL atau MySQL dapat memakai database di server ini (PostgreSQL 16 atau MariaDB 10.11 dari
 paket Ubuntu) atau database yang sudah ada di tempat lain. Buka **Database**, atau pilih database saat menambahkan
 aplikasi: Shiplite mengisi variabel aplikasinya dan mengetes koneksinya. Untuk satu aplikasi dengan data kecil, SQLite
-biasanya sudah cukup. **Isi database belum dicadangkan di versi ini**, dan build di GitHub tidak dapat membaca database di
-server.
+biasanya sudah cukup. Build di GitHub tidak dapat membaca database di server.
+
+Database ikut dicadangkan:
+
+- Jika penyimpanan cadangan ruangnya sudah diatur, database buatan Shiplite dan database di server ini yang dihubungkan
+  dicadangkan setiap hari; yang dihubungkan sebelumnya pun ikut mulai versi ini. Database di layanan lain hanya jika
+  dipilih di tab **Cadangan** pada halaman database.
+- Memulihkan mengisi database baru, lalu aplikasinya dialihkan ke sana. Database sebelumnya disimpan 7 hari dan dapat
+  dipakai kembali. Untuk database yang dihubungkan, siapkan database kosong sebagai tujuan.
+- Kata sandi database buatan Shiplite dapat diganti; aplikasinya diisi ulang dan dimulai ulang.
+- Menghapus database buatan Shiplite membuat cadangan terakhir lebih dahulu, kecuali dipilih tanpa cadangan. Cadangan itu
+  dapat dipulihkan sebagai database baru.
+- Satu berkas cadangan paling besar 64 GB. PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat
+  dicadangkan.
+- Aplikasi yang terhubung ke database belum dapat dipindahkan ke ruang lain.
+- **Di 0.7.0-rc.2 dan 0.6, database tidak dicadangkan.** Menghapus database di 0.7.0-rc.2 juga meninggalkan database
+  sebelumnya di server.
 
 Dari terminal (kata sandi dan alamat database tidak pernah ditulis sebagai argumen):
 
@@ -484,7 +501,13 @@ sudo shiplite db connect <nama>               pakai database yang sudah ada (ala
 sudo shiplite db link <nama> <aplikasi>       isi variabel aplikasi; db unlink untuk melepasnya
 sudo shiplite db test <nama>                  tes koneksi
 sudo shiplite db show <nama> [--sandi]        rincian dan alamat
-sudo shiplite db remove <nama> --tanpa-cadangan
+sudo shiplite db backup <nama>                cadangkan sekarang; db backups <nama> untuk daftarnya
+sudo shiplite db verify <nama> [latest|berkas] --key-file <berkas>    periksa cadangan
+sudo shiplite db auto-backup <nama> on|off    cadangan harian
+sudo shiplite db restore <nama> [latest|berkas] --key-file <berkas>   pulihkan (--as <nama baru>: yang sudah dihapus)
+sudo shiplite db previous <nama> [database]   pakai kembali database sebelumnya
+sudo shiplite db password <nama>              ganti kata sandi
+sudo shiplite db remove <nama>                cadangan terakhir, lalu hapus (--without-backup: tanpa cadangan)
 ```
 
 ## Cadangan dan kunci privatnya
@@ -494,7 +517,7 @@ mengunci. **Kunci privat** dibuat di peramban saat Anda mengatur penyimpanan, di
 dikirim ke server. Saat memeriksa atau memulihkan, peramban menghitung kunci untuk satu berkas cadangan yang dipilih,
 dan hanya kunci berkas itu yang dikirim.
 
-<img src="docs/assets/panel-cadangan.png" alt="Halaman cadangan satu aplikasi: daftar cadangan, kunci privat, tombol Periksa dan Pulihkan" width="720">
+<img src="docs/assets/panel-cadangan.png" alt="Tab Cadangan satu database: hasil cadangan harian, daftar cadangan, tombol Periksa dan Pulihkan" width="720">
 
 - **Melindungi dari:** orang yang mendapat isi bucket atau kunci aksesnya, orang yang mengambil disk server dan ingin
   membuka cadangan lama, isi log, dan perantara di jalur ke panel (termasuk Cloudflare pada pintu tunnel dan domain),

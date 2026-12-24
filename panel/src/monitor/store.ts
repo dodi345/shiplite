@@ -121,6 +121,7 @@ export const AUDIENCE = {
   crash: "space",
   deploy: "space",
   backup: "space",
+  "db-backup": "space",
   cert: "space",
   runtime: "space",
   "quota-ram": "both",

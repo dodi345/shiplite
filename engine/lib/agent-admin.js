@@ -15,6 +15,7 @@ import { backupHeader, backupOverview, disconnectStorage, openStorage, saveStora
 import { BackupKeyError } from "./backup-crypto.js";
 import { CloudflareError } from "./cloudflare.js";
 import * as databases from "./db-admin.js";
+import { databaseHeader, databaseHealth, listDatabaseBackups } from "./db-backup.js";
 import { testConnection } from "./db-probe.js";
 import { readConnection } from "./db-run.js";
 import { dnsStatusView, isIpv4, readDnsConfig } from "./dns.js";
@@ -54,7 +55,7 @@ const APP_CHANGING_JOBS = new Set(["app-remove", "app-exec", "backup-restore", "
 /** Pekerjaan yang memakai token Cloudflare, dan yang memakai kredensial penyimpanan. @type {import("./jobs.js").JobType[]} */
 const DNS_JOBS = ["dns-sync", "dns-origin", "app-remove"];
 /** @type {import("./jobs.js").JobType[]} */
-const STORAGE_JOBS = ["backup-now", "backup-verify", "backup-restore"];
+const STORAGE_JOBS = ["backup-now", "backup-verify", "backup-restore", "db-backup", "db-verify", "db-restore", "db-remove"];
 
 /** Running jobs of these types that use the connections of ctx.space; an app that moves uses those of both spaces, and freezing or removing a space all of its own. @param {ScopedContext} ctx @param {import("./jobs.js").JobType[]} types */
 const using = ({ space }, types) => (/** @type {import("./jobs.js").JobRecord} */ job) =>
@@ -163,6 +164,16 @@ function textOf(req, field) {
   const value = req[field];
   if (typeof value !== "string" || value === "") throw new AgentError(`${field} wajib diisi`);
   return value;
+}
+
+/** What the panel shows of a backup in the storage. @param {{ key: string, size: number, time: number | null }} item */
+const backupFile = ({ key, size, time }) => ({ key, file: path.basename(key), at: new Date(/** @type {number} */ (time)).toISOString(), bytes: size });
+
+/** What a job may know but nobody may read later; null = nothing was sent. @param {Request} req @returns {import("./jobs.js").JobSecret | null} */
+function secretOf(req) {
+  const fileKey = fileKeyOf(req.fileKey);
+  const connection = (req.connection ?? null) === null ? null : readConnection(req.connection);
+  return fileKey === null && connection === null ? null : { ...(fileKey && { fileKey }), ...(connection && { connection }) };
 }
 
 /** What a request about a database says about an app. @param {Request} req @param {string} actor */
@@ -300,12 +311,7 @@ const HANDLERS = {
 
   "backup-list": async (ctx, req) => {
     const name = requireApp(ctx, req.name);
-    return (await listBackups(openStorage(ctx), name)).map(({ key, size, time }) => ({
-      key,
-      file: path.basename(key),
-      at: new Date(/** @type {number} */ (time)).toISOString(),
-      bytes: size,
-    }));
+    return (await listBackups(openStorage(ctx), name)).map(backupFile);
   },
 
   "backup-header": async (ctx, req) => ({ header: await backupHeader(ctx, requireApp(ctx, req.name), textOf(req, "key")) }),
@@ -403,6 +409,12 @@ const HANDLERS = {
     return { ok: true, ...(left !== null && { note: left }) };
   },
 
+  "db-backup-list": async (ctx, req) => (await listDatabaseBackups(ctx, textOf(req, "id"))).map(backupFile),
+
+  "db-backup-header": async (ctx, req) => ({ header: await databaseHeader(ctx, textOf(req, "id"), textOf(req, "key")) }),
+
+  "db-health": (ctx) => databaseHealth(ctx),
+
   "runtime-list": async (ctx) => {
     const runtimes = listRuntimes(ctx);
     const majors = runtimes.flatMap(({ spec }) => (spec.lang === "node" && spec.version !== null ? [spec.version] : []));
@@ -487,7 +499,7 @@ const HANDLERS = {
     const target = /** @type {string | null} */ (req.name ?? null); // diperiksa startJob
     const { space } = enterScope(ctx, jobScope(type, target), target, /** @type {{ to?: unknown } | null | undefined} */ (req.args)?.to);
     if (APP_CHANGING_JOBS.has(type)) refusePanel(target);
-    return startJob(ctx, { type, target, space, actor, args: req.args, secret: fileKeyOf(req.fileKey) });
+    return startJob(ctx, { type, target, space, actor, args: req.args, secret: secretOf(req) });
   },
 
   "job-list": (ctx) => listJobs(ctx),

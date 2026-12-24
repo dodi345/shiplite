@@ -2,8 +2,11 @@
 // @ts-check
 // Kerjakan satu pekerjaan panel (lib/jobs.js): shiplite-job <id>, dinyalakan agent lewat systemd-run. Hasilnya ditulis
 // ke catatan pekerjaan; yang keluar di sini hanya kesalahan di luar pekerjaannya sendiri (journald).
+// shiplite-job <id> --after (ExecStopPost): afterJob, once the unit has ended.
+// shiplite-job --after-backup (ExecStopPost of shiplite-backup.service): afterBackup.
 import os from "node:os";
-import { runJob } from "../lib/jobs.js";
+import { afterBackup } from "../lib/backup.js";
+import { afterJob, runJob } from "../lib/jobs.js";
 import { platformPaths, realStream, realSystem } from "../lib/system.js";
 
 if (process.getuid?.() !== 0) {
@@ -14,8 +17,14 @@ if (process.getuid?.() !== 0) {
 process.env.HOME ??= os.homedir();
 process.env.DEBIAN_FRONTEND ??= "noninteractive";
 try {
-  const job = await runJob({ paths: platformPaths(), sys: realSystem(), stream: realStream }, process.argv[2] ?? "");
-  process.exitCode = job.status === "ok" || job.status === "stopped" ? 0 : 1;
+  const [, , id = "", option] = process.argv;
+  const ctx = { paths: platformPaths(), sys: realSystem(), stream: realStream };
+  if (id === "--after-backup") await afterBackup(ctx);
+  else if (option === "--after") await afterJob(ctx, id);
+  else {
+    const job = await runJob(ctx, id);
+    process.exitCode = job.status === "ok" || job.status === "stopped" ? 0 : 1;
+  }
 } catch (error) {
   console.error(`[job] ${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;

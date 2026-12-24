@@ -17,6 +17,7 @@ import { databaseNameProblem, namesVisible, PART_LABELS, placeOf } from "../../l
 import { splitDatabase } from "../../lib/env-database";
 import { useSession } from "../../session";
 import { Field, Segmented, Spinner } from "../../ui/controls";
+import { BackupChoice } from "../databases/BackupNote";
 import {
   type ConnectionDraft,
   ConnectionFields,
@@ -234,6 +235,8 @@ export function ExistingForm({
   const [picked, setPicked] = useState(() => (source ? "" : (available[0]?.id ?? "")));
   const [problem, setProblem] = useState<string | null>(null);
   const [passed, setPassed] = useState(false);
+  /** null = not chosen: on for this server, off for another. */
+  const [daily, setDaily] = useState<boolean | null>(null);
   const { result, testing, installing, error, busy: untested, run, reset } = useDatabaseTest();
   const chosen = available.find(({ id }) => id === picked);
   const failed = !testing && !passed && !untested && (error !== null || result !== null);
@@ -244,6 +247,9 @@ export function ExistingForm({
   useEffect(() => {
     if (source && connectionProblem(draft) === null) void run(target()).then(setPassed);
   }, []);
+
+  const read = readDraft(draft);
+  const backup = daily ?? read?.local ?? false;
 
   const change = (act: () => void) => {
     act();
@@ -261,7 +267,6 @@ export function ExistingForm({
       if (!(await run(target()))) return;
       setPassed(true);
     }
-    const read = readDraft(draft);
     const make: Parameters<Attach>[0] = chosen
       ? (link) => linkDatabase(chosen.id, link)
       : (link) =>
@@ -269,7 +274,7 @@ export function ExistingForm({
             ...link,
             name: freeName(read?.connection.database ?? "", databases),
             connection: connectionBody(draft),
-            backup: read?.local ?? false,
+            backup,
           });
     await attach(make, anyway ? "accepted" : "ok");
   };
@@ -307,6 +312,7 @@ export function ExistingForm({
         />
       )}
       {children}
+      {!chosen && <BackupChoice value={backup} disabled={fixed} onChange={setDaily} />}
       {result && !passed && (
         <div>
           <TestResultView result={result} />

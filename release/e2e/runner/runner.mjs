@@ -3,6 +3,9 @@
 //
 //   node runner.mjs <control folder> <image> [<docker network>]     until SIGTERM
 //
+// With the network "container:<name>" the containers also share the process list of that container. A test that runs there
+// looks for secrets in the arguments of all processes, and so sees those of the build steps too.
+//
 // The signal also ends running builds and removes their containers, because those hold a deploy key.
 //
 // E2E_PARALLEL (default 2) is the number of runs at a time; E2E_BUILD_CPUS limits the processors of each container.
@@ -22,6 +25,7 @@ const WORKFLOW = path.join(import.meta.dirname, "../../../.github/workflows/depl
 const [folder = "", image = "", network = "host"] = process.argv.slice(2);
 const PARALLEL = Number(process.env.E2E_PARALLEL ?? "2");
 const LIMITS = process.env.E2E_BUILD_CPUS === undefined ? [] : ["--cpus", process.env.E2E_BUILD_CPUS];
+const SHARED = network.startsWith("container:") ? ["--pid", network] : [];
 const PREFIX = process.env.E2E_CONTAINER_PREFIX ?? "shiplite-e2e";
 const HOME = "/home/runner";
 const TEMP = `${HOME}/work/_temp`;
@@ -144,7 +148,7 @@ async function execute(run, steps) {
   try {
     log(`run ${run.id}: ${run.repository} ${run.sha}\n`);
     containers.add(name);
-    const started = await docker(["run", "-d", "--name", name, "--network", network, ...LIMITS, image], { log });
+    const started = await docker(["run", "-d", "--name", name, "--network", network, ...SHARED, ...LIMITS, image], { log });
     if (started.code !== 0) throw new Error("the build container does not start");
     await docker(["exec", name, "mkdir", "-p", workspace, TEMP]);
     await docker(["exec", name, "touch", ...Object.values(FILES)]);

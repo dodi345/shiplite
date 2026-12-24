@@ -43,6 +43,7 @@ import { GithubPage } from "./pages/connections/Github";
 import { DatabasesPage } from "./pages/Databases";
 import { DomainsPage } from "./pages/Domains";
 import { DatabasePage } from "./pages/databases/Database";
+import { RemovedDatabasePage } from "./pages/databases/Removed";
 import { GithubReturnPage } from "./pages/GithubReturn";
 import { GuidePage, GuideTopicPage } from "./pages/Guide";
 import { ActiveSpacePages, ManagerPages, MenuPages, SpacePages } from "./pages/guards";
@@ -288,6 +289,7 @@ function App() {
                     <Route path="/databases" element={<DatabasesPage />} />
                     <Route path="/databases/:id/:tab?" element={<DatabasePage />} />
                     <Route path="/backups" element={<BackupsPage />} />
+                    <Route path="/backups/databases/:id" element={<RemovedDatabasePage />} />
                     <Route path="/backups/:name" element={<AppBackupsPage />} />
                     <Route path="/activity/:tab?" element={<ActivityPage />} />
                     <Route

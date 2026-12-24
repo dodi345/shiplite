@@ -716,7 +716,14 @@ export function createTools(deps: PanelDeps) {
     async startJob(
       c: PanelContext,
       entry: Omit<Action, "action" | "target"> & { target?: string },
-      job: { type: string; name?: string; args?: Record<string, unknown>; fileKey?: string },
+      job: {
+        type: string;
+        name?: string;
+        args?: Record<string, unknown>;
+        /** Secrets of the job: the agent hands them over in memory and never writes them down. */
+        fileKey?: string;
+        connection?: unknown;
+      },
       spaces?: RequestSpaces,
     ): Promise<Job> {
       const action = { ...entry, action: job.type, target: entry.target ?? job.name ?? null };

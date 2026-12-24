@@ -26,7 +26,7 @@ import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
 import { createSpace, inSpace, spacePaths } from "../lib/spaces.js";
 import { fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 const IP = "203.0.113.10";
 const OTHER_IP = "198.51.100.20";
@@ -252,14 +252,14 @@ function buckets() {
       if (!body) throw new S3Error("NoSuchKey", 404, "NoSuchKey");
       return body;
     };
-    return {
+    return withStreams({
       putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => (check(), void objects.set(key, Buffer.from(body))),
       getObject: async (/** @type {string} */ key) => get(key),
       getRange: async (/** @type {string} */ key, /** @type {number} */ start, /** @type {number} */ end) => get(key).subarray(start, end + 1),
       deleteObject: async (/** @type {string} */ key) => (check(), void objects.delete(key)),
       listObjects: async (/** @type {string} */ prefix) => (check(), [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" }))),
       createBucket: async () => {},
-    };
+    });
   };
   return { of, down, s3 };
 }
@@ -402,6 +402,32 @@ describe("backups per space", () => {
     assert.equal(long.code, 1);
     assert.equal(long.sleeps, 30 * 60 * 2);
     assert.match(long.logs, /✗ Ruang "Budi"/);
+  });
+
+  it("the pauses of a storage that has to be asked again do not count as waiting", async () => {
+    const storage = buckets();
+    await threeApps();
+    for (const id of ["main", budi, sari]) connectBackup(id);
+    const fake = fakeSystem();
+    /** @type {number[]} */
+    const slept = [];
+    /** @type {() => void} */
+    let free = () => {};
+    const { log } = fake.sys;
+    fake.sys.log = (line) => {
+      log(line);
+      if (/^Ruang "Budi":$/.test(line)) free = holdLock(env.paths.backupLock, "backup");
+    };
+    fake.sys.sleep = async (ms) => {
+      slept.push(ms);
+      if (ms === 500) free();
+    };
+    const s3 = (/** @type {any} */ config, /** @type {any} */ deps) => {
+      const client = storage.s3(config);
+      return { ...client, putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => (await deps.sleep(40 * 60_000), client.putObject(key, body)) };
+    };
+    assert.equal(await main(["backup-run"], { paths: env.paths, sys: fake.sys, s3: /** @type {any} */ (s3) }), 0, fake.logs.join("\n"));
+    assert.deepEqual(slept.filter((ms) => ms === 500), [500], "the second space did wait");
   });
 
   it("a night that stops halfway keeps every finished result", async () => {

@@ -2,19 +2,22 @@
 // Databases of a space: made on this server or connected, and linked to apps, whose variables they then set. ctx.paths are
 // always those of the space (inSpace), except where a manager works on all of them.
 //
-// Locks, always in this order: the app (withAppLock, one at a time), the creation of databases on this server (inside
-// createDatabase), then the list of databases (updateDatabases). The last one is held only to read, change and write
-// databases.json, never while SQL runs or an app restarts. It is one per space: a name that must be free on the whole
-// server is up to createDatabase.
+// Locks, always in this order: the app (withAppLock; one, or those of one database in alphabetical order), the creation of
+// databases on this server (inside createDatabase), then the list of databases (updateDatabases). The last one is held only
+// to read, change and write databases.json, never while SQL runs or an app restarts. It is one per space: a name that must
+// be free on the whole server is up to createDatabase.
 //
 // The list is written before what it describes: a database as `pending` before it is made, a link before the variables in
 // .env. So a process that dies in between leaves what pruneDatabases can finish or take back.
+// Another database or password for a record is in db-switch.js.
 import crypto from "node:crypto";
-import os from "node:os";
+import fs from "node:fs";
 import { agentLog, readText, restartChanged, writeEnv } from "./agent.js";
-import { databasesOfApp, readDatabases, refuseLocked, updateDatabases } from "./databases.js";
+import { readBackupState } from "./backup.js";
+import { databasesOfApp, readDatabases, refuseLocked, sameConnection, sameDatabase, updateDatabases } from "./databases.js";
 import { readConnection } from "./db-run.js";
 import { requireEngine, serviceDetails, serviceLabel, services } from "./db-service.js";
+import { isLocal, refuseKnown, refuseOtherLogins, refuseShared } from "./db-shared.js";
 import { createDatabase, databaseStats, dropDatabase, freeDatabaseName, setConnectionLimit } from "./db-sql.js";
 import { SCHEME_RE, variableValues } from "./db-variables.js";
 import { APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
@@ -50,11 +53,16 @@ import { hasDatabaseUnits, writeDatabaseUnits } from "./workers.js";
  * @property {number | null} bytes null = unknown
  * @property {string} createdAt
  * @property {Database["links"]} links
+ * @property {{ database: string, server: string, until: string, keptFor?: string[] }[]} previous what it had before and can go
+ *   back to; oldest last. Two on different servers can have one name: `until` says which one. server: host:port. keptFor: its time is over, so nobody can go back to it, but these apps still have its user in .env
+ * @property {import("./backup.js").DatabaseBackupResult | null} lastBackup null = never backed up
+ * @property {string[]} [unlinkedUsers] made here only: apps that are not linked, but may use it or one before it, so they stop
+ *   working when it is removed
  * @property {string} [removalProblem] why it is still there although it had to go; it can only be removed again or forgotten
  */
 /**
  * What a manager may see of the databases of others.
- * @typedef {Omit<DatabaseView, "host" | "port" | "user" | "database" | "links"> & { links: { app: string }[] }} ManagedView
+ * @typedef {Omit<DatabaseView, "host" | "port" | "user" | "database" | "links" | "previous" | "lastBackup"> & { links: { app: string }[], lastBackup: { ok: boolean, at: string } | null }} ManagedView
  */
 /** @typedef {{ app?: unknown, variables?: unknown, replace?: boolean, actor?: string }} LinkRequest replace: also over variables that have another value */
 /** @typedef {{ database: DatabaseView, restart: EnvRestart | null }} Changed restart null = no app had to restart */
@@ -69,14 +77,14 @@ const LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789";
 const newId = () => `d${Array.from({ length: 8 }, () => LETTERS[crypto.randomInt(LETTERS.length)]).join("")}`;
 const notFound = () => new NotFoundError("database tidak ditemukan");
 /** @param {unknown} error */
-const messageOf = (error) => (error instanceof Error ? error.message : String(error));
+export const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 /** @param {Database} database */
 const appsOf = ({ links }) => links.map(({ app }) => app).join(", ");
 
 // ---- What a request has ---------------------------------------------------------------------
 
 /** @param {unknown} name shown to people @returns {string} */
-function displayName(name) {
+export function displayName(name) {
   const text = typeof name === "string" ? name.trim() : "";
   if (text === "" || [...text].length > MAX_NAME || /\p{Cc}/u.test(text)) throw new DeployError(`nama database: 1 sampai ${MAX_NAME} karakter dalam satu baris`);
   return text;
@@ -135,7 +143,7 @@ function shownIn(list, id) {
 }
 
 /** One that can be used. @param {Database[]} list @param {string} id @returns {Database} */
-function readyIn(list, id) {
+export function readyIn(list, id) {
   const database = shownIn(list, id);
   if (database.pending !== null) throw new DeployError(`database "${database.name}" hanya dapat dihapus sekali lagi atau dilupakan: ${removalProblem(database)}`);
   return database;
@@ -145,7 +153,23 @@ function readyIn(list, id) {
 export const requireReady = ({ paths }, id) => readyIn(readDatabases(paths), id);
 
 /** @param {Database[]} list @param {string} id @param {Partial<Database>} patch */
-const patched = (list, id, patch) => list.map((database) => (database.id === id ? { ...database, ...patch } : database));
+export const patched = (list, id, patch) => list.map((database) => (database.id === id ? { ...database, ...patch } : database));
+
+/** Why nobody else may change it now. @param {Database} database */
+export const switchingNow = ({ name }) => new DeployError(`database "${name}" sedang dipulihkan, diganti, atau diberi kata sandi baru; coba lagi setelah selesai`);
+
+/** Does a process that runs give it another database or password now? @param {Database} database */
+export const isSwitching = ({ switching = null }) => switching !== null && stillRuns(switching.maker);
+
+/**
+ * Is the connection of this database about to change, or can it still go back to the one before? While a restore only fills
+ * its new database, it is not.
+ * @param {Database} database
+ */
+const isMoving = (database) => {
+  const { connection, switching } = database;
+  return isSwitching(database) && !!switching && (switching.kind === "password" || switching.back !== undefined || sameConnection(connection, switching));
+};
 
 /** Is this process the one that makes or removes it? @param {Database} database */
 function isClaimed({ pending }) {
@@ -187,8 +211,8 @@ function freeDisplayName(list, wanted, real) {
   return name;
 }
 
-/** @param {Context} ctx @param {import("./db-service.js").ServiceEngine} engine */
-function requireService(ctx, engine) {
+/** Is it installed and running? @param {Context} ctx @param {import("./db-service.js").ServiceEngine} engine */
+export function requireService(ctx, engine) {
   const service = services(ctx).find((item) => item.engine === engine);
   const label = serviceLabel(engine);
   if (service?.state === "absent") throw new DeployError(`${label} belum terpasang di server ini; minta pengelola server memasangnya di halaman Database`);
@@ -198,12 +222,25 @@ function requireService(ctx, engine) {
 
 // ---- What a caller sees ---------------------------------------------------------------------
 
-/** @param {string} host */
-function isLocal(host) {
-  const address = host.toLowerCase();
-  if (address === "localhost" || address === "::1" || /^127\.\d+\.\d+\.\d+$/.test(address)) return true;
-  return Object.values(os.networkInterfaces()).some((addresses) => addresses?.some((own) => own.address === address));
-}
+/** Apps of this space with this text in .env, and those of which .env cannot be read. @param {Context} ctx @param {string} text */
+export const appsWith = ({ paths }, text) =>
+  appsHere(paths).filter((app) => {
+    try {
+      return fs.readFileSync(appPaths(paths, app).env, "utf8").includes(text);
+    } catch (error) {
+      return /** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT";
+    }
+  });
+
+/**
+ * Apps that may use a database made here, such as one that kept its values when it was unlinked.
+ * @param {Context} ctx
+ * @param {Connection} connection
+ */
+export const usersOf = (ctx, { user }) => appsWith(ctx, user);
+
+/** @param {Connection} connection */
+export const serverOf = ({ host, port }) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 /**
  * @param {Context} ctx
@@ -213,18 +250,33 @@ function isLocal(host) {
 function viewsOf(ctx, databases) {
   const made = databases.filter(({ origin }) => origin === "created");
   const stats = made.length === 0 ? new Map() : databaseStats(ctx, made.map(({ connection }) => connection));
+  const now = ctx.sys.now().getTime();
+  const backups = databases.length === 0 ? {} : (readBackupState(ctx.paths).databases ?? {});
   return databases.map((record) => {
     const { id, name, origin, connection, backup, connectionLimit, createdAt, links } = record;
+    const previous = [...record.previous]
+      .sort((a, b) => Date.parse(b.until) - Date.parse(a.until))
+      .flatMap(({ connection: old, until }) => {
+        if (Date.parse(until) > now) return [{ database: old.database, server: serverOf(old), until }];
+        const keptFor = origin === "created" ? usersOf(ctx, old) : [];
+        return keptFor.length > 0 ? [{ database: old.database, server: serverOf(old), until, keptFor }] : [];
+      });
     const { engine, host, port, database, user, tls } = connection;
     const { bytes = null, connections = null } = (origin === "created" ? stats.get(user) : null) ?? {};
     const local = origin === "created" || isLocal(host);
+    const users = origin === "created" ? [connection, ...record.previous.map((old) => old.connection)].flatMap((one) => usersOf(ctx, one)) : [];
+    const unlinkedUsers = [...new Set(users)].filter((app) => !links.some((link) => link.app === app)).sort();
     const problem = removalProblem(record);
-    return { id, name, origin, engine, host, port, database, user, local, tls, backup, connectionLimit, connections, bytes, createdAt, links, ...(problem !== null && { removalProblem: problem }) };
+    return { id, name, origin, engine, host, port, database, user, local, tls, backup, connectionLimit, connections, bytes, createdAt, links, previous, lastBackup: backups[id] ?? null, ...(unlinkedUsers.length > 0 && { unlinkedUsers }), ...(problem !== null && { removalProblem: problem }) };
   });
 }
 
 /** @param {DatabaseView} view @returns {ManagedView} */
-const managed = ({ host: _host, port: _port, user: _user, database: _database, links, ...view }) => ({ ...view, links: links.map(({ app }) => ({ app })) });
+const managed = ({ host: _host, port: _port, user: _user, database: _database, previous: _previous, links, lastBackup, ...view }) => ({
+  ...view,
+  links: links.map(({ app }) => ({ app })),
+  lastBackup: lastBackup && { ok: lastBackup.ok, at: lastBackup.at },
+});
 
 /** @param {Context} ctx @returns {DatabaseView[]} */
 export const list = (ctx) => viewsOf(ctx, readDatabases(ctx.paths).filter(isShown));
@@ -293,7 +345,7 @@ export function reveal(ctx, id) {
 const holds = (text, name, value) => envValue(text, name) === envValue(formatEnvLine(name, value), name);
 
 /** @param {string} text of .env @param {Record<string, string>} values */
-const withValues = (text, values) => Object.entries(values).reduce((all, [name, value]) => (holds(all, name, value) ? all : setEnvValue(all, name, value)), text);
+export const withValues = (text, values) => Object.entries(values).reduce((all, [name, value]) => (holds(all, name, value) ? all : setEnvValue(all, name, value)), text);
 
 /**
  * An address without a scheme gets the one the app has in it now, when that is for the same engine: "mysql+pymysql" says
@@ -338,16 +390,25 @@ function syncUnits(ctx, app) {
 
 /**
  * Put the variables of its databases back into .env, as databases.json has them. The caller holds the lock of the app, and
- * starts it when that is needed.
+ * starts it when that is needed. Of a database that is on its way back, the list is the last to go back: after a restore
+ * the values are those from before. Of a password only the server knows how far it came, so either one is left as it is.
  * @param {Context} ctx in any space
  * @param {string} app
  * @returns {string[]} the variables that were different
  */
 export function restoreVariables(ctx, app) {
   const { paths } = inSpaceOf(ctx, app);
-  const values = Object.assign({}, ...databasesOfApp(paths, app).map(({ connection, links }) => variableValues(connection, links.filter((link) => link.app === app).flatMap(({ variables }) => variables))));
   const file = appPaths(paths, app).env;
   const text = readText(file);
+  const valuesOf = (/** @type {Database} */ { name, connection, links, switching }) => {
+    const variables = links.filter((link) => link.app === app).flatMap((link) => link.variables);
+    const listed = variableValues(connection, variables);
+    if (!switching?.back || sameConnection(connection, switching.back.connection)) return listed;
+    ctx.sys.log(`! Pergantian database "${name}" belum selesai dikembalikan; variabel aplikasi ${app} disamakan lagi saat perapiannya selesai.`);
+    const before = variableValues(switching.back.connection, variables);
+    return switching.kind === "restore" || Object.keys(before).every((variable) => holds(text, variable, before[variable] ?? "")) ? before : listed;
+  };
+  const values = Object.assign({}, ...databasesOfApp(paths, app).map(valuesOf));
   const wrong = Object.keys(values).filter((name) => !holds(text, name, values[name]));
   if (wrong.length > 0) writeEnv(file, withValues(text, values));
   return wrong;
@@ -424,7 +485,10 @@ async function linkUnlocked(ctx, { id, name, connection }, target, { op, replace
     { what, actor },
     (databases) => {
       // It can be gone, or being removed, by now. A new one is finished with its first link, in one write.
-      const { links } = op === "db-create" ? madeIn(databases, id) : readyIn(databases, id);
+      const database = op === "db-create" ? madeIn(databases, id) : readyIn(databases, id);
+      // The values below are those of the connection as it was read; db-switch.js waits for the lock of a linked app only.
+      if (isMoving(database) || !sameConnection(database.connection, connection)) throw switchingNow(database);
+      const { links } = database;
       const kept = links.filter((link) => link.app === app).flatMap((link) => link.variables).filter((variable) => !names.includes(variable.name));
       return patched(databases, id, { pending: null, links: [...links.filter((link) => link.app !== app), { app, variables: [...kept, ...variables] }] });
     },
@@ -523,11 +587,13 @@ export async function unlink(ctx, id, app, { keepValues, actor }) {
  * Remove a new database that no app has used, and its record. What cannot be dropped now stays pending, for
  * pruneDatabases.
  * @param {Context} ctx
- * @param {Pick<Database, "id" | "name" | "connection">} database claimed by this process
+ * @param {Database} database claimed by this process
+ * @param {boolean} filled by this process, so what is in it is not somebody else's
  */
-async function discard(ctx, { id, name, connection }) {
+async function discard(ctx, database, filled) {
+  const { id, name } = database;
   try {
-    await drop(ctx, { id, name, connection }, true);
+    await drop(ctx, database, !filled);
   } catch (error) {
     ctx.sys.log(`! database "${name}" belum dapat dibersihkan: ${messageOf(error)}. Pembersihan dicoba lagi setiap malam.`);
     await giveBack(ctx, id);
@@ -535,13 +601,42 @@ async function discard(ctx, { id, name, connection }) {
 }
 
 /**
- * Drop a database and its record. When it may be somebody else's, both stay, and the record says why.
+ * What was made here for this record besides the database in use.
+ * @param {Database} database
+ * @returns {{ connection: Connection, onlyEmpty: boolean }[]} onlyEmpty: like in dropDatabase
+ */
+function othersOf({ connection, previous, switching = null }) {
+  const others = previous.map((old) => ({ connection: old.connection, onlyEmpty: false }));
+  const known = [connection, ...previous.map((old) => old.connection)];
+  if (switching?.kind !== "restore" || known.some((one) => sameDatabase(one, switching))) return others;
+  return [...others, { connection: switching, onlyEmpty: switching.made !== true }];
+}
+
+/**
+ * Drop a database, those it had before, and its record. When one may be somebody else's, both stay, and the record says why.
  * @param {Context} ctx
- * @param {Pick<Database, "id" | "name" | "connection">} database made here, and claimed by this process
+ * @param {Database} database made here, and claimed by this process
  * @param {boolean} unused no app ever had it, so one that holds something is somebody else's
  * @returns {Promise<string | null>} why it stays; null = it is gone
  */
-async function drop(ctx, { id, name, connection }, unused) {
+async function drop(ctx, database, unused) {
+  const { id, name, connection } = database;
+  for (const { connection: other, onlyEmpty } of othersOf(database)) {
+    if (!dropDatabase(ctx, other, { onlyEmpty }) && !onlyEmpty) {
+      const why = `tidak dapat dipastikan bahwa Shiplite yang membuat database sebelumnya, ${other.database}, atau akun lain juga memiliki hak atasnya`;
+      await giveBack(ctx, id, why);
+      ctx.sys.log(`! Database "${name}" belum dihapus: ${why}. Hapus sekali lagi, atau lupakan database ini.`);
+      return why;
+    }
+    await updateDatabases(ctx, (list) =>
+      list.map((item) => {
+        if (item.id !== id || !isClaimed(item)) return item;
+        const { switching = null } = item;
+        const previous = item.previous.filter((old) => !sameDatabase(old.connection, other));
+        return { ...item, previous, ...(switching !== null && sameDatabase(switching, other) && { switching: null }) };
+      }),
+    );
+  }
   if (dropDatabase(ctx, connection, { onlyEmpty: unused })) {
     await forgetClaimed(ctx, id);
     return null;
@@ -557,12 +652,13 @@ async function drop(ctx, { id, name, connection }, unused) {
 /**
  * Make a database on this server, for an app when one is named: then it is finished in the same write as its link.
  * @param {AgentContext} ctx
- * @param {{ engine: unknown, name: unknown } & LinkRequest} request
+ * @param {{ engine: unknown, name: unknown, fill?: (connection: Connection) => Promise<void> } & LinkRequest} request fill:
+ *   puts something in it before anyone sees it, only without an app; when it fails, the database goes again
  * @returns {Promise<Changed>}
  */
 export async function createFor(ctx, request) {
   const { paths } = ctx;
-  const { replace = false, actor } = request;
+  const { replace = false, actor, fill } = request;
   const space = connectionSpace(paths);
   requireActive(paths, space);
   const engine = requireEngine(request.engine);
@@ -572,6 +668,7 @@ export async function createFor(ctx, request) {
   const id = newId();
   /** @type {Database | null} */
   let made = null;
+  let filled = false;
 
   const work = async () => {
     try {
@@ -602,11 +699,18 @@ export async function createFor(ctx, request) {
       });
       const database = /** @type {Database} */ (/** @type {unknown} */ (made));
       if (target !== null) return await linkUnlocked(ctx, database, target, { op: "db-create", replace, actor });
+      if (fill !== undefined) {
+        // removing: from now on it is dropped with what is in it, also when this process dies.
+        await updateDatabases(ctx, (databases) => patched(databases, madeIn(databases, id).id, { pending: { ...database.connection, maker: thisProcess(), removing: true } }));
+        filled = true;
+        await fill(database.connection);
+        requireActive(paths, space);
+      }
       await updateDatabases(ctx, (databases) => patched(databases, madeIn(databases, id).id, { pending: null }));
       return null;
     } catch (error) {
       // Not after its link was written: the app may have put something in it.
-      if (made !== null && !readDatabases(paths).some((database) => database.id === id && database.pending === null)) await discard(ctx, made);
+      if (made !== null && !readDatabases(paths).some((database) => database.id === id && database.pending === null)) await discard(ctx, made, filled);
       throw error;
     }
   };
@@ -636,11 +740,13 @@ export async function connectExisting(ctx, request) {
     previous: [],
     pending: null,
   };
-  const store = () =>
-    updateDatabases(ctx, (databases) => {
+  const store = async () => {
+    await refuseKnown(ctx, database.connection);
+    await updateDatabases(ctx, (databases) => {
       refuseName(databases, database.name, database.id);
       return [...databases, database];
     });
+  };
   if (target === null) {
     await store();
     return { database: get(ctx, database.id), restart: null };
@@ -697,11 +803,18 @@ export async function limit(ctx, id, wanted) {
     if (unreadable.length === 0) throw notFound();
     throw new DeployError(`database tidak ditemukan; daftar database ruang ini tidak dapat dibaca: ${unreadable.map(({ name }) => name).join(", ")}`);
   }
-  const { origin, connection, connectionLimit } = requireReady(own, id);
+  const current = requireReady(own, id);
+  const { origin, connection, connectionLimit } = current;
   if (origin !== "created") throw new DeployError("batas koneksi hanya untuk database yang dibuat Shiplite di server ini");
+  if (isMoving(current)) throw switchingNow(current);
   setConnectionLimit(own, connection, /** @type {number} */ (wanted)); // checks the number
   try {
-    await updateDatabases(own, (databases) => patched(databases, readyIn(databases, id).id, { connectionLimit: /** @type {number} */ (wanted) }));
+    await updateDatabases(own, (databases) => {
+      const database = readyIn(databases, id);
+      // It went to the server for the database that was in use then.
+      if (isMoving(database) || !sameDatabase(database.connection, connection)) throw switchingNow(database);
+      return patched(databases, id, { connectionLimit: /** @type {number} */ (wanted) });
+    });
   } catch (error) {
     try {
       setConnectionLimit(own, connection, connectionLimit ?? DEFAULT_LIMIT);
@@ -729,9 +842,11 @@ export async function forget(ctx, id) {
   let left = null;
   await updateDatabases(ctx, (databases) => {
     const database = shownIn(databases, id);
+    if (isSwitching(database)) throw switchingNow(database);
     if (database.origin === "created") {
       if (database.pending === null) throw new DeployError(`database "${database.name}" dibuat Shiplite di server ini, jadi tidak dapat dilupakan begitu saja; hapus database itu jika tidak diperlukan lagi`);
-      left = `Database ${database.connection.database} dan penggunanya ${database.connection.user} tetap ada di server ini. Shiplite tidak mengelolanya lagi.`;
+      const stay = [database.connection, ...othersOf(database).map(({ connection }) => connection)].map((one) => `Database ${one.database} dan penggunanya ${one.user}`);
+      left = `${stay.join(", ")} tetap ada di server ini. Shiplite tidak mengelolanya lagi.`;
     }
     refuseLinked(database);
     return databases.filter((item) => item.id !== id);
@@ -744,19 +859,55 @@ export async function forget(ctx, id) {
 function checkRemovable(database, name) {
   if (database.name !== name) throw new DeployError("nama yang diketik tidak sama dengan nama database ini; tidak ada yang dihapus");
   refuseLinked(database);
+  if (isSwitching(database)) throw switchingNow(database);
 }
 
 /** May this database be removed? Asked before the job starts, and again when it runs. @param {Context} ctx @param {{ id: string, name: string }} args */
-export const checkRemoval = (ctx, { id, name }) => checkRemovable(shownIn(readDatabases(ctx.paths), id), name);
+export function checkRemoval(ctx, { id, name }) {
+  const database = shownIn(readDatabases(ctx.paths), id);
+  checkRemovable(database, name);
+  for (const connection of madeOf(database)) refuseShared(ctx, connection);
+}
+
+/** Every database that goes with this record. @param {Database} database @returns {Connection[]} */
+const madeOf = (database) => (database.origin === "created" ? [database.connection, ...othersOf(database).map(({ connection }) => connection)] : []);
 
 /**
- * Drop a database that was made here with everything in it, and take it off the list. A connected one only leaves the list.
+ * Would every database that this space made be dropped with it? Asked before anything of the space is deleted.
+ * @param {Context} ctx in that space
+ * @returns {Promise<{ name: string, cause: DeployError } | null>} the first that is used by a record of another space, or
+ *   may be; the cause names it as its server does
+ */
+export async function sharedOfSpace(ctx) {
+  const space = connectionSpace(ctx.paths);
+  for (const database of readDatabases(ctx.paths)) {
+    const made = madeOf(database);
+    try {
+      for (const connection of made) refuseShared(ctx, connection, space);
+      if (made.length > 0) await refuseOtherLogins(ctx, database.id, made, space);
+    } catch (cause) {
+      if (cause instanceof DeployError) return { name: database.name, cause };
+      throw cause;
+    }
+  }
+  return null;
+}
+
+/**
+ * Drop a database that was made here with everything in it, also those it had before, and take it off the list. A connected
+ * one only leaves the list.
  * @param {Context} ctx
  * @param {{ id: string, name: string }} args name: typed by the user
  */
 export async function removeDatabase(ctx, { id, name }) {
-  const { origin, connection } = shownIn(readDatabases(ctx.paths), id);
+  const found = shownIn(readDatabases(ctx.paths), id);
+  const { origin } = found;
+  // Before it is marked as going: until then it can be used.
+  checkRemoval(ctx, { id, name });
+  await refuseOtherLogins(ctx, id, madeOf(found));
   let unused = false;
+  /** @type {Database | undefined} */
+  let claimed;
   /** @type {string | undefined} */
   let keptBefore;
   await updateDatabases(ctx, (databases) => {
@@ -767,15 +918,16 @@ export async function removeDatabase(ctx, { id, name }) {
     unused = database.pending !== null && database.pending.removing !== true;
     keptBefore = database.pending?.kept;
     // Pending: no app can be linked to it any more, and pruneDatabases finishes this if it is cut off.
-    return patched(databases, id, { pending: { ...connection, maker: thisProcess(), removing: !unused } });
+    claimed = { ...database, pending: { ...database.connection, maker: thisProcess(), removing: !unused } };
+    return patched(databases, id, claimed);
   });
-  if (origin !== "created") {
+  if (claimed === undefined) {
     ctx.sys.log(`✓ Database "${name}" dikeluarkan dari daftar. Database-nya sendiri tidak dihapus, karena bukan dibuat oleh Shiplite.`);
     return;
   }
   let kept;
   try {
-    kept = await drop(ctx, { id, name, connection }, unused);
+    kept = await drop(ctx, claimed, unused);
   } catch (error) {
     await giveBack(ctx, id, keptBefore);
     throw new DeployError(`database "${name}" belum terhapus seluruhnya: ${messageOf(error)}. Hapus sekali lagi nanti.`);
@@ -840,8 +992,9 @@ async function claimCutOff(ctx, { id, name }) {
 }
 
 /**
- * Finish what was cut off in this space, and make links, .env and units of its apps agree with the list again. Restarts
- * nothing. What fails is logged, and tried again the next night.
+ * Finish what was cut off in this space, make links, .env and units of its apps agree with the list again, and drop the
+ * previous databases whose time is over. Restarts only the apps of a database whose switch was cut off, because these may
+ * still run on the one before. What fails is logged, and tried again the next night.
  * @param {Context} ctx
  */
 export async function pruneDatabases(ctx) {
@@ -851,6 +1004,9 @@ export async function pruneDatabases(ctx) {
   if (gone()) {
     await updateDatabases(ctx, (databases) => databases.map((database) => ({ ...database, links: database.links.filter(({ app }) => isRegistered(paths, app)) })));
   }
+  // Loaded here: it needs this file itself.
+  const { dropExpired, finishSwitches } = await import("./db-switch.js");
+  await finishSwitches(ctx);
   for (const app of appsHere(paths)) {
     if (databasesOfApp(paths, app).length === 0 && !hasDatabaseUnits(paths, app)) continue;
     try {
@@ -864,4 +1020,5 @@ export async function pruneDatabases(ctx) {
       sys.log(`! Variabel database aplikasi ${app} belum dapat diperiksa: ${messageOf(error)}`);
     }
   }
+  await dropExpired(ctx);
 }

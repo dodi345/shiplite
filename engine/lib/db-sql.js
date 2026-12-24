@@ -6,8 +6,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { services } from "./db-service.js";
+import { emptySql } from "./db-dump.js";
+import { refuseShared } from "./db-shared.js";
 import { DeployError } from "./errors.js";
-import { withLock } from "./lock.js";
+import { stillRuns, thisProcess, withLock } from "./lock.js";
 
 /** @typedef {import("./databases.js").Connection} Connection */
 /** @typedef {import("./databases.js").Context} Context */
@@ -32,6 +34,9 @@ const SIZE_SECONDS = 3;
 const DROP_SECONDS = 1800;
 /** How often sessions are ended and the work is tried again; every try waits for LOCK_SECONDS at most. */
 const TRIES = 5;
+const MB = 1024 ** 2;
+/** A connection can use this much memory for one row; the double of a row of 64 MB, the limit of MySQL, and more. */
+const MAX_PACKET = 256 * MB;
 
 const LOWER = "abcdefghijklmnopqrstuvwxyz0123456789";
 const LETTERS = `ABCDEFGHIJKLMNOPQRSTUVWXYZ${LOWER}`;
@@ -42,13 +47,13 @@ const random = (chars, length) => Array.from({ length }, () => chars[crypto.rand
  * validate_password can ask for.
  * @param {Connection["engine"]} engine
  */
-const newPassword = (engine) => (engine === "mysql" ? `${random(LETTERS, 28)}Aa1_` : random(LETTERS, 32));
+export const newPassword = (engine) => (engine === "mysql" ? `${random(LETTERS, 28)}Aa1_` : random(LETTERS, 32));
 
 /** @param {unknown} name */
 const isDatabaseName = (name) => typeof name === "string" && NAME_RE.test(name) && !RESERVED.includes(name.toLowerCase());
 
-/** @param {unknown} engine @param {unknown} wanted */
-function checkWanted(engine, wanted) {
+/** Can createDatabase make one of this name? @param {unknown} engine @param {unknown} wanted */
+export function checkWanted(engine, wanted) {
   if (engine !== "postgres" && engine !== "mariadb") throw new DeployError("jenis database harus postgres atau mariadb");
   if (!isDatabaseName(wanted)) {
     throw new DeployError(`nama database: 1–${MAX_NAME} huruf, angka, "_", atau "-", diawali huruf atau angka, dan bukan nama bawaan layanan database`);
@@ -375,6 +380,7 @@ function makeMariadb(ctx, connection, limit) {
  */
 export function dropDatabase(ctx, connection, { onlyEmpty = false } = {}) {
   checkOurs(connection);
+  refuseShared(ctx, connection);
   return connection.engine === "postgres" ? dropPostgres(ctx, connection, onlyEmpty) : dropMariadb(ctx, connection, onlyEmpty);
 }
 
@@ -557,6 +563,96 @@ export function setConnectionLimit(ctx, connection, limit) {
   else mariadb(ctx, `ALTER USER ${accounts(user).join(", ")} WITH MAX_USER_CONNECTIONS ${limit};`);
 }
 
+// ---- Large rows -----------------------------------------------------------------------------
+
+/**
+ * What the limit was before Shiplite raised it, and the processes that need it higher. Beside the secrets of jobs, so it is
+ * gone after a start of the server, like the higher limit itself.
+ * @typedef {{ before: number, raised: number, users: ReturnType<typeof thisProcess>[] }} Packets
+ */
+/** @param {Context} ctx */
+const packetsFile = ({ paths }) => path.join(path.dirname(paths.jobSecrets), "max-allowed-packet.json");
+
+/** @param {Context} ctx @returns {Packets | null} null = nothing is raised */
+function readPackets(ctx) {
+  try {
+    const { before, raised, users } = JSON.parse(fs.readFileSync(packetsFile(ctx), "utf8"));
+    return Number.isSafeInteger(before) && Number.isSafeInteger(raised) && Array.isArray(users) ? { before, raised, users: users.filter(stillRuns) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @param {Context} ctx @param {Packets} packets */
+function writePackets(ctx, packets) {
+  const file = packetsFile(ctx);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify(packets), { mode: 0o600 });
+  fs.renameSync(`${file}.${process.pid}`, file);
+}
+
+/** @param {Context} ctx */
+function packetLimit(ctx) {
+  const now = Number(mariadb(ctx, "SELECT @@GLOBAL.max_allowed_packet;")[0]?.[0]);
+  if (!Number.isSafeInteger(now) || now <= 0) throw new DeployError("MariaDB tidak menyebutkan batas ukuran barisnya (max_allowed_packet)");
+  return now;
+}
+
+/** @param {Context} ctx @param {number} bytes */
+const setPacketLimit = (ctx, bytes) => mariadb(ctx, `SET GLOBAL max_allowed_packet=${bytes};`);
+
+/**
+ * Put the limit back that a load raised, also one that was killed; not while another load needs it. When it is no longer
+ * what Shiplite made of it, somebody else has set it, and it stays. A failure is only logged: the next call tries again.
+ * @param {Context} ctx
+ */
+export function restorePackets(ctx) {
+  if (!fs.existsSync(packetsFile(ctx))) return;
+  const packets = readPackets(ctx);
+  if (packets !== null && packets.users.length > 0) return;
+  try {
+    if (packets !== null && packetLimit(ctx) === packets.raised) setPacketLimit(ctx, packets.before);
+    fs.rmSync(packetsFile(ctx), { force: true });
+  } catch (error) {
+    ctx.sys.log(`! Batas ukuran baris MariaDB (max_allowed_packet) belum dapat dikembalikan ke ${Number(packets?.before) / MB} MB: ${error instanceof Error ? error.message : error}. Dicoba lagi pada pemulihan atau malam berikutnya.`);
+  }
+}
+
+/**
+ * Do something while the MariaDB that Shiplite installed takes statements of `need` bytes: a dump has a row in one
+ * statement, twice as large as the row itself. The settings of another service are not ours to change.
+ * @template T
+ * @param {Context} ctx
+ * @param {number} need
+ * @param {() => Promise<T>} work with new connections: an open one keeps the limit it began with
+ * @returns {Promise<T>}
+ */
+export async function withLargerPackets(ctx, need, work) {
+  if (services(ctx).find(({ engine }) => engine === "mariadb")?.state !== "ours") return work();
+  restorePackets(ctx);
+  const now = packetLimit(ctx);
+  const wanted = (Math.ceil(need / MB) + 1) * MB;
+  const packets = readPackets(ctx);
+  // One that another load raised can go down while this one works.
+  if (wanted <= (packets?.before ?? now)) return work();
+  if (need > MAX_PACKET) throw new DeployError(`cadangan ini memuat baris sebesar ${Math.ceil(need / MB)} MB, sedangkan Shiplite memuat baris paling besar ${MAX_PACKET / MB} MB di dalam cadangan MariaDB`);
+  const raised = Math.max(wanted, now);
+  const me = thisProcess();
+  // Written first: a process that is killed after it is raised cannot do it.
+  writePackets(ctx, { before: packets?.before ?? now, raised, users: [...(packets?.users ?? []), me] });
+  try {
+    if (raised > now) setPacketLimit(ctx, raised);
+    return await work();
+  } finally {
+    const last = readPackets(ctx);
+    if (last !== null) {
+      const at = last.users.findIndex(({ pid, start }) => pid === me.pid && start === me.start);
+      writePackets(ctx, { ...last, users: last.users.filter((_, index) => index !== at) });
+    }
+    restorePackets(ctx);
+  }
+}
+
 // ---- Size and content -----------------------------------------------------------------------
 
 /**
@@ -606,7 +702,7 @@ const hasRight = ({ database, user }) =>
   `EXISTS (SELECT 1 FROM mysql.db WHERE User = '${user}' AND LOWER(REPLACE(Db, CHAR(92 USING utf8mb4), '')) = '${database.toLowerCase()}')`;
 
 /**
- * Has this database no tables, views, or sequences?
+ * Has this database nothing in it: no tables, views, sequences, routines, events, or types?
  * @param {Context} ctx
  * @param {Connection} connection made by createDatabase
  * @returns {boolean}
@@ -615,16 +711,15 @@ const hasRight = ({ database, user }) =>
 export function isEmpty(ctx, connection) {
   checkOurs(connection);
   const { engine, port, database, user } = connection;
-  const [[owner = ""] = [], [count = ""] = []] =
+  const [[owner = ""] = [], [empty = ""] = []] =
     engine === "postgres"
       ? postgres(
           ctx,
           { port, database },
-          "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database();\n" +
-            "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p','f','v','m','S') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema';",
+          `SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database();\n${emptySql(engine)}`,
         )
-      : mariadb(ctx, `SELECT IF(${hasRight(connection)}, '${user}', '-');\nSELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${database}';`);
+      : mariadb(ctx, `SELECT IF(${hasRight(connection)}, '${user}', '-');\n${emptySql(engine, `'${database}'`)}`);
   if (owner !== user) throw new DeployError(`isi database "${database}" tidak diperiksa: bukan milik pengguna di catatan ini`);
-  if (!/^\d+$/.test(count)) throw new DeployError(`isi database "${database}" tidak dapat diperiksa`);
-  return count === "0";
+  if (empty !== "t" && empty !== "f") throw new DeployError(`isi database "${database}" tidak dapat diperiksa`);
+  return empty === "t";
 }

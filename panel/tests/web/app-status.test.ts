@@ -141,6 +141,14 @@ it("peringatan di halaman Aplikasi: satu baris per aplikasi, yang kritis dulu, d
   expect(homeAlerts({ apps: [app()], openAlerts: [] })).toEqual([]);
 });
 
+it("a failed backup of a database leads to its backups", () => {
+  const [only] = homeAlerts({
+    apps: [],
+    openAlerts: [alert(1, "db-backup:dtoko0001", "critical")],
+  });
+  expect(only).toMatchObject({ to: "/databases/dtoko0001/backups", action: "Lihat cadangan" });
+});
+
 it("aplikasi yang tidak berjalan dan deployment-nya gagal tanpa peringatan monitor", () => {
   const [only] = homeAlerts({
     apps: [app({ unit: unit("failed"), lastDeploy: failed })],

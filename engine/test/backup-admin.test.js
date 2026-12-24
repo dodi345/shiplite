@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { backupHeader, backupOverview, disconnectStorage, restoreAndStart, saveStorage, testStorage } from "../lib/backup-admin.js";
@@ -15,7 +16,7 @@ import { appPaths, createAppAccount } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { createS3, S3Error } from "../lib/s3.js";
 import { inSpace } from "../lib/spaces.js";
-import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
+import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, withStreams } from "./helpers.js";
 
 const SECRET = "rahasiaR2/rahasiaR2+rahasiaR2xx=";
 const STORAGE = { endpoint: "https://s3.example.com", bucket: "example-backup", accessKeyId: "AKIA0123456789ABCDEF", secretAccessKey: SECRET };
@@ -42,7 +43,7 @@ function fakeS3() {
     if (!found) throw new S3Error("NoSuchKey", 404, "NoSuchKey");
     return found;
   };
-  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ ({
+  const client = /** @type {import("../lib/s3.js").S3Client} */ (/** @type {unknown} */ (withStreams({
     async putObject(/** @type {string} */ key, /** @type {Buffer} */ data) {
       calls.push(`put ${key}`);
       objects.set(key, Buffer.from(data));
@@ -64,7 +65,7 @@ function fakeS3() {
       return [...objects.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, data]) => ({ key, size: data.length, lastModified: "" }));
     },
     async createBucket() {},
-  }));
+  })));
   return { objects, calls, client };
 }
 
@@ -497,6 +498,20 @@ describe("penyimpanan yang diputuskan, dari terminal", () => {
     }
   });
 
+  it("--region is tested and stored, also instead of the region known for that endpoint; without a value or a wrong one nothing is asked", async () => {
+    const { publicKey } = configure(undefined, { endpoint: STORAGE.endpoint, region: "us-west-004" });
+    const { code, logs, configs } = await cli(["backup-setup", "--keep-key", "--region", "ap-southeast-3"]);
+    assert.equal(code, 0, logs.join("\n"));
+    const config = readBackupConfig(env.paths);
+    assert.deepEqual([config?.publicKey, config?.region, configs[0]?.region], [publicKey, "ap-southeast-3", "ap-southeast-3"]);
+    for (const args of [["--region"], ["--region", "--keep-key"], ["--region", "AP Selatan"]]) {
+      const wrong = await cli(["backup-setup", ...args]);
+      assert.equal(wrong.code, 1, args.join(" "));
+      assert.deepEqual(wrong.logs, ["✗ region: huruf kecil, angka, '-' (kosong = auto)"], args.join(" "));
+    }
+    assert.equal(readBackupConfig(env.paths)?.region, "ap-southeast-3");
+  });
+
   it("menyimpan dan memutuskan menunggu kunci pencadangan; tes koneksi tidak memegangnya", async () => {
     const { publicKey } = configure();
     const before = fs.readFileSync(env.paths.backupConfig, "utf8");
@@ -857,7 +872,7 @@ describe("sisa folder kerja", () => {
 });
 
 describe("rahasia penyimpanan", () => {
-  it("secretAccessKey tidak muncul di backupOverview maupun pesan error", async () => {
+  it("secretAccessKey tidak muncul di backupOverview maupun pesan error", async (t) => {
     await deployed();
     configure();
     assert.ok(!JSON.stringify(backupOverview(context(fakeS3()).ctx)).includes(SECRET));
@@ -871,12 +886,18 @@ describe("rahasia penyimpanan", () => {
       `<Error><Code>X</Code><Message>${encodeURIComponent(SECRET)}</Message></Error>`,
     ];
     const key = objectKey("words", new Date(0));
+    let answer = "";
+    const server = http.createServer((req, res) => void req.resume().on("end", () => res.writeHead(403).end(answer)));
+    t.after(() => (server.closeAllConnections(), server.close()));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+    const endpoint = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`;
     for (const echo of echoes) {
+      answer = echo;
       const fake = fakeSystem();
       const ctx = {
         paths: env.paths,
         sys: fake.sys,
-        s3: (/** @type {import("../lib/s3.js").S3Config} */ config) => createS3(config, { fetch: async () => new Response(echo, { status: 403 }) }),
+        s3: (/** @type {import("../lib/s3.js").S3Config} */ config, /** @type {Parameters<typeof createS3>[1]} */ deps) => createS3({ ...config, endpoint }, deps),
       };
       const errors = await Promise.all(
         [testStorage(ctx, STORAGE), saveStorage(ctx, STORAGE, null), backupHeader(ctx, "words", key)].map((p) => p.then(() => assert.fail("harus gagal"), (e) => e)),

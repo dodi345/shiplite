@@ -1,16 +1,14 @@
 import { useState } from "react";
 import { connectDatabase, type DatabaseView } from "../../api";
-import { Field, Spinner } from "../../ui/controls";
+import { Field } from "../../ui/controls";
 import { FieldProblem, FormDialog } from "../../ui/form-dialog";
+import { BackupChoice } from "./BackupNote";
 import {
-  ConnectionFields,
   connectionBody,
   connectionProblem,
-  emptyConnection,
-  NOT_BACKED_UP,
   readConnection,
-  TestResultView,
-  useDatabaseTest,
+  TestedConnection,
+  useTestedConnection,
 } from "./parts";
 
 /** A database that somebody else made, on this server or elsewhere. Its password is only in the state of this dialog. */
@@ -24,23 +22,17 @@ export function ConnectDialog({
   onConnected: (database: DatabaseView) => void;
   onClose: () => void;
 }) {
-  const [draft, setDraft] = useState(() => emptyConnection("postgres"));
+  const form = useTestedConnection("postgres");
   /** null = not typed: the name of the database itself. */
   const [typed, setTyped] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [passed, setPassed] = useState(false);
+  /** null = not chosen: on for this server, off for another. */
+  const [daily, setDaily] = useState<boolean | null>(null);
   const [anyway, setAnyway] = useState(false);
-  const { result, testing, installing, error, run, reset } = useDatabaseTest();
+  const { draft, testing, passed, failed } = form;
   const read = readConnection(draft);
   const own = read?.connection.database ?? "";
   const name = typed ?? own.slice(0, 48);
-  const failed = error !== null || (result !== null && !passed);
-
-  const test = async () => {
-    const found = connectionProblem(draft);
-    setProblem(found);
-    if (found === null) setPassed(await run({ connection: connectionBody(draft) }));
-  };
+  const backup = daily ?? read?.local ?? false;
 
   return (
     <FormDialog
@@ -58,9 +50,7 @@ export function ConnectDialog({
       }}
       run={async ({ signal }) => {
         const connection = connectionBody(draft);
-        // Not asked and not shown until databases have backups: those on this server will be in them.
-        const body = { name: name.trim(), connection, backup: read?.local ?? false };
-        const made = await connectDatabase(body);
+        const made = await connectDatabase({ name: name.trim(), connection, backup });
         // Closed meanwhile: whoever closed it stays where they are, and finds it in the list.
         if (signal.aborted) onChanged();
         else onConnected(made.database);
@@ -69,52 +59,29 @@ export function ConnectDialog({
     >
       {(field) => (
         <>
-          <ConnectionFields
-            value={draft}
-            disabled={testing || field("connection").readOnly}
-            onChange={(next) => {
-              setDraft(next);
-              // The answer was about another address.
-              setProblem(null);
-              setPassed(false);
-              setAnyway(false);
-              reset();
+          <TestedConnection
+            form={{
+              ...form,
+              change: (next) => {
+                form.change(next);
+                setAnyway(false);
+              },
             }}
-          />
-          <Field label="Nama di Shiplite">
-            <input
-              value={name}
-              onChange={(event) => setTyped(event.target.value)}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              {...field("name")}
-            />
-          </Field>
-          <div className="acts db-try">
-            <button
-              type="button"
-              className="btn"
-              aria-disabled={testing}
-              onClick={() => testing || void test()}
-            >
-              {testing && <Spinner />}
-              Tes koneksi
-            </button>
-            <span className="dim" role="status">
-              {installing
-                ? "Memasang alat database di server…"
-                : testing
-                  ? "Menguji koneksi…"
-                  : !passed && !failed && "Diperlukan sebelum menghubungkan."}
-            </span>
-          </div>
-          {(problem ?? error) && (
-            <p className="err" role="alert">
-              {problem ?? error}
-            </p>
-          )}
-          {result && <TestResultView result={result} />}
+            disabled={field("connection").readOnly}
+            hint="Diperlukan sebelum menghubungkan."
+          >
+            <Field label="Nama di Shiplite">
+              <input
+                value={name}
+                onChange={(event) => setTyped(event.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                {...field("name")}
+              />
+            </Field>
+            <BackupChoice value={backup} disabled={field("backup").readOnly} onChange={setDaily} />
+          </TestedConnection>
           {failed && (
             <label className="c">
               <input
@@ -125,7 +92,6 @@ export function ConnectDialog({
               <span>Hubungkan walaupun tesnya belum berhasil</span>
             </label>
           )}
-          <p className="db-note">{NOT_BACKED_UP}</p>
         </>
       )}
     </FormDialog>

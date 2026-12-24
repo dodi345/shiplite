@@ -4,11 +4,13 @@ import { getDatabase } from "../../api";
 import { isMissingDatabase, isUsable } from "../../lib/database-words";
 import { findRunning } from "../../lib/job-watch";
 import { Card, Crumb, Empty, NavTabs, Notice, PageHead, Pill } from "../../ui/controls";
-import { useJob } from "../../ui/jobs";
+import { useJob, useJobsEnded } from "../../ui/jobs";
 import { useLive } from "../app/use-live";
-import { RetryNotice } from "../Backups";
+import { RetryNotice, useBackupStatus } from "../Backups";
+import { NoStorageNotice } from "./BackupNote";
+import { BackupsTab } from "./Backups";
 import { Apps, OverviewTab } from "./Overview";
-import { ENGINE_LABELS, NOT_BACKED_UP, testPassed, useDatabaseTest } from "./parts";
+import { ENGINE_LABELS, testPassed, useDatabaseTest } from "./parts";
 import { FailedRemoval, SettingsTab } from "./Settings";
 
 const EVERY_MS = 15_000;
@@ -31,6 +33,9 @@ function Detail({ id }: { id: string }) {
     useCallback(() => getDatabase(id), [id]),
     EVERY_MS,
   );
+  // A restore, a new password, or a backup that ended changes what is shown here.
+  useJobsEnded(reload);
+  const backup = useBackupStatus();
   const test = useDatabaseTest();
   const crumb = <Crumb to="/databases" label="Database" current={database?.name ?? "Database"} />;
   // The server does not show a database while it removes it.
@@ -63,7 +68,8 @@ function Detail({ id }: { id: string }) {
     );
 
   const base = `/databases/${id}`;
-  if (tab !== undefined && tab !== "settings") return <Navigate to={base} replace />;
+  if (tab !== undefined && tab !== "backups" && tab !== "settings")
+    return <Navigate to={base} replace />;
   const usable = isUsable(database);
   if (!usable && tab !== undefined) return <Navigate to={base} replace />;
   const { status, label } = removing
@@ -100,8 +106,10 @@ function Detail({ id }: { id: string }) {
         label="Bagian database"
         tabs={[
           [base, "Ringkasan"],
+          [`${base}/backups`, "Cadangan"],
           [`${base}/settings`, "Pengaturan"],
         ]}
+        attention={database.lastBackup?.ok === false ? [`${base}/backups`] : []}
       />
       {error !== null && !removing && (
         <div className="app-stale">
@@ -110,11 +118,15 @@ function Detail({ id }: { id: string }) {
           </Notice>
         </div>
       )}
-      <div className="app-stale">
-        <Notice status="warn">{NOT_BACKED_UP}</Notice>
-      </div>
+      {backup.status?.configured === false && tab !== "backups" && (
+        <div className="app-stale">
+          <NoStorageNotice title="Isi database ini belum dicadangkan" />
+        </div>
+      )}
       {tab === undefined ? (
         <OverviewTab database={database} test={test} fresh={fresh} reload={reload} />
+      ) : tab === "backups" ? (
+        <BackupsTab database={database} backup={backup} reload={reload} />
       ) : (
         <SettingsTab database={database} busy={removing} reload={reload} />
       )}

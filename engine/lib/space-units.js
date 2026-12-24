@@ -5,7 +5,8 @@
 // spaces together. Disk is measured with du, not locked: from 100% new work is refused, and what runs keeps running.
 import fs from "node:fs";
 import path from "node:path";
-import { readBackupState } from "./backup.js";
+import { isPlanned, readBackupState } from "./backup.js";
+import { readDatabases } from "./databases.js";
 import { DeployError } from "./errors.js";
 import { isService, NAME_RE } from "./manifest.js";
 import { PANEL_NAME } from "./panel.js";
@@ -235,15 +236,23 @@ export function unitsInSlice(paths, id) {
 }
 
 /**
- * Until when all apps of a space are safe: the oldest of their latest successful backups.
+ * Until when all apps and databases of a space are safe: the oldest of their latest successful backups. A database of
+ * somebody else only counts when it is backed up here.
  * @param {PlatformPaths} paths
  * @param {string} space
  * @param {string[]} names its apps
- * @returns {string | null} null = there is an app without one, or no app at all
+ * @returns {string | null} null = there is one without a backup, or nothing at all
  */
 export function oldestBackup(paths, space, names) {
-  const { apps } = readBackupState(spacePaths(paths, space));
+  const own = spacePaths(paths, space);
+  const { apps, databases = {} } = readBackupState(own);
   const times = names.map((name) => (Object.hasOwn(apps, name) ? apps[name]?.lastSuccessAt : null) ?? null);
+  try {
+    times.push(...readDatabases(own).filter((database) => isPlanned(database, true)).map(({ id }) => databases[id]?.lastSuccessAt ?? null));
+  } catch (error) {
+    if (!(error instanceof DeployError)) throw error;
+    return null; // which databases there are is not known
+  }
   return times.includes(null) ? null : (times.sort()[0] ?? null);
 }
 

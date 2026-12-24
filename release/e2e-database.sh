@@ -8,15 +8,26 @@
 #   3-4    Laravel with MariaDB and Node with PostgreSQL, from the repository to a page with data from the database
 #   5      variables of a database cannot be changed as variables of the app
 #   6      "Pakai yang sudah ada": a PostgreSQL that is not Shiplite's, on another port; a wrong password
-#   7      a second space: its own database, moving a linked app, removing a space that has a database
-#   8      both services are away for 50 seconds, and the apps come back by themselves
-#   9      kill -9 while a database is made, on both services: the nightly run leaves nothing of it
-#   10     unlink, remove, and take the services off the server
-#   11     MySQL from Ubuntu's package, connected by its address
-#   12     no password in journald, job records, logs, the panel's database, process arguments, or the output of this script
+#   7      a second space: its own database, moving a linked app, and a last backup of its database when it is removed
+#   8      back up to a real S3 server, damage the data, verify, restore, go back to the database before, new password
+#   9      the nightly run backs up apps and databases
+#   10     wrong key, storage that dies during the upload, full disk during the dump, an app that does not start with the
+#          restored database, kill -9 of a restore while it fills the database and while the apps change over
+#   11     both services are away for 50 seconds, and the apps come back by themselves
+#   12     kill -9 while a database is made, on both services: the nightly run leaves nothing of it
+#   13     unlink, remove with a last backup, and make a new database of a removed one
+#   14     a MySQL of somebody else in a container: backed up, restored into an empty database, refused into another, and
+#          never in the list twice
+#   15     take the services off the server and lose what Shiplite knows: the databases come back from the storage with the
+#          commands of "Pindah VM" in engine/README.md, step 2
+#   16     MySQL from Ubuntu's package, connected by its address
+#   17     no password and no key in journald, job records, logs, the panel's database, process arguments, or this output
+#
+#   bash release/e2e-database.sh <minio>    program of MinIO, for e2e-s3.sh
 #
 #   E2E_RUNNER_IMAGE=<image>     built from release/e2e/runner; this script starts the build machine
 #   E2E_RUNNER_EXTERNAL=<folder> instead: a build machine started elsewhere uses the control socket in this folder
+#   E2E_MYSQL_PORT=<port>, E2E_MYSQL_PASSWORD_FILE=<file>    the MySQL of step 14 on 127.0.0.1, and the password of its root
 #
 # Installs and removes database servers with everything in them: only for a server that is thrown away afterwards. Needs
 # sudo, curl, jq, git, node 24, python3-yaml, and a server without PostgreSQL, MariaDB and MySQL.
@@ -29,6 +40,8 @@ E2E_NAME="e2e database"
 # shellcheck source=release/e2e-github-lib.sh
 . "$HERE/e2e-github-lib.sh"
 
+MINIO="${1:?fill in the path of the program minio}"
+: "${E2E_MYSQL_PORT:?}" "${E2E_MYSQL_PASSWORD_FILE:?}"
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
 # Linking restarts the app and waits until it is healthy, or has its old variables back.
@@ -42,32 +55,45 @@ OWN_UNIT="ci-own-postgres" # a PostgreSQL that somebody else runs, as in a conta
 OWN_DIR="/var/lib/$OWN_UNIT"
 OWN_PORT=5433
 OUTAGE=50
+BACKUP_WORK="/var/tmp/shiplite-backup" # where the engine puts a dump before it is uploaded
+S3_DATA="/var/lib/ci-s3/data"
+S3_CA="/usr/local/share/ci-s3-ca.crt"
 BUILD_WAIT=600
 PROCESSES="$WORK/processes.txt"
 OUTPUT="$WORK/output.txt"
+SEEN="$WORK/seen-passwords.txt"
 GITHUB="${E2E_RUNNER_EXTERNAL:-$WORK/github}"
 STARTED="@$(date +%s)"
 WATCH_PID=""
 RUNNER_PID=""
 ADDRESS_ADDED=""
+STORAGE_STARTED=""
 
 SHOP="toko"     # Laravel, with MariaDB
 ARCHIVE="arsip" # Node, with PostgreSQL
 APPS=("$SHOP" "$ARCHIVE")
-declare -A FOLDER=([toko]=laravel-mysql [arsip]=node-postgres)
+declare -A FOLDER=([toko]=laravel-mysql [arsip]=node-postgres) ENGINE=([toko]=mariadb [arsip]=postgres) NOTE=([toko]=kopi [arsip]=surat)
+declare -A SERVICE_FILES=([postgres]="/var/lib/postgresql/16/main/base" [mariadb]="/var/lib/mysql")
+STAFF=(owner helper reader) # of the main space
 # laravel/laravel v12.12.2, with the lock files in e2e/repos/laravel-12, as in e2e-github.sh.
 LARAVEL_COMMIT="945f4e5a9fd3695dc0ee512f497c650fb82cfbb8"
 LARAVEL_VARIABLES='[
   {"name":"DB_CONNECTION","part":"connection","scheme":"mysql"}, {"name":"DB_HOST","part":"host"}, {"name":"DB_PORT","part":"port"},
   {"name":"DB_DATABASE","part":"database"}, {"name":"DB_USERNAME","part":"user"}, {"name":"DB_PASSWORD","part":"password"}]'
-declare -A REPO_ID=() PORT=() DATABASE_ID=() ACCOUNT_SECRET=() ACCOUNT_STEP=() UNLOCKED=()
+declare -A REPO_ID=() PORT=() DATABASE_ID=() ACCOUNT_SECRET=() ACCOUNT_STEP=() UNLOCKED=() PUBLIC_KEY=() PRIVATE_KEY=()
 ACCOUNT=""
+TURN=0
+BACKUP=""   # from open_backup
+FILE_KEY="" # from open_backup
 
 # Everything this script says is kept, for the search for passwords at the end.
 exec > >(tee "$OUTPUT") 2>&1
 
 database_cleanup() {
   if [[ -n "$WATCH_PID" ]]; then sudo pkill -TERM -f 'secrets\.mjs watch' || true; fi
+  sudo pkill -TERM -f 'seen-passwords\.txt' || true
+  if mountpoint -q "$BACKUP_WORK"; then sudo umount "$BACKUP_WORK" || true; fi
+  if [[ -n "$STORAGE_STARTED" ]]; then sudo bash "$HERE/e2e-s3.sh" stop || true; fi
   # The build machine removes its containers, which hold deploy keys, before it ends.
   if [[ -n "$RUNNER_PID" ]]; then
     kill "$RUNNER_PID" 2> /dev/null || true
@@ -81,7 +107,7 @@ database_cleanup() {
     sudo rm -f -- "$CADDY_OPTIONS"
     sudo systemctl reload caddy || true
   fi
-  sudo rm -f -- "$PROCESSES"
+  sudo rm -f -- "$PROCESSES" "$SEEN"
   e2e_cleanup
 }
 trap database_cleanup EXIT
@@ -113,6 +139,12 @@ as() {
   LAST_STEP="${ACCOUNT_STEP[$1]:-0}"
   CURL_DOOR=()
   if [[ -n "${2:-}" ]]; then CURL_DOOR=(-H "X-Space: $2"); fi
+}
+
+# The next account of the main space, because each has to wait for its next 2FA code.
+turn() {
+  TURN=$(((TURN + 1) % ${#STAFF[@]}))
+  as "${STAFF[$TURN]}" main
 }
 
 # Arguments: name, setup code.
@@ -147,13 +179,50 @@ unlock() {
 
 # ---- Databases ---------------------------------------------------------------------------------------------------------
 
-# The passwords the engine has now, for redact and for the search at the end. A database that is gone stays on the list.
+# Writes down every password that stands in a list of the engine, also one that is there for a second only, such as that of a
+# restore that goes back. Runs until the end of the test.
+watch_passwords() {
+  sudo node -e '
+    const fs = require("node:fs");
+    const [out] = process.argv.slice(1);
+    const seen = new Set();
+    fs.writeFileSync(out, "", { mode: 0o600 });
+    setInterval(() => {
+      const spaces = fs.existsSync("/etc/shiplite/spaces") ? fs.readdirSync("/etc/shiplite/spaces").map((id) => `spaces/${id}/`) : [];
+      for (const space of ["", ...spaces]) {
+        let text = "";
+        try {
+          text = fs.readFileSync(`/etc/shiplite/${space}databases.json`, "utf8");
+        } catch {
+          continue; // no database there
+        }
+        for (const [, password] of text.matchAll(/"password": ?("(?:[^"\\]|\\.)*")/g)) {
+          if (password === `""` || seen.has(password)) continue;
+          seen.add(password);
+          fs.appendFileSync(out, `${JSON.parse(password)}\n`);
+        }
+      }
+    }, 20);
+  ' "$SEEN" &
+}
+
+# Passwords the engine had until now, for redact and for the search at the end.
 collect_passwords() {
   local password
+  sleep 0.1 # for watch_passwords
   while read -r password; do
     if ! cut -f2 "$SECRETS" | grep -xF -f <(printf '%s' "$password" | base64 -w0) > /dev/null; then add_secret "password of a database" "$password"; fi
-  done < <(sudo find /etc/shiplite -name databases.json -exec cat {} + \
-    | jq -r '.databases[] | (.connection, .pending, .previous[].connection) | select(. != null) | .password')
+  done < <(sudo cat "$SEEN")
+}
+
+# A key of 32 bytes as base64url: also in the other forms in which a log could have it. Arguments: name, key.
+add_key_secret() {
+  local hex
+  hex="$(printf '%s=' "$2" | basenc --base64url -d | od -An -v -tx1 | tr -d ' \n')"
+  add_secret "$1" "$2"
+  add_secret "$1 (hex)" "$hex"
+  add_secret "$1 (hex, capitals)" "${hex^^}"
+  add_secret "$1 (base64)" "$(tr '_-' '/+' <<< "$2")"
 }
 
 # What the engine has written down about a database of the main space. Arguments: name, jq filter.
@@ -192,6 +261,20 @@ on_the_services() {
   } | paste -sd' '
 }
 
+# After a failure: every database and user that Shiplite made is on a list, and everything on a list is there. Argument: stage.
+all_recorded() {
+  equals "$1: databases and users on the services" "$(on_the_services | tr ' ' '\n' | sort | paste -sd' ')" \
+    "$(sudo find /etc/shiplite -name databases.json -exec cat {} + | jq -r '.databases[] | select(.origin == "created")
+      | (.connection, .pending, .switching, .previous[].connection) | select(. != null) | .database, "user"' | sort | paste -sd' ')"
+}
+
+# SQL as administrator in the database that belongs to an app now, on standard input. Argument: app.
+in_database() {
+  local database
+  database="$(record "$1" .connection.database)"
+  if [[ "${ENGINE[$1]}" == postgres ]]; then sudo -u postgres psql -XqAt -v ON_ERROR_STOP=1 -d "$database"; else sudo mariadb -N "$database"; fi
+}
+
 # What an app answers from its database: "<name of the database> <notes>". Arguments: app, path.
 data() {
   curl -fsS --max-time 20 "http://127.0.0.1:${PORT[$1]}$2" > "$WORK/data.json" || return 1
@@ -222,6 +305,150 @@ variables_like() {
 # The unit setting that an app has only while it is linked to a database.
 database_unit() {
   if sudo test -e "/etc/systemd/system/app@$1.service.d/30-database.conf"; then echo linked; else echo none; fi
+}
+
+# ---- Backups -----------------------------------------------------------------------------------------------------------
+
+# Backups of the space of this account go to the test's storage. Argument: name for the keys, which are made in the browser.
+connect_storage() {
+  local keys storage
+  keys="$(node "$HERE/e2e/backup-key.mjs" new)"
+  PUBLIC_KEY[$1]="$(jq -r .publicKey <<< "$keys")"
+  PRIVATE_KEY[$1]="$(jq -r .privateKey <<< "$keys")"
+  add_secret "backup key of $1" "${PRIVATE_KEY[$1]}"
+  add_key_secret "backup key of $1 without its prefix" "${PRIVATE_KEY[$1]#spb-priv-}"
+  # shellcheck source=/dev/null
+  storage="$(. "$WORK/s3.env"; E2E_S3_SECRET="$S3_SECRET_KEY" jq -nc --arg e "$S3_ENDPOINT" --arg b "$S3_BUCKET" --arg r "$S3_REGION" \
+    --arg a "$S3_ACCESS_KEY" --arg p "${PUBLIC_KEY[$1]}" \
+    '{publicKey: $p, storage: {endpoint: $e, bucket: $b, region: $r, accessKeyId: $a, secretAccessKey: env.E2E_S3_SECRET}}')"
+  expect_with_code 200 PUT /api/backup/storage "$storage"
+}
+
+# Objects in the storage, one key per line.
+bucket() {
+  (
+    # shellcheck source=/dev/null
+    . "$WORK/s3.env"
+    export S3_ENDPOINT S3_BUCKET S3_REGION S3_ACCESS_KEY S3_SECRET_KEY
+    NODE_EXTRA_CA_CERTS="$S3_CA" node --input-type=module -e '
+      const { createS3 } = await import("/usr/local/lib/shiplite/lib/s3.js");
+      const { S3_ENDPOINT: endpoint, S3_BUCKET: bucket, S3_REGION: region, S3_ACCESS_KEY: accessKeyId, S3_SECRET_KEY: secretAccessKey } = process.env;
+      for (const { key } of await createS3({ endpoint, bucket, region, accessKeyId, secretAccessKey }).listObjects("")) console.log(key);
+    '
+  )
+}
+
+storage_answers() {
+  curl -fsS --cacert "$S3_CA" --max-time 5 --resolve s3.example.test:9443:127.0.0.1 -o /dev/null https://s3.example.test:9443/minio/health/ready 2> /dev/null
+}
+
+storage_back() {
+  sudo systemctl start ci-s3
+  wait_until 30 "storage" storage_answers
+}
+
+# Argument: a name in DATABASE_ID.
+back_up() {
+  expect 200 POST "/api/databases/${DATABASE_ID[$1]}/backups" '{}'
+  job_ends "backup of the database $1" ok 300
+}
+
+# The key for the newest backup of a database, made as the browser does it. Arguments: name in DATABASE_ID, name of the keys.
+# Results: BACKUP and FILE_KEY.
+open_backup() {
+  local header id="${DATABASE_ID[$1]}"
+  expect 200 GET "/api/databases/$id/backups"
+  BACKUP="$(body '.[0].key')"
+  if [[ "$BACKUP" != "databases/$id/"* ]]; then fail "$1: the newest backup has the key \"$BACKUP\""; fi
+  expect 200 GET "/api/databases/$id/backups/header?key=$(jq -rn --arg k "$BACKUP" '$k | @uri')"
+  header="$(body .header)"
+  equals "$1: header of the backup" "$(base64 -d <<< "$header" | wc -c) $(base64 -d <<< "$header" | head -c 4)" "48 SPB1"
+  FILE_KEY="$(E2E_KEY="${PRIVATE_KEY[$2]}" E2E_HEADER="$header" jq -nc '{privateKey: env.E2E_KEY, header: env.E2E_HEADER}' \
+    | node "$HERE/e2e/backup-key.mjs" file "${PUBLIC_KEY[$2]}")"
+  add_key_secret "file key of a backup" "$FILE_KEY"
+}
+
+# Somebody who types `shiplite` in a terminal. What it prints is in TERMINAL. Arguments: what, [["a part of the question",
+# "answer"], ...] as JSON, command.
+in_terminal() {
+  local what="$1" answers="$2" code=0
+  shift 2
+  TERMINAL="$(python3 -c '
+import json, os, pty, select, sys, time
+answers = json.load(sys.stdin)
+pid, tty = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+said, asked, end = b"", b"", time.time() + 600
+while time.time() < end:
+    if not select.select([tty], [], [], 1)[0]:
+        continue
+    try:
+        data = os.read(tty, 65536)
+    except OSError:  # it has ended
+        break
+    if not data:
+        break
+    said += data
+    asked += data
+    if answers and answers[0][0].encode() in asked:
+        time.sleep(0.5)
+        os.write(tty, answers.pop(0)[1].encode() + b"\r")
+        asked = b""
+else:
+    said += b"\n(no end after 10 minutes)\n"
+    os.close(tty)
+sys.stdout.buffer.write(said.replace(b"\r", b""))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+' sudo NODE_EXTRA_CA_CERTS="$S3_CA" shiplite "$@" <<< "$answers")" || code=$?
+  if ((code != 0)) && [[ -z "${TERMINAL_MAY_FAIL:-}" ]]; then fail "$what: shiplite $1 ended with $code: $(redact <<< "$TERMINAL")"; fi
+  if [[ "$(redact <<< "$TERMINAL")" != "$TERMINAL" ]]; then fail "$what: shiplite $1 shows a secret"; fi
+}
+
+# The JSON to open that backup. Argument: more fields.
+file_request() {
+  # Not as an argument of jq: a connection has a password.
+  E2E_FILE_KEY="$FILE_KEY" E2E_MORE="${1:-"{}"}" jq -nc --arg k "$BACKUP" '{key: $k, fileKey: env.E2E_FILE_KEY} + (env.E2E_MORE | fromjson)'
+}
+
+# Restore the backup of open_backup. Arguments: name in DATABASE_ID, how the job has to end, more fields for the request.
+restore() {
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$1]}/backups/restore" "$(file_request "${3:-}")"
+  job_ends "restore of the database $1" "$2" 400
+}
+
+# Names of the databases before. Argument: name in DATABASE_ID.
+previous() {
+  expect 200 GET "/api/databases/${DATABASE_ID[$1]}"
+  body '[.previous[].database] | join(" ")'
+}
+
+# Arguments: name in DATABASE_ID, name of the database before.
+go_back_to() {
+  local entry
+  expect 200 GET "/api/databases/${DATABASE_ID[$1]}"
+  entry="$(E2E_NAME="$2" jq -c '[.previous[] | select(.database == env.E2E_NAME)] | first | {database, until, server}' "$BODY")"
+  if ! jq -e '.server != null and .until != null' <<< "$entry" > /dev/null; then fail "$1: the database before does not say where it is and until when: $entry"; fi
+  refused "Database sebelumnya itu tidak ada" POST "/api/databases/${DATABASE_ID[$1]}/previous" "$(jq -c '{database, until: "2020-01-01T00:00:00.000Z"}' <<< "$entry")"
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$1]}/previous" "$(jq -c '{database, until}' <<< "$entry")"
+  job_ends "back to the database $2" ok 300
+}
+
+# Everything that a refused or failed change must leave as it is. Argument: app.
+untouched_state() {
+  echo "$(env_hash "$1") $(main_pid "app@$1") $(record "$1" '[.connection, .previous, .switching // null]' | sha256sum | cut -d' ' -f1) $(data "$1" /data)"
+}
+
+# The reason why the last job failed. Arguments: what, part of the text.
+failed_because() {
+  echo "  $(redact <<< "$JOB_ERROR")"
+  if [[ "$JOB_ERROR" != *"$2"* ]]; then fail "$1 failed for another reason: $JOB_ERROR"; fi
+}
+
+# Nothing is left of a backup or restore that failed. Argument: stage.
+no_leftovers() {
+  equals "$1: work folders" "$(sudo find "$BACKUP_WORK" -mindepth 1)" ""
+  equals "$1: keys of jobs" "$(sudo find /run/shiplite/jobs -type f)" ""
 }
 
 # ---- Apps from a repository --------------------------------------------------------------------------------------------
@@ -289,6 +516,7 @@ step "1. A new server has no database service"
 
 sudo node "$HERE/e2e/secrets.mjs" watch "$PROCESSES" &
 WATCH_PID=$!
+watch_passwords
 wait_panel_ok /api/health || fail "the panel does not answer at http://localhost:4600"
 equals "address of the server" "$(sudo jq -r .ip /etc/shiplite/panel.json)" "$SERVER_IP"
 new_account owner "$(sudo shiplite panel-setup-code | setup_code)"
@@ -504,36 +732,289 @@ job_ends "move of an app with a database" failed
 if [[ "$JOB_ERROR" != *"$reason"* ]]; then fail "the move is refused for another reason: $JOB_ERROR"; fi
 equals "$ARCHIVE after the refused move" "$(sudo jq -r '.space // "main"' "/srv/apps/$ARCHIVE/app.json") $(data "$ARCHIVE" /data)" "main $ARCHIVE surat"
 
-as helper
-refused_with_code "Ruang ini masih memiliki database: $ARCHIVE" POST "/api/spaces/$SPACE/remove" '{"confirm":"Studio Budi"}'
+# The last backup comes first, so without a storage nothing is deleted.
+sudo bash "$HERE/e2e-s3.sh" start "$MINIO" "$WORK/s3.env"
+STORAGE_STARTED=1
+add_secret "key of the storage" "$(sed -n 's/^S3_SECRET_KEY=//p' "$WORK/s3.env")"
+# At night it would refuse the jobs of this test.
+sudo systemctl stop shiplite-backup.timer
 as budi
-expect_with_code 200 POST "/api/databases/${DATABASE_ID[budi]}/remove" "{\"name\":\"$ARCHIVE\",\"withoutBackup\":true}"
-job_ends "removal of the database of budi" ok
+refused_with_code "penyimpanan cadangan ruang ini belum diatur" POST "/api/databases/${DATABASE_ID[budi]}/remove" "{\"name\":\"$ARCHIVE\",\"withoutBackup\":false}"
 as helper
 expect_with_code 200 POST "/api/spaces/$SPACE/remove" '{"confirm":"Studio Budi"}'
-job_ends "removal of the space without a database" ok
+job_ends "removal of the space without a storage" failed
+failed_because "the removal of the space" "Penyimpanan cadangan ruang ini belum diatur"
+equals "budi in the own database after the refusal" "$(as_budi "${ARCHIVE}_2")" "${ARCHIVE}_2"
+expect_with_code 200 POST "/api/spaces/$SPACE/unfreeze" '{}'
+job_ends "unfreezing the space" ok
+as budi
+connect_storage budi
+as helper
+expect_with_code 200 POST "/api/spaces/$SPACE/remove" '{"confirm":"Studio Budi"}'
+job_ends "removal of the space with a database" ok 300
+if [[ ! "$(bucket)" =~ ^"spaces/$SPACE/databases/${DATABASE_ID[budi]}/"[^/]+\.tar\.gz\.spb$ ]]; then fail "the storage does not have exactly one last backup of the database of budi: $(bucket)"; fi
 equals "what is on the services" "$(on_the_services)" "$ARCHIVE user $SHOP user"
-ok "a space sees and enters its own databases only; moving a linked app and removing a space with a database are refused"
+ok "a space sees and enters its own databases only; a linked app does not move; removing the space backs up its database first"
 
 # --------------------------------------------------------------------------------------------------------------
-step "8. Both services are away for $OUTAGE seconds"
+step "8. Back up, restore, go back, new password"
+
+as owner
+connect_storage main
+# 40 MB that hardly get smaller, so that dump, upload and restore take long enough to be disturbed in step 10.
+in_database "$ARCHIVE" <<< "SET ROLE $(record "$ARCHIVE" .connection.user);
+  CREATE TABLE ballast AS SELECT n, (SELECT string_agg(md5(random()::text || n || i), '') FROM generate_series(1, 32) AS i) AS text FROM generate_series(1, 40000) AS n;"
+in_database "$SHOP" <<< "CREATE TABLE ballast (n int PRIMARY KEY, bytes blob NOT NULL); INSERT INTO ballast SELECT seq, RANDOM_BYTES(1000) FROM seq_1_to_40000;"
+
+for app in "${APPS[@]}"; do
+  turn
+  id="${DATABASE_ID[$app]}"
+  back_up "$app"
+  open_backup "$app" main
+  expect 200 GET "/api/databases/$id"
+  equals "$app: last backup" "$(body '.lastBackup | "\(.ok) \(.key) \(.error) \(.warnings | join("; ")) \(.bytes > 10000000)"')" "true $BACKUP null  true"
+  expect 200 POST "/api/databases/$id/backups/verify" "$(file_request)"
+  job_ends "$app: verification" ok 300
+  read_job_log
+  if [[ "$JOB_LOG" != *"✓ Cadangan dapat dibuka dan isinya utuh."* ]]; then fail "$app: the log of the verification does not say that the backup is whole"; fi
+
+  in_database "$app" <<< "DELETE FROM notes; INSERT INTO notes (text) VALUES ('rusak');"
+  equals "$app: damaged data" "$(data "$app" /data)" "$app rusak"
+  before="$(main_pid "app@$app")"
+  turn
+  restore "$app" ok
+  equals "$app: data after the restore" "$(data "$app" /data)" "${app}_2 ${NOTE[$app]}"
+  if [[ "$(main_pid "app@$app")" == "$before" ]]; then fail "$app was not restarted by the restore"; fi
+  equals "$app: rows of the ballast" "$(in_database "$app" <<< 'SELECT count(*) FROM ballast')" "40000"
+  equals "$app: databases before" "$(previous "$app")" "$app"
+  expect 200 GET "/api/databases/$id"
+  equals "$app: name in the panel" "$(body '"\(.name) \(.database) \(.links | map(.app) | join(","))"')" "$app ${app}_2 $app"
+
+  turn
+  go_back_to "$app" "$app"
+  equals "$app: data in the database before" "$(data "$app" /data)" "$app rusak"
+  equals "$app: databases before, after going back" "$(previous "$app")" "${app}_2"
+  turn
+  go_back_to "$app" "${app}_2"
+  equals "$app: data in the restored database" "$(data "$app" /data)" "${app}_2 ${NOTE[$app]}"
+
+  turn
+  old="$(record "$app" '.connection | {engine, host, port, database, user, password, tls, ca, options}' | jq -c '{connection: .}')"
+  expect_with_code 200 POST "/api/databases/$id/password" '{}'
+  job_ends "$app: new password" ok 300
+  collect_passwords
+  if [[ "$(record "$app" .connection.password | sha256sum)" == "$(jq -r .connection.password <<< "$old" | sha256sum)" ]]; then fail "$app: the password is the same as before"; fi
+  equals "$app: data with the new password" "$(data "$app" /add/baru)" "${app}_2 ${NOTE[$app]},baru"
+  expect 200 POST /api/databases/test "$old"
+  equals "$app: test with the old password" "$(steps)" "address=true port=true login=false"
+  expect 200 POST "/api/databases/$id/test" '{}'
+  equals "$app: test with the new password" "$(steps)" "$ALL_STEPS"
+  equals "$app: databases before, after the new password" "$(previous "$app")" "$app"
+done
+all_recorded "backups and restores"
+no_leftovers "backups and restores"
+ok "damaged data comes back from the storage, the damaged database is one step away, and a new password reaches the app"
+
+# --------------------------------------------------------------------------------------------------------------
+step "9. The nightly run"
+
+started="$(date -u +%FT%T)"
+sudo systemctl start shiplite-backup.service || fail "the nightly run failed: $(sudo journalctl -u shiplite-backup --no-pager -n 20)"
+as owner
+expect 200 GET /api/backup
+equals "result of the nightly run" "$(body .lastRun.ok)" "true"
+equals "apps in the nightly run" "$(body '[.apps[] | select(.planned) | "\(.name)=\(.last.ok)"] | sort | join(" ")')" "$ARCHIVE=true panel=true $SHOP=true"
+equals "databases in the nightly run" "$(body '[.databases[] | "\(.name)=\(.planned)/\(.last.ok)"] | sort | join(" ")')" "$ARCHIVE=true/true $SHOP=true/true"
+equals "all of them made by this run" "$(body "[(.apps[] | select(.planned)), .databases[]] | all(.last.at[0:19] >= \"$started\")")" "true"
+ok "every app and every database has a backup of this run"
+
+# --------------------------------------------------------------------------------------------------------------
+step "10. Backups and restores that fail"
+
+# Runs while a job works, looks again and again, and does its harm as soon as the moment is there. Arguments: JavaScript
+# with `fs` that returns true when it is done, values for `args`.
+at_the_moment() {
+  sudo node -e '
+    const fs = require("node:fs");
+    const [code, ...args] = process.argv.slice(1);
+    const attempt = new Function("fs", "args", code);
+    const end = Date.now() + 120_000;
+    while (Date.now() < end) {
+      try {
+        if (attempt(fs, args)) process.exit(0);
+      } catch {
+        // a file or folder that has just gone
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+    }
+    process.exit(1);
+  ' "$@"
+}
+
+echo "  a wrong key:"
+turn
+open_backup "$SHOP" main
+before="$(untouched_state "$SHOP")"
+right_key="$FILE_KEY"
+FILE_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+add_key_secret "wrong file key" "$FILE_KEY"
+expect 200 POST "/api/databases/${DATABASE_ID[$SHOP]}/backups/verify" "$(file_request)"
+job_ends "verification with a wrong key" failed 300
+failed_because "the verification with a wrong key" "tidak bisa dibuka"
+restore "$SHOP" failed
+failed_because "the restore with a wrong key" "tidak bisa dibuka"
+equals "$SHOP after a wrong key" "$(untouched_state "$SHOP")" "$before"
+FILE_KEY="$right_key"
+
+echo "  the storage dies during the upload:"
+turn
+db_alert() {
+  call GET /api/alerts
+  [[ "$CODE" == 200 && "$(body "any(.open[]; .key == \"db-backup:${DATABASE_ID[$SHOP]}\")")" == "$1" ]]
+}
+stored="$(bucket | sort)"
+# shellcheck disable=SC2016 # JavaScript
+at_the_moment 'const [folder, pid] = args;
+  if (!fs.readdirSync(folder, { recursive: true }).some((file) => /part\.\d+$/.test(file))) return false;
+  process.kill(Number(pid), "SIGKILL");
+  return true;' "$S3_DATA/.minio.sys/multipart" "$(main_pid ci-s3)" &
+harm=$!
+expect 200 POST "/api/databases/${DATABASE_ID[$SHOP]}/backups" '{}'
+job_ends "backup while the storage dies" failed 400
+wait "$harm" || fail "the storage was not killed during the upload, so this proves nothing"
+failed_because "the backup without a storage" "Penyimpanan"
+expect 200 GET "/api/databases/${DATABASE_ID[$SHOP]}"
+equals "$SHOP: last backup" "$(body '.lastBackup | "\(.ok) \(.key) \(.lastSuccessAt != null) \(.error | startswith("Penyimpanan"))"')" "false null true true"
+equals "$SHOP without a storage" "$(untouched_state "$SHOP")" "$before"
+no_leftovers "without a storage"
+wait_until 150 "alert about the failed backup" db_alert true
+storage_back
+equals "what is in the storage" "$(bucket | sort)" "$stored"
+back_up "$SHOP"
+wait_until 150 "end of the alert about the backup" db_alert false
+
+echo "  the disk is full, before and during the dump:"
+turn
+before="$(untouched_state "$ARCHIVE")"
+stored="$(bucket | sort)"
+sudo mount -t tmpfs -o size=20m,mode=711 tmpfs "$BACKUP_WORK"
+expect 200 POST "/api/databases/${DATABASE_ID[$ARCHIVE]}/backups" '{}'
+job_ends "backup without room for it" failed 300
+failed_because "the backup without room for it" "ruang disk tidak cukup"
+sudo umount "$BACKUP_WORK"
+sudo mount -t tmpfs -o size=200m,mode=711 tmpfs "$BACKUP_WORK"
+# shellcheck disable=SC2016 # JavaScript
+at_the_moment 'const [folder] = args;
+  const dump = fs.readdirSync(folder, { recursive: true }).find((file) => file.endsWith("dump.pgdump"));
+  if (dump === undefined || (fs.statSync(`${folder}/${dump}`, { throwIfNoEntry: false })?.size ?? 0) < 100_000) return false;
+  const block = Buffer.alloc(4 * 1024 * 1024);
+  const out = fs.openSync(`${folder}/filler`, "w");
+  try { for (;;) fs.writeSync(out, block); } catch (error) { return error.code === "ENOSPC"; }' "$BACKUP_WORK" &
+harm=$!
+expect 200 POST "/api/databases/${DATABASE_ID[$ARCHIVE]}/backups" '{}'
+job_ends "backup while the disk fills up" failed 300
+wait "$harm" || fail "the disk was not filled during the dump, so this proves nothing"
+failed_because "the backup on a full disk" "Ruang disk habis"
+sudo rm -f "$BACKUP_WORK/filler"
+no_leftovers "full disk"
+sudo umount "$BACKUP_WORK"
+equals "what is in the storage" "$(bucket | sort)" "$stored"
+equals "$ARCHIVE after a full disk" "$(untouched_state "$ARCHIVE")" "$before"
+
+echo "  the app does not start with the restored database:"
+# A type with the name of its table: the app cannot make that table and ends.
+in_database "$ARCHIVE" <<< "SET ROLE $(record "$ARCHIVE" .connection.user); ALTER TABLE notes RENAME TO notes_aside; CREATE TYPE notes AS ENUM ('x');"
+back_up "$ARCHIVE"
+in_database "$ARCHIVE" <<< "DROP TYPE notes; ALTER TABLE notes_aside RENAME TO notes;"
+turn
+open_backup "$ARCHIVE" main
+before="$(record "$ARCHIVE" '[.connection, .previous, .switching // null]' | sha256sum) $(env_hash "$ARCHIVE") $(data "$ARCHIVE" /data)"
+restore "$ARCHIVE" failed
+failed_because "the restore for an app that does not start" "$ARCHIVE sehat lagi"
+equals "$ARCHIVE after the restore that went back" \
+  "$(record "$ARCHIVE" '[.connection, .previous, .switching // null]' | sha256sum) $(env_hash "$ARCHIVE") $(data "$ARCHIVE" /data)" "$before"
+all_recorded "restore that went back"
+no_leftovers "restore that went back"
+
+# Kills the job that restores the database NAME: "load" = while the new database is being filled, "switch" = when the list has
+# the new one and the app does not run with it yet. Arguments: name, stage, folder with the files of the service.
+kill_restore() {
+  # shellcheck disable=SC2016 # JavaScript
+  at_the_moment 'const [name, stage, list, folder, known] = args;
+    const { connection, switching } = JSON.parse(fs.readFileSync(list, "utf8")).databases.find((database) => database.name === name);
+    if (!switching?.maker) return false;
+    const isInUse = switching.database === connection.database;
+    if (isInUse !== (stage === "switch")) return false;
+    // Until the first restart a restore that is cut off goes back; from then on it goes on to the new database.
+    if (stage === "switch" && switching.back) return false;
+    if (stage === "load") {
+      if (switching.made !== true) return false;
+      const bytes = (entry) => fs.readdirSync(`${folder}/${entry}`).reduce((sum, file) => sum + (fs.statSync(`${folder}/${entry}/${file}`, { throwIfNoEntry: false })?.size ?? 0), 0);
+      const isFilling = fs.readdirSync(folder, { withFileTypes: true }).some((entry) => entry.isDirectory() && !known.split(" ").includes(entry.name) && bytes(entry.name) > 15_000_000);
+      if (!isFilling) return false;
+    }
+    process.kill(switching.maker.pid, "SIGKILL");
+    return true;' "$1" "$2" "$DATABASES" "$3" "$(sudo ls "$3" | paste -sd' ')"
+}
+
+for app in "${APPS[@]}"; do
+  echo "  kill -9 of a restore of $app:"
+  turn
+  back_up "$app"
+  open_backup "$app" main
+  data "$app" /add/sesudahnya > /dev/null
+  before="$(untouched_state "$app")"
+  kill_restore "$app" load "${SERVICE_FILES[${ENGINE[$app]}]}" &
+  harm=$!
+  restore "$app" lost
+  wait "$harm" || fail "$app: the restore was not killed while it filled the database"
+  equals "$app after a kill during the load" "$(untouched_state "$app")" "$before"
+  all_recorded "$app, killed during the load"
+  no_leftovers "$app, killed during the load"
+
+  turn
+  old="$(record "$app" .connection.database)"
+  kill_restore "$app" switch "${SERVICE_FILES[${ENGINE[$app]}]}" &
+  harm=$!
+  restore "$app" lost
+  wait "$harm" || fail "$app: the restore was not killed while the app changed over"
+  equals "$app: claim after a kill during the switch" "$(record "$app" '.switching // null')" "null"
+  new="$(record "$app" .connection.database)"
+  if [[ "$new" == "$old" ]]; then fail "$app: the list went back to $old although it had the new database"; fi
+  wait_until 60 "$app after a kill during the switch" answers "$app" "$new ${NOTE[$app]},baru"
+  if [[ " $(previous "$app") " != *" $old "* ]]; then fail "$app: $old is not among the databases before"; fi
+  all_recorded "$app, killed during the switch"
+  no_leftovers "$app, killed during the switch"
+  # What was written after the backup is still in the database before.
+  turn
+  go_back_to "$app" "$old"
+  equals "$app: back after the kill" "$(data "$app" /data)" "$old ${NOTE[$app]},baru,sesudahnya"
+done
+# These units failed because this test killed them.
+sudo systemctl reset-failed 'shiplite-job-*' || true
+ok "the apps answer with their data after every one of these, and nothing is left without a record"
+
+# --------------------------------------------------------------------------------------------------------------
+step "11. Both services are away for $OUTAGE seconds"
 
 shop_pid="$(main_pid "app@$SHOP")"
+declare -A NOW=()
+for app in "${APPS[@]}"; do NOW[$app]="$(data "$app" /data)"; done
 sudo systemctl stop postgresql mariadb
 sleep "$OUTAGE"
-if answers "$ARCHIVE" "$ARCHIVE surat" || answers "$SHOP" "$SHOP kopi"; then fail "an app still has data while the services are stopped"; fi
+if answers "$ARCHIVE" "${NOW[$ARCHIVE]}" || answers "$SHOP" "${NOW[$SHOP]}"; then fail "an app still has data while the services are stopped"; fi
 restarts="$(systemctl show -p NRestarts --value "app@$ARCHIVE")"
 if ((restarts < 2)); then fail "$ARCHIVE was started again $restarts times during the outage, so this proves nothing"; fi
 sudo systemctl start postgresql mariadb
 back=$SECONDS
 # The longest pause between two tries is a minute.
-wait_until 90 "$ARCHIVE after the outage" answers "$ARCHIVE" "$ARCHIVE surat"
-wait_until 30 "$SHOP after the outage" answers "$SHOP" "$SHOP kopi"
+wait_until 90 "$ARCHIVE after the outage" answers "$ARCHIVE" "${NOW[$ARCHIVE]}"
+wait_until 30 "$SHOP after the outage" answers "$SHOP" "${NOW[$SHOP]}"
 equals "$SHOP, which does not end without its database" "$(main_pid "app@$SHOP")" "$shop_pid"
 ok "both apps have their data again $((SECONDS - back)) seconds after the services started, without a hand on them"
 
 # --------------------------------------------------------------------------------------------------------------
-step "9. kill -9 while a database is made"
+step "12. kill -9 while a database is made"
 
 # Kills the process that makes the database NAME as soon as its files are there. Arguments: name, folder of the service,
 # expression for a new entry in it.
@@ -557,7 +1038,7 @@ as owner
 unlock "$ARCHIVE"
 before="$(env_hash "$ARCHIVE") $(main_pid "app@$ARCHIVE")"
 found="$(on_the_services)"
-declare -A SERVICE_FILES=([postgres]="/var/lib/postgresql/16/main/base" [mariadb]="/var/lib/mysql") ENTRY=([postgres]='^\d+$' [mariadb]='^terputus$')
+declare -A ENTRY=([postgres]='^\d+$' [mariadb]='^terputus$')
 for engine in postgres mariadb; do
   kill_maker terputus "${SERVICE_FILES[$engine]}" "${ENTRY[$engine]}" &
   killer=$!
@@ -583,7 +1064,7 @@ sudo systemctl reset-failed 'shiplite-admin@*'
 ok "the nightly run removes the database, its user and its record; the app is not touched"
 
 # --------------------------------------------------------------------------------------------------------------
-step "10. Unlink, remove, and take the services away"
+step "13. Unlink, remove with a last backup, and restore a removed database"
 
 as owner
 for app in "${APPS[@]}"; do
@@ -596,17 +1077,131 @@ done
 as helper
 expect_with_code 200 POST /api/databases/services/mariadb/uninstall '{}'
 job_ends "removal of a service with a database" failed
-if [[ "$JOB_ERROR" != *"masih berisi 1 database"* ]]; then fail "the removal of MariaDB is refused for another reason: $JOB_ERROR"; fi
+if [[ "$JOB_ERROR" != *"masih berisi "*" database"* ]]; then fail "the removal of MariaDB is refused for another reason: $JOB_ERROR"; fi
+
+sudo systemctl stop ci-s3
+as owner
+expect_with_code 200 POST "/api/databases/${DATABASE_ID[$SHOP]}/remove" "{\"name\":\"$SHOP\",\"withoutBackup\":false}"
+job_ends "removal while the storage does not answer" failed 400
+failed_because "the removal without a last backup" "cadangan terakhir gagal, jadi database \"$SHOP\" tidak dihapus"
+all_recorded "removal without a last backup"
+storage_back
+declare -A NOTES=()
 for app in "${APPS[@]}"; do
-  as helper
-  refused_with_code "Ketik nama database" POST "/api/databases/${DATABASE_ID[$app]}/remove" '{"name":"lain","withoutBackup":true}'
-  as owner
-  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$app]}/remove" "{\"name\":\"$app\",\"withoutBackup\":true}"
-  job_ends "removal of the database $app" ok
+  turn
+  refused_with_code "Ketik nama database" POST "/api/databases/${DATABASE_ID[$app]}/remove" '{"name":"lain","withoutBackup":false}'
+  NOTES[$app]="$(in_database "$app" <<< 'SELECT text FROM notes ORDER BY id' | paste -sd,)"
+  turn
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$app]}/remove" "{\"name\":\"$app\",\"withoutBackup\":false}"
+  job_ends "removal of the database $app" ok 300
 done
-equals "what is on the services" "$(on_the_services)" ""
+equals "what is on the services" "$(on_the_services)" "" # also not the databases before
 expect 200 GET /api/databases
 equals "databases in the panel" "$(body '.databases | length')" "0"
+expect 200 GET /api/backup
+equals "removed databases in the panel" "$(body '[.removed[] | "\(.name) \(.engine)"] | sort | join(", ")')" "$ARCHIVE postgres, $SHOP mariadb"
+
+for app in "${APPS[@]}"; do
+  turn
+  open_backup "$app" main
+  refused_with_code "nama database: 1–48 huruf" POST "/api/databases/${DATABASE_ID[$app]}/backups/restore" "$(file_request '{"as":"nama lain"}')"
+  turn
+  restore "$app" ok "{\"as\":\"$app-kembali\"}"
+  expect 200 GET /api/databases
+  DATABASE_ID[$app-kembali]="$(body ".databases[] | select(.name == \"$app-kembali\") | .id")"
+  if [[ "${DATABASE_ID[$app-kembali]}" == "${DATABASE_ID[$app]}" ]]; then fail "$app: the new database has the id of the removed one"; fi
+  equals "$app: apps of the new database" "$(body ".databases[] | select(.name == \"$app-kembali\") | .links | length")" "0"
+  name="$(record "$app-kembali" .connection.database)"
+  if [[ "${ENGINE[$app]}" == postgres ]]; then rows="$(sudo -u postgres psql -XqAt -d "$name")"; else rows="$(sudo mariadb -N "$name")"; fi <<< 'SELECT text FROM notes ORDER BY id'
+  equals "$app: data in the new database" "$(paste -sd, <<< "$rows")" "${NOTES[$app]}"
+done
+expect 200 GET /api/backup
+equals "removed databases after that" "$(body '.removed // [] | length')" "0"
+all_recorded "removed databases restored"
+unlock "$ARCHIVE"
+expect 200 POST "/api/databases/${DATABASE_ID[$ARCHIVE-kembali]}/links" "{\"app\":\"$ARCHIVE\",\"variables\":[{\"name\":\"DATABASE_URL\",\"part\":\"url\"}]}"
+equals "$ARCHIVE with the new database" "$(body .restart.ok) $(data "$ARCHIVE" /data)" "true $(record "$ARCHIVE-kembali" .connection.database) ${NOTES[$ARCHIVE]}"
+expect 200 DELETE "/api/databases/${DATABASE_ID[$ARCHIVE-kembali]}/links/$ARCHIVE" '{"keepValues":false}'
+for app in "${APPS[@]}"; do
+  turn
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$app-kembali]}/remove" "{\"name\":\"$app-kembali\",\"withoutBackup\":true}"
+  job_ends "removal of the database $app-kembali" ok
+done
+equals "what is on the services" "$(on_the_services)" ""
+ok "nothing is removed without a last backup unless that is asked for, and a removed database comes back as a new one"
+
+# --------------------------------------------------------------------------------------------------------------
+step "14. A MySQL of somebody else, in a container"
+
+root_password="$(cat "$E2E_MYSQL_PASSWORD_FILE")"
+add_secret "password of the root of MySQL in the container" "$root_password"
+container_password="wadah-$(random_hex 12)"
+add_secret "password of MySQL in the container" "$container_password"
+container_sql() {
+  MYSQL_PWD="$root_password" mariadb --protocol=tcp -h 127.0.0.1 -P "$E2E_MYSQL_PORT" -u root -N
+}
+container_ready() { container_sql <<< 'SELECT 1' > /dev/null 2>&1; }
+wait_until 120 "MySQL in the container" container_ready
+container_sql <<< "CREATE USER 'lapak'@'%' IDENTIFIED BY '$container_password';
+  CREATE DATABASE lapak; CREATE DATABASE lapak_kosong; CREATE DATABASE lapak_isi; CREATE TABLE lapak_isi.milik_orang (n int);
+  GRANT ALL ON \`lapak\`.* TO 'lapak'@'%'; GRANT ALL ON \`lapak\\_kosong\`.* TO 'lapak'@'%'; GRANT ALL ON \`lapak\\_isi\`.* TO 'lapak'@'%';"
+# Argument: name of the database there.
+container_connection() {
+  E2E_PASSWORD="$container_password" jq -nc --arg database "$1" --argjson port "$E2E_MYSQL_PORT" \
+    '{engine: "mysql", host: "127.0.0.1", port: $port, database: $database, user: "lapak", password: env.E2E_PASSWORD, tls: "off", ca: null, options: ""}'
+}
+as owner
+unlock "$SHOP"
+expect 200 POST /api/databases/connect "$(container_connection lapak | jq -c --argjson variables "$LARAVEL_VARIABLES" \
+  '{name: "lapak", backup: true, app: "toko", variables: $variables, connection: .}')"
+DATABASE_ID[lapak]="$(body .database.id)"
+equals "$SHOP with MySQL in a container" "$(body '"\(.restart.ok) \(.database.origin) \(.database.engine)"')" "true connected mysql"
+expect 200 POST "/api/apps/$SHOP/exec" '{"command":"php artisan migrate --force"}'
+job_ends "migration in the container" ok
+equals "$SHOP: a note in the container" "$(data "$SHOP" /add/gula)" "lapak gula"
+server_is "$SHOP" '^8\.4\.'
+back_up lapak
+open_backup lapak main
+container_sql <<< "UPDATE lapak.notes SET text = 'rusak'"
+
+refused_with_code "isi koneksi database kosong" POST "/api/databases/${DATABASE_ID[lapak]}/backups/restore" "$(file_request)"
+refused_with_code "sedang memakai database itu" POST "/api/databases/${DATABASE_ID[lapak]}/backups/restore" \
+  "$(file_request "$(container_connection lapak | jq -c '{connection: .}')")"
+turn
+restore lapak failed "$(container_connection lapak_isi | jq -c '{connection: .}')"
+failed_because "the restore into a database with a table" "database tujuan sudah berisi tabel"
+equals "tables in the filled database" "$(container_sql <<< "SELECT table_name FROM information_schema.tables WHERE table_schema = 'lapak_isi'")" "milik_orang"
+equals "$SHOP after the refusals" "$(data "$SHOP" /data)" "lapak rusak"
+# Two records of one database: removing or restoring one of them would damage the other.
+managed="database itu sudah dikelola Shiplite di server ini; pakai database lain"
+as owner
+refused "$managed" POST /api/databases/connect "$(container_connection lapak | jq -c '{name: "lapak dua", backup: false, connection: .}')"
+expect 200 POST /api/databases/connect "$(container_connection lapak_kosong | jq -c '{name: "lapak dua", backup: false, connection: .}')"
+other="$(body .database.id)"
+turn
+restore lapak failed "$(container_connection lapak_kosong | jq -c '{connection: .}')"
+failed_because "the restore into a database of another record" "$managed"
+expect 200 POST "/api/databases/$other/forget" '{}'
+equals "$SHOP after that refusal" "$(data "$SHOP" /data)" "lapak rusak"
+turn
+restore lapak ok "$(container_connection lapak_kosong | jq -c '{connection: .}')"
+equals "$SHOP after the restore" "$(data "$SHOP" /data)" "lapak_kosong gula"
+equals "database before" "$(previous lapak)" "lapak"
+turn
+refused_with_code "kata sandi hanya dapat diganti untuk database yang dibuat Shiplite" POST "/api/databases/${DATABASE_ID[lapak]}/password" '{}'
+go_back_to lapak lapak
+equals "$SHOP in the database before" "$(data "$SHOP" /data)" "lapak rusak"
+as owner
+unlock "$SHOP"
+expect 200 DELETE "/api/databases/${DATABASE_ID[lapak]}/links/$SHOP" '{"keepValues":false}'
+expect 200 POST "/api/databases/${DATABASE_ID[lapak]}/forget" '{}'
+equals "both databases after Shiplite forgot them" "$(container_sql <<< 'SELECT text FROM lapak.notes UNION ALL SELECT text FROM lapak_kosong.notes' | paste -sd' ')" "rusak gula"
+no_leftovers "MySQL in a container"
+ok "backed up, and restored into an empty database only; what somebody else made is never dropped"
+
+# --------------------------------------------------------------------------------------------------------------
+step "15. A new server"
+
 for engine in postgres mariadb; do
   as "$([[ "$engine" == postgres ]] && echo helper || echo owner)"
   expect_with_code 200 POST "/api/databases/services/$engine/uninstall" '{}'
@@ -614,10 +1209,62 @@ for engine in postgres mariadb; do
 done
 equals "services" "$(services)" "postgres=absent/postgres/false mariadb=absent/mariadb/false"
 equals "ports of the services" "$(sudo ss -Hltn 'sport = :5432 or sport = :3306')" ""
-ok "a database that is in use, or whose name is typed wrong, is not removed; then everything is gone"
+echo "  PostgreSQL and MariaDB are gone"
+
+# What a new server does not have.
+sudo mkdir -m 700 "$WORK/lost"
+for file in "$DATABASES" /etc/shiplite/backup.json /etc/shiplite/backup-kept.json /var/lib/shiplite/backup-state.json; do
+  if sudo test -e "$file"; then sudo mv "$file" "$WORK/lost/"; fi
+done
+expect 200 GET /api/databases
+equals "databases of the new server" "$(body '.databases | length')" "0"
+expect 404 GET "/api/databases/${DATABASE_ID[$SHOP]}/backups"
+started=$SECONDS
+(umask 077 && printf '%s\n' "${PRIVATE_KEY[main]}" > "$WORK/backup.key")
+in_terminal storage "$(
+  # shellcheck source=/dev/null
+  . "$WORK/s3.env"
+  E2E_S3_SECRET="$S3_SECRET_KEY" jq -nc --arg e "$S3_ENDPOINT" --arg b "$S3_BUCKET" --arg a "$S3_ACCESS_KEY" \
+    '[["Endpoint S3", $e], ["Nama bucket", $b], ["Access Key ID", $a], ["Secret Access Key", env.E2E_S3_SECRET]]'
+)" backup-setup --public-key "${PUBLIC_KEY[main]}" --region "$(sed -n 's/^S3_REGION=//p' "$WORK/s3.env")"
+# The old values come back with the data of the app. The database is not there yet, so one of the two apps does not start.
+for app in "${APPS[@]}"; do
+  TERMINAL_MAY_FAIL=1 in_terminal "data of $app" "[[\"Ketik nama app\", \"$app\"]]" backup-restore "$app" --with-env --key-file "$WORK/backup.key"
+  if [[ "$TERMINAL" != *"✓ Dipulihkan dari "*" .env"* ]]; then fail "the data of $app did not come back: $(redact <<< "$TERMINAL")"; fi
+  if (($(variables_like "$app" 'DB_|DATABASE') == 0)); then fail "$app does not have the values of the lost server"; fi
+done
+in_terminal "backups of the lost server" '[]' db backups --found
+found="$TERMINAL"
+for app in "${APPS[@]}"; do
+  id="${DATABASE_ID[$app]}"
+  if ! grep -q "^$id " <<< "$found"; then fail "$app: --found does not name $id: $found"; fi
+  in_terminal "installation of ${ENGINE[$app]}" '[["Ketik ya", "ya"]]' db install "${ENGINE[$app]}"
+  in_terminal "verification of $id" '[]' db verify "$id" latest --key-file "$WORK/backup.key"
+  if [[ "$TERMINAL" != *"Isinya database \"$app\" dari"* ]]; then fail "$app: the verification does not say the name of the database: $TERMINAL"; fi
+  in_terminal "restore of $id" "[[\"Ketik nama database\", \"$app\"]]" db restore "$id" --as "$app" --key-file "$WORK/backup.key"
+  collect_passwords
+  in_terminal "link of $app" '[["Ketik ya", "ya"]]' db link "$app" "$app" --ganti
+  equals "$app on the new server" "$(data "$app" /data)" "$(record "$app" .connection.database) ${NOTES[$app]}"
+  equals "$app: unit" "$(database_unit "$app")" "linked"
+done
+rm -f "$WORK/backup.key"
+sudo rm -rf "$WORK/lost"
+all_recorded "new server"
+no_leftovers "new server"
+echo "  back after $((SECONDS - started)) seconds"
+for app in "${APPS[@]}"; do
+  DATABASE_ID[$app]="$(record "$app" .id)"
+  turn
+  unlock "$app"
+  expect 200 DELETE "/api/databases/${DATABASE_ID[$app]}/links/$app" '{"keepValues":false}'
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$app]}/remove" "{\"name\":\"$app\",\"withoutBackup\":true}"
+  job_ends "removal of the database $app" ok
+  in_terminal "removal of ${ENGINE[$app]}" "[[\"Ketik ${ENGINE[$app]}\", \"${ENGINE[$app]}\"]]" db uninstall "${ENGINE[$app]}"
+done
+ok "the commands of the manual bring back both databases, and the apps have their data again"
 
 # --------------------------------------------------------------------------------------------------------------
-step "11. MySQL from Ubuntu's package"
+step "16. MySQL from Ubuntu's package"
 
 # The administrator clears away what is left of MariaDB, and installs MySQL without Shiplite.
 by_hand() {
@@ -647,7 +1294,7 @@ unlock "$SHOP"
 expect 200 POST /api/databases/connect "$(jq -c --argjson variables "$LARAVEL_VARIABLES" '{name: "toko lama", backup: false, app: "toko", variables: $variables, connection: .}' <<< "$connection")"
 equals "$SHOP with MySQL" "$(body '"\(.restart.ok) \(.database.engine)"')" "true mysql"
 collect_passwords
-# These markers are meant to be found: they prove that step 12 looks in every place.
+# These markers are meant to be found: they prove that step 17 looks in every place.
 marker="penanda-$(random_hex 8)"
 for place in journald proses log audit; do add_secret "penanda-$place" "$marker"; done
 expect 200 POST "/api/apps/$SHOP/exec" "{\"command\":\"sh -c \\\"php artisan migrate --force && echo $marker && sleep 2\\\"\"}"
@@ -657,7 +1304,7 @@ server_is "$SHOP" '^8\.[0-9.]+-[0-9]ubuntu'
 ok "MySQL $(jq -r .server "$WORK/data.json") stays as it is, and $SHOP uses it"
 
 # --------------------------------------------------------------------------------------------------------------
-step "12. No password anywhere else"
+step "17. No password and no key anywhere else"
 
 collect_secrets
 collect_passwords
@@ -667,6 +1314,7 @@ wait_until 10 "list of processes" sudo test -s "$PROCESSES"
 sudo node --disable-warning=ExperimentalWarning "$HERE/e2e/secrets.mjs" scan "$SECRETS" "$STARTED" "$PROCESSES" "$WORK" \
   || fail "a secret was left behind in the places named above"
 equals "Shiplite units that failed" "$(systemctl list-units --all --failed --no-legend --plain 'shiplite-*' 'app@*' | awk '{ print $1 }')" ""
+no_leftovers "all of this"
 equals "list of databases" "$(sudo stat -c '%U:%G %a' "$DATABASES")" "root:root 600"
 ok "journald, job records, logs, the panel's database, /tmp and the process arguments that were caught are clean"
 sleep 1 # for tee

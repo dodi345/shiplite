@@ -135,6 +135,24 @@ export const isServiceType = (type: AgentApp["type"]) =>
   type === "node" || type === "python" || type === "php" || type === "binary";
 export const agentAppListSchema = z.array(agentAppSchema);
 
+/** Answer of `db-health`: the last backup of every database that is backed up, for the monitor. */
+export const databaseHealthSchema = z.looseObject({
+  backups: z.array(
+    z.object({
+      space: z.string(),
+      id: z.string(),
+      name: z.string(),
+      ok: z.boolean().nullable(),
+      at: z.string().nullable(),
+      lastSuccessAt: z.string().nullable(),
+      error: z.string().nullable(),
+    }),
+  ),
+});
+
+/** Of db-overview: the spaces whose list of databases cannot be read. */
+export const unreadableSpacesSchema = z.looseObject({ unreadable: z.array(z.string()).optional() });
+
 /** What the panel needs of `list` to know who owns what; everything else in it is passed on as it is. */
 export const listedAppsSchema = z.array(
   z.looseObject({

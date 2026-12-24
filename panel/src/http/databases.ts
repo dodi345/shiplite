@@ -14,6 +14,7 @@ import {
   reservedNameProblem,
   type Tools,
 } from "./context.js";
+import { fileKeySchema } from "./infra.js";
 import { route } from "./scopes.js";
 
 // Databases. The engine owns the list and the passwords; the panel stores nothing of them. A password in a request goes to
@@ -27,6 +28,8 @@ const MAX_TESTS = 4;
 const TESTS_BUSY = "Masih ada tes koneksi yang berjalan. Coba lagi sebentar lagi.";
 const BAD_ENGINE = "Jenis database tidak valid.";
 const BAD_REQUEST = "Isian database tidak valid.";
+const BAD_BACKUP = "Berkas cadangan atau kuncinya tidak valid.";
+const NO_PREVIOUS = "Database sebelumnya itu tidak ada.";
 const BAD_VARIABLES =
   "Variabel database tidak valid. Nama variabel hanya boleh berisi huruf, angka, dan _, serta tidak diawali angka.";
 
@@ -99,7 +102,23 @@ const updateSchema = z
 const limitSchema = z.object({ limit: z.number().int().min(1).max(40) });
 const toolSchema = z.object({ tool: z.enum(["postgresql-client-16", "mariadb-client"]) });
 const installSchema = z.object({ consent: z.boolean() });
-const removeSchema = z.object({ name: z.string(), withoutBackup: z.literal(true) });
+const removeSchema = z.object({ name: z.string(), withoutBackup: z.boolean() });
+const verifySchema = z.object({ key: z.string(), fileKey: fileKeySchema });
+const restoreSchema = verifySchema
+  .extend({ connection: connectionSchema.optional(), as: displayName.optional() })
+  // A removed database becomes a new one here; only an existing one can be restored into a connection.
+  .refine(({ connection, as }) => connection === undefined || as === undefined);
+const previousSchema = z.object({
+  database: z.string().min(1).max(128),
+  /** As in the list: two on different servers can have the same name. */
+  until: z.string().min(1).max(40).optional(),
+});
+
+/** The only form of a backup of the database `id`; `id` has been checked before. */
+const isDatabaseKey = (id: string, key: string) =>
+  new RegExp(`^databases/${id}/\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z\\.tar\\.gz\\.spb$`).test(
+    key,
+  );
 
 // ---- Answers of the agent ------------------------------------------------------------------------
 // Read column by column, so that nothing else passes: no password, and no figure that is only for managers.
@@ -118,6 +137,8 @@ const viewShape = {
   createdAt: z.string(),
   /** Only when it had to go and is still there: why. It can then be removed again or forgotten, and nothing else. */
   removalProblem: z.string().optional(),
+  /** Apps that are not linked, but still have its user (or one of `previous`) in their variables. */
+  unlinkedUsers: z.array(z.string()).optional(),
   links: z.array(
     z.object({
       app: z.string(),
@@ -125,17 +146,44 @@ const viewShape = {
     }),
   ),
 };
+const backupResult = z.object({
+  ok: z.boolean(),
+  at: z.string(),
+  key: z.string().nullable(),
+  bytes: z.number().nullable(),
+  error: z.string().nullable(),
+  warnings: z.array(z.string()),
+  lastSuccessAt: z.string().nullable(),
+});
 export const databaseViewSchema = z.object({
   ...viewShape,
   host: z.string(),
   port: z.number(),
   database: z.string(),
   user: z.string(),
+  /**
+   * Databases it was switched away from, oldest last. keptFor: its time is over and nobody can go back to it, but these
+   * apps still have its user in their variables.
+   */
+  previous: z
+    .array(
+      z.object({
+        database: z.string(),
+        /** host:port, to tell two of the same name apart. */
+        server: z.string().optional(),
+        until: z.string(),
+        keptFor: z.array(z.string()).optional(),
+      }),
+    )
+    .default([]),
+  lastBackup: backupResult.nullable().default(null),
 });
 /** For managers: without address, database name and user, and of the links only the apps. */
 export const managedDatabaseSchema = z.object({
   ...viewShape,
   links: z.array(z.object({ app: z.string() })),
+  /** Only how it went; a key names a file. */
+  lastBackup: z.object({ ok: z.boolean(), at: z.string() }).nullable().default(null),
 });
 
 const serviceShape = {
@@ -193,6 +241,10 @@ export const revealSchema = z.object({
   password: z.string(),
   url: z.string(),
 });
+export const databaseBackupFilesSchema = z.array(
+  z.object({ key: z.string(), file: z.string(), at: z.string(), bytes: z.number() }),
+);
+const backupHeaderSchema = z.object({ header: z.string() });
 /** `note` = what stays on the server although it is forgotten. */
 export const forgottenSchema = z.object({ ok: z.literal(true), note: z.string().optional() });
 
@@ -233,6 +285,27 @@ export function mountDatabases(app: PanelApp, tools: Tools): void {
     return id;
   };
   const view = (c: PanelContext, id: string) => ask(c, databaseViewSchema, { op: "db-get", id });
+
+  /**
+   * Also for a removed database that still has backups, which `db-get` does not know: the header of one of its backups
+   * tells whether both are of this space.
+   */
+  const header = (c: PanelContext, id: string, key: string) =>
+    ask(c, backupHeaderSchema, { op: "db-backup-header", id, key });
+
+  /** A job about one database; the agent's "not found" is about the database, not about an app. */
+  const startDatabaseJob = async (
+    c: PanelContext,
+    entry: { target: string; detail?: string | null },
+    job: Parameters<Tools["startJob"]>[2],
+  ) => {
+    try {
+      return c.json({ job: await startJob(c, entry, job) });
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      throw new Refused(404, NO_DATABASE);
+    }
+  };
 
   /**
    * The answer if this request may not link the app; null = it may, or there is none. `writes` = variables of the app are
@@ -453,11 +526,98 @@ export function mountDatabases(app: PanelApp, tools: Tools): void {
     const { name } = await view(c, id);
     const parsed = removeSchema.safeParse(body);
     if (!parsed.success || parsed.data.name !== name)
-      return c.json({ error: "Ketik nama database dan setujui penghapusan tanpa cadangan." }, 400);
+      return c.json({ error: "Ketik nama database untuk mengonfirmasi penghapusan." }, 400);
     const denied = refuseCode(c, "db-remove", name, codeOf(body));
     if (denied) return denied;
-    const job = { type: "db-remove", args: { id, name, withoutBackup: true } };
-    return c.json({ job: await startJob(c, { target: name, detail: "tanpa cadangan" }, job) });
+    const { withoutBackup } = parsed.data;
+    const job = { type: "db-remove", args: { id, name, withoutBackup } };
+    const detail = withoutBackup ? "tanpa cadangan" : null;
+    return startDatabaseJob(c, { target: name, detail }, job);
+  });
+
+  route(app, "space", "GET", "/api/databases/:id/backups", async (c) => {
+    const request = { op: "db-backup-list", id: idOf(c) };
+    return c.json(await ask(c, databaseBackupFilesSchema, request));
+  });
+
+  route(app, "space", "GET", "/api/databases/:id/backups/header", async (c) => {
+    const id = idOf(c);
+    const key = c.req.query("key") ?? "";
+    if (!isDatabaseKey(id, key)) return c.json({ error: BAD_BACKUP }, 400);
+    return c.json(await header(c, id, key));
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/backups", async (c) => {
+    const id = idOf(c);
+    const { name } = await view(c, id);
+    return startDatabaseJob(c, { target: name }, { type: "db-backup", args: { id } });
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/backups/verify", async (c) => {
+    const id = idOf(c);
+    const parsed = verifySchema.safeParse(await readBody(c));
+    if (!parsed.success || !isDatabaseKey(id, parsed.data.key))
+      return c.json({ error: BAD_BACKUP }, 400);
+    const { key, fileKey } = parsed.data;
+    await header(c, id, key);
+    // A removed database has no name here any more.
+    const name = await view(c, id).then(
+      (found) => found.name,
+      (error) => {
+        if (error instanceof Refused && error.status === 404) return id;
+        throw error;
+      },
+    );
+    const job = { type: "db-verify", args: { id, key }, fileKey };
+    return startDatabaseJob(c, { target: name, detail: key }, job);
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/backups/restore", async (c) => {
+    const id = idOf(c);
+    const body = await readBody(c);
+    const parsed = restoreSchema.safeParse(body);
+    if (!parsed.success) {
+      const ofConnection = parsed.error.issues.some((issue) => issue.path[0] === "connection");
+      return c.json({ error: ofConnection ? BAD_REQUEST : BAD_BACKUP }, 400);
+    }
+    const { key, fileKey, connection, as } = parsed.data;
+    if (!isDatabaseKey(id, key)) return c.json({ error: BAD_BACKUP }, 400);
+    // Looked up before the code is checked, so that a database that is not there uses no 2FA code.
+    const name = as ?? (await view(c, id)).name;
+    await header(c, id, key);
+    const denied = refuseCode(c, "db-restore", name, codeOf(body));
+    if (denied) return denied;
+    const args = { id, key, ...(as === undefined ? {} : { as }) };
+    const secrets = { fileKey, ...(connection === undefined ? {} : { connection }) };
+    const job = { type: "db-restore", args, ...secrets };
+    return startDatabaseJob(c, { target: name, detail: key }, job);
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/previous", async (c) => {
+    const id = idOf(c);
+    const body = await readBody(c);
+    const parsed = previousSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: BAD_REQUEST }, 400);
+    const { name, previous } = await view(c, id);
+    const { database, until } = parsed.data;
+    const isMeant = (entry: (typeof previous)[number]) =>
+      entry.database === database && (until === undefined || entry.until === until);
+    if (!previous.some((entry) => isMeant(entry) && !entry.keptFor))
+      return c.json({ error: NO_PREVIOUS }, 400);
+    const denied = refuseCode(c, "db-switch", name, codeOf(body));
+    if (denied) return denied;
+    const args = { id, database, ...(until === undefined ? {} : { until }) };
+    const job = { type: "db-switch", args };
+    return startDatabaseJob(c, { target: name }, job);
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/password", async (c) => {
+    const id = idOf(c);
+    const body = await readBody(c);
+    const { name } = await view(c, id);
+    const denied = refuseCode(c, "db-password", name, codeOf(body));
+    if (denied) return denied;
+    return startDatabaseJob(c, { target: name }, { type: "db-password", args: { id } });
   });
 }
 

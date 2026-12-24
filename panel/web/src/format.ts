@@ -120,6 +120,11 @@ const JOB_TITLES: Record<string, string> = {
   "db-uninstall": "Lepas layanan database",
   "db-tools": "Pasang alat database",
   "db-remove": "Hapus database",
+  "db-backup": "Cadangkan database",
+  "db-verify": "Periksa cadangan database",
+  "db-restore": "Pulihkan database",
+  "db-switch": "Pakai kembali database sebelumnya",
+  "db-password": "Ganti kata sandi database",
 };
 
 export function jobTitle({ type, target }: { type: string; target: string | null }): string {

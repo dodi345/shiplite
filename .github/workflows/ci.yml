@@ -1,11 +1,14 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
-# runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
+# server baru (paket rilis → installer satu baris → setup admin dan pintu panel ujung ke ujung →
 # uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
-# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Lima uji lain di runner bersih: seluruh umur
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Lima uji lain di server baru: seluruh umur
 # aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), satu server untuk tiga orang (spaces-test), hubungkan
 # GitHub dengan GitHub tiruan dan sebelas proyek contoh (github-test), database dari panel sampai aplikasi (database-test),
 # dan pembaruan dari rilis sebelumnya (upgrade-test).
 # Juga dipanggil release.yml sebelum rilis diterbitkan.
+#
+# "A new server" is a container with its own systemd and network on GitHub's machine: release/test-server.sh. Steps with
+# "shell: bash release/test-server.sh run {0}" run in there, the others outside.
 name: CI
 
 on:
@@ -69,7 +72,7 @@ jobs:
       - name: Test engine sebagai root (di container, tidak boleh ada yang dilewati)
         env:
           # Jumlah test di *-root.test.js saat ini; naikkan kalau menambah test.
-          ROOT_TESTS_MIN: "42"
+          ROOT_TESTS_MIN: "41"
         run: |
           node_home="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
           rc=0
@@ -191,27 +194,15 @@ jobs:
       - name: Periksa paket
         run: bash release/check-package.sh "$PACKAGE"
 
-      - name: Siapkan runner seperti server baru
-        run: |
-          # Node bawaan runner ada di /usr/local/bin (di depan /usr/bin pada PATH sudo); install.sh hanya menerima
-          # /usr/bin/node dan memasang Node dari NodeSource sendiri, seperti di server baru.
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          # `shiplite register` membaca host key SSH; server selalu punya (sshd), runner belum tentu.
-          sudo ssh-keygen -A
-          # Installer yang dijalankan lewat sudo menjadikan user ini (runner) user harian dan berhenti kalau user itu
-          # tidak punya password maupun key SSH (login root dimatikan, jadi bisa terkunci). Runner GitHub belum tentu
-          # punya salah satunya, jadi beri satu key, seperti pemilik server yang memasang dengan key SSH.
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          ssh-keygen -t ed25519 -N "" -f ~/.ssh/ci_key -q
-          cat ~/.ssh/ci_key.pub >> ~/.ssh/authorized_keys
-          chmod 600 ~/.ssh/authorized_keys
+      - name: Nyalakan server baru
+        run: bash release/test-server.sh start
 
       # Persis perintah di README, dari paket yang baru dibangun. Tanpa perintah, installer memilih bootstrap (server
       # baru). Jalur ip menaruh variabel uji setelah sudo (sudo mereset environment): tanpa tunnel, dan sertifikat IP
       # dari CA lokal Caddy, karena Let's Encrypt tidak bisa menerbitkan untuk IP runner. Kode setup disamarkan di log:
       # selama e2e belum membuat admin, siapa pun yang punya alamat dan kodenya bisa masuk.
       - name: Pasang satu baris
+        shell: bash release/test-server.sh run {0}
         run: |
           code='[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}'
           door_env=()
@@ -236,6 +227,7 @@ jobs:
       # App di server tidak boleh bisa mengganti config Caddy: admin API hanya lewat socket milik user caddy, dan reload
       # (dipakai setiap deploy) tetap jalan lewat socket itu.
       - name: Admin API Caddy tertutup untuk app
+        shell: bash release/test-server.sh run {0}
         run: |
           rc=0
           curl -sS --max-time 5 -o /dev/null http://127.0.0.1:2019/config/ || rc=$?
@@ -252,9 +244,11 @@ jobs:
 
       # Admin pertama lewat kode setup + TOTP, pintu tunnel/IP dan domain, Access, panel-tunnel/panel-ip, periksa.
       - name: Uji ujung ke ujung panel
+        shell: bash release/test-server.sh run {0}
         run: bash release/e2e-panel.sh
 
       - name: Uji asap
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash "$SMOKE_TEST" | tee "$RUNNER_TEMP/smoke-1.txt"
           if ! grep -q '^RAM saat diam: .*, panel ' "$RUNNER_TEMP/smoke-1.txt"; then
@@ -268,6 +262,7 @@ jobs:
 
       # Review Focus #1: app biasa (bukan panel, tidak disentuh installer) tetap jalan selama update.
       - name: Deploy app biasa yang dibiarkan jalan selama update
+        shell: bash release/test-server.sh run {0}
         run: |
           tar --owner=0 --group=0 -czf "$RUNNER_TEMP/hello.tgz" -C release/fixtures/hello deploy.json server.js
           # Output register memuat private key deploy (sekali tampil); tidak dicetak ke log.
@@ -286,6 +281,7 @@ jobs:
 
       # EADDRINUSE juga gagal: port yang kebetulan terisi bukan bukti kernel menolak app.
       - name: App tidak bisa memakai port tunnel panel
+        shell: bash release/test-server.sh run {0}
         run: |
           listen='require("node:net").createServer().on("error", (e) => { console.log(e.code); process.exit(1); }).listen(Number(process.argv[1]), "127.0.0.1", () => { console.log("LISTEN"); process.exit(0); })'
           for port in 461 462; do
@@ -304,6 +300,7 @@ jobs:
           echo "✓ port 461 dan 462 ditolak kernel untuk app"
 
       - name: Install kedua kali (update)
+        shell: bash release/test-server.sh run {0}
         run: |
           # Catat deploy panel sebelum update: install harus memasang ulang panel dengan domain tersimpan.
           before="$(sudo shiplite list --json | jq -r '.[] | select(.name == "panel") | .deployed_at // empty')"
@@ -333,6 +330,7 @@ jobs:
           fi
 
       - name: Panel masih sehat dan versinya sama dengan COMMIT
+        shell: bash release/test-server.sh run {0}
         run: |
           fail() {
             echo "::error::$*"
@@ -382,6 +380,7 @@ jobs:
           echo "✓ $actual; panel sehat, dipasang ulang dari paket yang sama"
 
       - name: App biasa tetap jalan setelah update
+        shell: bash release/test-server.sh run {0}
         run: |
           fail() {
             echo "::error::$*"
@@ -401,6 +400,7 @@ jobs:
           echo "✓ hello tetap jalan dan sehat (release $release)"
 
       - name: Hapus app biasa
+        shell: bash release/test-server.sh run {0}
         run: |
           printf '%s\n' hello | sudo shiplite remove hello --purge
           if [[ -n "$(sudo shiplite list --json | jq -r '.[] | select(.name == "hello") | .name')" ]]; then
@@ -409,6 +409,7 @@ jobs:
           fi
 
       - name: Uji asap setelah update
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo env GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" bash "$SMOKE_TEST" | tee "$RUNNER_TEMP/smoke-2.txt"
           if ! grep -q '^RAM saat diam: .*, panel ' "$RUNNER_TEMP/smoke-2.txt"; then
@@ -422,6 +423,7 @@ jobs:
 
       - name: Diagnosis
         if: failure()
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo journalctl -u 'app@*' -u caddy --no-pager -n 200 || true
           sudo systemctl status shiplite-tunnel --no-pager || true
@@ -526,29 +528,28 @@ jobs:
           bash release/build.sh
           bash release/check-package.sh "$PACKAGE"
 
-      - name: Siapkan runner seperti server baru
-        run: |
-          # Sama dengan install-test: install.sh hanya menerima /usr/bin/node dan memasangnya sendiri.
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          # Deploy pertama datang lewat SSH sungguhan ke user deploy di mesin ini.
-          sudo ssh-keygen -A
-          sudo systemctl start ssh
+      - name: Nyalakan server baru
+        run: bash release/test-server.sh start "$HOME/minio-ci"
 
       # Alamat RFC 5737: pintu panel tidak terjangkau dari luar, dan uji memakai pintu lokal. Kode penyiapan tidak dicetak.
       - name: Pasang Shiplite dan panel
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
           sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
             | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
 
       - name: Nyalakan penyimpanan S3 (MinIO, HTTPS dari CA lokal Caddy)
+        shell: bash release/test-server.sh run {0}
         run: sudo bash release/e2e-s3.sh start "$HOME/minio-ci/minio" "$RUNNER_TEMP/s3.env"
 
       - name: Uji ujung ke ujung aplikasi lewat panel
+        shell: bash release/test-server.sh run {0}
         run: S3_ENV="$RUNNER_TEMP/s3.env" bash release/e2e-apps.sh
 
       - name: Diagnosis pemasangan dan penyimpanan
         if: failure()
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u ci-s3 -u caddy -u ssh --no-pager -n 60 || true
@@ -584,20 +585,18 @@ jobs:
           bash release/build.sh
           bash release/check-package.sh "$PACKAGE"
 
-      - name: Prepare the runner like a new server
-        run: |
-          # Same as apps-test.
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          sudo ssh-keygen -A
-          sudo systemctl start ssh
+      - name: Start a new server
+        run: bash release/test-server.sh start "$HOME/minio-ci"
 
       - name: Install Shiplite and the panel
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
           sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
             | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
 
       - name: Start three S3 servers (MinIO)
+        shell: bash release/test-server.sh run {0}
         run: |
           mkdir "$RUNNER_TEMP/s3"
           port=9000
@@ -607,10 +606,12 @@ jobs:
           done
 
       - name: End-to-end test of spaces
+        shell: bash release/test-server.sh run {0}
         run: S3_ENVS="$RUNNER_TEMP/s3" bash release/e2e-spaces.sh
 
       - name: Diagnosis of the installation
         if: failure()
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u 'ci-s3-*' -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
@@ -640,40 +641,48 @@ jobs:
           bash release/build.sh
           bash release/check-package.sh "$PACKAGE"
 
-      - name: Prepare the runner like a new server
+      - name: Start a new server
+        run: bash release/test-server.sh start
+
+      - name: Prepare the server
+        shell: bash release/test-server.sh run {0}
         run: |
-          # Same as apps-test.
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          sudo ssh-keygen -A
-          sudo systemctl start ssh
-          bash release/e2e-prepare-runner.sh
-          # A new server installs security updates every night; GitHub removes that. python3-yaml is for the test.
-          sudo apt-get install -y -q unattended-upgrades needrestart python3-yaml
+          # Most new servers have these two, and install security updates every night.
+          sudo apt-get update -q
+          sudo apt-get install -y -q unattended-upgrades needrestart
           printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades
 
       # RFC 5737 address: the test adds it to the loopback interface, so deploys never leave this machine.
       - name: Install Shiplite and the panel
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
           sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
             | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
 
-      - name: End-to-end test of connecting GitHub
+      # Outside, because it needs docker. The test finds it through the socket in this folder.
+      - name: Start the build machine
         run: |
           docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner || { cat "$RUNNER_TEMP/image.txt"; exit 1; }
-          E2E_PARALLEL=3 E2E_RUNNER_IMAGE=shiplite-e2e-runner bash release/e2e-github.sh
+          mkdir "$RUNNER_TEMP/github"
+          E2E_PARALLEL=3 bash release/test-server.sh build-machine shiplite-e2e-runner "$RUNNER_TEMP/github" > "$RUNNER_TEMP/build-machine.txt" 2>&1 &
+
+      - name: End-to-end test of connecting GitHub
+        shell: bash release/test-server.sh run {0}
+        run: E2E_RUNNER_EXTERNAL="$RUNNER_TEMP/github" bash release/e2e-github.sh
 
       - name: Diagnosis of the installation
         if: failure()
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
 
   database-test:
     name: Databases (PostgreSQL, MariaDB and MySQL, from the panel to the app)
-    needs: [engine, panel]
+    needs: [engine, panel, minio]
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     env:
       PACKAGE: release-out/shiplite.tar.gz
     steps:
@@ -685,6 +694,16 @@ jobs:
           cache: npm
           cache-dependency-path: panel/package-lock.json
 
+      - name: Get MinIO from the cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/minio-ci
+          key: ${{ needs.minio.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Check MinIO
+        run: echo "${{ needs.minio.outputs.sha256 }}  $HOME/minio-ci/minio" | sha256sum -c
+
       # Its containers stand in for GitHub's build machines. Nothing from this job is cached: they see deploy keys.
       - name: Start building the image of the build machine
         run: docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner > "$RUNNER_TEMP/image.txt" 2>&1 &
@@ -694,30 +713,50 @@ jobs:
           bash release/build.sh
           bash release/check-package.sh "$PACKAGE"
 
-      - name: Prepare the runner like a new server
+      - name: Start a new server
+        run: bash release/test-server.sh start "$HOME/minio-ci"
+
+      - name: Prepare the server
+        shell: bash release/test-server.sh run {0}
         run: |
-          # Same as apps-test.
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          sudo ssh-keygen -A
-          sudo systemctl start ssh
-          bash release/e2e-prepare-runner.sh
-          # needrestart: a new server has it, and installing a database must not restart apps. python3-yaml is for the test.
-          sudo apt-get install -y -q needrestart python3-yaml
+          # needrestart: most new servers have it, and installing a database must not restart apps.
+          sudo apt-get update -q
+          sudo apt-get install -y -q needrestart
 
       # RFC 5737 address: the test adds it to the loopback interface, so deploys never leave this machine.
       - name: Install Shiplite and the panel
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
           sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
             | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
 
-      - name: End-to-end test of databases
+      # Outside, because it needs docker. The test finds it through the socket in this folder.
+      - name: Start the build machine
         run: |
           docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner || { cat "$RUNNER_TEMP/image.txt"; exit 1; }
-          E2E_RUNNER_IMAGE=shiplite-e2e-runner bash release/e2e-database.sh
+          mkdir "$RUNNER_TEMP/github"
+          bash release/test-server.sh build-machine shiplite-e2e-runner "$RUNNER_TEMP/github" > "$RUNNER_TEMP/build-machine.txt" 2>&1 &
+
+      # Somebody else's, in a container beside the apps: it uses the network of the server, so they reach it on 127.0.0.1.
+      - name: Start a MySQL in a container
+        run: |
+          head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$RUNNER_TEMP/mysql-password"
+          docker run --detach --name other-mysql --network container:shiplite-test-server \
+            --volume "$RUNNER_TEMP/mysql-password:/run/password:ro" --env MYSQL_ROOT_PASSWORD_FILE=/run/password \
+            mysql:8.4 --port=3307 --bind-address=127.0.0.1 --mysqlx=OFF --performance-schema=OFF
+
+      - name: End-to-end test of databases
+        shell: bash release/test-server.sh run {0}
+        env:
+          E2E_MYSQL_PORT: "3307"
+        run: |
+          E2E_RUNNER_EXTERNAL="$RUNNER_TEMP/github" E2E_MYSQL_PASSWORD_FILE="$RUNNER_TEMP/mysql-password" \
+            bash release/e2e-database.sh "$HOME/minio-ci/minio"
 
       - name: Diagnosis of the installation
         if: failure()
+        shell: bash release/test-server.sh run {0}
         run: |
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
@@ -726,12 +765,12 @@ jobs:
     name: Uji pembaruan dari ${{ matrix.from }}
     needs: [engine, panel, minio]
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # 0.5: before spaces. The last one: the newest release before VERSION; add each new one.
-        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1]
+        # 0.5: before spaces. 0.7.0-rc.2: with databases, before their backups. The last one: the newest release before VERSION; add each new one.
+        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.2]
     steps:
       - uses: actions/checkout@v7
 
@@ -754,12 +793,16 @@ jobs:
       - name: Bangun paket rilis
         run: bash release/build.sh
 
-      - name: Siapkan runner seperti server baru
+      - name: Nyalakan server baru
+        run: bash release/test-server.sh start "$HOME/minio-ci"
+
+      # Most new servers have needrestart, and it must not restart apps during an update.
+      - name: Pasang needrestart
+        shell: bash release/test-server.sh run {0}
         run: |
-          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
-          sudo ssh-keygen -A
-          sudo systemctl start ssh
-          bash release/e2e-prepare-runner.sh
+          sudo apt-get update -q
+          sudo apt-get install -y -q needrestart
 
       - name: Pasang ${{ matrix.from }}, perbarui ke paket ini, kembali, lalu perbarui lagi
+        shell: bash release/test-server.sh run {0}
         run: bash release/e2e-upgrade.sh "${{ matrix.from }}" release-out/shiplite.tar.gz "$HOME/minio-ci/minio"

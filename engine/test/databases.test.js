@@ -98,6 +98,17 @@ describe("readDatabases and updateDatabases", () => {
     assert.deepEqual(stored(), { version: 1, databases: [database({ name: "toko baru", later: { a: 1 } })], extra: [2] });
   });
 
+  it("switching is kept, and a file from before it is read and stays as it is", async () => {
+    const old = file([database()]);
+    put(old);
+    assert.equal(readDatabases(env.paths)[0]?.switching ?? null, null);
+    await updateDatabases(ctx, (list) => list);
+    assert.equal(fs.readFileSync(env.paths.databases, "utf8"), old);
+    const switching = /** @type {const} */ ({ ...CONNECTION, database: "toko_2", kind: "restore", maker: null });
+    await updateDatabases(ctx, (list) => list.map((item) => ({ ...item, switching })));
+    assert.deepEqual(readDatabases(env.paths), [database({ switching })]);
+  });
+
   /** @type {[string, string][]} */
   const broken = [
     ["not JSON", `{"databases":[{"password":"${PASSWORD}"`],
@@ -117,6 +128,9 @@ describe("readDatabases and updateDatabases", () => {
     ["no previous", file([database({ previous: /** @type {any} */ (undefined) })])],
     ["no pending", file([database({ pending: /** @type {any} */ (undefined) })])],
     ["a broken previous connection", file([database({ previous: [{ connection: /** @type {any} */ ({}), until: "2026-12-31T03:00:00.000Z" }] })])],
+    ["a broken connection in switching", file([database({ switching: /** @type {any} */ ({ kind: "restore", maker: null }) })])],
+    ["a way back without a connection", file([database({ switching: /** @type {any} */ ({ ...CONNECTION, kind: "restore", maker: null, back: { previous: [] } }) })])],
+    ["an unknown kind of switching", file([database({ switching: /** @type {any} */ ({ ...CONNECTION, kind: "lain", maker: null }) })])],
     ["a name with a control character", file([database({ name: "to\nko" })])],
     ["a variable that is no variable", file([database({ links: [link("words", "DB HOST")] })])],
     ["one variable of one app in two databases", file([database({ links: [link("words", "DB_HOST")] }), database({ id: "dabc12346", links: [link("words", "DB_HOST")] })])],

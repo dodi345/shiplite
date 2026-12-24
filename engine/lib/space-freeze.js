@@ -18,9 +18,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { purgeLeftover, removeApp } from "./app-admin.js";
 import { isSqlite } from "./app-files.js";
-import { backupPlan, readBackupConfig, runBackup, withBackupLock } from "./backup.js";
+import { backupPlan, readBackupConfig, runSpaceBackup, withBackupLock } from "./backup.js";
 import { readDatabases } from "./databases.js";
-import { pruneInterrupted } from "./db-admin.js";
+import { pruneInterrupted, removeDatabase, sharedOfSpace } from "./db-admin.js";
 import { applyCaddy, restartUnlocked, withAppLock, writeOrRemove } from "./deploy.js";
 import { freeSpaceModes } from "./dns-modes.js";
 import { appComment } from "./dns.js";
@@ -83,7 +83,10 @@ const messageOf = (error) => oneLine(error instanceof Error ? error.message : St
 
 /** @param {{ name: string }[]} databases */
 const databasesLeft = (databases) =>
-  `Ruang ini masih memiliki database: ${list(databases.map(({ name }) => name))}. Database belum dapat dicadangkan bersama ruangnya, jadi minta anggota ruang ini menghapus atau melupakannya, atau cairkan dahulu ruangnya. Setelah itu hapus ruang ini sekali lagi.`;
+  `Ruang ini masih memiliki database yang tidak dapat dihapus oleh Shiplite: ${list(databases.map(({ name }) => name))}. Minta anggota ruang ini menghapus atau melupakannya di halaman Database, lalu hapus ruang ini sekali lagi.`;
+
+/** The server refused to drop these, so only a member can decide about them. @param {PlatformPaths} paths @param {string} id */
+const keptDatabases = (paths, id) => readDatabases(spacePaths(paths, id)).filter(({ pending }) => pending !== null && pending.kept !== undefined);
 
 /** @param {string[]} names */
 const list = (names) => [...new Set(names)].sort().join(", ");
@@ -104,8 +107,7 @@ export function checkSpaceWork(paths, work, id) {
     if (!space.frozen) throw new SpaceRefusal("Ruang ini tidak dibekukan.");
     if (removingApps(paths, id) !== null) throw new SpaceRefusal("Penghapusan ruang ini sudah dimulai, jadi ruang ini tidak dapat dicairkan. Hapus ruang ini sekali lagi untuk menyelesaikannya.");
   }
-  // One that was cut off while it was made or removed: removeSpace finishes that first.
-  const databases = work === "remove" ? readDatabases(spacePaths(paths, id)).filter(({ pending }) => pending === null || pending.kept !== undefined) : [];
+  const databases = work === "remove" ? keptDatabases(paths, id) : [];
   if (databases.length > 0) throw new SpaceRefusal(databasesLeft(databases));
   return space.name;
 }
@@ -528,13 +530,21 @@ export async function unfreezeSpace(ctx, id, opts = {}) {
 
 // ---- Remove -------------------------------------------------------------------------------
 
+/** Its databases go last, so one that has to stay is found before the apps are deleted. @param {Context} hidden @param {string} id */
+async function refuseUsedElsewhere(hidden, id) {
+  const shared = await sharedOfSpace(inSpace(hidden, id));
+  if (shared === null) return;
+  hidden.sys.log(messageOf(shared.cause));
+  throw new SpaceWorkError(`Database "${oneLine(shared.name)}" masih dipakai lewat koneksi lain di server ini, atau hal itu tidak dapat dipastikan; penyebabnya tercatat di log sistem (journalctl). Lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya.`);
+}
+
 /**
  * Refuse a removal while it is not certain what belongs to the space.
  * @param {PlatformPaths} paths
  * @param {string} id
  */
 function refuseUnclear(paths, id) {
-  const databases = readDatabases(spacePaths(paths, id));
+  const databases = keptDatabases(paths, id);
   if (databases.length > 0) throw new SpaceWorkError(databasesLeft(databases));
   const folders = leftFolders(paths).filter(({ space, aside }) => space === null && !aside);
   const unclear = [...appsWithoutSpace(paths).map(({ app }) => app), ...folders.map(({ name }) => name)];
@@ -606,7 +616,7 @@ function notSaved(paths, name, captured = { files: [], env: false, whole: true }
 const OR_WITHOUT = "atau pilih menghapus tanpa cadangan terakhir.";
 
 /**
- * The last backup of every app, to the space's own storage.
+ * The last backup of every app and of every database that was made here, to the space's own storage.
  * @param {Context} hidden
  * @param {string} id
  * @param {string[]} left folders of apps that were removed without their data
@@ -622,16 +632,20 @@ async function lastBackup(hidden, id, left) {
     throw new SpaceWorkError(`Aplikasi ini sudah dihapus tetapi datanya masih disimpan, dan data itu tidak dapat dicadangkan lagi: ${list(unsaved)}. Salin dahulu datanya, ${OR_WITHOUT}`);
   }
   const names = appsOf(paths, id);
-  if (!names.some((name) => backupPlan(paths, name, { includeEnv: true }) !== null || notSaved(paths, name).length > 0)) return;
+  // One that its user removed already had its last backup, or was not to have one.
+  const databases = readDatabases(own.paths).filter(({ origin, pending }) => origin === "created" && pending?.removing !== true);
+  if (databases.length === 0 && !names.some((name) => backupPlan(paths, name, { includeEnv: true }) !== null || notSaved(paths, name).length > 0)) return;
   if (readBackupConfig(own.paths) === null) {
     throw new SpaceWorkError(`Penyimpanan cadangan ruang ini belum diatur, jadi cadangan terakhir tidak dapat dibuat. Hubungkan penyimpanannya, ${OR_WITHOUT}`);
   }
-  const results = await runBackup(own, { waitMs: WAIT_MS });
+  const { apps: results, databases: saved, problem } = await runSpaceBackup(own, { waitMs: WAIT_MS, everything: true });
+  if (problem !== null) hidden.sys.log(problem);
   const lost = names.flatMap((name) => {
     const result = Object.hasOwn(results, name) ? results[name] : undefined; // none: deploy.json names nothing to back up
     const reasons = result?.ok === false ? ["pencadangan gagal"] : notSaved(paths, name, result?.captured);
     return reasons.length === 0 ? [] : [`${name} (${reasons.join(", ")})`];
   });
+  for (const database of databases) if (saved[database.id]?.ok !== true) lost.push(`database ${database.name} (pencadangan gagal)`);
   if (lost.length > 0) throw new SpaceWorkError(`Cadangan terakhir gagal atau tidak memuat semua data: ${list(lost)}. Periksa penyimpanan, isian "backup" di deploy.json, dan pengaturan cadangannya, ${OR_WITHOUT}`);
 }
 
@@ -671,6 +685,7 @@ export async function removeSpace(ctx, id, opts = {}) {
     const { paths, sys } = ctx;
     await pruneInterrupted(inSpace(hidden, id));
     refuseUnclear(paths, id);
+    await refuseUsedElsewhere(hidden, id);
     await freeze(ctx, hidden, id);
 
     const left = leftFolders(paths).filter(({ space }) => space === id);
@@ -678,6 +693,7 @@ export async function removeSpace(ctx, id, opts = {}) {
       await lastBackup(hidden, id, left.filter(({ aside }) => !aside).map(({ name }) => name));
       sys.log("✓ Cadangan terakhir selesai");
     }
+    await refuseUsedElsewhere(hidden, id); // the last backup can take hours
     // From here on data is deleted. What decided about it is asked once more in the lock.
     await startRemoving(ctx, id, [...appsOf(paths, id), ...left.map(({ name }) => name)], () => refuseUnclear(paths, id));
 
@@ -696,12 +712,25 @@ export async function removeSpace(ctx, id, opts = {}) {
     // Also what an earlier attempt left behind: a folder, or only the system user.
     for (const name of removingApps(paths, id) ?? []) await attempt(name, () => purgeLeftover(hidden, name, id));
     if (failed.length > 0) throw new SpaceWorkError(`Aplikasi ini belum terhapus seluruhnya: ${list(failed)}.`);
+    // After the apps, which are linked to them. A connected one only leaves the list, and goes first: it can be another
+    // record of one that was made here, which then is not dropped.
+    const databases = readDatabases(spacePaths(paths, id)).sort((a, b) => Number(a.origin === "created") - Number(b.origin === "created"));
+    for (const { id: database, name, origin } of databases) {
+      await attempt(`database ${name}`, async () => {
+        await removeDatabase(inSpace(hidden, id), { id: database, name });
+        sys.log(origin === "created" ? `✓ database ${name} beserta isinya dihapus` : `✓ database ${name} dikeluarkan dari daftar; isinya tidak dihapus`);
+      });
+    }
+    if (failed.length > 0) throw new SpaceWorkError(`Database ini belum terhapus: ${list(failed.map((name) => name.replace(/^database /, "")))}. Pastikan layanan database berjalan. Database yang juga dipakai lewat koneksi lain di server ini baru terhapus setelah koneksi itu dilupakan.`);
 
     const clear = () => {
       for (const dir of [paths.spacesDir, paths.spacesState]) fs.rmSync(path.join(dir, id), { recursive: true, force: true });
     };
     // The nightly backup may be using the storage of this space.
     await withBackupLock(hidden, "move", WAIT_MS, async () => {
+      // Made while the space was being frozen. Its record is all that is known about it.
+      const late = readDatabases(spacePaths(paths, id));
+      if (late.length > 0) throw new SpaceWorkError(databasesLeft(late));
       await freeSpaceModes(hidden, id);
       opts.forgetJobs?.(id);
       clear();

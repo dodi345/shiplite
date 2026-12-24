@@ -12,7 +12,8 @@ import { useSession } from "../../session";
 import { Field } from "../../ui/controls";
 import { unlessClosed } from "../../ui/dialog";
 import { FieldProblem, FormDialog } from "../../ui/form-dialog";
-import { ENGINE_LABELS, NOT_BACKED_UP, ServicePicker, serviceReady } from "./parts";
+import { BackupNote } from "./BackupNote";
+import { ENGINE_LABELS, ServicePicker, serviceReady } from "./parts";
 
 const LOOK_MS = 400;
 
@@ -124,7 +125,7 @@ export function CreateDialog({
               ini. Isinya tidak.
             </p>
           )}
-          <p className="db-note">{NOT_BACKED_UP}</p>
+          <BackupNote />
         </>
       )}
     </FormDialog>

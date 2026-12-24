@@ -15,7 +15,7 @@ import { writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
-import { updateDatabases } from "../lib/databases.js";
+import { readDatabases, updateDatabases } from "../lib/databases.js";
 import { deploy, restartApp } from "../lib/deploy.js";
 import { modeSpaces, readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { writeDnsConfig } from "../lib/dns.js";
@@ -27,8 +27,9 @@ import { moveApp } from "../lib/space-admin.js";
 import { allowDomain } from "../lib/space-domains.js";
 import { freezeSpace, removeSpace, unfreezeSpace } from "../lib/space-freeze.js";
 import { allowedDomains, appsOf, createSpace, inSpace, keepSpace, ownerOf, readSpaces, sliceName, spacePaths, startRemoving } from "../lib/spaces.js";
+import { emptyWorld, fakeServer } from "./db-fake.js";
 import { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, PHP_FILES, phpManifest } from "./helpers.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest, PHP_FILES, phpManifest, withStreams } from "./helpers.js";
 
 const IP = "203.0.113.10";
 const FROZEN = /sedang dibekukan/;
@@ -192,7 +193,7 @@ function buckets() {
   const of = (/** @type {string} */ name) => all.get(name) ?? /** @type {Map<string, Buffer<ArrayBuffer>>} */ (all.set(name, new Map()).get(name));
   const s3 = (/** @type {{ bucket: string }} */ { bucket }) => {
     const objects = of(bucket);
-    return /** @type {any} */ ({
+    return /** @type {any} */ (withStreams({
       putObject: async (/** @type {string} */ key, /** @type {Buffer} */ body) => {
         if ([...down].some((word) => bucket === word || key.includes(`/${word}/`))) throw new Error("AccessDenied: kunci-rahasia");
         objects.set(key, Buffer.from(body));
@@ -201,7 +202,7 @@ function buckets() {
       getObject: async (/** @type {string} */ key) => objects.get(key),
       deleteObject: async (/** @type {string} */ key) => void objects.delete(key),
       listObjects: async (/** @type {string} */ prefix) => [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, body]) => ({ key, size: body.length, lastModified: "" })),
-    });
+    }));
   };
   return { of, s3, down, stored };
 }
@@ -224,10 +225,10 @@ function connectGithub(id) {
   fs.writeFileSync(githubConfig, JSON.stringify(app), { mode: 0o600 });
 }
 
-/** @typedef {{ cloudflare?: any, s3?: any, fetch?: typeof fetch, stream?: any, runHook?: (cmd: string, args: string[]) => any }} Extra */
+/** @typedef {{ cloudflare?: any, s3?: any, fetch?: typeof fetch, stream?: any, runHook?: (cmd: string, args: string[], opts?: any) => any }} Extra */
 /** @param {Extra} [extra] */
 function systemFor({ runHook, ...extra } = {}) {
-  const fake = fakeSystem({ ...server.options, runHook: (cmd, args) => runHook?.(cmd, args) ?? server.options.runHook(cmd, args) });
+  const fake = fakeSystem({ ...server.options, runHook: (cmd, args, opts) => runHook?.(cmd, args, opts) ?? server.options.runHook(cmd, args) });
   return { fake, ctx: { paths: env.paths, sys: fake.sys, stableMs: 0, workerStableMs: 0, healthTimeoutMs: 5_000, fetch: offline, ...extra } };
 }
 /** @param {Record<string, unknown>} request @param {Extra} [extra] */
@@ -1083,27 +1084,139 @@ describe("removing a space", () => {
     assert.equal(fs.existsSync(path.join(env.paths.apps, "bekas")), false);
   });
 
-  it("refused while the space has databases; one that was cut off is cleaned up first", async () => {
+  /** @type {import("../lib/databases.js").Connection} */
+  const OWN = { engine: "postgres", host: "127.0.0.1", port: 5432, database: "arsip", user: "u_aaaabbbbcccc", password: "sandi", tls: "off", ca: null, options: "" };
+  /** @returns {import("../lib/databases.js").Database} */
+  const record = (over = {}) => ({ id: "dtoko0001", name: "arsip", origin: "created", connection: OWN, backup: false, connectionLimit: 15, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null, ...over });
+  /** PostgreSQL with the database arsip, linked to toko, and one of somebody else that is on the list too. */
+  async function withDatabases() {
     await people();
+    const world = emptyWorld();
+    Object.assign(world, { databases: { arsip: { owner: OWN.user, tables: 2 } }, users: { [OWN.user]: { password: OWN.password, limit: 15 } } });
+    const postgres = fakeServer(env.paths, () => world);
     const own = inSpace(context(), budi);
-    /** @type {import("../lib/databases.js").Connection} */
-    const connection = { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi", tls: "verify", ca: null, options: "" };
-    const record = { id: "dtoko0001", name: "arsip", origin: /** @type {const} */ ("connected"), connection, backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null };
-    await updateDatabases(own, () => [record]);
+    const link = { app: "toko", variables: [{ name: "DB_DATABASE", part: /** @type {const} */ ("database") }] };
+    const outside = record({ id: "dluar0001", name: "luar", origin: "connected", connection: { ...OWN, host: "db.example.test", database: "luar" }, connectionLimit: null });
+    await updateDatabases(own, () => [record({ links: [link] }), outside]);
+    /** @type {string | null} */
+    let trouble = null;
+    const dumps = {
+      databaseSize: async () => 1024,
+      dumpDatabase: async (/** @type {unknown} */ _ctx, /** @type {string} */ _space, /** @type {unknown} */ _connection, /** @type {string} */ file) => {
+        if (trouble !== null) throw new Error(trouble);
+        fs.writeFileSync(file, "isi");
+        return { bytes: 3, tables: 2, warnings: [], format: "pg-archive", server: { product: "postgres", version: "16.4" } };
+      },
+    };
+    const runHook = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ opts) => (cmd === "systemctl" ? undefined : postgres.run(cmd, args, opts?.input ?? ""));
+    return { world, own, extra: /** @type {any} */ ({ dumps, runHook }), fail: (/** @type {string | null} */ why) => (trouble = why) };
+  }
+
+  it("its databases get a last backup, also when they have none otherwise, and go after the apps", async () => {
+    const { world, extra } = await withDatabases();
+    const storage = buckets();
+    connectBackup(budi);
+    const { log } = await done("space-remove", budi, { ...extra, s3: storage.s3 });
+    const keys = storage.stored.filter((key) => key.includes("/databases/"));
+    assert.deepEqual([keys.length, keys[0]?.includes("/databases/dtoko0001/")], [1, true]);
+    assert.deepEqual([world.databases, world.users], [{}, {}]);
+    assert.match(log, /toko beserta datanya dihapus[^]*database luar dikeluarkan dari daftar; isinya tidak dihapus[^]*database arsip beserta isinya dihapus/);
+    assert.equal(fs.existsSync(path.join(env.paths.spacesDir, budi)), false);
+  });
+
+  it("nothing is deleted when the last backup of a database fails or cannot be made; without a backup it goes on", async () => {
+    const { world, own, extra, fail } = await withDatabases();
+    const storage = buckets();
+    const untouched = () => {
+      for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
+      assert.deepEqual([Object.keys(world.databases), readDatabases(own.paths).length], [["arsip"], 2]);
+    };
+    const without = await job("space-remove", budi, { ...extra, s3: storage.s3 });
+    assert.match(String(without.job.error), /Penyimpanan cadangan ruang ini belum diatur/);
+    untouched();
+    connectBackup(budi);
+    fail("/etc/rahasia tidak dapat dibaca");
+    const failed = await job("space-remove", budi, { ...extra, s3: storage.s3 });
+    assert.match(String(failed.job.error), /Cadangan terakhir gagal[^:]*: database arsip \(pencadangan gagal\)\./);
+    untouched();
+    await done("space-remove", budi, { ...extra, withoutBackup: true });
+    assert.deepEqual([world.databases, fs.existsSync(own.paths.databases)], [{}, false]);
+  });
+
+  it("nothing is deleted when a record of another space uses its database; its own connected ones do not count", async () => {
+    const { world, own, extra } = await withDatabases();
+    const elsewhere = inSpace(context(), sari);
+    const same = record({ id: "dsama0001", name: "salinan", origin: "connected", connection: { ...OWN, host: "db.example.test" }, connectionLimit: null });
+    await updateDatabases(own, (databases) => [...databases, same]);
+    await updateDatabases(elsewhere, () => [{ ...same, id: "dlain0001" }]);
+    // Its name in the list is all that a manager is told; what it is called on the server goes to the journal.
+    await updateDatabases(own, (databases) => databases.map((item) => (item.origin === "created" ? { ...item, name: "Arsip lama" } : item)));
+    const refused = await job("space-remove", budi, { ...extra, withoutBackup: true });
+    assert.match(String(refused.job.error), /^Database "Arsip lama" masih dipakai lewat koneksi lain .*journalctl.* Tidak ada yang dihapus\.$/);
+    assert.ok(!`${refused.job.error}${refused.log}`.includes('"arsip"'));
+    assert.ok(refused.fake.logs.some((line) => line.includes('database "arsip" masih dipakai lewat koneksi lain')), refused.fake.logs.join("\n"));
+    for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
+    assert.deepEqual([Object.keys(world.databases), readDatabases(own.paths).length, isFrozen(budi)], [["arsip"], 3, false], "not even frozen");
+    // Made while the last backup ran.
+    await updateDatabases(elsewhere, () => []);
+    connectBackup(budi);
+    const { dumpDatabase } = extra.dumps;
+    const dumps = {
+      ...extra.dumps,
+      dumpDatabase: async (/** @type {any[]} */ ...args) => {
+        await updateDatabases(elsewhere, () => [{ ...same, id: "dlain0001" }]);
+        return dumpDatabase(...args);
+      },
+    };
+    const late = await job("space-remove", budi, { ...extra, dumps, s3: buckets().s3 });
+    assert.match(String(late.job.error), /"Arsip lama" masih dipakai lewat koneksi lain/);
+    for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
+    // A list that cannot be read may hold one.
+    fs.writeFileSync(elsewhere.paths.databases, "{rusak");
+    assert.match(String((await job("space-remove", budi, { ...extra, withoutBackup: true })).job.error), /^Database "Arsip lama" .*tidak dapat dipastikan.* Tidak ada yang dihapus/);
+    fs.rmSync(elsewhere.paths.databases);
+    // Who only knows its names, not its password, keeps nothing.
+    await updateDatabases(elsewhere, () => [{ ...same, id: "dlain0001", connection: { ...same.connection, password: "tebakan" } }]);
+    await done("space-remove", budi, { ...extra, withoutBackup: true });
+    assert.deepEqual([world.databases, fs.existsSync(own.paths.databases)], [{}, false]);
+  });
+
+  it("a space with only databases needs its backup too", async () => {
+    const { own, extra } = await withDatabases();
+    const { response } = await call({ op: "job-start", type: "app-remove", name: "toko", args: { purge: true }, spaces: [budi] });
+    assert.equal((await run(response.data.id, extra)).job.status, "ok");
+    assert.deepEqual(readDatabases(own.paths)[0]?.links, []);
+    assert.match(String((await job("space-remove", budi, extra)).job.error), /Penyimpanan cadangan ruang ini belum diatur/);
+  });
+
+  it("a server that does not drop a database: the space stays, and the next attempt finishes it", async () => {
+    const { world, own, extra } = await withDatabases();
+    const busy = { ...extra, runHook: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ opts) => (opts?.input?.includes("DROP DATABASE") ? { status: 1, stdout: "", stderr: "ERROR: busy" } : extra.runHook(cmd, args, opts)) };
+    const halfway = await job("space-remove", budi, { ...busy, withoutBackup: true });
+    assert.match(String(halfway.job.error), /Database ini belum terhapus: arsip\. Pastikan layanan database berjalan\..*sekali lagi/is);
+    assert.deepEqual([appsOf(env.paths, budi), readDatabases(own.paths).map(({ name }) => name)], [[], ["arsip"]]);
+    assert.ok(readSpaces(env.paths).some(({ id }) => id === budi));
+    await done("space-remove", budi, { ...extra, withoutBackup: true });
+    assert.deepEqual([world.databases, readSpaces(env.paths).some(({ id }) => id === budi)], [{}, false]);
+  });
+
+  it("refused while the space has a database that the server keeps; one that was cut off is cleaned up first", async () => {
+    const { world, own, extra } = await withDatabases();
+    const pending = { ...OWN, maker: null };
+    // It is for its members to decide about.
+    await updateDatabases(own, () => [record({ pending: { ...pending, kept: "alasan" } })]);
     const refused = await call(request("space-remove", budi, true));
-    assert.match(String(refused.response.error), /masih memiliki database: .*arsip.*minta anggota ruang ini menghapus atau melupakannya, atau cairkan dahulu ruangnya/);
-    // Added after the job was accepted: nothing is deleted either.
+    assert.match(String(refused.response.error), /masih memiliki database yang tidak dapat dihapus oleh Shiplite: .*arsip.*menghapus atau melupakannya/);
+    // Kept after the job was accepted: nothing is deleted either.
     await updateDatabases(own, () => []);
     const { response } = await call(request("space-remove", budi, true));
-    await updateDatabases(own, () => [record]);
-    const late = await run(response.data.id);
+    await updateDatabases(own, () => [record({ pending: { ...pending, kept: "alasan" } })]);
+    const late = await run(response.data.id, extra);
     assert.match(String(late.job.error), /masih memiliki database/);
     for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
-    // One that the server keeps is for its members to decide about.
-    await updateDatabases(own, () => [{ ...record, pending: { ...connection, maker: null, kept: "alasan" } }]);
-    assert.match(String((await call(request("space-remove", budi, true))).response.error), /masih memiliki database/);
-    await updateDatabases(own, () => [{ ...record, pending: { ...connection, maker: null } }]);
-    await done("space-remove", budi, { withoutBackup: true });
+    await updateDatabases(own, () => [record({ pending })]);
+    world.databases.arsip = { owner: OWN.user, tables: 0 };
+    await done("space-remove", budi, { ...extra, withoutBackup: true });
     assert.equal(fs.existsSync(own.paths.databases), false);
   });
 
@@ -1878,7 +1991,7 @@ describe("a removal that is stopped", () => {
         import { platformPaths } from ${url("../lib/system.js")};
         import { fakeSystem } from ${url("./helpers.js")};
         const hang = async () => { console.log("siap"); await new Promise((r) => setTimeout(r, 60_000)); };
-        const s3 = () => ({ putObject: hang });
+        const s3 = () => ({ uploadStream: hang, abortUploads: async () => 0 });
         const cloudflare = () => ({ listZones: hang });
         const runHook = (cmd, [question]) => (question === "is-enabled" ? { status: 1, stdout: "disabled", stderr: "" } : undefined);
         await runJob({ paths: platformPaths(${JSON.stringify(env.root)}), sys: fakeSystem({ runHook }).sys, s3, cloudflare }, ${JSON.stringify(id)});`;
