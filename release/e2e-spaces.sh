@@ -52,6 +52,7 @@ APPS=(toko blog kedai warung)
 declare -A OWNER=([toko]=andi [blog]=budi [kedai]=citra [warung]=citra)
 declare -A SPACE=([andi]=main) SPACE_NAME=([andi]=Utama [budi]="Studio Budi" [citra]="Dapur Citra")
 declare -A PASSWORD=() TOTP_SECRET=() TOTP_STEP=() REPO=() PORT=() PUBLIC_KEY=() PRIVATE_KEY=() UNLOCKED=() JOB_OF=()
+declare -A DATABASE_OF=([toko]=dtoko0001 [blog]=dblog0001 [kedai]=dkedai001 [warung]=dwarung01) # ids, see step 4
 PERSON=""
 
 domain() {
@@ -544,6 +545,17 @@ for known in "app GET /api/apps/:name" "app POST /api/backup/:name/restore" "spa
   grep -qxF "$known" "$WORK/routes.txt" || fail "the list of routes lacks \"$known\""
 done
 
+# Every space has databases on the list, one for each of its apps. No server is behind them: whoever may not see them must be
+# told that they do not exist before anything is asked there. e2e-database.sh has real ones.
+databases_file() { if [[ "$1" == "andi" ]]; then echo /etc/shiplite/databases.json; else echo "/etc/shiplite/spaces/${SPACE[$1]}/databases.json"; fi; }
+for person in "${PEOPLE[@]}"; do
+  for app in "${APPS[@]}"; do if [[ "${OWNER[$app]}" == "$person" ]]; then echo "${DATABASE_OF[$app]} $app"; fi; done \
+    | jq -Rnc '{version: 1, databases: [inputs | split(" ") | {id: .[0], name: "data \(.[1])", origin: "connected",
+        connection: {engine: "postgres", host: "192.0.2.9", port: 5432, database: .[1], user: .[1], password: "value-of-\(.[1])-database", tls: "off", ca: null, options: ""},
+        backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null}]}' \
+    | sudo install -m 600 /dev/stdin "$(databases_file "$person")"
+done
+
 # One request as the person at the panel. Arguments: method, path, body.
 try() {
   call "$1" "$2" "${3:-"{}"}"
@@ -561,12 +573,17 @@ for person in "${PEOPLE[@]}"; do
     expected=200
     if [[ "$scope" == "manager" && "$person" != "andi" ]]; then expected=403; fi
     if [[ "$path" == "/api/doors/check" ]]; then path+="?domain=panel.example.test"; fi
+    # Refused, because this server has no PostgreSQL.
+    if [[ "$path" == "/api/databases/name" ]]; then path+="?engine=postgres&name=contoh" expected=424; fi
     try GET "$path"
     tried=$((tried + 1))
     if [[ "$CODE" != "$expected" ]]; then unexpected+="GET $path: $CODE, not $expected ($(head -c 200 "$BODY")); "; fi
     silent_about "GET $path ($CODE)" "${secret_names[@]}"
   done < "$WORK/routes.txt"
   equals "pages and lists for $person" "$unexpected" ""
+  expect 200 GET /api/databases
+  equals "databases that $person sees" "$(body '.databases | map(.name) | sort | join(", ")')" \
+    "$(for app in "${APPS[@]}"; do if [[ "${OWNER[$app]}" == "$person" ]]; then echo "data $app"; fi; done | sort | paste -sd, | sed 's/,/, /g')"
   for app in "${APPS[@]}"; do
     owner="${OWNER[$app]}"
     if [[ "$owner" == "$person" ]]; then continue; fi
@@ -587,6 +604,11 @@ for person in "${PEOPLE[@]}"; do
         /api/jobs/:id | /api/jobs/:id/stop) target="${path/:id/${JOB_OF[$app]}}" ;;
         /api/github/repos/:id) target="${path/:id/${REPO[$app]}}" expected=424 ;;
         /api/connections/:kind | /api/connections/:kind/test) continue ;; # names no app; the account is that of the space
+        /api/databases/:id | /api/databases/:id/test | /api/databases/:id/links | /api/databases/:id/links/:app | /api/databases/:id/reveal | \
+          /api/databases/:id/forget | /api/databases/:id/remove)
+          target="${path/:id/${DATABASE_OF[$app]}}"
+          target="${target/:app/$app}"
+          json="{\"app\":\"$app\",\"variables\":[{\"name\":\"DATABASE_URL\",\"part\":\"url\"}],\"keepValues\":true,\"backup\":true,\"name\":\"data $app\",\"withoutBackup\":true}" ;;
         *)
           if [[ "$scope" != "manager" ]]; then fail "this test does not know what to put into $method $path"; fi
           if [[ "$person" == "andi" ]]; then continue; fi
@@ -620,6 +642,11 @@ BODIES
     done
     as "$person"
   done
+done
+for person in "${PEOPLE[@]}"; do
+  equals "databases of $person after all of this" "$(sudo jq -r '.databases | map("\(.id) \(.name) \(.backup) \(.links | length)") | sort | join(", ")' "$(databases_file "$person")")" \
+    "$(for app in "${APPS[@]}"; do if [[ "${OWNER[$app]}" == "$person" ]]; then echo "${DATABASE_OF[$app]} data $app false 0"; fi; done | sort | paste -sd, | sed 's/,/, /g')"
+  sudo rm -f -- "$(databases_file "$person")"
 done
 # The name, port and domains of somebody else's app are taken, and the answer does not say by whom.
 as budi
