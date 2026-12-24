@@ -8,6 +8,8 @@ import { useUnlock } from "../../ui/dialog";
 import { problemText } from "../../ui/jobs";
 import { Paste, useChange } from "../app/Env";
 import { useLive } from "../app/use-live";
+import { DatabaseLines } from "./DatabaseLines";
+import { putBack, type Remember, type SetupMemory, takeOut, toSave } from "./database-setup";
 import { setupPath } from "./draft";
 import { TopHints } from "./Hints";
 
@@ -30,18 +32,22 @@ export function BuildVariables({ names }: { names: string[] }) {
 }
 
 /**
- * Variables of the server, by the names in .env.example. Values live only in this component: they are never part of
- * the draft in the browser's storage.
+ * Variables of the server, by the names in .env.example. Values live only in the memory of the page: they are never part
+ * of the draft in the browser's storage.
  */
 export function VariablesStep({
   app,
   form,
   inspection,
+  memory,
+  remember,
   onNext,
 }: {
   app: string;
   form: AppForm;
   inspection: Inspection;
+  memory: SetupMemory;
+  remember: Remember;
   onNext: () => void;
 }) {
   const {
@@ -53,7 +59,13 @@ export function VariablesStep({
     null,
   );
   const { unlocked, ask } = useUnlock(app);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const { values } = memory;
+  /** A name that is emptied again is not sent. */
+  const type = (name: string, value: string) =>
+    remember((old) => {
+      const { [name]: _, ...others } = old.values;
+      return { ...old, values: value === "" ? others : { ...others, [name]: value } };
+    });
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
@@ -67,10 +79,18 @@ export function VariablesStep({
   const names = inspection.envNames;
   const known = names.filter(({ buildTime }) => !buildTime).map(({ name }) => name);
   const saved = env?.keys ?? [];
-  const rows = [...new Set([...required, ...known])];
-  const typed = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ""));
+  const owned = Object.fromEntries(
+    Object.entries(env?.locked ?? {}).map(([name, database]) => [name, database.name]),
+  );
+  const rows = [...new Set([...required, ...known])].filter((name) => !Object.hasOwn(owned, name));
+  const typed = toSave(values, saved, owned);
+  const covers = Object.keys(memory.lines).every((name) => Object.hasOwn(owned, name));
+  /** From a pasted .env, without an input of their own. */
+  const others = Object.keys(typed).filter((name) => !rows.includes(name));
   const count = Object.keys(typed).length;
-  const missing = required.filter((name) => !saved.includes(name) && !typed[name]);
+  const missing = rows.filter(
+    (name) => required.includes(name) && !saved.includes(name) && !typed[name],
+  );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -86,6 +106,7 @@ export function VariablesStep({
           `${count} variabel tersimpan`,
           () => saveEnv(app, typed),
         );
+        remember((old) => ({ ...old, values: {} }));
         onNext();
         return;
       }
@@ -97,6 +118,23 @@ export function VariablesStep({
 
   return (
     <>
+      <DatabaseLines
+        names={Object.keys(memory.lines)}
+        owned={owned}
+        check={!covers}
+        onBack={(name) => remember((old) => putBack(old, name))}
+        action={
+          !covers && (
+            <Link className="btn sm" to={setupPath(app, "database")}>
+              Buka langkah Database
+            </Link>
+          )
+        }
+      >
+        {covers
+          ? "Sudah diatur oleh database yang terhubung."
+          : "Baris ini tidak disimpan di sini. Pakai di langkah Database, atau jadikan variabel biasa."}
+      </DatabaseLines>
       <form onSubmit={submit} noValidate>
         <Card
           title="Variabel lingkungan"
@@ -149,7 +187,7 @@ export function VariablesStep({
                         autoComplete="off"
                         aria-invalid={lacking}
                         aria-describedby={lacking ? `env-${name}` : undefined}
-                        onChange={(event) => setValues({ ...values, [name]: event.target.value })}
+                        onChange={(event) => type(name, event.target.value)}
                       />
                     </Field>
                     {lacking && (
@@ -160,6 +198,16 @@ export function VariablesStep({
                   </div>
                 );
               })}
+              {others.length > 0 && (
+                <p className="new-hint">
+                  Ikut disimpan dari isi .env: <code>{others.join(", ")}</code>
+                </p>
+              )}
+              {Object.keys(owned).length > 0 && (
+                <p className="new-hint">
+                  Diatur di Database: <code>{Object.keys(owned).join(", ")}</code>
+                </p>
+              )}
             </div>
             <BuildVariables
               names={names.filter(({ buildTime }) => buildTime).map(({ name }) => name)}
@@ -175,7 +223,7 @@ export function VariablesStep({
         )}
         <div className="acts new-end">
           <p className="dim">Nilai langsung disimpan di server dan tidak ditampilkan lagi.</p>
-          <Link className="btn" to={setupPath(app, "check")}>
+          <Link className="btn" to={setupPath(app, "database")}>
             Kembali
           </Link>
           <button type="submit" className="btn go" aria-disabled={saving || !env}>
@@ -197,6 +245,16 @@ export function VariablesStep({
             keys={saved}
             unlocked={unlocked}
             setup
+            take={(pasted) => {
+              const { memory: next, rest } = takeOut(
+                memory,
+                pasted,
+                inspection.database?.variables ?? [],
+                owned,
+              );
+              remember(() => next);
+              return rest;
+            }}
             reload={reload}
             onSaved={() => {
               setRound(round + 1);

@@ -1051,6 +1051,20 @@ describe("github-inspect", () => {
     assert.deepEqual(fake.logs, []);
   });
 
+  it("the database the repository asks for", async () => {
+    repo().push({
+      "package.json": JSON.stringify({ dependencies: { "@prisma/client": "^6" } }),
+      "prisma/schema.prisma": 'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\n',
+      ".env.example": "DATABASE_URL=postgres://app:example-not-a-password@localhost:5432/toko\n",
+    });
+    const { data, error } = await call({ op: "github-inspect", repo: REPO });
+    assert.equal(error, undefined);
+    assert.deepEqual(data.database, {
+      engine: "postgres", name: "toko", variables: [{ name: "DATABASE_URL", part: "url", scheme: "postgres" }], evidence: "datasource di prisma/schema.prisma",
+    });
+    assert.doesNotMatch(JSON.stringify(data), /example-not-a-password/);
+  });
+
   it("empty repository: commit null; an existing deploy.json and workflow are reported", async () => {
     const empty = await inspectRepo(ctx, 8);
     assert.deepEqual([empty.commit, empty.language], [null, "other"]);

@@ -15,6 +15,7 @@ import { writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
+import { updateDatabases } from "../lib/databases.js";
 import { deploy, restartApp } from "../lib/deploy.js";
 import { modeSpaces, readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { writeDnsConfig } from "../lib/dns.js";
@@ -1080,6 +1081,30 @@ describe("removing a space", () => {
     assert.match(String(left.job.error), /bekas.*tidak ada yang dihapus/is);
     await done("space-remove", budi, { withoutBackup: true });
     assert.equal(fs.existsSync(path.join(env.paths.apps, "bekas")), false);
+  });
+
+  it("refused while the space has databases; one that was cut off is cleaned up first", async () => {
+    await people();
+    const own = inSpace(context(), budi);
+    /** @type {import("../lib/databases.js").Connection} */
+    const connection = { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi", tls: "verify", ca: null, options: "" };
+    const record = { id: "dtoko0001", name: "arsip", origin: /** @type {const} */ ("connected"), connection, backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null };
+    await updateDatabases(own, () => [record]);
+    const refused = await call(request("space-remove", budi, true));
+    assert.match(String(refused.response.error), /masih memiliki database: .*arsip.*minta anggota ruang ini menghapus atau melupakannya, atau cairkan dahulu ruangnya/);
+    // Added after the job was accepted: nothing is deleted either.
+    await updateDatabases(own, () => []);
+    const { response } = await call(request("space-remove", budi, true));
+    await updateDatabases(own, () => [record]);
+    const late = await run(response.data.id);
+    assert.match(String(late.job.error), /masih memiliki database/);
+    for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
+    // One that the server keeps is for its members to decide about.
+    await updateDatabases(own, () => [{ ...record, pending: { ...connection, maker: null, kept: "alasan" } }]);
+    assert.match(String((await call(request("space-remove", budi, true))).response.error), /masih memiliki database/);
+    await updateDatabases(own, () => [{ ...record, pending: { ...connection, maker: null } }]);
+    await done("space-remove", budi, { withoutBackup: true });
+    assert.equal(fs.existsSync(own.paths.databases), false);
   });
 
   it("a removal that began cannot be unfrozen, is reported, and finishes when it runs again", async () => {

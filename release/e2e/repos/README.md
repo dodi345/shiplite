@@ -1,4 +1,4 @@
-# Example projects for release/e2e-github.sh
+# Example projects for release/e2e-github.sh and e2e-database.sh
 
 The test turns each folder into a repository, as a user would have it before connecting it to Shiplite: a common starter
 project without `deploy.json`. Versions are pinned with lock files. Nothing here is part of the release package.
@@ -10,6 +10,7 @@ project without `deploy.json`. Versions are pinned with lock files. Nothing here
 | `flask/` | the minimal application from the [Flask](https://github.com/pallets/flask) documentation, with `requirements.txt` added | BSD-3-Clause |
 | `bun/` | the `bun` template of [honojs/starter](https://github.com/honojs/starter), with `@types/bun` pinned and `bun.lock` added | MIT, according to its README and package.json; the repository has no licence file |
 | `go/`, `rust/`, `php-plain/` | written for this test. `php-plain/` is PHP without a framework and without `composer.json`; its upload page accepts every file, and `public/contoh.sql` lies in the public folder, both on purpose | the licence of this repository |
+| `node-postgres/`, `laravel-mysql/` | for `release/e2e-database.sh`, written for this test. `laravel-mysql/` only has the files that differ from a new Laravel 12, which the test fetches like the ones below; its lock files are those of `laravel-12/` | the licence of this repository |
 | `laravel/` (13), `laravel-12/`, `laravel-10/` | only the two lock files, made for this test, and for Laravel 10 `routes/web.php` with one more route. The project itself ([laravel/laravel](https://github.com/laravel/laravel), MIT) is fetched by commit id while the test runs | the lock files: the licence of this repository; `routes/web.php`: MIT, from Laravel |
 | `codeigniter/` | the lock file, made for this test, and two files with one more route. The project itself ([codeigniter4/appstarter](https://github.com/codeigniter4/appstarter)) is fetched the same way | the lock file: the licence of this repository; the two files: MIT |
 

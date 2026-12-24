@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 
 /** @typedef {{ status: number, stdout: string, stderr: string }} RunResult */
 /** @typedef {(cmd: string, args: string[], opts?: { input?: string }) => RunResult} Run */
@@ -12,6 +13,7 @@ import path from "node:path";
 /**
  * @typedef {object} System
  * @property {Run} run
+ * @property {Pipe} pipe
  * @property {(url: string, timeoutMs: number) => Promise<number>} httpStatus 0 kalau gagal terhubung
  * @property {(ms: number) => Promise<void>} sleep
  * @property {() => Date} now
@@ -44,6 +46,67 @@ export function realStream(cmd, args, onData) {
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));
   });
+}
+
+/**
+ * @typedef {(cmd: string, args: string[], opts?: { source?: AsyncIterable<Buffer | string>, output?: string, stop?: () => Promise<void> }) => Promise<RunResult>} Pipe
+ *   source: written to its input while it runs; output: a new file for its stdout, 600, removed when the source breaks off;
+ *   stop: for a command that only starts another process, such as systemd-run: ends that process when the source breaks
+ *   off, before it can see the end of its input. When it fails, the input stays open until the command ends, so that
+ *   process must have a time limit of its own
+ */
+
+/** What is kept of stdout (its start) and of stderr (its end, where a failure is explained). */
+const PIPE_KEEP_BYTES = 64 * 1024;
+
+/**
+ * Run a command with input or output of any size, which never is in memory as a whole. A command that ends before it has
+ * read everything is no failure of its own; a source that breaks off is: the command would take that for the end.
+ * @type {Pipe}
+ */
+export async function realPipe(cmd, args, { source, output, stop } = {}) {
+  const { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } = fs.constants;
+  const file = output === undefined ? null : fs.openSync(output, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+  try {
+    return await new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, { stdio: [source === undefined ? "ignore" : "pipe", file ?? "pipe", "pipe"] });
+      let stdout = Buffer.alloc(0);
+      let stderr = Buffer.alloc(0);
+      child.stdout?.on("data", (/** @type {Buffer} */ data) => {
+        if (stdout.length < PIPE_KEEP_BYTES) stdout = Buffer.concat([stdout, data]).subarray(0, PIPE_KEEP_BYTES);
+      });
+      child.stderr?.on("data", (/** @type {Buffer} */ data) => {
+        stderr = Buffer.concat([stderr, data]).subarray(-PIPE_KEEP_BYTES);
+      });
+      /** @type {{ error: unknown } | null} */
+      let broken = null;
+      const closed = new Promise((ended) => child.on("close", ended));
+      if (source !== undefined && child.stdin !== null) {
+        const watched = async function* () {
+          try {
+            yield* source;
+          } catch (error) {
+            broken = { error };
+            // The input stays open until this function ends.
+            await stop?.().catch(() => closed);
+            child.kill();
+            throw error;
+          }
+        };
+        pipeline(watched, child.stdin).catch(() => {}); // in `broken`, or the command stopped reading
+      }
+      child.on("error", (error) => resolve({ status: 127, stdout: "", stderr: error.message }));
+      child.on("close", (code) => {
+        if (broken !== null) reject(broken.error);
+        else resolve({ status: code ?? 1, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") });
+      });
+    });
+  } catch (error) {
+    if (output !== undefined) fs.rmSync(output, { force: true });
+    throw error;
+  } finally {
+    if (file !== null) fs.closeSync(file);
+  }
 }
 
 /** Limits for the rest of an answer of which only the status counts. */
@@ -81,6 +144,7 @@ export function realSystem() {
   net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
   return {
     run: realRun,
+    pipe: realPipe,
     httpStatus: async (url, timeoutMs) => {
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
@@ -160,6 +224,11 @@ export function platformPaths(root = "/") {
     spacesDir: at("etc", "shiplite", "spaces"),
     spacesState: at("var", "lib", "shiplite", "spaces"),
     spacesLock: at("var", "lib", "shiplite", "spaces.lock"),
+    /** Databases of the space with their passwords (root, 600), written inside databasesLock (lib/databases.js). */
+    databases: at("etc", "shiplite", "databases.json"),
+    databasesLock: at("var", "lib", "shiplite", "databases.lock"),
+    /** One database is made at a time on this server, whatever its space (lib/db-sql.js). */
+    databaseServerLock: at("var", "lib", "shiplite", "database-server.lock"),
     setupConfig: at("etc", "shiplite", "setup.json"),
     /** Status pintu panel ({"version": 3, ip, ipOpen, domain, access, tunnel, ipTls}; versi 2 tanpa tunnel, versi
      * lama: {"domain": …}); ada setelah sudo shiplite panel-deploy pertama, dipakai install.sh untuk pasang ulang. */

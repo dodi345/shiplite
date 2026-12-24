@@ -10,13 +10,14 @@ import { ADMIN_OPERATIONS } from "../lib/agent-admin.js";
 import { registerApp, removeApp } from "../lib/app-admin.js";
 import { readBackupState, writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
+import { updateDatabases } from "../lib/databases.js";
 import { withAppLock } from "../lib/deploy.js";
 import { writeDnsConfig } from "../lib/dns.js";
 import { jobScope, listJobs, pruneJobs, readJob, runJob, startJob } from "../lib/jobs.js";
 import { appPaths, createAppAccount, registeredAt, writeAppOrigin } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { allowDomain } from "../lib/space-domains.js";
-import { createSpace, spacePaths } from "../lib/spaces.js";
+import { createSpace, inSpace, spacePaths } from "../lib/spaces.js";
 import { APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
 import { createTestEnv, fakeCloudflare, fakeSystem, nodeManifest } from "./helpers.js";
 
@@ -154,7 +155,29 @@ const SPACE_REQUESTS = {
   "backup-setup": { storage: STORAGE, publicKey: null },
   "backup-test": {},
   "backup-disconnect": {},
+  "db-test": { connection: { url: "postgres://u:sandi@db.example.test/toko" } },
+  "db-services": {},
+  "db-list": {},
+  "db-get": { id: "dtoko0001" },
+  "db-name": { engine: "postgres", name: "toko" },
+  "db-create": { engine: "postgres", name: "toko" },
+  "db-connect": { name: "arsip", connection: { url: "postgres://u:sandi@db.example.test/toko" }, backup: false },
+  "db-link": { id: "dtoko0001", app: "toko", variables: [{ name: "DATABASE_URL", part: "url" }] },
+  "db-unlink": { id: "dtoko0001", app: "toko", keepValues: true },
+  "db-update": { id: "dtoko0001", name: "toko lama" },
+  "db-reveal": { id: "dtoko0001" },
+  "db-forget": { id: "dtoko0001" },
 };
+
+/** Connected, not linked. @param {string} space @param {string} id */
+const addDatabase = (space, id) =>
+  updateDatabases(inSpace({ paths: env.paths, sys: fakeSystem().sys }, space), (databases) => [
+    ...databases,
+    {
+      id, name: "arsip", origin: "connected", backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null,
+      connection: { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi-arsip", tls: "verify", ca: null, options: "" },
+    },
+  ]);
 
 describe("scope of every operation", () => {
   it("every operation has a scope; an operation without one makes this test fail", () => {
@@ -257,6 +280,30 @@ describe("spaces", () => {
       connect(budi, `token-of-${budi}`, appIds[budi]);
     }
     assert.deepEqual([...signers], ["22"], "GitHub is asked as the App of the space only");
+  });
+
+  it("a database of another space is answered like one that does not exist, in operations and in the job", async () => {
+    const { budi, sari } = await threeSpaces();
+    await addDatabase(budi, "dtoko0001");
+    const { databases } = spacePaths(env.paths, budi);
+    const before = fs.readFileSync(databases, "utf8");
+    const removal = { op: "job-start", type: "db-remove", args: { id: "dtoko0001", name: "arsip", withoutBackup: true } };
+    const requests = [...Object.entries(SPACE_REQUESTS).flatMap(([op, args]) => ("id" in args ? [{ op, ...args }] : [])), { op: "db-test", id: "dtoko0001" }, removal];
+    assert.equal(requests.length, 8);
+    for (const request of requests) {
+      const unknown = await answer(request.op === "job-start" ? { ...request, args: { ...removal.args, id: "dhantu001" } } : { ...request, id: "dhantu001" }, [budi]);
+      for (const space of [sari, "main"]) assert.deepEqual(await answer(request, [space]), unknown, `${request.op} ${space}`);
+      assert.equal(unknown.ok, false);
+    }
+    assert.deepEqual((await answer({ op: "db-list" }, [sari])).data, { databases: [] });
+    assert.equal(fs.readFileSync(databases, "utf8"), before);
+    // An app of another space cannot be linked, and is not told apart from one that does not exist.
+    const link = (/** @type {string} */ app) => answer({ op: "db-link", ...SPACE_REQUESTS["db-link"], app }, [budi]);
+    assert.deepEqual(await link("blog"), await link("hantu"));
+    assert.doesNotMatch(fs.readFileSync(appPaths(env.paths, "blog").env, "utf8"), /DATABASE_URL/);
+    // db-limit works for managers only, in any space.
+    assert.match(String((await answer({ op: "db-limit", id: "dtoko0001", limit: 5 }, "*")).error), /hanya untuk database yang dibuat Shiplite/);
+    assert.equal((await answer(removal, [budi])).ok, true);
   });
 
   it("agent-admin.js reads no connection config outside the context of a space", () => {
@@ -553,6 +600,9 @@ describe("jobs", () => {
       ["runtime-add", undefined, "server"],
       ["runtime-update", undefined, "server"],
       ["runtime-remove", undefined, "server"],
+      ["db-install", undefined, "server"],
+      ["db-uninstall", undefined, "server"],
+      ["db-tools", undefined, "space"],
     ];
     for (const [type, name, scope] of scopes) {
       assert.equal(jobScope(type, name), scope, type);

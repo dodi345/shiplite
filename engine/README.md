@@ -526,6 +526,12 @@ sudo shiplite dns-sync [nama]                terapkan DNS app yang sudah di-depl
 sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cutover saat pindah VM)
 sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
 sudo shiplite space list | add | rename | limit | freeze | unfreeze | move | remove | sync   ruang (bagian 12)
+sudo shiplite db install <postgres|mariadb> [--setuju] | uninstall <postgres|mariadb>   layanan database
+sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--sandi]
+sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]   alamat dari stdin
+sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti] | unlink <nama> <aplikasi> [--simpan-variabel]
+sudo shiplite db remove <nama> --tanpa-cadangan | --lupakan   (--lupakan: yang gagal dihapus, tetap ada di server)
+                                                       (--space <ruang> selain pada install dan uninstall)
 ```
 
 ## 5. Keamanan
@@ -744,6 +750,17 @@ yang sama (PostgreSQL, MySQL, MariaDB, atau Redis dari paket Ubuntu), kalau ada.
 - **Jika pembaruan otomatis menyala, isinya bertambah:** pembaruan keamanan Ubuntu dan paket PHP (bagian 11).
 - **Sejak pindah, galat PHP tidak lagi tampil di halaman.** Halaman yang gagal menjawab 500, jadi deploy yang dahulu lolos
   dapat ditolak. Penyebabnya ada di `sudo shiplite logs <nama>`.
+
+**Sesudah memperbarui dari 0.6.1** tidak ada app yang di-restart, dan tidak ada layanan database yang dipasang sebelum Anda
+memintanya. **Isi database belum dicadangkan di versi ini:** cadangan app dan backup malam tidak memuatnya.
+
+**Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
+tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Jalur ini diuji oleh
+`release/e2e-upgrade.sh`. Selama memakai 0.6.1:
+
+- **Jangan hapus ruang yang masih memiliki database.** 0.6.1 tidak mengenal daftarnya, jadi catatan dan kata sandinya ikut
+  terhapus, sedangkan database dan penggunanya tertinggal di server.
+- Variabel yang diisi database tidak terkunci. Sesudah kembali ke 0.7.0, backup malam menimpa perubahannya.
 
 **Kembali dari 0.6.1 ke 0.6.0:**
 

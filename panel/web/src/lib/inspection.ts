@@ -86,6 +86,15 @@ export const versionUnchosen = (
   { locked, chosen }: { locked: boolean; chosen: boolean },
 ): boolean => !locked && !chosen && placed.some(({ code }) => code === "php-none");
 
+/** The database to propose for this repository; null = propose none. MySQL apps get MariaDB, which needs less RAM. */
+export function proposedDatabase({
+  database,
+}: Pick<Inspection, "database">): { engine: "postgres" | "mariadb"; name: string } | null {
+  if (!database?.engine) return null;
+  const engine = database.engine === "mysql" ? "mariadb" : "postgres";
+  return { engine, name: database.name ?? "" };
+}
+
 /** Why this repository cannot be set up yet; the setup job would refuse it. */
 export function blockedBy({ commit, existing }: Inspection): "empty" | "manifest" | null {
   if (commit === null) return "empty";

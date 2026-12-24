@@ -19,6 +19,8 @@ import path from "node:path";
 import { purgeLeftover, removeApp } from "./app-admin.js";
 import { isSqlite } from "./app-files.js";
 import { backupPlan, readBackupConfig, runBackup, withBackupLock } from "./backup.js";
+import { readDatabases } from "./databases.js";
+import { pruneInterrupted } from "./db-admin.js";
 import { applyCaddy, restartUnlocked, withAppLock, writeOrRemove } from "./deploy.js";
 import { freeSpaceModes } from "./dns-modes.js";
 import { appComment } from "./dns.js";
@@ -44,6 +46,7 @@ import {
   removingApps,
   setFrozen,
   sliceName,
+  spacePaths,
   startRemoving,
 } from "./spaces.js";
 import { must } from "./system.js";
@@ -78,6 +81,10 @@ class SiteError extends DeployError {}
 /** @param {unknown} error */
 const messageOf = (error) => oneLine(error instanceof Error ? error.message : String(error));
 
+/** @param {{ name: string }[]} databases */
+const databasesLeft = (databases) =>
+  `Ruang ini masih memiliki database: ${list(databases.map(({ name }) => name))}. Database belum dapat dicadangkan bersama ruangnya, jadi minta anggota ruang ini menghapus atau melupakannya, atau cairkan dahulu ruangnya. Setelah itu hapus ruang ini sekali lagi.`;
+
 /** @param {string[]} names */
 const list = (names) => [...new Set(names)].sort().join(", ");
 
@@ -97,6 +104,9 @@ export function checkSpaceWork(paths, work, id) {
     if (!space.frozen) throw new SpaceRefusal("Ruang ini tidak dibekukan.");
     if (removingApps(paths, id) !== null) throw new SpaceRefusal("Penghapusan ruang ini sudah dimulai, jadi ruang ini tidak dapat dicairkan. Hapus ruang ini sekali lagi untuk menyelesaikannya.");
   }
+  // One that was cut off while it was made or removed: removeSpace finishes that first.
+  const databases = work === "remove" ? readDatabases(spacePaths(paths, id)).filter(({ pending }) => pending === null || pending.kept !== undefined) : [];
+  if (databases.length > 0) throw new SpaceRefusal(databasesLeft(databases));
   return space.name;
 }
 
@@ -524,6 +534,8 @@ export async function unfreezeSpace(ctx, id, opts = {}) {
  * @param {string} id
  */
 function refuseUnclear(paths, id) {
+  const databases = readDatabases(spacePaths(paths, id));
+  if (databases.length > 0) throw new SpaceWorkError(databasesLeft(databases));
   const folders = leftFolders(paths).filter(({ space, aside }) => space === null && !aside);
   const unclear = [...appsWithoutSpace(paths).map(({ app }) => app), ...folders.map(({ name }) => name)];
   if (unclear.length > 0) throw new SpaceWorkError(`Ruang pemilik ${list(unclear)} tidak dapat ditentukan. Perbaiki dahulu di server (sudo shiplite periksa).`);
@@ -657,6 +669,7 @@ async function removeOne({ sys }, hidden, id, name, { audit }) {
 export async function removeSpace(ctx, id, opts = {}) {
   await neutrally(ctx, "remove", id, opts, async (hidden) => {
     const { paths, sys } = ctx;
+    await pruneInterrupted(inSpace(hidden, id));
     refuseUnclear(paths, id);
     await freeze(ctx, hidden, id);
 

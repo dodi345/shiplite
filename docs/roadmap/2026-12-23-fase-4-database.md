@@ -1,8 +1,9 @@
 # Shiplite Fase 4: Database (rancangan teknis)
 
-Status: **disetujui pemilik** pada 2026-12-23: rancangan pukul 19:56, alur Database sebelum Variabel pukul 23:21. Berikutnya
-pembuktian yang tersisa dan rencana kerja, yang memerlukan persetujuan sendiri sebelum ada kode. Isinya dicocokkan dengan kode
-`v0.6.0`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1` dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah server).
+Status: **disetujui pemilik** pada 2026-12-23: rancangan pukul 19:56, alur Database sebelum Variabel pukul 23:21. Pembuktian
+selesai pada 2026-12-24, dan perubahan akibatnya sudah masuk ke bagian 2 sampai 7. Bagian 1 dari urutan kerja selesai dikerjakan
+pada 2026-12-24; bagian 2 dan 3 memerlukan persetujuan sendiri. Isinya dicocokkan dengan kode `v0.6.1`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1`
+dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah server).
 
 ## Tujuan
 
@@ -100,8 +101,9 @@ user pake db local vm".
 - Batas koneksi per database: 15. Server kecil memiliki 40 seluruhnya. Pengelola dapat mengubahnya.
 - **Semua pekerjaan SQL dijalankan sebagai pemilik database itu, tidak pernah sebagai admin**: cadangan, pemulihan, dan impor.
   Berkas SQL dapat berisi perintah, dan admin database dapat menjalankan program di server.
+- Pada PostgreSQL yang dipasang Shiplite, izin masuk ke database bawaan (`postgres`, `template1`) juga dicabut.
 - Program yang berbicara dengan database (tes, cadangan, impor) berjalan sebagai pengguna sementara tanpa hak, di dalam jatah RAM
-  ruangnya. Dengan begitu tes koneksi tidak membuka akses yang belum dimiliki aplikasi di ruang itu.
+  ruangnya. Kata sandinya dikirim lewat masukan standar, tidak lewat argumen, berkas, atau pengaturan unit. Dengan begitu tes koneksi tidak membuka akses yang belum dimiliki aplikasi di ruang itu.
 - RAM layanan database **tidak dihitung ke jatah ruang**, karena dipakai bersama. Ukuran datanya dihitung ke jatah disk ruang.
 
 ### 4. Menyambungkan ke aplikasi
@@ -150,6 +152,9 @@ kata sandi database tidak masuk lewat `.env`.
   dimulai ulang.
 - Aplikasi yang sudah berjalan sebelum `v0.7.0` tidak berubah. Variabel databasenya tetap variabel biasa sampai pemiliknya memilih
   **Hubungkan database** di halaman aplikasi.
+- **Aplikasi yang memakai database dicoba nyalakan terus**, dengan jeda yang bertambah sampai 1 menit. Dengan aturan 0.6, aplikasi
+  yang berhenti karena database mati lebih dari sekitar 25 detik tidak pernah menyala lagi sendiri. Aturan ini hanya untuk aplikasi
+  yang dihubungkan ke database lewat Shiplite; aplikasi lain tidak berubah.
 - Isi database tidak ikut lewat `.env`. Panel mengarahkannya ke Impor (bagian 7).
 - Build berjalan di GitHub, jadi **build tidak dapat membaca database di server ini**. Panduan menyebutnya.
 
@@ -174,7 +179,10 @@ kata sandi database tidak masuk lewat `.env`.
 - Memulihkan aplikasi dan databasenya adalah dua tindakan. Halaman pemulihan aplikasi mengingatkan database yang dipakainya, dengan
   waktu cadangan terdekat.
 - PostgreSQL di layanan lain dapat lebih baru daripada 16, dan alat cadangan menolak server yang lebih baru. Dalam keadaan itu saja
-  Shiplite memasang alat dari repositori resmi PostgreSQL, tanpa layanannya.
+  Shiplite memasang alat dari repositori resmi PostgreSQL, tanpa layanannya. Alat selalu dipanggil menurut versi server yang
+  dihubungi, karena setelah versi baru terpasang, perintah `pg_dump` biasa berarti versi baru itu.
+- Unggahan yang terputus dilanjutkan dari bagian yang gagal. Sisa unggahan dari proses yang mati dibersihkan pada pencadangan
+  berikutnya, karena ruangnya tetap dihitung oleh penyedia penyimpanan.
 
 ### 7. Membawa data lama masuk
 
@@ -184,7 +192,10 @@ kata sandi database tidak masuk lewat `.env`.
   unggahan pada angka itu. Berkas yang lebih besar lewat terminal: `shiplite db import`.
 - Keduanya memasang ke database baru, seperti pemulihan, jadi kegagalan di tengah jalan tidak merusak apa pun.
 - Dump MySQL 8 memakai aturan urutan huruf (`utf8mb4_0900_ai_ci`) yang tidak dikenal MariaDB 10.11. Saat impor, Shiplite
-  menggantinya dengan `utf8mb4_unicode_520_ci` dan menyebutkannya. Baris pemilik dan hak akses dilewati.
+  menggantinya dengan `utf8mb4_unicode_520_ci` dan menyebutkannya. Baris pemilik dan hak akses dilewati. Penggantian ini hanya
+  menyentuh perintah, tidak pernah baris data, dan bekerja pada byte, supaya kolom biner tetap utuh.
+- Arsip dari PostgreSQL yang lebih baru daripada 16 memuat pengaturan yang tidak dikenal versi 16 (`transaction_timeout`); baris itu
+  dilewati. Fitur yang hanya ada di versi baru membuat impor gagal dengan pesan dari PostgreSQL, dan database lama tetap dipakai.
 
 ### 8. Halaman di panel
 
@@ -269,8 +280,26 @@ disarankan, dan panel menyebutnya.
 - Nomor 4: **tanpa larangan, apt menghapus 4 paket MySQL**. Dengan larangan, pemasangan berhenti sebelum mengubah apa pun.
 - Nomor 5 terbukti dengan MySQL 8.0 dan cara masuk bawaannya. Alatnya perlu diminta melewati *tablespace*, karena pemilik database
   tidak memiliki hak itu.
-- Nomor 6 sebagian: alat PostgreSQL 17 dan 18 tersedia untuk Ubuntu 24.04 di repositori resminya. Pemakaiannya belum dicoba.
-- Nomor 7 sampai 10 belum dibuktikan; dikerjakan sebagai langkah pertama setelah rancangan ini disetujui.
+- Nomor 6 sebagian: alat PostgreSQL 17 dan 18 tersedia untuk Ubuntu 24.04 di repositori resminya.
+
+**Hasil 2026-12-24** (container Ubuntu 24.04 dengan systemd, MySQL 8.4, PostgreSQL 17 dan 18, MinIO):
+- Nomor 6 terbukti. `postgresql-client-18` terpasang dari `apt.postgresql.org` tanpa menghapus paket, dan layanan PostgreSQL 16 tidak
+  berubah; hanya pustaka `libpq5` yang ikut naik. `pg_dump` 16 menolak server 18, dan `pg_restore` 16 tidak dapat membaca arsip 18.
+  Arsip 18 masuk ke server 16 lewat `pg_restore` 18 yang menulis SQL, dengan baris `transaction_timeout` dibuang, lalu `psql`.
+- Nomor 7 terbukti: `systemd-run` dengan pengguna sementara di dalam slice ruangnya, tambahan waktu sekitar 40 ms. SQL jahat
+  (perintah shell dari `psql` dan `mariadb`, `COPY … TO PROGRAM`, membuat admin, membaca berkas) ditolak atau hanya berjalan sebagai
+  pengguna sementara itu. Kata sandi tidak ada di daftar proses, unit, atau jurnal. Kehabisan RAM dan batas waktu terbaca sebagai
+  sebabnya, dan layanan database tetap berjalan.
+- Nomor 8 terbukti dengan MinIO: 1,5 GB dalam bagian 8 MB memakai paling banyak 154 MB RAM, tidak bertambah menurut ukuran.
+  Penyimpanan yang mati 6 detik dilewati dengan mencoba lagi, dan isinya sama. `fetch` bawaan Node tidak dapat dipakai untuk
+  mengunggah bagian: RAM-nya habis. **R2 sungguhan belum dicoba**; dikerjakan sebelum rilis, dengan izin pemilik. Menurut
+  dokumentasinya, semua bagian selain yang terakhir harus sama besar, paling banyak 10.000 bagian (sekitar 78 GB).
+- Nomor 9 terbukti: database yang terlambat 20 detik setelah server menyala ditunggu semua aplikasi tanpa mulai ulang. **Temuan:**
+  database yang mati 50 detik selagi aplikasi berjalan membuat aplikasi berhenti untuk seterusnya. Dengan aturan di bagian 4,
+  aplikasi itu pulih sendiri.
+- Nomor 10 terbukti. Laravel 12 dari MySQL 8.4 (emoji, JSON, kolom biner, *foreign key*, *view*, *trigger*) dan Prisma 6 dari
+  PostgreSQL 17 (tiga ekstensi, enum, array, biner) pindah dengan checksum yang sama, dan migrasinya menyatakan tidak ada yang
+  tertinggal. Tanpa penyesuaian di bagian 7, keduanya gagal.
 
 ## Pengujian dan selesai kalau
 
@@ -293,6 +322,7 @@ disarankan, dan panel menyebutnya.
   peringatan sebelum memasang, dan batas koneksi.
 - **Satu layanan dipakai bersama.** Query berat satu aplikasi memperlambat yang lain. Panel menampilkan jumlah koneksi; pemisahan
   penuh memerlukan server lain.
+- **R2 sungguhan berperilaku lain daripada MinIO.** Unggahan 1 GB dicoba di R2 sebelum rilis.
 - **Database aplikasi lama tidak cocok dengan MariaDB.** Jalur **Pakai yang sudah ada** tetap menerima MySQL asli.
 - **Pemulihan memerlukan ruang disk dua kali.** Diperiksa lebih dahulu dan ditolak dengan angka yang jelas.
 
@@ -303,6 +333,12 @@ disarankan, dan panel menyebutnya.
 
 ## Urutan kerja
 
-1. Pembuktian yang tersisa. 2. Unggahan bertahap. 3. Daftar database, pembuatan, dan pemisahan di engine. 4. Pemasangan layanan.
-5. Menghubungkan dan tes koneksi. 6. Cadangan, pemulihan, impor. 7. Ruang, pindah, hapus, peringatan. 8. Halaman Database dan
-langkah di Tambah aplikasi. 9. Terminal, Panduan, README. 10. Uji ujung ke ujung, tinjauan keamanan, pembaruan dari 0.6.
+Tiga bagian (permintaan pemilik 2026-12-24), masing-masing dapat dipakai sendiri dan menjadi satu rilis kandidat:
+
+1. **Aplikasi dengan database berjalan:** memasang layanan, membuat dan menghubungkan database, tes koneksi, langkah Database di
+   Tambah aplikasi, pemisahan tempelan `.env`, dan aplikasi yang pulih sendiri setelah database mati.
+2. **Datanya aman:** unggahan bertahap, cadangan harian, pemulihan, kembali ke database lama, dan reset kata sandi.
+3. **Data lama masuk dan sisanya:** impor, pemindahan antar-ruang, peringatan, `periksa`, dan alat PostgreSQL 17 dan 18.
+
+Selama bagian 2 belum ada, database belum dicadangkan dan panel menyebutnya. Uji ujung ke ujung, tinjauan keamanan, dan uji
+pembaruan dilakukan di setiap bagian. Rinciannya ada di rencana kerja.

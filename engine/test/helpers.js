@@ -20,6 +20,8 @@ import { platformPaths, realRun } from "../lib/system.js";
  * @property {(unit: string) => string} [activeState] hasil `systemctl is-active` per unit
  * @property {(unit: string) => number} [restarts] NRestarts (restart otomatis karena crash) per unit
  * @property {(cmd: string, args: string[]) => import("../lib/system.js").RunResult | undefined} [runHook] paksa hasil perintah tertentu (undefined = biasa)
+ * @property {(cmd: string, args: string[], input: string, output: string | undefined, stop: (() => Promise<void>) | undefined) => Partial<import("../lib/system.js").RunResult> | Promise<Partial<import("../lib/system.js").RunResult>>} [pipe]
+ *   answer of `sys.pipe`; input is all that was sent (default: a program that succeeds without output)
  */
 
 export function createTestEnv() {
@@ -79,6 +81,13 @@ export function fakeSystem(options = {}) {
       if (cmd === "hostname") return ok("203.0.113.10 10.0.0.5\n");
       if (cmd === "journalctl") return ok("baris log aplikasi\n");
       return ok();
+    },
+    pipe: async (cmd, args, { source, output, stop } = {}) => {
+      calls.push([cmd, ...args].join(" "));
+      /** @type {Buffer[]} */
+      const input = [];
+      for await (const chunk of source ?? []) input.push(Buffer.from(chunk));
+      return { status: 0, stdout: "", stderr: "", ...(await options.pipe?.(cmd, args, Buffer.concat(input).toString("utf8"), output, stop)) };
     },
     httpStatus: async (url) => options.health?.(url) ?? 200,
     sleep: async () => {},
@@ -334,6 +343,38 @@ export function binaryManifest(name, overrides = {}) {
 }
 
 export const BINARY_FILES = { api: "#!/bin/sh\n" };
+
+/** A certificate authority that signed nothing. */
+export const TEST_CA = `-----BEGIN CERTIFICATE-----
+MIIBizCCATGgAwIBAgIUXyLvdTJqhL2LO8bp8ajERT3xTU4wCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPRXhhbXBsZSBUZXN0IENBMCAXDTI2MTIyNDAzMzMxOFoYDzIx
+MjYxMTMwMDMzMzE4WjAaMRgwFgYDVQQDDA9FeGFtcGxlIFRlc3QgQ0EwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAAQm/m8n7NQZjSqkhmabBXIWoMpTrMef6ncAIdN/
+N3Dote+m5tjrVOBTRxj9wJ0fhtSwO0CW4hbSHAyJ9qzUXN5fo1MwUTAdBgNVHQ4E
+FgQUIwtciypK+aT0ptzU8x30UNH5bYcwHwYDVR0jBBgwFoAUIwtciypK+aT0ptzU
+8x30UNH5bYcwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiBwJ/p+
+s9BsOWjBBcUsDrRJopSruvdWBCcHgpKw8EbEBQIhANC7neIj2AFI5IO3iHS55Kz+
+o3w3zVz8snGdj1dWjmah
+-----END CERTIFICATE-----
+`;
+
+/**
+ * The first packet of a MariaDB or MySQL server.
+ * @param {{ tls: boolean }} options
+ */
+export function mysqlGreeting({ tls }) {
+  const flags = 0xf7fe | (tls ? 0x0800 : 0);
+  const body = Buffer.concat([
+    Buffer.from([10]),
+    Buffer.from("8.4.3\0"),
+    Buffer.from([1, 0, 0, 0]),
+    Buffer.from("abcdefgh\0"),
+    Buffer.from([flags & 0xff, flags >> 8, 45, 2, 0, 0xff, 0x81, 21]),
+    Buffer.alloc(10),
+    Buffer.from("ijklmnopqrst\0caching_sha2_password\0"),
+  ]);
+  return Buffer.concat([Buffer.from([body.length, 0, 0, 0]), body]);
+}
 
 export const TUNNEL_HOST = "abc-def.trycloudflare.com";
 

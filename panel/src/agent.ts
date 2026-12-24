@@ -205,6 +205,21 @@ export const githubInspectionSchema = z.object({
   manifest: z.record(z.string(), z.unknown()),
   warnings: z.array(z.object({ code: z.string(), text: z.string() })),
   envNames: z.array(z.object({ name: z.string(), buildTime: z.boolean() })),
+  /** Absent in older engines. */
+  database: z
+    .object({
+      engine: z.enum(["postgres", "mysql"]).nullable(),
+      name: z.string().nullable(),
+      variables: z.array(
+        z.object({
+          name: z.string(),
+          part: z.enum(["connection", "host", "port", "database", "user", "password", "url"]),
+          scheme: z.string().optional(),
+        }),
+      ),
+      evidence: z.string().nullable(),
+    })
+    .optional(),
   existing: z.object({
     deployJson: z.record(z.string(), z.unknown()).nullable(),
     deployJsonProblems: z.array(z.string()),

@@ -40,7 +40,9 @@ import { BackupsPage } from "./pages/Backups";
 import { ConnectionsPage } from "./pages/Connections";
 import { CloudflarePage } from "./pages/connections/Cloudflare";
 import { GithubPage } from "./pages/connections/Github";
+import { DatabasesPage } from "./pages/Databases";
 import { DomainsPage } from "./pages/Domains";
+import { DatabasePage } from "./pages/databases/Database";
 import { GithubReturnPage } from "./pages/GithubReturn";
 import { GuidePage, GuideTopicPage } from "./pages/Guide";
 import { ActiveSpacePages, ManagerPages, MenuPages, SpacePages } from "./pages/guards";
@@ -283,6 +285,8 @@ function App() {
                     </Route>
                     <Route path="/apps/:name/:tab?" element={<AppRoute />} />
                     <Route path="/domains" element={<DomainsPage />} />
+                    <Route path="/databases" element={<DatabasesPage />} />
+                    <Route path="/databases/:id/:tab?" element={<DatabasePage />} />
                     <Route path="/backups" element={<BackupsPage />} />
                     <Route path="/backups/:name" element={<AppBackupsPage />} />
                     <Route path="/activity/:tab?" element={<ActivityPage />} />

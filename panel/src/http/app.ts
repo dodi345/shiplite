@@ -34,6 +34,7 @@ import {
   Refused,
   SESSION_COOKIE,
 } from "./context.js";
+import { mountDatabases } from "./databases.js";
 import { createTickets, mountGithub } from "./github.js";
 import { mountInfra } from "./infra.js";
 import { mountJobs } from "./jobs.js";
@@ -629,6 +630,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   mountApps(app, deps, tools);
   mountJobs(app, deps, tools);
   mountInfra(app, deps, tools);
+  mountDatabases(app, tools);
   mountSettings(app, deps, tools);
   mountGithub(app, deps, tools, githubTickets);
   mountConnections(app, deps, tools);

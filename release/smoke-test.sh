@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Uji asap Shiplite di server yang sudah terpasang (dipakai CI dan alur rilis): app uji "hello" dari
 # release/fixtures/hello didaftarkan → deploy sha 1111111 → sehat → deploy 2222222 → rollback → versi aktif 1111111
-# → dihapus (--purge). Lalu RAM saat diam proses utama Caddy + panel + cloudflared (tunnel panel), diukur setelah
-# panel dan cloudflared hidup ≥ 60 detik; gagal kalau memori terpakai ≥ 100 MB. Memori terpakai = Pss_Anon +
-# Pss_Shmem dari /proc/<pid>/smaps_rollup: memori milik proses, tanpa halaman file program (binary
-# Node/Caddy/cloudflared) yang dibagi dengan proses lain dan bisa dilepas kernel. PSS penuh ikut dicetak sebagai
-# pembanding. Yang tidak aktif tidak ikut diukur: panel (dengan catatan) dan cloudflared (pintu tunnel tertutup).
+# → dihapus (--purge). App itu tidak memakai database, jadi unit-nya tidak boleh berubah karenanya.
+#
+# Lalu RAM saat diam proses utama Caddy + panel + cloudflared (tunnel panel), diukur setelah panel dan cloudflared hidup
+# ≥ 60 detik; gagal kalau memori terpakai ≥ 100 MB. Memori terpakai = Pss_Anon + Pss_Shmem dari
+# /proc/<pid>/smaps_rollup: memori milik proses, tanpa halaman file program (binary Node/Caddy/cloudflared) yang dibagi
+# dengan proses lain dan bisa dilepas kernel. PSS penuh ikut dicetak sebagai pembanding. Yang tidak aktif tidak ikut
+# diukur: panel (dengan catatan) dan cloudflared (pintu tunnel tertutup).
 #
 # Tidak menyentuh app lain. Berhenti tanpa mengubah apa pun kalau app "hello" (atau foldernya) sudah ada, atau kalau
 # DNS otomatis sudah diatur (domain uji hello.example.test pasti ditolak Cloudflare). Gagal di tengah jalan: status
@@ -212,6 +214,11 @@ ok "$APP terdaftar (key deploy uji tidak ditampilkan)"
 
 deploy_fixture "$SHA_OLD"
 deploy_fixture "$SHA_NEW"
+
+step "Database"
+if [[ -e "/etc/systemd/system/app@$APP.service.d/30-database.conf" ]]; then die "$APP tidak memakai database, tetapi unit-nya diatur untuk itu"; fi
+"$BIN/shiplite" db list > /dev/null || die "shiplite db list gagal"
+ok "daftar database terbaca, dan $APP tanpa database tidak berubah"
 
 step "Rollback $APP"
 "$BIN/shiplite" rollback "$APP"

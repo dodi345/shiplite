@@ -16,6 +16,7 @@ type Entry = Omit<MenuItem, "group">;
 const SPACE_PAGES: Entry[] = [
   { to: "/", label: "Aplikasi", text: "Daftar aplikasi dan keadaannya" },
   { to: "/domains", label: "Domain", text: "Alamat aplikasi" },
+  { to: "/databases", label: "Database", text: "PostgreSQL dan MySQL untuk aplikasi" },
   { to: "/backups", label: "Cadangan", text: "Salinan data aplikasi" },
   { to: "/activity", label: "Aktivitas", text: "Peringatan, proses, dan riwayat" },
 ];
@@ -41,7 +42,7 @@ const GUIDE: Entry = { to: "/guide", label: "Panduan", text: "Cara menggunakan p
 const inGroup = (group: MenuItem["group"], entries: Entry[]): MenuItem[] =>
   entries.map((entry) => ({ ...entry, group }));
 
-/** Entries in the order they are shown; the first four of `main` are in the bar of a phone. */
+/** Entries in the order they are shown. Which of them are in the bar of a phone: splitMenu in ui/shell.tsx. */
 export function menuFor({
   role,
   shared,
@@ -165,6 +166,7 @@ export function placeAfterSwitch(address: string): string | null {
   const [, section, name] = pathname.split("/");
   if (section === "apps") return name === "new" && !searchParams.has("app") ? "/apps/new" : "/";
   if (section === "backups" && name) return "/";
+  if (section === "databases" && name) return "/databases";
   if (section === "activity" && searchParams.has("job")) return pathname;
   return null;
 }

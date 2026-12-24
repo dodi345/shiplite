@@ -8,11 +8,13 @@ import { backupHeader, backupOverview, disconnectStorage, restoreAndStart, saveS
 import { BackupError, objectKey, openBackup, readBackupConfig, readBackupState, restoreBackup, runBackup, verifyBackup, writeBackupConfig } from "../lib/backup.js";
 import { BackupKeyError, decryptFile, decryptFileWithKey, encryptFile, generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
+import { updateDatabases } from "../lib/databases.js";
 import { deploy } from "../lib/deploy.js";
 import { DeployError } from "../lib/errors.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { createS3, S3Error } from "../lib/s3.js";
+import { inSpace } from "../lib/spaces.js";
 import { createTestEnv, fakeSystem, holdLock, makeArchive, NODE_FILES, nodeManifest } from "./helpers.js";
 
 const SECRET = "rahasiaR2/rahasiaR2+rahasiaR2xx=";
@@ -622,6 +624,32 @@ describe("restoreAndStart", () => {
     assert.equal(fs.existsSync(app.lock), false);
     const output = [...c.logs, ...c.calls].join("\n");
     for (const encoding of /** @type {const} */ (["hex", "base64", "base64url"])) assert.ok(!output.includes(fileKey.toString(encoding)));
+  });
+
+  it("the variables of its databases are put back from the list before the app starts, also with the old .env", async () => {
+    const { app, keys, s3 } = await backedUp();
+    const own = inSpace(context(s3).ctx, "main");
+    /** @type {import("../lib/databases.js").Connection} */
+    const connection = { engine: "postgres", host: "127.0.0.1", port: 5432, database: "toko", user: "u_aaaabbbbcccc", password: "sandi-sekarang", tls: "off", ca: null, options: "" };
+    const variables = [{ name: "TOKEN", part: /** @type {const} */ ("password") }, { name: "DB_HOST", part: /** @type {const} */ ("host") }];
+    const record = { id: "dtoko0001", name: "toko", origin: /** @type {const} */ ("created"), connection, backup: true, connectionLimit: 15, createdAt: "2026-12-24T00:00:00.000Z", links: [{ app: "words", variables }], previous: [], pending: null };
+    await updateDatabases(own, () => [record]);
+    for (const withEnv of [true, false]) {
+      fs.writeFileSync(app.env, "TOKEN=salah\nLAIN=tetap\n");
+      /** .env at each start. @type {string[]} */
+      const started = [];
+      const c = context(s3, { runHook: (cmd, args) => void (cmd === "systemctl" && args[0] === "restart" && started.push(fs.readFileSync(app.env, "utf8"))) });
+      await restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv });
+      assert.deepEqual(started, [`TOKEN=sandi-sekarang\n${withEnv ? "" : "LAIN=tetap\n"}DB_HOST=127.0.0.1\n`]);
+      assert.match(c.logs.join("\n"), /Variabel database dipasang lagi.*TOKEN, DB_HOST/);
+      assert.doesNotMatch([...c.logs, ...c.calls].join("\n"), /sandi-sekarang/);
+    }
+    // A list that cannot be read stops the restore before anything changes.
+    fs.writeFileSync(own.paths.databases, "{rusak");
+    fs.writeFileSync(app.env, "TOKEN=salah\n");
+    const c = context(s3);
+    await assert.rejects(restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: true }), /database/);
+    assert.deepEqual([fs.readFileSync(app.env, "utf8"), c.calls.filter((call) => call.startsWith("systemctl"))], ["TOKEN=salah\n", []]);
   });
 
   for (const restart of [0, 1]) {

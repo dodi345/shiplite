@@ -35,6 +35,10 @@ export const IconApps = icon("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z
 export const IconDomain = icon(
   "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
 );
+/** A cylinder. */
+export const IconDatabase = icon(
+  "M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+);
 export const IconBackup = icon(
   "M7 18a4 4 0 01-.5-8 6 6 0 0111.4 1.2A3.5 3.5 0 0117.5 18M12 12v8M9 15l3-3 3 3",
 );
@@ -46,6 +50,7 @@ export const IconConnections = icon(
   "M10 14a4 4 0 005.7 0l3-3A4 4 0 0013 5.3l-1.2 1.2M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1.2-1.2",
 );
 export const IconShield = icon("M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z");
+export const IconLock = icon("M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3");
 export const IconSettings = icon("M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4");
 export const IconGuide = icon("M6 4h13v16H6a2 2 0 01-2-2V6a2 2 0 012-2zM4 18a2 2 0 012-2h13M9 8h6");
 /** A gauge. */

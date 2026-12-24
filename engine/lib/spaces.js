@@ -574,8 +574,8 @@ export function spacePaths(paths, id) {
   const main = platformPaths(paths.root);
   if (id === MAIN_SPACE || id === PANEL_SPACE) {
     if (!paths.githubConfig.startsWith(`${paths.spacesDir}/`)) return paths;
-    const { githubConfig, githubPending, dnsConfig, backupConfig, backupKept, backupState } = main;
-    return { ...paths, githubConfig, githubPending, dnsConfig, backupConfig, backupKept, backupState };
+    const { githubConfig, githubPending, dnsConfig, backupConfig, backupKept, backupState, databases, databasesLock } = main;
+    return { ...paths, githubConfig, githubPending, dnsConfig, backupConfig, backupKept, backupState, databases, databasesLock };
   }
   requireSpace(paths, id);
   const own = (/** @type {string} */ file) => path.join(paths.spacesDir, id, path.basename(file));
@@ -588,6 +588,8 @@ export function spacePaths(paths, id) {
     backupKept: own(main.backupKept),
     githubPending: state(main.githubPending),
     backupState: state(main.backupState),
+    databases: own(main.databases),
+    databasesLock: state(main.databasesLock),
   };
 }
 

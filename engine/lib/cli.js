@@ -8,13 +8,15 @@ import { registerApp, removeApp } from "./app-admin.js";
 import { BackupError, listBackups, readBackupConfig, readSettings, runBackup, setupCommand, verifyBackup } from "./backup.js";
 import { backupAllSpaces, backupOverview, backupSpace, nextRun, openStorage, previousSettings, reportWithoutSpace, restoreAndStart, storageFields, testStorage, writeStorage } from "./backup-admin.js";
 import { BackupKeyError, generateBackupKeys, parsePublic } from "./backup-crypto.js";
+import { DB_USAGE, dbCommand } from "./cli-db.js";
 import { CloudflareError, detectPublicIp } from "./cloudflare.js";
 import { moveOrigins, originPlan, saveDnsConfig, syncDns, testDnsToken } from "./dns-admin.js";
 import { formatChecks, runChecks } from "./doctor.js";
+import { lockedVariables, refuseLocked } from "./databases.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, rollback, withAppLock } from "./deploy.js";
 import { modeSpaces, setDnsMode, storeDnsMode } from "./dns-modes.js";
 import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig, setupHint } from "./dns.js";
-import { checkEnvFile, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
+import { checkEnvFile, envValue, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { RuntimeError } from "./errors.js";
 import { linkRepo } from "./github-setup.js";
 import { requireNotRemoving, runHere } from "./jobs.js";
@@ -106,9 +108,10 @@ Ruang (beberapa orang memakai satu server; <ruang> = nama atau id-nya):
                                   izinkan domain di atas atau di bawah domain ruang lain, atau cabut izinnya
   space sync                      pasang ulang batas RAM dan CPU semua ruang; app tidak di-restart
 
-  --space <ruang>                 pada register, github-link, dns-*, dan backup-*: untuk ruang itu. Tanpa opsi ini:
+  --space <ruang>                 pada register, github-link, db, dns-*, dan backup-*: untuk ruang itu. Tanpa opsi ini:
                                   ruang app yang disebut, atau ruang utama
 
+${DB_USAGE}
 Backup off-site (penyimpanan S3, mis. Cloudflare R2; terenkripsi; otomatis tiap hari 03:00 WIB):
   backup-setup [--keep-key | --public-key <spb-pub-...>]
                                   atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali)
@@ -214,7 +217,7 @@ function findSpace(paths, text) {
 }
 
 /** Commands about connections, backups and registration. The others act on one app, or on the server. */
-const WITH_SPACE = /^(register|github-link|dns-.+|backup-.+)$/;
+const WITH_SPACE = /^(register|github-link|db|dns-.+|backup-.+)$/;
 
 /**
  * The space of --space; null = not given. Never ignored: a token would then be stored in the main space.
@@ -327,12 +330,15 @@ async function githubLink(ctx, name, fullName, space) {
   );
 }
 
+/** Longer than a deployment holds the lock of an app. */
+const SAVE_WAIT_MS = 600_000;
+
 /**
  * @param {CliContext} ctx
  * @param {string | undefined} name
  * @param {{ keysOnly: boolean }} opts
  */
-function env(ctx, name, opts) {
+async function env(ctx, name, opts) {
   const { paths, sys } = ctx;
   const appName = requireApp(ctx, name);
   const app = appPaths(paths, appName);
@@ -355,8 +361,13 @@ function env(ctx, name, opts) {
     const edited = fs.readFileSync(draft, "utf8");
     const { keys, problems } = checkEnvFile(edited);
     if (problems.length > 0) fail(`.env TIDAK disimpan:\n  - ${problems.join("\n  - ")}`);
-    requireNotRemoving(ctx, appName);
-    writeSecure(ctx, app.env, edited.endsWith("\n") || edited === "" ? edited : `${edited}\n`, 0o600);
+    // Not locked while the editor is open. What was typed is lost when this fails, so it waits for a whole deployment.
+    await withAppLock(ctx, appName, "env", SAVE_WAIT_MS, async () => {
+      requireNotRemoving(ctx, appName);
+      const now = fs.existsSync(app.env) ? fs.readFileSync(app.env, "utf8") : "";
+      refuseDatabaseVariables(paths, appName, (key) => envValue(edited, key) !== envValue(now, key));
+      writeSecure(ctx, app.env, edited.endsWith("\n") || edited === "" ? edited : `${edited}\n`, 0o600);
+    });
     sys.log(`.env disimpan (${keys.length} variabel): ${keys.join(", ") || "-"}`);
     const missing = missingEnv(edited, required);
     if (missing.length > 0) sys.log(`Wajib tapi belum diisi: ${missing.join(", ")}`);
@@ -364,6 +375,19 @@ function env(ctx, name, opts) {
   } finally {
     fs.rmSync(draft, { force: true });
   }
+}
+
+/**
+ * @param {PlatformPaths} paths
+ * @param {string} app
+ * @param {(variable: string) => boolean} changes
+ * @throws {DeployError} it changes a variable that a database sets
+ */
+function refuseDatabaseVariables(paths, app, changes) {
+  // Without a space there is nothing to look in; `shiplite periksa` reports such an app.
+  if (ownerOf(paths, app) === null) return;
+  const own = inSpaceOf({ paths }, app).paths;
+  refuseLocked(own, app, [...lockedVariables(own, app).keys()].filter(changes));
 }
 
 /** @param {string} file */
@@ -737,10 +761,13 @@ export function logsArgs(paths, name, opts) {
 async function envChange(ctx, name, key, mode) {
   const appName = requireApp(ctx, name);
   const file = appPaths(ctx.paths, appName).env;
+  const refuse = () => refuseDatabaseVariables(ctx.paths, appName, (variable) => variable === key);
+  refuse(); // before a value is typed for nothing
   // Dikunci hanya selama membaca dan menulis .env, bukan selama menunggu nilai diketik.
   const write = (/** @type {(text: string) => string} */ change) =>
     withAppLock(ctx, appName, "env", APP_LOCK_WAIT_MS, async () => {
       requireNotRemoving(ctx, appName);
+      refuse();
       writeSecure(ctx, file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""), 0o600);
     });
   if (mode === "set") {
@@ -903,15 +930,31 @@ async function spaceCommand(ctx, positional, flags, flagValue) {
 }
 
 /**
+ * What cli-db.js needs of this file.
+ * @param {CliContext} ctx
+ * @returns {Parameters<typeof dbCommand>[3]}
+ */
+const dbTools = (ctx) => ({
+  job: (type, args, space, what) => asJob(space === null ? ctx : inSpace(ctx, space), type, null, args, what, space),
+  table: (rows) => printTable(ctx, rows),
+  ask: ctx.ask ?? askLine,
+  secret: ctx.readSecret ?? readSecretLine,
+  audit: (text) => audit(ctx, text),
+  size,
+});
+
+/**
  * What the panel does with a job, in this terminal.
  * @param {CliContext} ctx
- * @param {Parameters<typeof runHere>[1]["type"]} type
+ * @param {Parameters<typeof runHere>[1]["type"] | "db-install" | "db-uninstall" | "db-tools" | "db-remove"} type
  * @param {string | null} target
  * @param {Record<string, unknown>} args
  * @param {string} what for the journal
+ * @param {string | null} [space] of a job without an app; not given = main
  */
-const asJob = (ctx, type, target, args, what) =>
-  runHere(ctx, { type, target, actor: "terminal", args }, {
+const asJob = (ctx, type, target, args, what, space = null) =>
+  // runHere names only the job types of spaces, but takes any type and the space, as startJob does.
+  runHere(ctx, /** @type {Parameters<typeof runHere>[1]} */ (/** @type {unknown} */ ({ type, target, actor: "terminal", args, ...(space === null ? {} : { space }) })), {
     started: () => audit(ctx, `${type} ${what}`),
     report: (line) => {
       const cause = line.replace(/^\[job\] \S+ /, "");
@@ -1306,7 +1349,7 @@ export async function main(argv, ctx) {
         await register(ctx, name, { rotateKey: flags.has("--rotate-key"), space });
         return 0;
       case "env":
-        env(ctx, name, { keysOnly: flags.has("--keys") });
+        await env(ctx, name, { keysOnly: flags.has("--keys") });
         return 0;
       case "list":
         list(ctx, { json: flags.has("--json") });
@@ -1400,6 +1443,9 @@ export async function main(argv, ctx) {
         return 0;
       case "runtime":
         await runtime(ctx, positional, flagValue("--runtime"));
+        return 0;
+      case "db":
+        await dbCommand(ctx, rest, space, dbTools(ctx));
         return 0;
       case "space":
         await spaceCommand(ctx, positional, flags, flagValue);

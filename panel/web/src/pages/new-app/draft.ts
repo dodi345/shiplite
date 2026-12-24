@@ -9,9 +9,9 @@ import type { SentSetup } from "../../lib/repo-setup";
 /** Steps with an address of their own. By hand: 1 = information, 2 = GitHub, 3 = variables and deployment. */
 export type ManualStep = 1 | 2 | 3;
 /** The same for an app from a repository. */
-export type RepoStepName = "check" | "variables" | "setup" | "progress";
+export type RepoStepName = "check" | "database" | "variables" | "setup" | "progress";
 export type Step = ManualStep | RepoStepName;
-const STEPS: readonly Step[] = [1, 2, 3, "check", "variables", "setup", "progress"];
+const STEPS: readonly Step[] = [1, 2, 3, "check", "database", "variables", "setup", "progress"];
 export const stepOf = (text: string | null): Step | null =>
   STEPS.find((step) => String(step) === text) ?? null;
 export const isRepoStep = (step: Step | null): step is RepoStepName => typeof step === "string";
@@ -144,12 +144,12 @@ export function readDraft(app: string): Draft | null {
       waiting: waitingOf(saved.waiting),
       step: isRepoStep(step)
         ? step === "check"
-          ? "variables"
+          ? "database"
           : step
         : step === 3
           ? 3
           : repo
-            ? "variables"
+            ? "database"
             : 2,
       reserved: Number.isInteger(saved.reserved) ? saved.reserved : null,
       fresh: saved.fresh === true,
@@ -206,7 +206,7 @@ export function startDraft(
     form,
     dns,
     repo,
-    step: repo ? "variables" : 2,
+    step: repo ? "database" : 2,
     reserved: form.port,
     fresh: true,
   });
@@ -229,7 +229,7 @@ const update = (app: string, change: Partial<Draft>) =>
 
 /** Isian yang diubah setelah aplikasi terdaftar. */
 export const saveForm = (form: AppForm, dns: DomainDns[] = [], repo: RepoRef | null = null) =>
-  update(form.name, { form, dns, repo, step: repo ? "variables" : 2 });
+  update(form.name, { form, dns, repo, step: repo ? "database" : 2 });
 export const saveStep = (app: string, step: SavedStep) => update(app, { step });
 
 export const saveSent = (app: string, sent: SentSetup | null) => update(app, { sent });

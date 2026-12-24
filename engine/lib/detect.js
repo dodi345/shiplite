@@ -2,7 +2,9 @@
 // Proposes language, framework and deploy.json from a repository's file list and a few small files. Pure: no network,
 // process or eval. The repository is written by others, so only names that pass SAFE_RE (detect-repo.js) reach build,
 // start or package; text is read line by line with a length limit; values from .env.example never leave this module.
-// PHP and the folders an app writes to have files of their own: detect-php*.js and detect-folders.js.
+// PHP and the folders an app writes to have files of their own: detect-php*.js and detect-folders.js, the database
+// db-variables.js.
+import { suggestDatabase } from "./db-variables.js";
 import { CI_DATABASE, CI_ENV, withWritable } from "./detect-folders.js";
 import { folderRules, HTACCESS, htaccessRules } from "./detect-php-htaccess.js";
 import { withOpenFolders } from "./detect-php-public.js";
@@ -25,7 +27,7 @@ import { ManifestError, parseManifest } from "./manifest.js";
 /** @typedef {import("./detect-repo.js").Warning} Warning */
 /** @typedef {{ name: string, buildTime: boolean }} EnvName */
 /**
- * @typedef {Proposal & { envNames: EnvName[],
+ * @typedef {Proposal & { envNames: EnvName[], database: import("./db-variables.js").Suggestion,
  *   existing: { deployJson: Record<string, any> | null, deployJsonProblems: string[], workflow: boolean } }} Detection
  */
 
@@ -47,6 +49,8 @@ const ROOT_FILES = [
   "deploy.json", "package.json", "composer.json", "composer.lock", "go.mod", "Cargo.toml", "pyproject.toml", "requirements.txt",
   ...configNames("next"), ...configNames("astro"), ...configNames("nuxt"), ...configNames("svelte"), ...configNames("vite"),
   ...ENV_EXAMPLES, ".nvmrc", ".node-version", ".python-version",
+  // Only read for the database they ask for.
+  "prisma/schema.prisma", "schema.prisma", "Gemfile",
 ];
 
 const JS_ENTRIES = ["server", "index", "main", "app"].flatMap((name) =>
@@ -1077,7 +1081,7 @@ export function detect(input) {
   const warnings = workflow && workflowText !== null && !/shiplite/i.test(workflowText)
     ? [warn("workflow-other", `${WORKFLOW} sudah ada, tetapi tidak memakai Shiplite. Ganti nama berkas itu agar workflow Shiplite dapat ditambahkan.`)]
     : [];
-  const rest = { envNames: envNames(r), existing: { deployJson, deployJsonProblems, workflow } };
+  const rest = { envNames: envNames(r), database: suggestDatabase(r), existing: { deployJson, deployJsonProblems, workflow } };
   if (deployJson === null) return { ...found, warnings: [...found.warnings, ...warnings], ...rest };
   const { name: _name, domains: _domains, port: _port, ...manifest } = deployJson;
   const language = languageOf(deployJson);

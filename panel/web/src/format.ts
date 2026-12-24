@@ -116,6 +116,10 @@ const JOB_TITLES: Record<string, string> = {
   "space-freeze": "Bekukan ruang",
   "space-unfreeze": "Cairkan ruang",
   "space-remove": "Hapus ruang",
+  "db-install": "Pasang layanan database",
+  "db-uninstall": "Lepas layanan database",
+  "db-tools": "Pasang alat database",
+  "db-remove": "Hapus database",
 };
 
 export function jobTitle({ type, target }: { type: string; target: string | null }): string {

@@ -40,6 +40,11 @@ const PARTLY: Record<string, string> = {
     "Penyiapan aman diulang: secret dan pull request yang sudah ada tidak digandakan.",
   "app-move": `Aplikasi mungkin sudah pindah. ${FINISH_MOVE}`,
   "dns-origin": "Sebagian domain mungkin sudah dipindahkan. Baca log sebelum mencoba lagi.",
+  "db-install": "Layanan database belum dianggap terpasang; pemasangan aman diulang.",
+  "db-uninstall":
+    "Layanan database mungkin sudah berhenti. Data database tidak ikut dihapus. Baca log sebelum mencoba lagi.",
+  "db-remove":
+    "Jika database masih tercantum di halaman Database, penghapusannya belum selesai dan dapat diulang dari sana.",
 };
 
 const NOT_UNDONE = "Yang sudah dikerjakan perintah itu tidak dibatalkan.";

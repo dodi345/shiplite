@@ -243,3 +243,29 @@ it("says what is in a backup, and its limit, as the engine has it", () => {
   expect(engine).toContain("const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;");
   expect(text).toMatch(/paling besar 256 MB setelah dikompresi/);
 });
+
+it("the database topic says when SQLite is enough, how to begin, and what it cannot do yet", () => {
+  const text = words("database");
+  for (const part of [
+    "Kapan SQLite cukup",
+    "Buat database",
+    "Pakai yang sudah ada",
+    ".env",
+    "Jadikan variabel biasa",
+    "satu menit",
+    "Buka dari laptop",
+    "belum dicadangkan",
+    "build tidak dapat membaca database",
+    "Redis dan MongoDB",
+    ".env.example",
+    "composer.json",
+    "Tambah database",
+    "tidak memasang MySQL",
+    "sudah ada di server sebelumnya",
+    "belum dibatasi",
+    "belum dihitung ke jatah disk ruang",
+  ])
+    expect(text, part).toContain(part);
+  expect(text).not.toMatch(/laravel/i);
+  expect(html("database")).toContain('href="/databases"');
+});

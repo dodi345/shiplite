@@ -1,18 +1,21 @@
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { type AppDetail, getDns, getEnv } from "../../api";
+import { type AppDetail, getDns, getEnv, saveEnv } from "../../api";
 import { ago, followed, sentence } from "../../format";
 import { IconExternal } from "../../icons";
 import { checkSettled, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
 import { type AppForm, needsPortVariable } from "../../lib/manifest";
 import { Card, Notice, Spinner, Tick } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
+import { problemText } from "../../ui/jobs";
 import { siteUrl, versionTitle } from "../app/actions";
-import { Paste } from "../app/Env";
+import { Paste, useChange } from "../app/Env";
 import { useLive } from "../app/use-live";
 import { ManualRecord } from "../domains/ManualRecord";
 import { useDomainCheck } from "../domains/use-domain-check";
 import { useServerAddress } from "../domains/use-server-address";
+import { DatabaseSection } from "./DatabaseSection";
+import { type Remember, type SetupMemory, takeOut, toSave } from "./database-setup";
 import { readDraft, recentFailure, setupPath } from "./draft";
 
 /** Langkah 3: variabel (opsional), lalu menunggu deployment pertama. `detail` diperbarui oleh halamannya. */
@@ -22,12 +25,16 @@ export function DeployStep({
   dns,
   detail,
   error,
+  memory,
+  remember,
 }: {
   app: string;
   form: AppForm | null;
   dns: DomainDns[];
   detail: AppDetail | null;
   error: string | null;
+  memory: SetupMemory;
+  remember: Remember;
 }) {
   if (detail?.current) return <Success app={detail} />;
   const failed = recentFailure(readDraft(app), detail?.lastDeploy ?? null);
@@ -48,7 +55,12 @@ export function DeployStep({
           </Notice>
         </div>
       )}
-      {form?.type !== "static" && <Variables app={app} form={form} />}
+      {form?.type !== "static" && (
+        <>
+          <DatabaseSection app={app} inspection={null} memory={memory} remember={remember} />
+          <Variables app={app} form={form} memory={memory} remember={remember} />
+        </>
+      )}
       {dns
         .filter(({ mode }) => mode === "manual")
         .map(({ domain }) => (
@@ -120,7 +132,17 @@ export function NewDomain({ domain, deployed = false }: { domain: string; deploy
   );
 }
 
-function Variables({ app, form }: { app: string; form: AppForm | null }) {
+function Variables({
+  app,
+  form,
+  memory,
+  remember,
+}: {
+  app: string;
+  form: AppForm | null;
+  memory: SetupMemory;
+  remember: Remember;
+}) {
   const {
     data: env,
     error,
@@ -129,10 +151,41 @@ function Variables({ app, form }: { app: string; form: AppForm | null }) {
     useCallback(() => getEnv(app), [app]),
     null,
   );
-  const { unlocked } = useUnlock(app);
+  const { unlocked, ask } = useUnlock(app);
   /** Berganti setelah tersimpan: isian yang berisi nilai rahasia dibuang. */
   const [round, setRound] = useState(0);
   const saved = env?.keys.length ?? 0;
+  const owned = Object.fromEntries(
+    Object.entries(env?.locked ?? {}).map(([name, database]) => [name, database.name]),
+  );
+  // A database fills variables too.
+  const working = useRef(memory.working);
+  useEffect(() => {
+    if (working.current && !memory.working) reload();
+    working.current = memory.working;
+  }, [memory.working, reload]);
+  /** Lines that were made ordinary variables again. */
+  const waiting = toSave(memory.values, env?.keys ?? [], owned);
+  const names = Object.keys(waiting);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<ReactNode>(null);
+  const change = useChange(app, reload);
+  const save = async () => {
+    if (saving || !(unlocked || (await ask()))) return;
+    setSaving(true);
+    setProblem(null);
+    try {
+      await change(
+        { code: "", signal: new AbortController().signal },
+        `${names.length} variabel tersimpan`,
+        () => saveEnv(app, waiting),
+      );
+      remember((old) => ({ ...old, values: {} }));
+    } catch (error) {
+      setProblem(problemText(error));
+    }
+    setSaving(false);
+  };
   return (
     <Card
       title="Variabel lingkungan"
@@ -173,6 +226,28 @@ function Variables({ app, form }: { app: string; form: AppForm | null }) {
             </Notice>
           </div>
         )}
+        {Object.keys(memory.lines).length > 0 && (
+          <p className="new-port" role="status">
+            Baris database tidak ikut disimpan di sini. Lihat bagian Database di atas.
+          </p>
+        )}
+        {env && names.length > 0 && (
+          <div className="pad app-key">
+            <Notice
+              status="warn"
+              title="Belum disimpan"
+              action={
+                <button type="button" className="btn sm" aria-disabled={saving} onClick={save}>
+                  {saving && <Spinner />}
+                  Simpan
+                </button>
+              }
+            >
+              <code>{names.join(", ")}</code>
+              {problem && <span className="new-line err">{problem}</span>}
+            </Notice>
+          </div>
+        )}
         {env && (
           <Paste
             key={round}
@@ -180,6 +255,11 @@ function Variables({ app, form }: { app: string; form: AppForm | null }) {
             keys={env.keys}
             unlocked={unlocked}
             setup
+            take={(pasted) => {
+              const { memory: next, rest } = takeOut(memory, pasted, [], owned);
+              remember(() => next);
+              return rest;
+            }}
             reload={reload}
             onSaved={() => {
               setRound(round + 1);

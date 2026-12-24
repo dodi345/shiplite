@@ -46,6 +46,7 @@ import {
   snapshotWorkers,
   workerHealthy,
   workerUnit,
+  writeDatabaseUnits,
 } from "./workers.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -863,6 +864,7 @@ async function activate(ctx, manifest, release) {
   if (isService(manifest)) {
     writeOrRemove(app.dropIn, renderSystemdDropIn(manifest, serviceArgv(paths, app.current, manifest), app, paths));
     writeAppSpace(paths, ctx.name);
+    writeDatabaseUnits(ctx, ctx.name);
     must(sys.run, "systemctl", ["daemon-reload"]);
     must(sys.run, "systemctl", ["enable", "--quiet", app.unit]);
     sys.log(`[deploy] restart ${app.unit}`);
@@ -876,6 +878,7 @@ async function activate(ctx, manifest, release) {
     if (fs.existsSync(app.dropIn)) {
       sys.run("systemctl", ["disable", "--now", "--quiet", app.unit]);
       writeOrRemove(app.dropIn, null);
+      writeDatabaseUnits(ctx, ctx.name);
       must(sys.run, "systemctl", ["daemon-reload"]);
     }
   }
@@ -974,6 +977,7 @@ async function restore(ctx, before, failed) {
   await attempt("izin folder", () => protectReleases(sys, app, before.release !== null && before.dropIn === null));
   await attempt("systemd", () => {
     writeOrRemove(app.dropIn, before.dropIn);
+    writeDatabaseUnits(ctx, name);
     must(sys.run, "systemctl", ["daemon-reload"]);
     if (before.dropIn !== null && before.release !== null) {
       sys.run("systemctl", ["enable", "--quiet", app.unit]);

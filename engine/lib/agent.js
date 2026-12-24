@@ -13,6 +13,7 @@
 // are checked here, in enterScope, before an operation starts; what is outside gets the answer of what does not exist.
 import fs from "node:fs";
 import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
+import { lockedVariables, refuseLocked, requireDatabase } from "./databases.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, withAppLock } from "./deploy.js";
 import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
@@ -82,7 +83,21 @@ export const OPERATION_SCOPES = {
   "backup-setup": "space",
   "backup-test": "space",
   "backup-disconnect": "space",
+  "db-test": "space",
   "runtime-list": "server",
+  "db-services": "space",
+  "db-overview": "server",
+  "db-list": "space",
+  "db-get": "space",
+  "db-name": "space",
+  "db-create": "space",
+  "db-connect": "space",
+  "db-link": "space",
+  "db-unlink": "space",
+  "db-update": "space",
+  "db-limit": "server",
+  "db-reveal": "space",
+  "db-forget": "space",
   "space-list": "server",
   "space-domain-allow": "server",
   "space-domain-disallow": "server",
@@ -384,8 +399,8 @@ export function checkPanelEnv(ctx, name, keys) {
   }
 }
 
-/** @param {string} file */
-function readText(file) {
+/** @param {string} file @returns {string} "" = cannot be read */
+export function readText(file) {
   try {
     return fs.readFileSync(file, "utf8");
   } catch {
@@ -397,7 +412,7 @@ function readText(file) {
  * @param {string} file
  * @param {string} text
  */
-function writeEnv(file, text) {
+export function writeEnv(file, text) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
   fs.chmodSync(tmp, 0o600);
@@ -442,6 +457,7 @@ async function changeEnvUnlocked(ctx, { op, name, keys, actor, restart }, change
   if (restart) requireActive(ctx.paths, spaceOf(ctx.paths, name));
   // Loaded only then: every request is a process of its own, and jobs.js brings much along.
   if (knownFrozen(ctx.paths, name)) (await import("./jobs.js")).requireNotRemoving(ctx, name);
+  refuseLocked(ctx.paths, name, keys);
   const file = appPaths(ctx.paths, name).env;
   const before = readText(file);
   const after = change(before);
@@ -450,6 +466,18 @@ async function changeEnvUnlocked(ctx, { op, name, keys, actor, restart }, change
   agentLog(ctx, `${what} dimulai`, actor);
   writeEnv(file, after);
   if (!restart) return null;
+  return restartChanged(ctx, { name, what, actor }, () => writeEnv(file, before));
+}
+
+/**
+ * Restart an app whose variables were changed. When that fails, put the old ones back and restart it again. The caller
+ * holds the lock of the app.
+ * @param {AgentContext} ctx
+ * @param {{ name: string, what: string, actor?: string }} info what: for the journal
+ * @param {() => unknown} revert
+ * @returns {Promise<EnvRestart>}
+ */
+export async function restartChanged(ctx, { name, what, actor }, revert) {
   // Belum pernah di-deploy: tidak ada yang di-restart, nilainya dipakai saat deploy pertama.
   if (readActiveManifest(ctx.paths, name) === null) return { ok: true, skipped: true };
   try {
@@ -457,7 +485,7 @@ async function changeEnvUnlocked(ctx, { op, name, keys, actor, restart }, change
     return { ok: true };
   } catch (error) {
     const reason = restartFailure(ctx, error);
-    writeEnv(file, before);
+    await revert();
     agentLog(ctx, `${what}: restart gagal, nilai lama dikembalikan`, actor);
     try {
       await restartUnlocked({ ...ctx, name });
@@ -595,7 +623,8 @@ async function dispatch(op, req, ctx, actor) {
       const text = readText(appPaths(paths, name).env);
       const manifest = readActiveManifest(paths, name);
       const required = isService(manifest) ? manifest.required_env : [];
-      return { keys: checkEnvFile(text).keys, required, missing: missingEnv(text, required) };
+      const locked = [...lockedVariables(paths, name)].map(([key, id]) => [key, { id, name: requireDatabase(paths, id).name }]);
+      return { keys: checkEnvFile(text).keys, required, missing: missingEnv(text, required), locked: Object.fromEntries(locked) };
     }
 
     case "env-set": {

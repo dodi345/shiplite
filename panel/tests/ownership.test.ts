@@ -658,6 +658,20 @@ describe("usage and jobs", () => {
     expect((await panel.send("GET", `/api/jobs/${server.id}`, {}, tono)).status).toBe(404);
   });
 
+  it("the jobs of the last space stay in the list after the others were removed", async () => {
+    const panel = makeSharedPanel();
+    expect(panel.store.everShared()).toBe(true);
+    const own = jobView({ id: "20261222100000-000001", space: "main" });
+    const server = jobView({ id: "20261222100000-000002", type: "runtime-add", space: null });
+    // With a single space the engine answers every question with all jobs, also "*".
+    panel.state.answers["job-list"] = [server, own];
+    const { body } = await panel.send("GET", "/api/jobs");
+    expect((body as unknown as { id: string }[]).map(({ id }) => id).sort()).toEqual([
+      own.id,
+      server.id,
+    ]);
+  });
+
   it("errors other than not-found reach the browser as before", async () => {
     const panel = makeSharedPanel();
     panel.state.answers["job-get"] = () => {

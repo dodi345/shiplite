@@ -1,9 +1,10 @@
 # CI Shiplite: test engine dan panel, pemeriksaan isi publik (check-public + gitleaks), lalu uji pasang sungguhan di
 # runner (paket rilis → installer satu baris seperti di server baru → setup admin dan pintu panel ujung ke ujung →
 # uji asap → install kedua kali = update → uji asap lagi), sekali lewat tunnel dan sekali lewat pintu IP, termasuk
-# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Empat uji lain di runner bersih: seluruh umur
+# batas RAM terpakai saat diam Caddy + panel + cloudflared (< 100 MB). Lima uji lain di runner bersih: seluruh umur
 # aplikasi lewat HTTP panel dengan penyimpanan S3 (apps-test), satu server untuk tiga orang (spaces-test), hubungkan
-# GitHub dengan GitHub tiruan dan sebelas proyek contoh (github-test), dan pembaruan dari rilis sebelumnya (upgrade-test).
+# GitHub dengan GitHub tiruan dan sebelas proyek contoh (github-test), database dari panel sampai aplikasi (database-test),
+# dan pembaruan dari rilis sebelumnya (upgrade-test).
 # Juga dipanggil release.yml sebelum rilis diterbitkan.
 name: CI
 
@@ -668,6 +669,59 @@ jobs:
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
 
+  database-test:
+    name: Databases (PostgreSQL, MariaDB and MySQL, from the panel to the app)
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      # Its containers stand in for GitHub's build machines. Nothing from this job is cached: they see deploy keys.
+      - name: Start building the image of the build machine
+        run: docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner > "$RUNNER_TEMP/image.txt" 2>&1 &
+
+      - name: Build and check the release package
+        run: |
+          bash release/build.sh
+          bash release/check-package.sh "$PACKAGE"
+
+      - name: Prepare the runner like a new server
+        run: |
+          # Same as apps-test.
+          if [[ -e /usr/local/bin/node ]]; then sudo mv /usr/local/bin/node /usr/local/bin/node.runner; fi
+          sudo ssh-keygen -A
+          sudo systemctl start ssh
+          bash release/e2e-prepare-runner.sh
+          # needrestart: a new server has it, and installing a database must not restart apps. python3-yaml is for the test.
+          sudo apt-get install -y -q needrestart python3-yaml
+
+      # RFC 5737 address: the test adds it to the loopback interface, so deploys never leave this machine.
+      - name: Install Shiplite and the panel
+        run: |
+          sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
+            | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
+
+      - name: End-to-end test of databases
+        run: |
+          docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner || { cat "$RUNNER_TEMP/image.txt"; exit 1; }
+          E2E_RUNNER_IMAGE=shiplite-e2e-runner bash release/e2e-database.sh
+
+      - name: Diagnosis of the installation
+        if: failure()
+        run: |
+          sudo tail -n 60 /var/log/shiplite/setup.log || true
+          sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
+
   upgrade-test:
     name: Uji pembaruan dari ${{ matrix.from }}
     needs: [engine, panel, minio]
@@ -677,7 +731,7 @@ jobs:
       fail-fast: false
       matrix:
         # 0.5: before spaces. The last one: the newest release before VERSION; add each new one.
-        from: [v0.5.0-rc.3, v0.6.0-rc.1]
+        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1]
     steps:
       - uses: actions/checkout@v7
 

@@ -103,7 +103,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 39);
+    assert.equal(ADMIN_OPERATIONS.length, 53);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };

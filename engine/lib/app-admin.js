@@ -4,6 +4,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { releaseApp } from "./databases.js";
 import { APP_LOCK_WAIT_MS, validateCaddy, withAppLock } from "./deploy.js";
 import { pruneAppDns } from "./dns.js";
 import { listeningPorts } from "./doctor.js";
@@ -277,6 +278,8 @@ async function removeUnlocked(ctx, name, opts) {
   const app = appPaths(paths, name);
   // For a purge too: it can stop after app.json is gone and before the folder is.
   const space = ownerOf(paths, name);
+  // First, so that a list that cannot be read or written stops this before anything is gone.
+  const kept = space === null ? [] : await releaseApp(inSpace(ctx, space), name);
   keepSpace(paths, name);
   let dnsLeft = false;
   if (space === null) sys.log(`! Record DNS ${name} tidak dibersihkan, karena ruang app ini tidak dapat ditentukan; hapus sendiri di Cloudflare`);
@@ -335,6 +338,7 @@ async function removeUnlocked(ctx, name, opts) {
     }
   }
   sys.log(`App "${name}" dihapus.`);
+  for (const database of kept) sys.log(`Database "${database}" tidak ikut dihapus. Jika tidak diperlukan lagi, hapus di halaman Database.`);
   // A new app in this space is refused by the last measurement.
   if (space !== null) await remeasureDisk(ctx, space);
   return { dnsLeft };

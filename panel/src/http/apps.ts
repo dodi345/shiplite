@@ -20,7 +20,7 @@ import { route } from "./scopes.js";
 
 // Aplikasi: daftar, kunci deployment, hapus, variabel lingkungan, perintah, log, mulai ulang, dan rollback.
 
-const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WORKER_RE = /^[a-z][a-z0-9-]{0,20}$/;
 /** Bahasa atau framework (daftarnya di engine/lib/registry.js). */
 const ORIGIN_RE = /^[a-z][a-z0-9-]{0,30}$/;
@@ -78,7 +78,7 @@ const commandSchema = z.object({
 });
 
 /** Teks audit untuk hasil mulai ulang setelah variabel berubah. */
-function restartText(restart: Restart): string {
+export function restartText(restart: Restart): string {
   if (restart.skipped) return "dipakai pada deployment pertama";
   if (restart.ok) return "aplikasi sehat";
   return `mulai ulang gagal${restart.reverted ? ", nilai lama dikembalikan" : ""}: ${restart.error ?? "tidak ada keterangan"}`;

@@ -207,7 +207,13 @@ export type AlertsInfo = {
   lastTickAt: string | null;
 };
 export type LogEntry = { time: string; priority: number; message: string };
-export type EnvKeys = { keys: string[]; required: string[]; missing: string[] };
+export type EnvKeys = {
+  keys: string[];
+  required: string[];
+  missing: string[];
+  /** Variables set by a database; they change on its page only. Absent in older engines. */
+  locked?: Record<string, { id: string; name: string }>;
+};
 export type AuditEntry = {
   id: number;
   at: string;
@@ -361,7 +367,11 @@ export type JobType =
   | "app-move"
   | "space-freeze"
   | "space-unfreeze"
-  | "space-remove";
+  | "space-remove"
+  | "db-install"
+  | "db-uninstall"
+  | "db-tools"
+  | "db-remove";
 export type JobView = {
   id: string;
   type: JobType;
@@ -466,6 +476,13 @@ export type Inspection = {
   branch: string;
   /** null = the repository is empty. */
   commit: string | null;
+  /** The database server the repository asks for. Absent in older engines. */
+  database?: {
+    engine: "postgres" | "mysql" | null;
+    name: string | null;
+    variables: DatabaseVariable[];
+    evidence: string | null;
+  };
 };
 export type SetupProgress = {
   pull: { url: string; state: "open" | "merged" | "closed"; mergedAt: string | null } | null;
@@ -841,3 +858,149 @@ export const testSpaceNotification = (
   channel: "telegram" | "discord",
   values?: NotificationValues,
 ) => post<{ ok: true }>("/api/notifications/space/test", { channel, values });
+
+// ---- Databases ------------------------------------------------------------------------------
+
+/** Engines that Shiplite installs and creates databases in; a connected database may also be MySQL. */
+export type ServiceEngine = "postgres" | "mariadb";
+export type DatabaseEngine = ServiceEngine | "mysql";
+export type DatabaseTls = "off" | "verify" | "unverified";
+export type DatabaseVariable = {
+  name: string;
+  part: "connection" | "host" | "port" | "database" | "user" | "password" | "url";
+  /** Start of the address, or the value of DB_CONNECTION. */
+  scheme?: string;
+};
+export type DatabaseConnection = {
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+  tls: DatabaseTls;
+  ca: string | null;
+  /** The query of the address. */
+  options: string;
+};
+/** Holds a password: keep it in memory only, never in a draft or in storage. */
+export type ConnectionInput = DatabaseConnection | { url: string; tls?: DatabaseTls; ca?: string };
+export type DatabaseView = {
+  id: string;
+  name: string;
+  origin: "created" | "connected";
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  /** The host is this server. */
+  local: boolean;
+  tls: DatabaseTls;
+  backup: boolean;
+  connectionLimit: number | null;
+  /** null = not known; always so for a connected database. */
+  connections: number | null;
+  bytes: number | null;
+  createdAt: string;
+  /** Only when it had to go and is still there: why. It can then be removed again or forgotten, and nothing else. */
+  removalProblem?: string;
+  links: { app: string; variables: DatabaseVariable[] }[];
+};
+/** What a manager sees of a database of any space. */
+export type ManagedDatabase = Omit<
+  DatabaseView,
+  "host" | "port" | "database" | "user" | "links"
+> & { links: { app: string }[] };
+export type DatabaseService = {
+  engine: ServiceEngine;
+  state: "absent" | "ours" | "existing" | "blocked";
+  product: DatabaseEngine;
+  version: string | null;
+  port: number | null;
+  running: boolean;
+  problem: string | null;
+};
+/** For managers only. */
+export type DatabaseServiceDetail = DatabaseService & {
+  memoryMb: number | null;
+  databases: number;
+  /** Only while absent. */
+  estimate: { availableMb: number; afterMb: number; needsConsent: boolean } | null;
+};
+export type DatabaseTool = "postgresql-client-16" | "mariadb-client";
+export type DatabaseTest =
+  | { missing: DatabaseTool }
+  | {
+      steps: {
+        step: "address" | "port" | "login" | "database" | "create-table";
+        ok: boolean;
+        ms: number;
+        problem: string | null;
+      }[];
+      server: { product: string; version: string } | null;
+      encrypted: boolean | null;
+    };
+/** The only answer with a password. */
+export type DatabaseSecret = {
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+  url: string;
+};
+export type DatabaseChanged = { database: DatabaseView; restart: RestartResult | null };
+/** An app to link at once. `replace` = its variables that already have another value may be overwritten. */
+export type DatabaseLink = { app?: string; variables?: DatabaseVariable[]; replace?: boolean };
+
+const databasePath = (id: string, rest = "") => `/api/databases/${q(id)}${rest}`;
+/** Writing variables of an app needs it to be open (useUnlock), as with saveEnv. */
+const guardedLink = <T>(app: string | undefined, request: Promise<T>): Promise<T> =>
+  app === undefined ? request : guarded(app, request);
+
+export const getDatabases = () =>
+  get<{ databases: DatabaseView[]; services: DatabaseService[] }>("/api/databases");
+/** For managers only. `unreadable` = ids of the spaces whose databases are missing. */
+export const getDatabaseOverview = () =>
+  get<{
+    services: DatabaseServiceDetail[];
+    databases: (ManagedDatabase & { space: string })[];
+    unreadable?: string[];
+  }>("/api/databases/overview");
+/** The real name that would be used now, such as "toko_2" when "toko" is taken. */
+export const getDatabaseName = (engine: ServiceEngine, name: string) =>
+  get<{ database: string }>(`/api/databases/name?engine=${engine}&name=${q(name)}`);
+export const getDatabase = (id: string) => get<DatabaseView>(databasePath(id));
+export const createDatabase = (body: DatabaseLink & { engine: ServiceEngine; name: string }) =>
+  guardedLink(body.app, post<DatabaseChanged>("/api/databases", body));
+export const connectDatabase = (
+  body: DatabaseLink & { name: string; connection: ConnectionInput; backup: boolean },
+) => guardedLink(body.app, post<DatabaseChanged>("/api/databases/connect", body));
+export const testNewDatabase = (connection: ConnectionInput) =>
+  post<DatabaseTest>("/api/databases/test", { connection });
+export const testDatabase = (id: string) => post<DatabaseTest>(databasePath(id, "/test"));
+export const installDatabaseTool = (tool: DatabaseTool) =>
+  post<JobStarted>("/api/databases/tools", { tool });
+/** `consent` = install although little RAM is left. */
+export const installDatabaseService = (engine: ServiceEngine, consent: boolean) =>
+  post<JobStarted>(`/api/databases/services/${engine}/install`, { consent });
+export const removeDatabaseService = (engine: ServiceEngine, code: string) =>
+  post<JobStarted>(`/api/databases/services/${engine}/uninstall`, { code });
+export const linkDatabase = (
+  id: string,
+  body: { app: string; variables: DatabaseVariable[]; replace?: boolean },
+) => guarded(body.app, post<DatabaseChanged>(databasePath(id, "/links"), body));
+export const unlinkDatabase = (id: string, app: string, keepValues: boolean) =>
+  guarded(app, del<DatabaseChanged>(databasePath(id, `/links/${q(app)}`), { keepValues }));
+export const revealDatabase = (id: string, code: string) =>
+  post<DatabaseSecret>(databasePath(id, "/reveal"), { code });
+export const limitDatabase = (id: string, limit: number) =>
+  post<ManagedDatabase>(databasePath(id, "/limit"), { limit });
+/** One without apps, connected or with a `removalProblem`; the data stays where it is, `note` says what stays here. */
+export const forgetDatabase = (id: string) =>
+  post<{ ok: true; note?: string }>(databasePath(id, "/forget"));
+/** `name` = as typed. There is no backup of databases yet, which the user has to accept. */
+export const removeDatabase = (id: string, name: string, code: string) =>
+  post<JobStarted>(databasePath(id, "/remove"), { name, withoutBackup: true, code });

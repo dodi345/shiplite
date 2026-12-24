@@ -20,6 +20,7 @@ import { Field } from "../../ui/controls";
 import { unlessClosed, useConfirm } from "../../ui/dialog";
 import { FieldProblem, FormDialog } from "../../ui/form-dialog";
 import { useJob } from "../../ui/jobs";
+import { keptDatabases, useDatabasesOf } from "../databases/AppDatabases";
 import { dropDraft, sameOwner } from "../new-app/draft";
 import { followPanelRollback } from "./panel-rollback";
 import { useLive } from "./use-live";
@@ -220,6 +221,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
   const { begin } = useJob();
   const navigate = useNavigate();
   const connected = useGithubFor(app);
+  const databases = useDatabasesOf(name);
   const choices = [
     {
       value: false,
@@ -242,7 +244,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
         app.current
           ? "Aplikasi dihentikan, domainnya dilepas, dan kunci deployment dicabut."
           : "Aplikasi dihapus dari daftar dan kunci deployment dicabut."
-      } Cadangan yang sudah tersimpan tidak ikut dihapus.`}
+      } Cadangan yang sudah tersimpan tidak ikut dihapus.${keptDatabases(databases.data, databases.error !== null)}`}
       action={purge ? "Hapus aplikasi dan data" : "Hapus aplikasi"}
       danger
       code

@@ -294,6 +294,7 @@ daftar berkas dan beberapa berkas kecil lewat API GitHub.
 | Aplikasi | Status, versi, dan RAM setiap aplikasi; mulai ulang, kembali ke versi sebelumnya, hapus (dengan atau tanpa datanya) |
 | Aplikasi › satu aplikasi | Riwayat deployment dengan judul commit, variabel lingkungan, log, perintah sekali jalan, kunci deployment baru |
 | Domain | Status DNS dan sertifikat, sinkronkan DNS, pemeriksaan domain manual, pindahkan domain ke server ini |
+| Database | Buat atau hubungkan PostgreSQL dan MariaDB/MySQL, hubungkan ke aplikasi, tes koneksi |
 | Cadangan | Cadangkan sekarang, periksa, pulihkan |
 | Aktivitas | Peringatan, proses yang berjalan beserta log-nya, dan riwayat tindakan semua pengguna |
 | Kondisi server | CPU, RAM, disk, grafik tujuh hari, dan hasil `shiplite periksa`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
@@ -464,6 +465,27 @@ Proyek PHP apa pun, dengan atau tanpa framework. Laravel hanya salah satunya.
 
 - Java, Ruby, .NET, Elixir, dan Deno, kecuali hasil build-nya satu program seperti di atas.
 - Image Docker, dan beberapa proyek dalam satu repositori. Aplikasinya harus berada di folder utama repositori.
+
+## Database
+
+Aplikasi yang memerlukan PostgreSQL atau MySQL dapat memakai database di server ini (PostgreSQL 16 atau MariaDB 10.11 dari
+paket Ubuntu) atau database yang sudah ada di tempat lain. Buka **Database**, atau pilih database saat menambahkan
+aplikasi: Shiplite mengisi variabel aplikasinya dan mengetes koneksinya. Untuk satu aplikasi dengan data kecil, SQLite
+biasanya sudah cukup. **Isi database belum dicadangkan di versi ini**, dan build di GitHub tidak dapat membaca database di
+server.
+
+Dari terminal (kata sandi dan alamat database tidak pernah ditulis sebagai argumen):
+
+```
+sudo shiplite db install <postgres|mariadb>   pasang layanan; db uninstall untuk melepasnya
+sudo shiplite db list                         database di satu ruang (--space <ruang>)
+sudo shiplite db create <nama>                buat database di server ini, lalu tes koneksinya
+sudo shiplite db connect <nama>               pakai database yang sudah ada (alamat diketik tanpa tampil)
+sudo shiplite db link <nama> <aplikasi>       isi variabel aplikasi; db unlink untuk melepasnya
+sudo shiplite db test <nama>                  tes koneksi
+sudo shiplite db show <nama> [--sandi]        rincian dan alamat
+sudo shiplite db remove <nama> --tanpa-cadangan
+```
 
 ## Cadangan dan kunci privatnya
 

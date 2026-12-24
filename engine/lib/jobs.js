@@ -19,6 +19,8 @@ import { splitCommand } from "./argv.js";
 import { isBackupKey, removeWork, runBackup, verifyBackup } from "./backup.js";
 import { openStorage, restoreAndStart } from "./backup-admin.js";
 import { checkFileKey } from "./backup-crypto.js";
+import { checkRemoval, removeDatabase } from "./db-admin.js";
+import { installService, installTools, removeService, requireEngine, requireTool, serviceLabel } from "./db-service.js";
 import { originMoveLines, readDnsConfig } from "./dns.js";
 import { moveOrigins, originPlan, syncDns } from "./dns-admin.js";
 import { DeployError, NotFoundError } from "./errors.js";
@@ -37,7 +39,7 @@ import { appsOf, inSpace, knownFrozen, MAIN_SPACE, PANEL_SPACE, readSpaces, requ
 import { realStream } from "./system.js";
 import { appRunArgs, installedWorkers, workerUnit } from "./workers.js";
 
-/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"} JobType */
+/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"|"db-install"|"db-uninstall"|"db-tools"|"db-remove"} JobType */
 /** @typedef {{ id: string, type: JobType, target: string | null, space: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView space: null = a job of the server */
 /** @typedef {JobView & { args: any, owner?: ReturnType<typeof thisProcess> }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan; owner: the terminal that does the work itself (runHere), no unit */
 /**
@@ -227,8 +229,51 @@ const spaceJob = (what, work) => ({
   },
 });
 
+/** @param {unknown} args */
+function installArgs(args) {
+  const { engine, consent } = fields(args, { engine: "string", consent: "boolean" });
+  return { engine: requireEngine(engine), consent };
+}
+
 /** @type {Record<JobType, JobKind>} */
 const KINDS = {
+  "db-install": {
+    app: null,
+    server: true,
+    limitSec: 1800,
+    args: installArgs,
+    label: ({ engine }) => serviceLabel(engine),
+    run: ({ ctx, job }) => installService(ctx, job.args.engine, { consent: job.args.consent }),
+  },
+  "db-uninstall": {
+    app: null,
+    server: true,
+    limitSec: 600,
+    args: (args) => ({ engine: requireEngine(fields(args, { engine: "string" }).engine) }),
+    label: ({ engine }) => serviceLabel(engine),
+    run: ({ ctx, job }) => removeService(ctx, job.args.engine),
+  },
+  // Only programs, no service: every space may, for a database it connects.
+  "db-tools": {
+    app: null,
+    limitSec: 1800,
+    args: (args) => ({ tool: requireTool(fields(args, { tool: "string" }).tool) }),
+    label: ({ tool }) => tool,
+    run: ({ ctx, job }) => installTools(ctx, job.args.tool),
+  },
+  "db-remove": {
+    app: null,
+    // Dropping alone may take 30 minutes (DROP_SECONDS in lib/db-sql.js); the rest is for sessions, locks and the user.
+    limitSec: 2700,
+    args: (args, _app, ctx) => {
+      const { id, name, withoutBackup } = fields(args, { id: "string", name: "string", withoutBackup: "boolean" });
+      if (!withoutBackup) throw new DeployError("database belum dapat dicadangkan; setujui penghapusan tanpa cadangan untuk melanjutkan");
+      checkRemoval(ctx, { id, name });
+      return { id, name, withoutBackup };
+    },
+    label: ({ name }) => name,
+    run: ({ ctx, job }) => removeDatabase(ctx, job.args),
+  },
   "app-remove": {
     app: "required",
     noPanel: true,
@@ -983,7 +1028,7 @@ async function accept(ctx, request, begin) {
   if (typeof actor !== "string" || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]{1,80}$/u.test(actor)) throw new DeployError("nama pelaku tidak valid");
   const app = checkApp(ctx, kind, request.target);
   const space = workSpace(ctx, kind, app, request.space);
-  const args = kind.args(request.args, app, ctx);
+  const args = kind.args(request.args, app, space === null ? ctx : inSpace(ctx, space));
   if (kind.secret) checkFileKey(secret);
   else if (secret !== null) throw new DeployError("pekerjaan ini tidak menerima rahasia");
   const target = app === "" ? (kind.label?.(args, ctx) ?? null) : app;
@@ -1087,6 +1132,9 @@ const isQuery = (/** @type {string} */ cmd, /** @type {string[]} */ [first = ""]
   cmd === "nice" ||
   cmd === "dpkg-query" ||
   cmd === "apt-cache" ||
+  // What lib/db-service.js asks: the port, the clusters, and the databases.
+  ["ss", "pg_lsclusters", "mariadb", "mysql"].includes(cmd) ||
+  (cmd === "runuser" && first === "-u") ||
   (cmd === "apt-get" && first === "-s") ||
   (cmd === "caddy" && first === "validate") ||
   (cmd === "systemctl" && ["is-active", "show"].includes(first)) ||

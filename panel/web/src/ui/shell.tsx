@@ -6,6 +6,7 @@ import {
   IconApps,
   IconBackup,
   IconConnections,
+  IconDatabase,
   IconDomain,
   IconGuide,
   IconLogout,
@@ -28,6 +29,7 @@ import { ThemeButton } from "./theme";
 const ICONS: Record<string, typeof IconApps> = {
   "/": IconApps,
   "/domains": IconDomain,
+  "/databases": IconDatabase,
   "/backups": IconBackup,
   "/activity": IconActivity,
   "/connections": IconConnections,
@@ -46,9 +48,11 @@ type Entry = Pick<MenuItem, "to" | "label"> & { Icon: typeof IconApps };
 const MORE: Entry = { to: "/more", label: "Lainnya", Icon: IconSettings };
 
 const BAR = 4;
+/** Not in the bar: Aktivitas, which shows the open alerts, must keep its place there. */
+const NOT_IN_BAR = "/databases";
 /** Entries of the bar on a phone; the others are on the Lainnya page. Without a space: all of them if they fit. */
 export function splitMenu(items: MenuItem[]): { bar: MenuItem[]; more: MenuItem[] } {
-  const main = items.filter(({ group }) => group === "main");
+  const main = items.filter(({ group, to }) => group === "main" && to !== NOT_IN_BAR);
   const bar =
     main.length > 0 ? main.slice(0, BAR) : items.length <= BAR ? items : items.slice(0, 1);
   return { bar, more: items.filter((item) => !bar.includes(item)) };

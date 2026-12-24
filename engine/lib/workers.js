@@ -3,12 +3,13 @@
 // app-worker@.service, instance "<app>:<worker>", dengan drop-in 10-deploy.conf buatan platform.
 import fs from "node:fs";
 import path from "node:path";
+import { databasesOfApp } from "./databases.js";
 import { DeployError } from "./errors.js";
 import { isService } from "./manifest.js";
 import { appPaths, readActiveManifest } from "./registry.js";
 import { isolationLines, renderWorkerDropIn } from "./render.js";
 import { phpBinary, resolveCommand } from "./runtime.js";
-import { sliceOf } from "./spaces.js";
+import { inSpaceOf, sliceOf } from "./spaces.js";
 import { must } from "./system.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -93,6 +94,59 @@ export function installedWorkers(paths, name) {
     .sort();
 }
 
+/** For the units of an app that uses a database. */
+const DATABASE_CONF = "30-database.conf";
+const DATABASE_CONF_TEXT = `# Shiplite: dibuat otomatis selama aplikasi tertaut ke database. Jangan diedit manual.
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=always
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+`;
+
+/** @param {PlatformPaths} paths @param {string} name */
+const databaseUnitFiles = (paths, name) => [
+  path.join(appPaths(paths, name).dropInDir, DATABASE_CONF),
+  ...installedWorkers(paths, name).map((worker) => path.join(workerDropInDir(paths, name, worker), DATABASE_CONF)),
+];
+
+/** @param {PlatformPaths} paths @param {string} name */
+export const hasDatabaseUnits = (paths, name) => databaseUnitFiles(paths, name).some((file) => fs.existsSync(file));
+
+/**
+ * While an app is linked to a database, systemd starts it and its workers again and again, with longer and longer pauses,
+ * so that they come back by themselves after the database was away. Only for units that are installed; the caller reloads
+ * systemd.
+ * @param {{ paths: PlatformPaths, sys: System }} ctx in any space
+ * @param {string} name
+ * @returns {boolean} true = a file changed
+ */
+export function writeDatabaseUnits(ctx, name) {
+  let linked = false;
+  try {
+    linked = databasesOfApp(inSpaceOf(ctx, name).paths, name).length > 0;
+  } catch (error) {
+    // A broken list must not stop the deployment of an app that may have nothing to do with it.
+    if (!(error instanceof DeployError)) throw error;
+    ctx.sys.log(`! ${DATABASE_CONF} ${name} dibiarkan: ${error.message}`);
+    return false;
+  }
+  let changed = false;
+  for (const file of databaseUnitFiles(ctx.paths, name)) {
+    const present = fs.existsSync(file);
+    if (linked && fs.existsSync(path.join(path.dirname(file), "10-deploy.conf"))) {
+      if (present && fs.readFileSync(file, "utf8") === DATABASE_CONF_TEXT) continue;
+      writeUnitFile(file, DATABASE_CONF_TEXT);
+    } else if (present) fs.rmSync(file);
+    else continue;
+    changed = true;
+  }
+  return changed;
+}
+
 /** The two drop-ins of a worker. @typedef {{ deploy: string, space: string | null }} SavedWorker space null: from before 0.6 */
 
 /**
@@ -147,6 +201,7 @@ export async function applyWorkers(ctx, manifest) {
     }
   }
   if (wanted.length === 0 && removed.length === 0) return;
+  writeDatabaseUnits(ctx, name);
   must(sys.run, "systemctl", ["daemon-reload"]);
   for (const worker of wanted) {
     const unit = workerUnit(name, worker.name);
@@ -208,6 +263,7 @@ export async function restoreWorkers(ctx, name, saved, start) {
     if (space === null) writeWorkerSpace(paths, name, worker);
     else writeUnitFile(path.join(path.dirname(file), SPACE_CONF), space);
   }
+  writeDatabaseUnits(ctx, name);
   must(sys.run, "systemctl", ["daemon-reload"]);
   if (!start) return;
   // All of them before the first start: that fails when the space is frozen now, and what is enabled counts as belonging to

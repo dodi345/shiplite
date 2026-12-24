@@ -29,6 +29,18 @@ import {
 import { deployKeySchema } from "../src/http/apps.js";
 import { configuredSchema } from "../src/http/connections.js";
 import { envChangeSchema, type Job, jobSchema } from "../src/http/context.js";
+import {
+  databaseChangeSchema,
+  databaseListSchema,
+  databaseNameSchema,
+  databaseTestSchema,
+  databaseViewSchema,
+  forgottenSchema,
+  managedDatabaseSchema,
+  overviewSchema,
+  revealSchema,
+  servicesSchema,
+} from "../src/http/databases.js";
 import { runtimesSchema } from "../src/http/infra.js";
 import { chunkSchema } from "../src/http/jobs.js";
 import { makePanel, makeSharedPanel, TOKO } from "./panel.js";
@@ -49,7 +61,8 @@ const { handleRequest, OPERATION_SCOPES } = await engine("lib/agent.js");
 const { deploy } = await engine("lib/deploy.js");
 const { jobScope, runJob } = await engine("lib/jobs.js");
 const { appPaths, createAppAccount } = await engine("lib/registry.js");
-const { createSpace } = await engine("lib/spaces.js");
+const { createSpace, spacePaths } = await engine("lib/spaces.js");
+const { updateDatabases } = await engine("lib/databases.js");
 const { generateBackupKeys } = await engine("lib/backup-crypto.js");
 const helpers = await engine("test/helpers.js");
 const { fakeGithub, fakeInstallation, fakeRepo } = await engine("test/fixtures/github.js");
@@ -67,6 +80,23 @@ const STORAGE = {
 };
 const TITLE = "Perbaiki harga";
 const COMMAND = { type: "app-exec", name: "kedai", args: { command: "node cli.js" } };
+/** Stored before the table runs: one database made here, and one connected. */
+const CREATED_DB = "dtoko0001";
+const CONNECTED_DB = "dtoko0002";
+const CONNECTION = {
+  engine: "postgres",
+  host: "db.example.com",
+  port: 5432,
+  database: "toko",
+  user: "toko",
+  password: "contoh-sandi-uji",
+  tls: "verify",
+  ca: null,
+  options: "",
+};
+/** What the engine makes itself: on this server, with a user of its own. */
+const MADE = { ...CONNECTION, host: "127.0.0.1", user: "u_aaaabbbbcccc", tls: "off" };
+const VARIABLES = [{ name: "DATABASE_URL", part: "url", scheme: "postgres" }];
 
 /** What differs between the real server and the fake one. */
 type Names = {
@@ -88,12 +118,22 @@ async function openEngine() {
   const line = { MESSAGE: "baris", PRIORITY: "6", __REALTIME_TIMESTAMP: "1795514401000000" };
   const fake = helpers.fakeSystem({
     runHook: (cmd: string, [question]: string[]) => {
+      const answer = (stdout: string) => ({ status: 0, stdout, stderr: "" });
+      // PostgreSQL is installed and runs.
+      if (cmd === "dpkg-query") return answer("postgresql-16 installed 16.14-0ubuntu1\n");
+      if (cmd === "pg_lsclusters") return answer("16 main 5432 online postgres x x\n");
       if (cmd === "journalctl")
         return { status: 0, stdout: `${JSON.stringify(line)}\n`, stderr: "" };
       if (question === "is-enabled") return { status: 0, stdout: "enabled\n", stderr: "" };
       return undefined;
     },
+    // The unit of `db-test`: the address does not exist.
+    pipe: async () => ({ stdout: '{"part":"address","ms":3,"error":"ENOTFOUND"}\n' }),
   });
+  const clients = path.join(env.root, "usr/lib/postgresql/16/bin");
+  fs.mkdirSync(clients, { recursive: true });
+  for (const program of ["psql", "pg_dump", "pg_restore"])
+    fs.writeFileSync(path.join(clients, program), "");
   const repos = [fakeRepo(REPO, "contoh/kedai"), fakeRepo(REPO + 1, "contoh/lain")];
   const installations = [fakeInstallation(repos)];
   const github = fakeGithub({ now: () => fake.sys.now(), installations });
@@ -133,6 +173,22 @@ async function openEngine() {
 
   const toko: string = (await createSpace(context, { name: "Toko Budi", limits: null })).id;
   const own = { spaces: [toko] };
+  const stored = (id: string, name: string, origin: "created" | "connected") => ({
+    id,
+    name,
+    origin,
+    connection: { ...(origin === "created" ? MADE : CONNECTION), database: name },
+    backup: false,
+    connectionLimit: origin === "created" ? 15 : null,
+    createdAt: "2026-12-22T00:00:00.000Z",
+    links: [],
+    previous: [],
+    pending: null,
+  });
+  await updateDatabases({ paths: spacePaths(env.paths, toko), sys: fake.sys }, () => [
+    stored(CREATED_DB, "toko", "created"),
+    stored(CONNECTED_DB, "lama", "connected"),
+  ]);
   // Every space but main has its own folder in the bucket.
   objects.set(`spaces/${toko}/${KEY}`, Buffer.alloc(200, 1));
   const manifestOf = (name: string, port: number) =>
@@ -209,6 +265,10 @@ async function openEngine() {
       const frozen = await runJob(context, ((await call(freeze)) as { id: string }).id);
       if (frozen.status !== "ok") throw new Error(`space-freeze: ${frozen.error}`);
     },
+    /** A space is only removed without databases. */
+    clearDatabases: async () => {
+      await updateDatabases({ paths: spacePaths(env.paths, toko), sys: fake.sys }, () => []);
+    },
     /** As if a move of "kedai" from main had stopped after the app got its new space. */
     interruptMove: () => {
       const file = appPaths(env.paths, "kedai").registration;
@@ -256,7 +316,12 @@ const browserApp = z.object({
 });
 const browserDetail = browserApp.extend({ history: z.array(deployment) });
 const logLines = z.array(z.object({ time: text, priority: z.number(), message: text }));
-const envKeys = z.object({ keys: z.array(text), required: z.array(text), missing: z.array(text) });
+const envKeys = z.object({
+  keys: z.array(text),
+  required: z.array(text),
+  missing: z.array(text),
+  locked: z.record(text, z.object({ id: text, name: text })),
+});
 const manifestCheck = z.object({
   problems: z.array(text),
   port: z.number().nullable(),
@@ -427,6 +492,26 @@ const ROWS: Row[] = [
     limits: { [toko]: { memoryMb: 256, diskMb: 1024 } },
   })),
   row("space-list", spaceListSchema, {}, about("with limits")),
+  row("db-services", servicesSchema),
+  row("db-list", databaseListSchema),
+  row("db-get", databaseViewSchema, { id: CREATED_DB }),
+  row("db-name", databaseNameSchema, { engine: "postgres", name: "toko" }),
+  row("db-update", databaseViewSchema, { id: CREATED_DB, name: "toko lama" }),
+  row("db-test", databaseTestSchema, { id: CREATED_DB }),
+  row("db-test", databaseTestSchema, { connection: CONNECTION }, about("not yet connected")),
+  row("db-link", databaseChangeSchema, { id: CREATED_DB, app: "kedai", variables: VARIABLES }),
+  row("env-keys", envKeys, kedai, about("with a database")),
+  row("db-overview", overviewSchema, {}, WHOLE),
+  row("db-reveal", revealSchema, { id: CREATED_DB }),
+  row("db-unlink", databaseChangeSchema, { id: CREATED_DB, app: "kedai", keepValues: false }),
+  row("db-limit", managedDatabaseSchema, { id: CREATED_DB, limit: 10 }, { server: true }),
+  row("db-create", databaseChangeSchema, { engine: "postgres", name: "baru" }),
+  row("db-connect", databaseChangeSchema, {
+    name: "arsip",
+    connection: CONNECTION,
+    backup: false,
+  }),
+  row("db-forget", forgottenSchema, { id: CONNECTED_DB }),
   row("github-disconnect", githubDisconnectSchema),
   row("github-status", githubStatusSchema, {}, about("disconnected")),
   row("github-start", githubStartSchema, { owner: null, returnUrl: CALLBACK }),
@@ -447,6 +532,10 @@ type JobRow = {
 };
 const spaceArgs = ({ toko }: Names) => ({ space: toko, withoutBackup: false });
 const JOBS: JobRow[] = [
+  { type: "db-install", args: () => ({ engine: "postgres", consent: true }), server: true },
+  { type: "db-uninstall", args: () => ({ engine: "postgres" }), server: true },
+  { type: "db-tools", args: () => ({ tool: "mariadb-client" }) },
+  { type: "db-remove", args: () => ({ id: CREATED_DB, name: "toko lama", withoutBackup: true }) },
   { type: "app-exec", name: "kedai", args: () => COMMAND.args },
   { type: "app-remove", name: "kedai", args: () => ({ purge: false, removeSecrets: false }) },
   { type: "github-setup", name: "kedai", args: () => ({ repo: REPO, manifest: {} }) },
@@ -469,7 +558,12 @@ const JOBS: JobRow[] = [
   { type: "app-move", name: "kedai", args: () => ({ to: "main" }) },
   { type: "space-freeze", args: spaceArgs, server: true },
   { type: "space-unfreeze", args: spaceArgs, server: true, prepare: ({ freeze }) => freeze() },
-  { type: "space-remove", args: spaceArgs, server: true },
+  {
+    type: "space-remove",
+    args: spaceArgs,
+    server: true,
+    prepare: ({ clearDatabases }) => clearDatabases(),
+  },
 ];
 
 const isKnownJob = (type: string): boolean => {
@@ -609,6 +703,8 @@ describe("answers of the real engine", () => {
     for (const op of ["logs", "job-list", "backup-list", "checks", "github-repos", "space-usage"])
       expect([op, (first(op) as unknown[]).length > 0]).toEqual([op, true]);
     expect(first("dns-status")).toMatchObject({ zones: [{ domains: [{ app: "kedai" }] }] });
+    expect(first("github-inspect")).toMatchObject({ database: { variables: [] } });
+    expect(first("db-list")).toMatchObject({ databases: [{ name: "toko" }, { name: "lama" }] });
     expect(first("github-runs")).toMatchObject({
       pull: { state: "merged" },
       run: { step: "Build" },
@@ -733,8 +829,11 @@ describe("the pages with the real engine behind them", () => {
     "apps/kedai/logs",
     "apps/kedai/env",
     "apps/kedai/github",
+    "databases",
+    "databases/name?engine=postgres&name=toko",
+    "databases/dtoko0001",
   ];
-  const MANAGER_PAGES = ["spaces", "doors", "checks", "version"];
+  const MANAGER_PAGES = ["spaces", "doors", "checks", "version", "databases/overview"];
 
   /** budi is in "Toko Budi" only; admin, the first account, is in main and here in "Toko Budi" too. */
   async function openPanel() {

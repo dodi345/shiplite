@@ -239,7 +239,7 @@ describe("agent: operasi", () => {
   it("env-keys: nama variabel + yang wajib belum diisi, tanpa nilai", async () => {
     await registerAndDeploy();
     const { response } = await call({ op: "env-keys", name: "words" });
-    assert.deepEqual(response, { ok: true, data: { keys: ["TOKEN", "LAIN"], required: ["TOKEN"], missing: [] } });
+    assert.deepEqual(response, { ok: true, data: { keys: ["TOKEN", "LAIN"], required: ["TOKEN"], missing: [], locked: {} } });
   });
 
   it("env-set mengganti/menambah, env-unset menghapus; file tetap 600; dicatat tanpa nilai", async () => {

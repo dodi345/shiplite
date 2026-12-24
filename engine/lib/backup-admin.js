@@ -22,6 +22,8 @@ import {
 } from "./backup.js";
 import { HEADER_LENGTH, MIN_FILE_LENGTH, parsePublic } from "./backup-crypto.js";
 import { notInBackup } from "./data-folders.js";
+import { databasesOfApp } from "./databases.js";
+import { pruneDatabases, restoreVariables } from "./db-admin.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
@@ -279,6 +281,14 @@ export async function backupAllSpaces(ctx, { waitMs }) {
   await trySyncSpaceUnits(ctx);
   // The nightly measurement; first, because the backups may use up the time limit of the unit.
   for (const { id } of spaces) await remeasureDisk(ctx, id);
+  // Also in a space without storage.
+  for (const { id } of spaces) {
+    try {
+      await pruneDatabases(inSpace(ctx, id));
+    } catch (error) {
+      log(`! Database ruang ${id} belum dapat dirapikan: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   let left = waitMs;
   /** A backup sleeps only while it waits for the lock. @type {import("./system.js").System} */
   const sys = {
@@ -449,11 +459,20 @@ export async function restoreAndStart(ctx, app, which, secret, opts) {
     const s3 = openStorage(inSpaceOf(ctx, app));
     const owner = spaceOf(paths, app);
     await requireDiskRoom(ctx, owner);
+    databasesOfApp(inSpace(ctx, owner).paths, app); // a list that cannot be read stops this while the old data is still there
     const { key, restored, stamp, startNeeded } = await withBackupLock(ctx, "restore", BACKUP_LOCK_WAIT_MS, () =>
       restoreBackup(ctx, s3, app, which, secret, { withEnv: opts.withEnv }),
     );
     space = owner;
     sys.log(`✓ Dipulihkan dari ${path.basename(key)}: ${restored.join(", ")}`);
+    // An old .env has the address and password its databases had then.
+    let variables;
+    try {
+      variables = restoreVariables(ctx, app);
+    } catch (error) {
+      throw new BackupError(`Data sudah dipulihkan, tapi ${app} tidak dijalankan karena variabel databasenya tidak dapat dipasang lagi: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (variables.length > 0) sys.log(`Variabel database dipasang lagi menurut database yang tertaut sekarang: ${variables.join(", ")}`);
     if (startNeeded) {
       try {
         await restartUnlocked({ ...ctx, name: app });

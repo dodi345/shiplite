@@ -279,6 +279,92 @@ export const TOPICS: Topic[] = [
     ),
   },
   {
+    id: "database",
+    title: "Database",
+    text: "Memilih SQLite, PostgreSQL, atau MariaDB, dan menghubungkannya ke aplikasi.",
+    body: (
+      <>
+        <h2>Kapan SQLite cukup</h2>
+        <p>
+          Jika hanya satu aplikasi yang memakai datanya dan aplikasinya mendukung SQLite, pakai
+          SQLite. Datanya berupa satu berkas, tidak memerlukan layanan tambahan, dan ikut
+          dicadangkan jika berada di folder data. Pilih PostgreSQL atau MariaDB jika aplikasi
+          memerlukannya, atau beberapa aplikasi memakai data yang sama.
+        </p>
+        <h2>Membuat database di server ini</h2>
+        <p>
+          Buka <Link to="/databases">Database</Link>, lalu pilih <strong>Buat database</strong>.
+          Anda cukup mengisi namanya; pengguna dan kata sandi dibuat otomatis. Database juga dapat
+          dibuat saat menambahkan aplikasi. Jika PostgreSQL atau MariaDB belum terpasang, pengelola
+          server memasangnya lebih dahulu. MariaDB dipakai untuk aplikasi MySQL.
+        </p>
+        <h2>Memakai database yang sudah ada</h2>
+        <p>
+          Pilih <strong>Pakai yang sudah ada</strong>, lalu isi alamatnya, baik database di server
+          ini maupun di layanan lain, termasuk MySQL. Shiplite mengetes koneksinya dari server dan
+          menyebut langkah yang gagal.
+        </p>
+        <h2>Menempel berkas .env</h2>
+        <p>
+          Baris database tidak masuk ke variabel aplikasi; baris lainnya masuk seperti biasa. Saat
+          membuat database, hanya namanya yang dipakai. Saat memakai yang sudah ada, alamat,
+          pengguna, dan kata sandinya diisikan lalu dites. Jika ada baris yang salah dikenali, pilih{" "}
+          <strong>Jadikan variabel biasa</strong>.
+        </p>
+        <p>
+          Variabel milik database diatur di halaman database dan tidak dapat diubah di daftar
+          variabel. Untuk aplikasi yang sudah berjalan, pilih <strong>Hubungkan database</strong> di
+          halaman aplikasinya.
+        </p>
+        <h2>Setelah gangguan</h2>
+        <p>
+          Jika database mati, misalnya saat server dimulai ulang, aplikasi yang memakainya terus
+          dicoba dinyalakan dengan jeda yang bertambah sampai satu menit. Anda tidak perlu
+          menyalakannya sendiri setelah database hidup kembali.
+        </p>
+        <h2>Membuka dari laptop</h2>
+        <p>
+          Database hanya dapat dihubungi dari server ini. Buka database, pilih{" "}
+          <strong>Pengaturan</strong>, lalu ikuti <strong>Buka dari laptop</strong>: jalankan
+          perintah SSH yang tampil, kemudian hubungkan TablePlus, DBeaver, atau sejenisnya ke
+          127.0.0.1. Cara ini memerlukan akses SSH ke server.
+        </p>
+        <h2>Batas saat ini</h2>
+        <ul>
+          <li>
+            <strong>Isi database belum dicadangkan</strong> di versi ini. Simpan sendiri
+            cadangannya.
+          </li>
+          <li>Build berjalan di GitHub, jadi build tidak dapat membaca database di server ini.</li>
+          <li>Redis dan MongoDB diisi sebagai variabel biasa.</li>
+          <li>
+            Pengaturan database yang ditulis di dalam kode, atau PHP tanpa framework yang tidak
+            memiliki <code>.env.example</code> maupun <code>composer.json</code>, tidak dikenali.
+            Tambahkan database itu sendiri dengan <strong>Tambah database</strong>.
+          </li>
+          <li>
+            Shiplite tidak memasang MySQL. Yang dipasang adalah MariaDB; MySQL yang sudah ada tetap
+            dapat dipakai.
+          </li>
+          <li>
+            Pengguna yang dibuat Shiplite di PostgreSQL yang sudah ada di server sebelumnya juga
+            dapat masuk ke database lain di sana yang aksesnya belum dibatasi. Tabelnya tetap
+            tertutup, kecuali yang dibuka untuk semua pengguna.
+          </li>
+          <li>Ukuran database belum dihitung ke jatah disk ruang.</li>
+          <li>
+            Aplikasi yang terhubung ke database tidak dapat dipindahkan ke ruang lain, dan ruang
+            yang masih memiliki database tidak dapat dihapus.
+          </li>
+        </ul>
+        <h2>Dari terminal</h2>
+        <Command>sudo shiplite db list</Command>
+        <p>Semua perintah database tercantum di bantuan.</p>
+        <Command>sudo shiplite help</Command>
+      </>
+    ),
+  },
+  {
     id: "domains",
     title: "Domain dan HTTPS",
     text: "Mengarahkan domain ke server, dengan atau tanpa Cloudflare.",

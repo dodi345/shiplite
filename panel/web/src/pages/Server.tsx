@@ -20,6 +20,7 @@ import { CopyButton } from "../ui/copy";
 import { type Column, Table } from "../ui/table";
 import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
+import { ServerDatabases } from "./databases/Services";
 
 const PERCENT_TICKS = [0, 0.5, 1];
 
@@ -40,6 +41,7 @@ export function ServerPage() {
       )}
       {!data && error === null && loading && <p className="page-state">Memuat…</p>}
       {data?.server && <Ram memory={data.server.memory} apps={data.apps} />}
+      <ServerDatabases />
       <History />
       {data && (
         <div className="grid2">

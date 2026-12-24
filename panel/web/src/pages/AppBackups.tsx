@@ -38,6 +38,7 @@ import {
   useBackupStatus,
   whyExcluded,
 } from "./Backups";
+import { untouchedDatabases, useDatabasesOf } from "./databases/AppDatabases";
 
 /** Cadangan yang langsung terlihat; sisanya lewat "Tampilkan semua". */
 const FIRST = 6;
@@ -374,6 +375,8 @@ function Consequences({
   withEnv: boolean;
   app: AppInfo | undefined;
 }) {
+  const { data, error } = useDatabasesOf(name);
+  const databases = untouchedDatabases(data, error !== null);
   return (
     <Card title="Yang terjadi saat dipulihkan" pad>
       <ul className="backup-effects">
@@ -382,6 +385,7 @@ function Consequences({
           ada di dalamnya.
         </li>
         {withEnv && <li>Variabel lingkungan juga diganti dengan yang ada di cadangan.</li>}
+        {databases !== null && <li>{databases}</li>}
         <li>Data yang diganti tidak dihapus; salinannya tetap disimpan di server.</li>
         <li>
           {app && app.current === null

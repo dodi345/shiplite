@@ -8,21 +8,24 @@
 #      manual domain, a Node app from SSH, one from a repository, a PHP app and a static site, and storage for backups
 #   2  update the engine only: apps and the old panel are not touched, and the old panel works with the new engine
 #   3  update as usual: new panel, apps not restarted, sessions still valid, every account manages the server, connections
-#      kept; the code of an app is closed to other apps, and `periksa` and `space sync` notice and repair an open folder;
-#      a restart moves an app into the slice of the main space and into its isolation
+#      and variables kept, from 0.6.1 also the units of the apps; the code of an app is closed to other apps, and `periksa`
+#      and `space sync` notice and repair an open folder; a restart moves an app into the slice of the main space and into
+#      its isolation
 #   4  go back to the old release with one space, with the steps in engine/README.md section 8: no app is restarted;
 #      login, restart and deploy work in the old release, also the first deploy of a static site that this one registered
-#   5  update again. The PHP app is still on the FrankenPHP of the old release; its next deployment moves it to PHP-FPM and
-#      FrankenPHP is deleted. A rollback to the release of the old version works. `shiplite runtime update php` restarts a
-#      running app and leaves a stopped one stopped
-#   6  make a second space with an app and go back once more: the PHP app runs on without the new version, also after a
-#      restart. From 0.5 the space is frozen first and the account of its member deleted, because 0.5 knows no spaces:
-#      the frozen app stays down
-#   7  update once more: the app still belongs to its space (from 0.5: and runs again after unfreezing it)
+#   5  update again. From before 0.6.1 the PHP app is still on the FrankenPHP of the old release; its next deployment moves
+#      it to PHP-FPM and FrankenPHP is deleted. A rollback to the release of the old version works. `shiplite runtime
+#      update php` restarts a running app and leaves a stopped one stopped
+#   6  give the PHP app a MariaDB and a PostgreSQL database, make a second space with an app, and go back once more: the PHP
+#      app and its databases run on without the new version, also after a restart of the services and of the app. From 0.5
+#      the space is frozen first and the account of its member deleted, because 0.5 knows no spaces: the frozen app stays
+#      down
+#   7  update once more: the list of databases is still there and in use, and the app still belongs to its space (from 0.5:
+#      and runs again after unfreezing it)
 #
 # After every update and every way back all apps and the site answer, and a nightly backup works.
 #
-# The old version must be 0.5 or 0.6.0. Installs Shiplite and changes what dpkg knows about installed packages: only for a
+# The old version must be 0.5 or 0.6. Installs Shiplite and changes what dpkg knows about installed packages: only for a
 # server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
 set -euo pipefail
 
@@ -37,6 +40,7 @@ OLD_VERSION="${1:?isi versi lama, mis. v0.5.0-rc.3}"
 PACKAGE="${2:?isi path paket baru}"
 MINIO="${3:?isi path program minio}"
 if [[ "$OLD_VERSION" == v0.5.* ]]; then OLD_HAS_SPACES=""; else OLD_HAS_SPACES=1; fi
+if [[ "$OLD_VERSION" == v0.5.* || "$OLD_VERSION" == v0.6.0* ]]; then OLD_HAS_FRANKEN=1; else OLD_HAS_FRANKEN=""; fi
 APP="hello"
 REPO_APP="hello-github" # connected to a repository
 SPACE_APP="kedai"       # in the second space
@@ -51,6 +55,7 @@ SITES=("$SITE")         # static and deployed
 APPS=("$APP" "$REPO_APP" "$PHP_APP") # of the main space, with a process
 CONNECTIONS=(github.json dns-modes.json backup.json)
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
+DATABASES="/etc/shiplite/databases.json"
 declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904) APP_PID=() APP_RELEASE=()
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
@@ -165,9 +170,13 @@ deploy_folder() {
   sudo shiplite-deploy "$1" "$3" < "$WORK/$1.tgz"
 }
 
-# The PHP app still runs with the FrankenPHP that the old release installed. Argument: stage.
-on_franken() {
+# The PHP app still runs as the old release started it: before 0.6.1 with a FrankenPHP of its own. Argument: stage.
+on_old_php() {
   local program
+  if [[ -z "$OLD_HAS_FRANKEN" ]]; then
+    on_fpm "$1"
+    return
+  fi
   program="$(sudo readlink "/proc/$(main_pid "app@$PHP_APP")/exe")"
   if [[ "$program" != /opt/runtimes/php/*/frankenphp ]]; then fail "$PHP_APP berjalan dengan $program setelah $1, seharusnya FrankenPHP"; fi
 }
@@ -214,6 +223,22 @@ seen_by() {
     n=0
     for p in /proc/[0-9]*; do if [ "$(stat -c %u "$p" 2> /dev/null)" != "$(id -u)" ]; then n=$((n + 1)); fi; done
     echo "$(ls /srv/apps | paste -sd,) $n"'
+}
+
+# Variables of the apps, as one checksum; and everything systemd reads for them, except from releases that had other units.
+app_files() {
+  local app
+  for app in "${APPS[@]}"; do
+    sudo sh -c 'cat "$1"' sh "/srv/apps/$app/shared/.env"
+    if [[ -z "$OLD_HAS_FRANKEN" ]]; then systemctl cat "app@$app" 2> /dev/null; fi
+  done | sha256sum
+}
+
+# The PHP app has its row in both databases, and is started again and again while they are away. Argument: stage.
+databases_work() {
+  equals "data $PHP_APP setelah $1" "$(curl -fsS --max-time 20 "http://127.0.0.1:${PORT[$PHP_APP]}/data")" '{"mysql":1,"pgsql":1}'
+  equals "daftar database setelah $1" "$(sudo sha256sum "$DATABASES")" "$database_list"
+  if ! sudo test -e "/etc/systemd/system/app@$PHP_APP.service.d/30-database.conf"; then fail "$PHP_APP tidak lagi dinyalakan terus setelah $1"; fi
 }
 
 unit_state() {
@@ -298,6 +323,7 @@ create_account "$setup" "$ADMIN_USER" "$password"
 (umask 077 && sudo shiplite register "$APP" | sed -n '/BEGIN [A-Z ]*PRIVATE KEY/,/END [A-Z ]*PRIVATE KEY/p' > "$WORK/kunci")
 if [[ ! -s "$WORK/kunci" ]]; then fail "register $APP tidak mencetak private key"; fi
 tar --owner=0 --group=0 -czf "$WORK/$APP.tgz" -C "$HERE/fixtures/hello" deploy.json server.js
+sudo shiplite env-set "$APP" SALAM <<< "selamat datang"
 deploy_app 4444444
 
 for app in "$PHP_APP" "$SITE"; do
@@ -344,6 +370,7 @@ second_password="$(random_hex 12)"
 create_account "$(sudo shiplite panel-user add "$SECOND_USER" | setup_code)" "$SECOND_USER" "$second_password"
 JAR="${owner[0]}" SECRET="${owner[1]}" LAST_STEP="${owner[2]}"
 panel_pid="$(main_pid app@panel)"
+files="$(app_files)"
 expect 200 GET "/api/apps/$APP"
 ok "$APP dan $REPO_APP jalan; dua akun, GitHub, dan satu domain manual tersimpan"
 
@@ -355,7 +382,8 @@ sudo SP_PANEL_JSON=/nonexistent bash "$HERE/shiplite-install.sh" --file "$PACKAG
 new_version="$(sudo cat /usr/local/lib/shiplite/VERSION)"
 if [[ "$new_version" != "$(cat "$HERE/../VERSION")" ]]; then fail "engine yang terpasang $new_version, bukan versi paket ini"; fi
 untouched "pembaruan engine"
-on_franken "pembaruan engine"
+on_old_php "pembaruan engine"
+equals "variabel dan unit aplikasi setelah pembaruan engine" "$(app_files)" "$files"
 folders_closed "pembaruan engine"
 if [[ "$(main_pid app@panel)" != "$panel_pid" ]]; then fail "panel lama dimulai ulang padahal langkah panel dilewati"; fi
 for path in session overview "apps/$APP" "apps/$APP/env" "apps/$APP/logs" doors version checks runtimes jobs backup dns; do expect 200 GET "/api/$path"; done
@@ -370,7 +398,11 @@ sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 # Sesi dari panel lama masih berlaku.
 new_panel_works "pembaruan"
 untouched "pembaruan"
-on_franken "pembaruan"
+on_old_php "pembaruan"
+equals "variabel dan unit aplikasi setelah pembaruan" "$(app_files)" "$files"
+if sudo test -e "$DATABASES"; then fail "pembaruan membuat daftar database, padahal belum ada database"; fi
+expect 200 GET /api/databases
+equals "layanan database setelah pembaruan" "$(body '"\(.databases | length) \([.services[].state] | join(" "))"')" "0 absent absent"
 folders_closed "pembaruan"
 if [[ "$(main_pid app@panel)" == "$panel_pid" ]]; then fail "panel tidak dipasang ulang oleh pembaruan"; fi
 equals "sambungan setelah pembaruan" "$(connections)" "$connection"
@@ -426,7 +458,7 @@ equals "aplikasi yang menunggu dimulai ulang" "$(body '.pendingRestart | sort | 
 expect 200 POST "/api/apps/$PHP_APP/restart" '{}'
 APP_PID[$PHP_APP]="$(main_pid "app@$PHP_APP")"
 equals "yang dilihat $PHP_APP" "$(seen_by "$PHP_APP")" "$PHP_APP 0"
-on_franken "dimulai ulang"
+on_old_php "dimulai ulang"
 untouched "dimulai ulang"
 nightly_backup "dimulai ulang"
 ok "setelah dimulai ulang, $APP dan $PHP_APP tidak melihat aplikasi lain; $APP berjalan di slice ruang utama"
@@ -444,7 +476,7 @@ github_works "kembali ke $OLD_VERSION"
 ok "aplikasi tidak dimulai ulang oleh pemasangan; login, mulai ulang, deploy, dan GitHub bekerja di $OLD_VERSION"
 
 # --------------------------------------------------------------------------------------------------------------
-step "5. Perbarui lagi, dan pindahkan aplikasi PHP ke PHP-FPM"
+step "5. Perbarui lagi, lalu deploy aplikasi PHP"
 
 sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_panel_works "pembaruan kedua"
@@ -453,7 +485,7 @@ folders_closed "pembaruan kedua"
 equals "sambungan setelah pembaruan kedua" "$(connections)" "$connection"
 if [[ "$(sudo stat -c '%U:%G %a' /var/lib/shiplite/jobs)" != "root:root 700" ]]; then fail "folder pekerjaan tidak dibuat lagi"; fi
 if [[ "$(systemctl is-enabled shiplite-admin.socket)" != "enabled" ]]; then fail "shiplite-admin.socket tidak diaktifkan lagi"; fi
-on_franken "pembaruan kedua"
+on_old_php "pembaruan kedua"
 
 login "$ADMIN_USER" "$password"
 deploy_folder "$PHP_APP" php 1414141
@@ -467,7 +499,7 @@ deploy_folder "$PHP_APP" php 1515151
 remember "$PHP_APP" 1515151
 untouched "pemindahan ke PHP-FPM"
 nightly_backup "pemindahan ke PHP-FPM"
-ok "deploy berikutnya memakai PHP-FPM, FrankenPHP terhapus, dan rollback ke rilis buatan $OLD_VERSION berhasil"
+ok "deploy berikutnya memakai PHP-FPM, FrankenPHP tidak ada, dan rollback ke rilis buatan $OLD_VERSION berhasil"
 
 sudo shiplite register "$STOPPED_APP" > /dev/null
 deploy_folder "$STOPPED_APP" php 1616161
@@ -486,7 +518,26 @@ sudo shiplite remove "$STOPPED_APP" --purge <<< "$STOPPED_APP"
 ok "runtime update php memulai ulang $PHP_APP saja; $STOPPED_APP tetap berhenti"
 
 # --------------------------------------------------------------------------------------------------------------
-step "6. Buat ruang kedua, lalu kembali ke $OLD_VERSION"
+step "6. Buat database dan ruang kedua, lalu kembali ke $OLD_VERSION"
+
+for engine in mariadb postgres; do
+  expect 200 POST "/api/databases/services/$engine/install" '{"consent":true}'
+  job_ends "pemasangan $engine" ok 600
+done
+expect_with_code 200 POST /api/unlock "{\"app\":\"$PHP_APP\"}"
+# Service, name of the database, start of the names of its variables.
+for database in "mariadb notes DB" "postgres visits PG"; do
+  read -r engine name prefix <<< "$database"
+  expect 200 POST /api/databases "$(jq -nc --arg engine "$engine" --arg name "$name" --arg prefix "$prefix" --arg app "$PHP_APP" '{engine: $engine, name: $name, app: $app,
+    variables: [["HOST", "host"], ["PORT", "port"], ["DATABASE", "database"], ["USERNAME", "user"], ["PASSWORD", "password"]] | map({name: "\($prefix)_\(.[0])", part: .[1]})}')"
+  equals "$PHP_APP dengan $engine" "$(body '"\(.restart.ok) \(.database.links | length)"')" "true 1"
+done
+while read -r value; do add_secret "sandi database" "$value"; done < <(sudo cat "$DATABASES" | jq -r '.databases[].connection.password')
+curl -fsS --max-time 20 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/add" || fail "$PHP_APP tidak dapat menulis ke databasenya"
+remember "$PHP_APP" 1515151
+database_list="$(sudo sha256sum "$DATABASES")"
+databases_work "ditautkan"
+ok "$PHP_APP memakai MariaDB dan PostgreSQL yang dipasang dari panel"
 
 expect_with_code 200 POST /api/spaces "{\"name\":\"Dapur Citra\",\"member\":\"$MEMBER\"}"
 space="$(body .id)"
@@ -514,14 +565,19 @@ else
 fi
 go_back
 untouched "kembali ke $OLD_VERSION"
+databases_work "kembali ke $OLD_VERSION"
 old_release_works 6666666
+sudo systemctl restart postgresql mariadb
+wait_until 30 "database setelah layanannya dimulai ulang di $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/data"
+databases_work "layanannya dimulai ulang di $OLD_VERSION"
 # Its unit names only its own release and the PHP of the system, so it does not need the version that made it.
 expect 200 POST "/api/apps/$PHP_APP/restart" '{}'
 if [[ "$(main_pid "app@$PHP_APP")" == "${APP_PID[$PHP_APP]}" ]]; then fail "$PHP_APP tidak dimulai ulang di $OLD_VERSION"; fi
 wait_until 30 "$PHP_APP setelah dimulai ulang di $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/health"
 remember "$PHP_APP" 1515151
 on_fpm "dimulai ulang di $OLD_VERSION"
-ok "$PHP_APP tetap berjalan dengan PHP-FPM di $OLD_VERSION, juga sesudah dimulai ulang"
+databases_work "dimulai ulang di $OLD_VERSION"
+ok "$PHP_APP tetap berjalan dengan PHP-FPM dan kedua databasenya di $OLD_VERSION, juga sesudah dimulai ulang"
 expect 200 GET /api/users
 if [[ -n "$OLD_HAS_SPACES" ]]; then
   equals "akun di $OLD_VERSION" "$(body 'map(.username) | sort | join(" ")')" "$MEMBER $ADMIN_USER $SECOND_USER"
@@ -542,8 +598,19 @@ untouched "pembaruan ketiga"
 folders_closed "pembaruan ketiga"
 on_fpm "pembaruan ketiga"
 if sudo test -e /opt/runtimes/php; then fail "FrankenPHP yang dipasang lagi oleh $OLD_VERSION tidak dihapus oleh pembaruan"; fi
+databases_work "pembaruan ketiga"
 login "$ADMIN_USER" "$password"
 deploy_app 9999999
+expect 200 GET /api/databases
+equals "database di panel setelah pembaruan ketiga" "$(body '[.databases[] | "\(.engine) \(.name) \(.links[].app) \(.bytes > 0)"] | sort | join(", ")')" \
+  "mariadb notes $PHP_APP true, postgres visits $PHP_APP true"
+for id in $(body '.databases[].id'); do
+  expect 200 POST "/api/databases/$id/test" '{}'
+  equals "tes koneksi setelah pembaruan ketiga" "$(body '[.steps[].ok] | join(" ")')" "true true true true true"
+done
+deploy_folder "$PHP_APP" php 1717171
+remember "$PHP_APP" 1717171
+databases_work "deploy sesudah pembaruan ketiga"
 equals "sambungan setelah pembaruan ketiga" "$(connections)" "$connection"
 github_works "pembaruan ketiga"
 nightly_backup "pembaruan ketiga"

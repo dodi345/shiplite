@@ -4,6 +4,8 @@
 # manifest-check, env-set-many, checks, version, dns-status, dns-setup, dns-origin-plan, dns-test, dns-disconnect,
 # domain-mode, domain-check, github-start, github-finish, github-status, github-repos, github-inspect, github-runs,
 # github-disconnect, backup-status, backup-list, backup-header, backup-setup, backup-test, backup-disconnect,
+# db-test, db-services, db-overview, db-list, db-get, db-name, db-create, db-connect, db-link, db-unlink, db-update, db-limit,
+# db-reveal, db-forget,
 # runtime-list, space-list, space-domain-allow, space-domain-disallow, space-create, space-update, space-limits, space-usage,
 # space-move-plan, job-start, job-list, job-get, job-stop.
 # Setiap perubahan dicatat ke journald (journalctl -t shiplite-agent, sama dengan socket satunya).

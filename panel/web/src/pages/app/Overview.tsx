@@ -5,6 +5,7 @@ import { LineChart, niceMax, RangePicker, useRemote } from "../../chart";
 import { ago, bytes, isService, langLabel, limitBytes, sentence, uptimeText } from "../../format";
 import { useSession } from "../../session";
 import { Card, Empty, Notice, Pill } from "../../ui/controls";
+import { AppDatabases } from "../databases/AppDatabases";
 import { readDraft, recentFailure, setupPath } from "../new-app/draft";
 import { versionTitle } from "./actions";
 import { CommitCode } from "./Deployments";
@@ -111,7 +112,10 @@ export function OverviewTab({
         </Card>
         <History app={app} />
       </div>
-      <Facts app={app} />
+      <div>
+        <Facts app={app} />
+        {isService(app) && name !== "panel" && <AppDatabases app={name} frozen={frozen} />}
+      </div>
     </div>
   );
 }

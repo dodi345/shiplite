@@ -903,7 +903,7 @@ describe("draft of an app from a repository", () => {
   it("a reload continues with the same proposal and step", () => {
     const form = filled(formFrom(inspect(REPOS.laravel?.repo ?? {})));
     startDraft(form, [], repo);
-    expect(readDraft("toko")).toMatchObject({ form, repo, step: "variables" });
+    expect(readDraft("toko")).toMatchObject({ form, repo, step: "database" });
     saveStep("toko", "progress");
     expect(readDraft("toko")).toMatchObject({ form, repo, step: "progress" });
     expect(buildManifest(readDraft("toko")?.form ?? form)).toEqual(buildManifest(form));
@@ -933,7 +933,7 @@ describe("draft of an app from a repository", () => {
     // Another browser: only the server knows that the app is bound.
     expect(resumeStep(null, null, true)).toBe("progress");
     startDraft(filled(formFrom(inspect(REPOS.go?.repo ?? {}))), [], repo);
-    expect(resumeStep(readDraft("toko"), null, true)).toBe("variables");
+    expect(resumeStep(readDraft("toko"), null, true)).toBe("database");
     // Filled in by hand, and bound later with github-link.
     startDraft(filled({ ...defaultsFor("node"), name: "", domain: "" }));
     expect(resumeStep(readDraft("toko"), null, false)).toBe(2);

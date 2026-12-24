@@ -1,0 +1,1124 @@
+{
+  "recognition": [
+    {
+      "title": "Laravel with MySQL",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "APP_KEY=\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=toko\nDB_USERNAME=root\nDB_PASSWORD=example-not-a-password\nMAIL_PASSWORD=null\nREDIS_HOST=127.0.0.1\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "mysql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "Laravel writing mariadb",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "APP_KEY=\nDB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=toko\nDB_USERNAME=root\nDB_PASSWORD=example-not-a-password\nMAIL_PASSWORD=null\nREDIS_HOST=127.0.0.1\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "mariadb"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "Laravel with PostgreSQL",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "APP_KEY=\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_PORT=5432\nDB_DATABASE=toko\nDB_USERNAME=root\nDB_PASSWORD=example-not-a-password\nMAIL_PASSWORD=null\nREDIS_HOST=127.0.0.1\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "pgsql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "Laravel with a server engine and commented lines",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "DB_CONNECTION=mysql\n# DB_HOST=127.0.0.1\n# DB_PORT=3306\n# DB_DATABASE=toko\n# DB_USERNAME=root\n# DB_PASSWORD=\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "mysql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "Laravel with SQLite",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "DB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_DATABASE=laravel\n"
+      },
+      "expected": {
+        "engine": null,
+        "name": null,
+        "variables": [],
+        "evidence": "SQLite di .env.example"
+      }
+    },
+    {
+      "title": "Prisma",
+      "files": {
+        "package.json": "{\"dependencies\":{\"@prisma/client\":\"^6\"}}",
+        "prisma/schema.prisma": "generator client {\n  provider = \"prisma-client-js\"\n}\ndatasource db {\n  provider = \"postgresql\"\n  url      = env(\"DATABASE_URL\")\n  directUrl = env(\"DIRECT_URL\")\n}\n",
+        ".env.example": "DATABASE_URL=\"postgresql://app:example-not-a-password@localhost:5432/toko?schema=public\"\nDIRECT_URL=\"postgresql://app:example-not-a-password@localhost:5432/toko\"\nSHADOW_DATABASE_URL=postgresql://app@localhost:5432/toko_shadow\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgresql"
+          },
+          {
+            "name": "DIRECT_URL",
+            "part": "url",
+            "scheme": "postgresql"
+          }
+        ],
+        "evidence": "datasource di prisma/schema.prisma"
+      }
+    },
+    {
+      "title": "Prisma without an example",
+      "files": {
+        "package.json": "{\"dependencies\":{\"@prisma/client\":\"^6\"}}",
+        "prisma/schema.prisma": "datasource db {\n  provider = \"mysql\"\n  url = env(\"DATABASE_URL\")\n}\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "datasource di prisma/schema.prisma"
+      }
+    },
+    {
+      "title": "Prisma with SQLite",
+      "files": {
+        "package.json": "{\"dependencies\":{\"@prisma/client\":\"^6\"}}",
+        "prisma/schema.prisma": "datasource db {\n  provider = \"sqlite\"\n  url = env(\"DATABASE_URL\")\n}\n",
+        ".env.example": "DATABASE_URL=file:./dev.db\n"
+      },
+      "expected": {
+        "engine": null,
+        "name": null,
+        "variables": [],
+        "evidence": "SQLite di prisma/schema.prisma"
+      }
+    },
+    {
+      "title": "Django with DATABASE_URL",
+      "files": {
+        "manage.py": "",
+        "requirements.txt": "django==5.2\npsycopg[binary]==3.2\ndj-database-url\n",
+        ".env.example": "SECRET_KEY=\nDATABASE_URL=postgres://app:example-not-a-password@localhost/toko\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgres"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "SQLAlchemy with PyMySQL",
+      "files": {
+        "requirements.txt": "flask\nSQLAlchemy\nPyMySQL\n",
+        ".env.example": "DATABASE_URL=mysql+pymysql://app@localhost/toko\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "mysql+pymysql"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "PHP without a framework",
+      "files": {
+        "index.php": "<?php\n",
+        "koneksi.php": "<?php\n",
+        ".env.example": "MYSQL_HOST=localhost\nMYSQL_USER=root\nMYSQL_PASSWORD=\nMYSQL_DATABASE=toko\nMYSQL_ROOT_PASSWORD=example-not-a-password\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "MYSQL_HOST",
+            "part": "host"
+          },
+          {
+            "name": "MYSQL_USER",
+            "part": "user"
+          },
+          {
+            "name": "MYSQL_PASSWORD",
+            "part": "password"
+          },
+          {
+            "name": "MYSQL_DATABASE",
+            "part": "database"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "PHP with only composer extensions",
+      "files": {
+        "index.php": "<?php\n",
+        "composer.json": "{\"require\":{\"ext-mysqli\":\"*\"}}"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": null,
+        "variables": [
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "evidence": "pustaka ext-mysqli di composer.json"
+      }
+    },
+    {
+      "title": "Node with mysql2 and no example",
+      "files": {
+        "package.json": "{\"dependencies\":{\"express\":\"^5\",\"mysql2\":\"^3\"}}"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "pustaka mysql2 di package.json"
+      }
+    },
+    {
+      "title": "Node with pg and an example without database names",
+      "files": {
+        "package.json": "{\"dependencies\":{\"pg\":\"^8\"}}",
+        ".env.example": "PORT=3000\nREDIS_URL=redis://localhost:6379\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "pustaka pg di package.json"
+      }
+    },
+    {
+      "title": "Go",
+      "files": {
+        "go.mod": "module example.test/app\n\ngo 1.27\n\nrequire (\n\tgithub.com/jackc/pgx/v5 v5.7.0\n)\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "pustaka github.com/jackc/pgx di go.mod"
+      }
+    },
+    {
+      "title": "Rust with sqlx",
+      "files": {
+        "Cargo.toml": "[dependencies]\nsqlx = { version = \"0.8\", features = [\"runtime-tokio\", \"mysql\"] }\n"
+      },
+      "expected": {
+        "engine": "mysql",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "pustaka sqlx di Cargo.toml"
+      }
+    },
+    {
+      "title": "Ruby",
+      "files": {
+        "Gemfile": "source \"https://rubygems.org\"\ngem \"rails\"\ngem \"pg\"\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url"
+          }
+        ],
+        "evidence": "pustaka pg di Gemfile"
+      }
+    },
+    {
+      "title": "a second database is left alone",
+      "files": {
+        ".env.example": "DB_HOST=localhost\nDB_NAME=toko\nDB_USER=app\nDB_PASS=\nSECOND_DB_HOST=localhost\nSECOND_DB_NAME=laporan\nMYSQL_HOST=arsip.example.test\nMYSQL_DATABASE=arsip\nSECOND_DATABASE_URL=postgres://app@localhost/lain\n"
+      },
+      "expected": {
+        "engine": null,
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_NAME",
+            "part": "database"
+          },
+          {
+            "name": "DB_USER",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASS",
+            "part": "password"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "parts and address of the same database",
+      "files": {
+        "composer.json": "{\"require\":{\"laravel/framework\":\"^12.0\"}}",
+        ".env.example": "DB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_DATABASE=toko\nDATABASE_URL=postgres://app@db:5432/toko\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "pgsql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgres"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "parts and address of different databases",
+      "files": {
+        ".env.example": "DB_HOST=127.0.0.1\nDB_DATABASE=toko\nDATABASE_URL=postgres://app@localhost/lain\n"
+      },
+      "expected": {
+        "engine": null,
+        "name": "toko",
+        "variables": [
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    },
+    {
+      "title": "names that are not a database",
+      "files": {
+        ".env.example": "APP_KEY=\nMAIL_PASSWORD=example-not-a-password\nREDIS_URL=redis://localhost\nDB_FOREIGN_KEYS=true\nMONGODB_URI=mongodb://localhost/toko\n"
+      },
+      "expected": {
+        "engine": null,
+        "name": null,
+        "variables": [],
+        "evidence": null
+      }
+    },
+    {
+      "title": "a database name that cannot be used stays empty",
+      "files": {
+        ".env.example": "DATABASE_URL=postgres://app@localhost:5432/${DB_NAME}\n"
+      },
+      "expected": {
+        "engine": "postgres",
+        "name": null,
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgres"
+          }
+        ],
+        "evidence": "variabel database di .env.example"
+      }
+    }
+  ],
+  "names": [
+    {
+      "name": "DB_CONNECTION",
+      "part": "connection"
+    },
+    {
+      "name": "DB_HOST",
+      "part": "host"
+    },
+    {
+      "name": "DB_PORT",
+      "part": "port"
+    },
+    {
+      "name": "DB_DATABASE",
+      "part": "database"
+    },
+    {
+      "name": "DB_NAME",
+      "part": "database"
+    },
+    {
+      "name": "DB_USERNAME",
+      "part": "user"
+    },
+    {
+      "name": "DB_USER",
+      "part": "user"
+    },
+    {
+      "name": "DB_PASSWORD",
+      "part": "password"
+    },
+    {
+      "name": "DB_PASS",
+      "part": "password"
+    },
+    {
+      "name": "DATABASE_URL",
+      "part": "url"
+    },
+    {
+      "name": "DB_URL",
+      "part": "url"
+    },
+    {
+      "name": "DATABASE_HOST",
+      "part": "host"
+    },
+    {
+      "name": "DATABASE_NAME",
+      "part": "database"
+    },
+    {
+      "name": "DBHOST",
+      "part": "host"
+    },
+    {
+      "name": "db_host",
+      "part": "host"
+    },
+    {
+      "name": "MYSQL_HOST",
+      "part": "host"
+    },
+    {
+      "name": "MYSQL_PORT",
+      "part": "port"
+    },
+    {
+      "name": "MYSQL_DATABASE",
+      "part": "database"
+    },
+    {
+      "name": "MYSQL_DB",
+      "part": "database"
+    },
+    {
+      "name": "MYSQL_USER",
+      "part": "user"
+    },
+    {
+      "name": "MYSQL_PASSWORD",
+      "part": "password"
+    },
+    {
+      "name": "MARIADB_HOST",
+      "part": "host"
+    },
+    {
+      "name": "MYSQL_URL",
+      "part": "url"
+    },
+    {
+      "name": "POSTGRES_HOST",
+      "part": "host"
+    },
+    {
+      "name": "POSTGRES_DB",
+      "part": "database"
+    },
+    {
+      "name": "POSTGRES_USER",
+      "part": "user"
+    },
+    {
+      "name": "POSTGRES_PASSWORD",
+      "part": "password"
+    },
+    {
+      "name": "POSTGRES_URL",
+      "part": "url"
+    },
+    {
+      "name": "PGHOST",
+      "part": "host"
+    },
+    {
+      "name": "PGPORT",
+      "part": "port"
+    },
+    {
+      "name": "PGDATABASE",
+      "part": "database"
+    },
+    {
+      "name": "PGUSER",
+      "part": "user"
+    },
+    {
+      "name": "PGPASSWORD",
+      "part": "password"
+    },
+    {
+      "name": "MAIL_PASSWORD",
+      "part": null
+    },
+    {
+      "name": "MAIL_HOST",
+      "part": null
+    },
+    {
+      "name": "REDIS_URL",
+      "part": null
+    },
+    {
+      "name": "REDIS_HOST",
+      "part": null
+    },
+    {
+      "name": "REDIS_PASSWORD",
+      "part": null
+    },
+    {
+      "name": "APP_KEY",
+      "part": null
+    },
+    {
+      "name": "APP_URL",
+      "part": null
+    },
+    {
+      "name": "DB_FOREIGN_KEYS",
+      "part": null
+    },
+    {
+      "name": "DB_PREFIX",
+      "part": null
+    },
+    {
+      "name": "DB_CHARSET",
+      "part": null
+    },
+    {
+      "name": "DB_ROOT_PASSWORD",
+      "part": null
+    },
+    {
+      "name": "MYSQL_ROOT_PASSWORD",
+      "part": null
+    },
+    {
+      "name": "MONGODB_URI",
+      "part": null
+    },
+    {
+      "name": "SECOND_DB_HOST",
+      "part": null
+    },
+    {
+      "name": "DB_HOST_TEST",
+      "part": null
+    },
+    {
+      "name": "USER",
+      "part": null
+    },
+    {
+      "name": "PASSWORD",
+      "part": null
+    },
+    {
+      "name": "HOST",
+      "part": null
+    },
+    {
+      "name": "PORT",
+      "part": null
+    },
+    {
+      "name": "DATABASE",
+      "part": null
+    }
+  ],
+  "pastes": [
+    {
+      "title": "Laravel",
+      "env": {
+        "APP_NAME": "Toko",
+        "DB_CONNECTION": "mysql",
+        "DB_HOST": "127.0.0.1",
+        "DB_PORT": "3306",
+        "DB_DATABASE": "toko",
+        "DB_USERNAME": "root",
+        "DB_PASSWORD": "fake-password",
+        "MAIL_PASSWORD": "fake-mail"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "mysql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "connection": {
+          "host": "127.0.0.1",
+          "port": 3306,
+          "database": "toko",
+          "user": "root",
+          "password": "fake-password"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": [
+        "APP_NAME",
+        "MAIL_PASSWORD"
+      ]
+    },
+    {
+      "title": "Prisma",
+      "env": {
+        "DATABASE_URL": "postgresql://app:fake-password@db.example.test:5432/toko?schema=public",
+        "NEXT_PUBLIC_URL": "https://app.example.test"
+      },
+      "database": {
+        "engine": "postgres",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgresql"
+          }
+        ],
+        "connection": {
+          "host": "db.example.test",
+          "port": 5432,
+          "database": "toko",
+          "user": "app",
+          "password": "fake-password",
+          "options": "schema=public"
+        },
+        "local": false,
+        "conflict": false
+      },
+      "rest": [
+        "NEXT_PUBLIC_URL"
+      ]
+    },
+    {
+      "title": "Django",
+      "env": {
+        "SECRET_KEY": "fake-secret",
+        "DATABASE_URL": "postgres://app:fake-password@localhost/toko"
+      },
+      "database": {
+        "engine": "postgres",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgres"
+          }
+        ],
+        "connection": {
+          "host": "localhost",
+          "database": "toko",
+          "user": "app",
+          "password": "fake-password"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": [
+        "SECRET_KEY"
+      ]
+    },
+    {
+      "title": "PHP without a framework",
+      "env": {
+        "MYSQL_HOST": "localhost",
+        "MYSQL_USER": "toko",
+        "MYSQL_PASSWORD": "fake-password",
+        "MYSQL_DATABASE": "toko",
+        "SITE_TITLE": "Toko"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "MYSQL_HOST",
+            "part": "host"
+          },
+          {
+            "name": "MYSQL_USER",
+            "part": "user"
+          },
+          {
+            "name": "MYSQL_PASSWORD",
+            "part": "password"
+          },
+          {
+            "name": "MYSQL_DATABASE",
+            "part": "database"
+          }
+        ],
+        "connection": {
+          "host": "localhost",
+          "user": "toko",
+          "password": "fake-password",
+          "database": "toko"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": [
+        "SITE_TITLE"
+      ]
+    },
+    {
+      "title": "parts and address that differ",
+      "env": {
+        "DB_CONNECTION": "mysql",
+        "DB_HOST": "127.0.0.1",
+        "DB_DATABASE": "toko",
+        "DB_USERNAME": "app",
+        "DB_PASSWORD": "fake-password",
+        "DATABASE_URL": "mysql://app:fake-other@db.example.test/arsip"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection",
+            "scheme": "mysql"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          },
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "mysql"
+          }
+        ],
+        "connection": {
+          "host": "127.0.0.1",
+          "database": "toko",
+          "user": "app",
+          "password": "fake-password"
+        },
+        "local": true,
+        "conflict": true
+      },
+      "rest": []
+    },
+    {
+      "title": "nothing of a database",
+      "env": {
+        "MAIL_PASSWORD": "fake-mail",
+        "REDIS_URL": "redis://localhost:6379",
+        "MONGODB_URI": "mongodb://localhost/toko"
+      },
+      "database": null,
+      "rest": [
+        "MAIL_PASSWORD",
+        "REDIS_URL",
+        "MONGODB_URI"
+      ]
+    },
+    {
+      "title": "docker host name mysql",
+      "env": {
+        "DB_HOST": "mysql",
+        "DB_PORT": "3306",
+        "DB_DATABASE": "toko",
+        "DB_USERNAME": "sail",
+        "DB_PASSWORD": "fake-password"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_PORT",
+            "part": "port"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          },
+          {
+            "name": "DB_USERNAME",
+            "part": "user"
+          },
+          {
+            "name": "DB_PASSWORD",
+            "part": "password"
+          }
+        ],
+        "connection": {
+          "host": "mysql",
+          "port": 3306,
+          "database": "toko",
+          "user": "sail",
+          "password": "fake-password"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": []
+    },
+    {
+      "title": "docker host name db",
+      "env": {
+        "DATABASE_URL": "postgres://app:fake-password@db:5432/toko"
+      },
+      "database": {
+        "engine": "postgres",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgres"
+          }
+        ],
+        "connection": {
+          "host": "db",
+          "port": 5432,
+          "database": "toko",
+          "user": "app",
+          "password": "fake-password"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": []
+    },
+    {
+      "title": "outside address with an encoded password",
+      "env": {
+        "DATABASE_URL": "postgresql://postgres.ref:fake%40pa%2Fss%23%25@pooler.example.test:6543/postgres?sslmode=require"
+      },
+      "database": {
+        "engine": "postgres",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "postgresql"
+          }
+        ],
+        "connection": {
+          "host": "pooler.example.test",
+          "port": 6543,
+          "database": "postgres",
+          "user": "postgres.ref",
+          "password": "fake@pa/ss#%",
+          "options": "sslmode=require"
+        },
+        "local": false,
+        "conflict": false
+      },
+      "rest": []
+    },
+    {
+      "title": "scheme in capitals",
+      "env": {
+        "DATABASE_URL": "MySQL://app:fake-password@db.example.test/toko"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "DATABASE_URL",
+            "part": "url",
+            "scheme": "mysql"
+          }
+        ],
+        "connection": {
+          "host": "db.example.test",
+          "database": "toko",
+          "user": "app",
+          "password": "fake-password"
+        },
+        "local": false,
+        "conflict": false
+      },
+      "rest": []
+    },
+    {
+      "title": "a driver that no link accepts is left out",
+      "env": {
+        "DB_CONNECTION": "mysql+(own driver)",
+        "DB_HOST": "localhost",
+        "DB_DATABASE": "toko"
+      },
+      "database": {
+        "engine": "mysql",
+        "variables": [
+          {
+            "name": "DB_CONNECTION",
+            "part": "connection"
+          },
+          {
+            "name": "DB_HOST",
+            "part": "host"
+          },
+          {
+            "name": "DB_DATABASE",
+            "part": "database"
+          }
+        ],
+        "connection": {
+          "host": "localhost",
+          "database": "toko"
+        },
+        "local": true,
+        "conflict": false
+      },
+      "rest": []
+    }
+  ]
+}

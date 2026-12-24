@@ -217,11 +217,45 @@ export function parseAnswer<T>(schema: z.ZodType<T>, answer: unknown): T {
 /** Nilai yang lebih pendek tidak disamarkan: menyamarkan "80" atau "true" merusak pesan tanpa melindungi apa pun. */
 const MIN_SECRET_LENGTH = 6;
 
+const HIDDEN_REASON = "Keterangan dari server disembunyikan karena memuat kata sandi.";
+
+/** Options of an address whose value is a password, such as sslpassword. */
+const PASSWORD_OPTION = /pass|pwd|secret/i;
+const decoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+/** The values of the password options in a query, as written and as meant. */
+const optionSecrets = (query: string): string[] =>
+  query.split("&").flatMap((option) => {
+    const [name = "", ...rest] = option.split("=");
+    const value = rest.join("=");
+    return PASSWORD_OPTION.test(decoded(name)) ? [value, decoded(value)] : [];
+  });
+
+/** The password of a database connection in every form it was given; also one that is too short to be masked. */
+function connectionSecrets(request: AgentRequest): string[] {
+  const { connection } = request as {
+    connection?: { password?: string; url?: string; options?: string };
+  };
+  if (connection === undefined) return [];
+  const { password = "", url = "", options = "" } = connection;
+  const inUrl = URL.canParse(url) ? new URL(url).password : "";
+  const [, query = ""] = /\?([^#]*)/.exec(url) ?? [];
+  const inOptions = [...optionSecrets(options), ...optionSecrets(query)];
+  return [password, url, inUrl, decoded(inUrl), ...inOptions].filter((text) => text !== "");
+}
+
 /**
  * Pesan agent tanpa nilai rahasia yang ada di permintaannya: token, kunci penyimpanan, kunci berkas, nilai env, serta
  * `code` dan `state` dari GitHub.
  */
 function maskSecrets(message: string, request: AgentRequest): string {
+  // Not masked piece by piece: the reason is dropped as a whole, whatever the length of the password.
+  if (connectionSecrets(request).some((secret) => message.includes(secret))) return HIDDEN_REASON;
   const { token, storage, fileKey, values, name, code, state } = request as {
     token?: string;
     code?: string;
@@ -320,7 +354,9 @@ export function createTools(deps: PanelDeps) {
         return reach(c);
       case "space": {
         const spaces = reach(c);
-        const withPanel = LIST_OPS.has(request.op) || request.name === "panel";
+        // With the other operations `name` is an app; with these it is the name of a database.
+        const ofApp = !request.op.startsWith("db-") && request.name === "panel";
+        const withPanel = LIST_OPS.has(request.op) || ofApp;
         return withPanel ? spaces : [c.get("space")];
       }
       default:
@@ -591,10 +627,12 @@ export function createTools(deps: PanelDeps) {
           readList([...new Set([...spaces, ...accessOf(c).spaces])]),
           isManager(c) ? readList("*") : [],
         ]);
-        const known = new Set(server.map(({ id }) => id));
+        // Only the jobs taken from it: with one space left, "*" is answered with all jobs.
+        const serverJobs = server.filter(isServerJob);
+        const known = new Set(serverJobs.map(({ id }) => id));
         return [
           ...own.filter((job) => !known.has(job.id) && (!isServerJob(job) || isOwnMove(c, job))),
-          ...server.filter(isServerJob),
+          ...serverJobs,
         ]
           .filter(visible)
           .sort((a, b) => Date.parse(String(b.startedAt)) - Date.parse(String(a.startedAt)));
@@ -640,6 +678,9 @@ export function createTools(deps: PanelDeps) {
     async setDomainModes(c: PanelContext, modes: DomainDns[]): Promise<void> {
       for (const dns of modes) await setDomainMode(c, dns);
     },
+
+    /** A text of the agent without the secrets of its request; for what an answer says about a failure. */
+    maskSecrets,
 
     /** Ubah variabel lewat agent; hanya hasil mulai ulangnya yang dikembalikan. */
     async changeEnv(

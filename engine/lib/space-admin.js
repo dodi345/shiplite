@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import { readBackupState, withBackupLock } from "./backup.js";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
+import { databasesOfApp } from "./databases.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { moveModes, movingModes } from "./dns-modes.js";
 import { findZone, readDnsConfig } from "./dns.js";
@@ -183,13 +184,19 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
   const manifest = readActiveManifest(ctx.paths, app);
   const deployed = fs.lstatSync(appPaths(ctx.paths, app).current, { throwIfNoEntry: false }) !== undefined;
   if (deployed && manifest === null) throw new MoveError("deploy.json aplikasi ini tidak dapat dibaca, jadi domainnya tidak diketahui; deploy ulang aplikasinya, lalu coba lagi");
-  // An app that is there already passed the checks below.
+  const source = sourcePaths(ctx.paths, route.from);
+  // An app that is there already passed the checks below. Links are made with the lock of the app, which moveApp holds.
+  if (!route.resumed && source !== null) {
+    const databases = await orRefuse("daftar database ruang asal tidak dapat dibaca; hubungi pengelola server", async () => databasesOfApp(source, app));
+    if (databases.length > 0) {
+      throw new MoveError("aplikasi ini tertaut ke database, dan database belum dapat ikut pindah ke ruang lain. Lepas aplikasi ini dari databasenya di halaman Database ruang asal, lalu pindahkan sekali lagi");
+    }
+  }
   if (!route.resumed) checkDomains(target.paths, manifest);
   const { repo } = readAppOrigin(ctx.paths, app);
   const repoState = repo === null ? "none" : route.resumed || (await opensRepo(target, repo.id)) ? "kept" : "unlinked";
   const domains = await domainModes(target, route.from, manifest?.domains ?? []);
   const diskOk = route.resumed || (await orRefuse("pemakaian disk tidak dapat diukur; coba lagi nanti", () => fitsDisk(ctx, to, app, { fresh })));
-  const source = sourcePaths(ctx.paths, route.from);
   const backups = source !== null && (readBackupState(source).apps[app]?.lastSuccessAt ?? null) !== null ? "kept-at-old" : "none";
 
   const agent = usesAgent(ctx, app);

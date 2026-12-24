@@ -15,6 +15,20 @@ const STORAGE = {
   secretAccessKey: "SECRETaccessRAHASIA0001",
 };
 
+const CONNECTION = {
+  engine: "postgres",
+  host: "db.example.com",
+  port: 5432,
+  database: "toko",
+  user: "toko",
+  password: "sandi-rahasia",
+  tls: "verify",
+  ca: null,
+  options: "",
+};
+const VARIABLES = [{ name: "DATABASE_URL", part: "url" }];
+const DB = "/api/databases/dtoko0001";
+
 type Row = {
   scope: Scope;
   /** The request, about the space TOKO and its app "kedai". */
@@ -136,6 +150,52 @@ const MATRIX: Record<string, Row> = {
     path: ({ jobIds }) => `/api/jobs/${jobIds.toko}/stop`,
   },
 
+  "GET /api/databases": { scope: "space" },
+  "GET /api/databases/overview": { scope: "manager" },
+  "GET /api/databases/name": {
+    scope: "space",
+    path: "/api/databases/name?engine=postgres&name=toko",
+  },
+  "POST /api/databases": {
+    scope: "space",
+    body: { engine: "postgres", name: "baru", app: "kedai", variables: VARIABLES },
+  },
+  "POST /api/databases/connect": {
+    scope: "space",
+    body: { name: "lama", connection: CONNECTION, backup: false },
+  },
+  "POST /api/databases/test": { scope: "space", body: { connection: CONNECTION } },
+  "POST /api/databases/tools": { scope: "space", body: { tool: "mariadb-client" } },
+  "POST /api/databases/services/:engine/install": {
+    scope: "manager",
+    path: "/api/databases/services/postgres/install",
+    body: { consent: false },
+  },
+  "POST /api/databases/services/:engine/uninstall": {
+    scope: "manager",
+    path: "/api/databases/services/postgres/uninstall",
+  },
+  "GET /api/databases/:id": { scope: "space", path: DB },
+  "PATCH /api/databases/:id": { scope: "space", path: DB, body: { name: "lain" } },
+  "POST /api/databases/:id/test": { scope: "space", path: `${DB}/test` },
+  "POST /api/databases/:id/links": {
+    scope: "space",
+    path: `${DB}/links`,
+    body: { app: "kedai", variables: VARIABLES },
+  },
+  "DELETE /api/databases/:id/links/:app": {
+    scope: "space",
+    path: `${DB}/links/kedai`,
+    body: { keepValues: true },
+  },
+  "POST /api/databases/:id/reveal": { scope: "space", path: `${DB}/reveal` },
+  "POST /api/databases/:id/limit": { scope: "manager", path: `${DB}/limit`, body: { limit: 10 } },
+  "POST /api/databases/:id/forget": { scope: "space", path: `${DB}/forget` },
+  "POST /api/databases/:id/remove": {
+    scope: "space",
+    path: `${DB}/remove`,
+    body: { name: "toko", withoutBackup: true },
+  },
   "GET /api/metrics/server": { scope: "manager", path: "/api/metrics/server?range=24h" },
   "POST /api/alerts/test": { scope: "manager", ok: 400 },
   "GET /api/doors": { scope: "manager" },

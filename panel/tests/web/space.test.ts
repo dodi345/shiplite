@@ -26,7 +26,7 @@ import { OverviewProvider } from "../../web/src/overview";
 import { appStatus, isRunning } from "../../web/src/pages/app/status";
 import { ActiveSpacePages, MenuPages, SpacePages } from "../../web/src/pages/guards";
 import { SessionProvider } from "../../web/src/session";
-import { Shell } from "../../web/src/ui/shell";
+import { Shell, splitMenu } from "../../web/src/ui/shell";
 
 // Reads the theme from the browser.
 vi.mock("../../web/src/ui/theme", () => ({ ThemeButton: () => null }));
@@ -51,10 +51,11 @@ const labels = (of: Session, group: string) =>
     .map(({ label }) => label);
 
 describe("menuFor", () => {
-  it("one space looks exactly like 0.5", () => {
+  it("one space looks like 0.5, with Database", () => {
     expect(menuFor(session()).map(({ to, label }) => [to, label])).toEqual([
       ["/", "Aplikasi"],
       ["/domains", "Domain"],
+      ["/databases", "Database"],
       ["/backups", "Cadangan"],
       ["/activity", "Aktivitas"],
       ["/server", "Kondisi server"],
@@ -63,7 +64,13 @@ describe("menuFor", () => {
       ["/settings", "Pengaturan"],
       ["/guide", "Panduan"],
     ]);
-    expect(labels(session(), "main")).toEqual(["Aplikasi", "Domain", "Cadangan", "Aktivitas"]);
+    expect(labels(session(), "main")).toEqual([
+      "Aplikasi",
+      "Domain",
+      "Database",
+      "Cadangan",
+      "Aktivitas",
+    ]);
     expect(JSON.stringify(menuFor(session()))).not.toMatch(/ruang/i);
   });
 
@@ -73,6 +80,7 @@ describe("menuFor", () => {
     expect(labels(member, "main")).toEqual([
       "Aplikasi",
       "Domain",
+      "Database",
       "Cadangan",
       "Aktivitas",
       "Sambungan",
@@ -91,6 +99,12 @@ describe("menuFor", () => {
       "Panduan",
     ]);
     expect(labels(manager, "main")).toContain("Pemakaian");
+  });
+
+  it("the bar of a phone keeps Aktivitas, which shows the alerts; Database is on the Lainnya page", () => {
+    const { bar, more } = splitMenu(menuFor(session()));
+    expect(bar.map(({ label }) => label)).toEqual(["Aplikasi", "Domain", "Cadangan", "Aktivitas"]);
+    expect(more[0]?.label).toBe("Database");
   });
 
   it("an account without a space gets no pages of a space", () => {
@@ -230,6 +244,8 @@ describe("the active space", () => {
     for (const address of ["/apps/toko", "/apps/toko/env", "/backups/toko", "/apps/new?app=toko"])
       expect(placeAfterSwitch(address), address).toBe("/");
     expect(placeAfterSwitch("/apps/new?repo=101")).toBe("/apps/new");
+    expect(placeAfterSwitch("/databases/dabcd1234/settings")).toBe("/databases");
+    expect(placeAfterSwitch("/databases")).toBeNull();
     expect(placeAfterSwitch("/activity/jobs?job=20261222080000-bbb222")).toBe("/activity/jobs");
     for (const address of ["/", "/domains", "/backups", "/connections/storage", "/usage"])
       expect(placeAfterSwitch(address), address).toBeNull();

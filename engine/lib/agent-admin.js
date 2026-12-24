@@ -14,8 +14,12 @@ import { BackupError, listBackups } from "./backup.js";
 import { backupHeader, backupOverview, disconnectStorage, openStorage, saveStorage, testStoredStorage } from "./backup-admin.js";
 import { BackupKeyError } from "./backup-crypto.js";
 import { CloudflareError } from "./cloudflare.js";
+import * as databases from "./db-admin.js";
+import { testConnection } from "./db-probe.js";
+import { readConnection } from "./db-run.js";
 import { dnsStatusView, isIpv4, readDnsConfig } from "./dns.js";
 import { checkAppDomain, disconnectDns, originPlan, saveDnsConfig, testDnsToken, testStoredToken } from "./dns-admin.js";
+import { services, serviceView } from "./db-service.js";
 import { setDnsMode } from "./dns-modes.js";
 import { runNamedChecks, versionInfo } from "./doctor.js";
 import { envValueProblem, setEnvValue, unsetEnvValue } from "./envfile.js";
@@ -31,7 +35,7 @@ import { latestNodeVersions, listRuntimes } from "./runtime-install.js";
 import { planMove } from "./space-admin.js";
 import { allowDomain, disallowDomain } from "./space-domains.js";
 import { oldestBackup, readSpaceUsage, serverTotals, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
-import { allowedDomains, appsOf, createSpace, MAIN_SPACE, ownerOf, PANEL_SPACE, readSpaces, setLimits, updateSpace } from "./spaces.js";
+import { allowedDomains, appsOf, createSpace, MAIN_SPACE, ownerOf, PANEL_SPACE, readSpaces, requireActive, setLimits, updateSpace } from "./spaces.js";
 import { S3Error } from "./s3.js";
 import { CommandError } from "./system.js";
 
@@ -159,6 +163,13 @@ function textOf(req, field) {
   const value = req[field];
   if (typeof value !== "string" || value === "") throw new AgentError(`${field} wajib diisi`);
   return value;
+}
+
+/** What a request about a database says about an app. @param {Request} req @param {string} actor */
+function linkOf(req, actor) {
+  const { app, variables, replace = false } = req;
+  if (typeof replace !== "boolean") throw new AgentError("replace harus true atau false");
+  return { app, variables, replace, actor };
 }
 
 /** @type {Record<string, (ctx: ScopedContext, req: Request, actor: string) => unknown>} */
@@ -316,6 +327,82 @@ const HANDLERS = {
     return { ok: true };
   },
 
+  // RAM numbers and counts are for managers (db-overview).
+  "db-services": (ctx) => ({ services: services(ctx).map(serviceView) }),
+
+  // A stored database, or a connection that is not stored yet. In a frozen space no app runs, so nothing is reached from it.
+  "db-test": (ctx, req) => {
+    const space = spaceName(ctx);
+    if ((req.id === undefined) === (req.connection === undefined)) throw new AgentError("isi id atau connection, salah satu");
+    const connection = req.id === undefined ? readConnection(req.connection) : databases.requireReady(ctx, textOf(req, "id")).connection;
+    requireActive(ctx.paths, space);
+    return testConnection(ctx, space, connection);
+  },
+
+  "db-overview": (ctx) => databases.overview(ctx),
+
+  "db-list": (ctx) => ({ databases: databases.list(ctx) }),
+
+  "db-get": (ctx, req) => databases.get(ctx, textOf(req, "id")),
+
+  "db-name": (ctx, req) => ({ database: databases.realName(ctx, req.engine, textOf(req, "name")) }),
+
+  "db-create": async (ctx, req, actor) => {
+    const changed = await databases.createFor(ctx, { engine: req.engine, name: req.name, ...linkOf(req, actor) });
+    agentLog(ctx, `db-create ${changed.database.name} (${changed.database.id})`, actor);
+    return changed;
+  },
+
+  "db-connect": async (ctx, req, actor) => {
+    const { name, connection, backup } = req;
+    const changed = await databases.connectExisting(ctx, { name, connection, backup, ...linkOf(req, actor) });
+    agentLog(ctx, `db-connect ${changed.database.name} (${changed.database.id})`, actor);
+    return changed;
+  },
+
+  "db-link": async (ctx, req, actor) => {
+    const { app, variables, ...opts } = linkOf(req, actor);
+    const changed = await databases.link(ctx, textOf(req, "id"), app, variables, opts);
+    agentLog(ctx, `db-link ${changed.database.name} (${changed.database.id}) ${app}`, actor);
+    return changed;
+  },
+
+  "db-unlink": async (ctx, req, actor) => {
+    const { keepValues } = req;
+    if (typeof keepValues !== "boolean") throw new AgentError("keepValues harus true atau false");
+    const app = textOf(req, "app");
+    const changed = await databases.unlink(ctx, textOf(req, "id"), app, { keepValues, actor });
+    agentLog(ctx, `db-unlink ${changed.database.name} (${changed.database.id}) ${app}`, actor);
+    return changed;
+  },
+
+  "db-update": async (ctx, req, actor) => {
+    const view = await databases.update(ctx, textOf(req, "id"), { name: req.name, backup: req.backup });
+    agentLog(ctx, `db-update ${view.name} (${view.id})`, actor);
+    return view;
+  },
+
+  "db-limit": async (ctx, req, actor) => {
+    const view = await databases.limit(ctx, textOf(req, "id"), req.limit);
+    agentLog(ctx, `db-limit ${view.name} (${view.id}) ${view.connectionLimit}`, actor);
+    return view;
+  },
+
+  // The only answer with a password; the panel asks for a 2FA code first.
+  "db-reveal": (ctx, req, actor) => {
+    const { id, name } = databases.get(ctx, textOf(req, "id"));
+    const revealed = databases.reveal(ctx, id);
+    agentLog(ctx, `db-reveal ${name} (${id})`, actor);
+    return revealed;
+  },
+
+  "db-forget": async (ctx, req, actor) => {
+    const { id, name } = databases.get(ctx, textOf(req, "id"));
+    const left = await databases.forget(ctx, id);
+    agentLog(ctx, `db-forget ${name} (${id})`, actor);
+    return { ok: true, ...(left !== null && { note: left }) };
+  },
+
   "runtime-list": async (ctx) => {
     const runtimes = listRuntimes(ctx);
     const majors = runtimes.flatMap(({ spec }) => (spec.lang === "node" && spec.version !== null ? [spec.version] : []));
@@ -440,14 +527,39 @@ export function pruneQuietly(ctx) {
 export const isExpected = (error) =>
   [DeployError, RuntimeError, BackupError, BackupKeyError, S3Error, CloudflareError, CommandError].some((type) => error instanceof type);
 
+/** @param {string} text */
+function decodedOrSame(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Passwords in a request about a database. An address may be one that cannot be read, with an "@" in its password, so
+ * every part that could be the password counts.
+ * @param {any} connection
+ * @returns {unknown[]}
+ */
+function connectionSecrets(connection) {
+  const { password, url } = connection ?? {};
+  if (typeof url !== "string") return [password];
+  const start = /^[^:]*:\/\/[^:]*:/.exec(url)?.[0].length ?? url.length;
+  const rest = url.slice(start, start + MAX_ENV_BYTES);
+  const ends = [...rest.matchAll(/@/g)].slice(0, 20).map(({ index }) => rest.slice(0, index));
+  const options = [...url.matchAll(/[?&][^?=&]*(?:password|passwd|pwd)=([^&#]*)/gi)].map(([, value = ""]) => value);
+  return [password, url, ...[...ends, ...options].flatMap((text) => [text, decodedOrSame(text)])];
+}
+
 /**
  * Pengaman terakhir: buang nilai rahasia milik permintaan ini dari sebuah pesan error.
  * @param {string} message
  * @param {unknown} request
  */
 export function maskSecrets(message, request) {
-  const { token, fileKey, value, values, storage, code, state } = /** @type {Record<string, any>} */ (request ?? {});
-  return [token, fileKey, value, code, state, storage?.secretAccessKey, ...Object.values(values ?? {})]
+  const { token, fileKey, value, values, storage, code, state, connection } = /** @type {Record<string, any>} */ (request ?? {});
+  return [token, fileKey, value, code, state, storage?.secretAccessKey, ...connectionSecrets(connection), ...Object.values(values ?? {})]
     .filter((secret) => typeof secret === "string")
     .map((secret) => secret.trim())
     .filter((secret) => secret.length >= MIN_SECRET_LENGTH)

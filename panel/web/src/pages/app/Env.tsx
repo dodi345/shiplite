@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { getEnv, type RestartResult, removeEnv, saveEnv, unlockApp } from "../../api";
+import { type EnvKeys, getEnv, type RestartResult, removeEnv, saveEnv, unlockApp } from "../../api";
 import { sentence } from "../../format";
+import { IconLock } from "../../icons";
 import { ActionProblem } from "../../lib/action-problem";
 import { answerLost } from "../../lib/backup-outcome";
 import { type DotenvProblem, envNameProblem, parseDotenv } from "../../lib/dotenv";
@@ -57,7 +58,7 @@ export function useChange(app: string, reload: () => void, onSaved = reload, qui
   return async (
     { code, signal }: RunInput,
     done: string,
-    request: () => Promise<{ restart: RestartResult }>,
+    request: () => Promise<{ restart: RestartResult | null }>,
   ) => {
     if (code) await unlessClosed(signal, unlockApp(app, code));
     const { restart } = await request().catch((error: unknown) => {
@@ -69,6 +70,11 @@ export function useChange(app: string, reload: () => void, onSaved = reload, qui
         { unsure: true },
       );
     });
+    // No variable changed, so the app went on running.
+    if (restart === null) {
+      if (!quiet) toast.show({ tone: "ok", title: done });
+      return onSaved();
+    }
     const reason = sentence(restart.error);
     // Dilempar supaya dialog tetap terbuka bersama isiannya, untuk diperbaiki.
     if (restart.reverted)
@@ -118,6 +124,7 @@ function Variables({
     onChanged();
   };
   const close = () => setOpen(null);
+  const locked = env?.locked ?? {};
   const rows = env
     ? [
         // Variabel wajib yang ada tetapi kosong juga disebut di `missing`: cukup satu baris, dan tetap dapat dihapus.
@@ -168,6 +175,7 @@ function Variables({
           <Paste
             app={app}
             keys={env.keys}
+            locked={locked}
             unlocked={unlocked}
             deployed={deployed}
             reload={changed}
@@ -200,36 +208,50 @@ function Variables({
         )}
         {rows.length > 0 && (
           <ul className="list app-env">
-            {rows.map(({ key, filled, exists }) => (
-              <li key={key}>
-                <div className="app-entry">
-                  <code>{key}</code>
-                  <span className="dim sm-t">
-                    {filled ? "Nilai disembunyikan" : "Wajib menurut deploy.json"}
-                  </span>
-                </div>
-                {!filled && <Pill status="warn">Belum diisi</Pill>}
-                <div className="acts">
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => setOpen({ kind: "set", name: key, replaces: filled })}
-                  >
-                    {filled ? "Ganti" : "Isi"}
-                    <span className="sr-only"> {key}</span>
-                  </button>
-                  {exists && (
+            {rows.map(({ key, filled, exists }) => {
+              const database = ownerOf(locked, key);
+              return database ? (
+                <li key={key}>
+                  <div className="app-entry">
+                    <code>{key}</code>
+                    <span className="dim sm-t">Diatur di Database</span>
+                  </div>
+                  <Link className="db-owner" to={`/databases/${database.id}`}>
+                    <IconLock />
+                    <span className="cut">{database.name}</span>
+                  </Link>
+                </li>
+              ) : (
+                <li key={key}>
+                  <div className="app-entry">
+                    <code>{key}</code>
+                    <span className="dim sm-t">
+                      {filled ? "Nilai disembunyikan" : "Wajib menurut deploy.json"}
+                    </span>
+                  </div>
+                  {!filled && <Pill status="warn">Belum diisi</Pill>}
+                  <div className="acts">
                     <button
                       type="button"
-                      className="btn sm risk"
-                      onClick={() => setOpen({ kind: "remove", name: key })}
+                      className="btn sm"
+                      onClick={() => setOpen({ kind: "set", name: key, replaces: filled })}
                     >
-                      Hapus<span className="sr-only"> {key}</span>
+                      {filled ? "Ganti" : "Isi"}
+                      <span className="sr-only"> {key}</span>
                     </button>
-                  )}
-                </div>
-              </li>
-            ))}
+                    {exists && (
+                      <button
+                        type="button"
+                        className="btn sm risk"
+                        onClick={() => setOpen({ kind: "remove", name: key })}
+                      >
+                        Hapus<span className="sr-only"> {key}</span>
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -240,6 +262,7 @@ function Variables({
           fixed={open.name}
           replaces={open.replaces}
           keys={env?.keys ?? []}
+          owners={locked}
           locked={!unlocked}
           onChanged={changed}
           onClose={close}
@@ -268,6 +291,11 @@ type DialogProps = {
   onClose: () => void;
 };
 
+type Owners = NonNullable<EnvKeys["locked"]>;
+/** The database that sets this variable; undefined = the user does. */
+const ownerOf = (locked: Owners, key: string) =>
+  Object.hasOwn(locked, key) ? locked[key] : undefined;
+
 /** Teks tombol dan kemajuannya: aplikasi yang belum pernah di-deploy tidak dimulai ulang. */
 const saveWords = (app: string, deployed: boolean) =>
   deployed
@@ -280,10 +308,11 @@ function SetDialog({
   fixed,
   replaces,
   keys,
+  owners,
   locked,
   onChanged,
   onClose,
-}: DialogProps & { fixed: string | null; replaces: boolean; keys: string[] }) {
+}: DialogProps & { fixed: string | null; replaces: boolean; keys: string[]; owners: Owners }) {
   const [typed, setTyped] = useState("");
   const [value, setValue] = useState("");
   const [blank, setBlank] = useState(false);
@@ -303,6 +332,9 @@ function SetDialog({
       check={() => {
         const problem = fixed === null ? envNameProblem(name) : null;
         if (problem !== null) throw new FieldProblem("name", problem);
+        const database = ownerOf(owners, name);
+        if (database)
+          throw new FieldProblem("name", `${name} diatur oleh database ${database.name}.`);
         if (fixed === null && keys.includes(name))
           throw new FieldProblem("name", `${name} sudah ada. Ubah nilainya di barisnya.`);
         if (value === "" && !blank)
@@ -419,7 +451,7 @@ function RemoveDialog({
   );
 }
 
-function Lines({ items }: { items: DotenvProblem[] }) {
+export function Lines({ items }: { items: DotenvProblem[] }) {
   return (
     <ul className="app-problems">
       {items.slice(0, PROBLEMS_SHOWN).map(({ line, message }) => (
@@ -436,18 +468,26 @@ function Lines({ items }: { items: DotenvProblem[] }) {
 export function Paste({
   app,
   keys,
+  locked = {},
   unlocked,
   setup = false,
   deployed = !setup,
+  take,
+  words: own,
   reload,
   onSaved,
 }: {
   app: string;
   keys: string[];
+  /** Set by a database: these lines are left out, and named. */
+  locked?: Owners;
   unlocked: boolean;
   /** Bagian dari Tambah aplikasi: belum ada yang dimulai ulang, dan isiannya tidak merebut fokus. */
   setup?: boolean;
   deployed?: boolean;
+  /** Takes out what is not saved here, such as the lines of a database; the rest is the answer. */
+  take?: (values: Record<string, string>, notes: DotenvProblem[]) => Record<string, string>;
+  words?: { action: string; hint: string };
   /** Muat ulang daftar, tanpa membuang isian. */
   reload: () => void;
   onSaved: () => void;
@@ -459,6 +499,10 @@ export function Paste({
     ReturnType<typeof parseDotenv>,
     "values" | "notes"
   > | null>(null);
+  /** Names of lines that a database sets. */
+  const [leftOut, setLeftOut] = useState<string[]>([]);
+  /** About lines that `take` took, when nothing is left to save. */
+  const [told, setTold] = useState<DotenvProblem[]>([]);
   const area = useRef<HTMLTextAreaElement>(null);
   const change = useChange(app, reload, onSaved);
   useEffect(() => {
@@ -466,7 +510,7 @@ export function Paste({
   }, [setup]);
 
   const words = saveWords(app, deployed);
-  const action = setup ? "Simpan variabel" : words.action;
+  const action = own?.action ?? (setup ? "Simpan variabel" : words.action);
   const names = Object.keys(ready?.values ?? {});
   const replaced = names.filter((key) => keys.includes(key));
   /** Misalnya .env.example yang belum diisi: nilainya yang sekarang akan hilang. */
@@ -478,12 +522,21 @@ export function Paste({
   ].filter(Boolean);
 
   const review = () => {
-    const result = parseDotenv(text);
+    const read = parseDotenv(text);
+    const entries = Object.entries(read.values);
+    const kept = entries.filter(([key]) => !ownerOf(locked, key));
+    const result = { ...read, values: Object.fromEntries(kept) };
+    setLeftOut(entries.filter(([key]) => ownerOf(locked, key)).map(([key]) => key));
     const none = result.problems.length === 0 && Object.keys(result.values).length === 0;
     setProblems(result.problems);
+    setTold([]);
     setEmpty(none);
-    if (none || result.problems.length > 0) area.current?.focus();
-    else setReady(result);
+    if (none || result.problems.length > 0) return area.current?.focus();
+    const values = take ? take(result.values, result.notes) : result.values;
+    if (Object.keys(values).length > 0) return setReady({ ...result, values });
+    // Everything was taken out.
+    setText("");
+    setTold(result.notes);
   };
 
   return (
@@ -498,11 +551,13 @@ export function Paste({
         <Field
           label="Isi .env"
           hint={
-            setup
-              ? "Nilai yang tersimpan tidak akan ditampilkan kembali."
-              : `Variabel yang sudah ada akan diganti dan variabel baru akan ditambahkan.${
-                  deployed ? " Aplikasi hanya dimulai ulang satu kali." : ""
-                }`
+            own
+              ? own.hint
+              : setup
+                ? "Nilai yang tersimpan tidak akan ditampilkan kembali."
+                : `Variabel yang sudah ada akan diganti dan variabel baru akan ditambahkan.${
+                    deployed ? " Aplikasi hanya dimulai ulang satu kali." : ""
+                  }`
           }
         >
           <textarea
@@ -521,7 +576,13 @@ export function Paste({
           />
         </Field>
         <div role="alert">
-          {empty && <p className="err">Isi .env masih kosong.</p>}
+          {empty && (
+            <p className="err">
+              {leftOut.length > 0
+                ? `Tidak ada yang disimpan: ${leftOut.join(", ")} diatur di Database.`
+                : "Isi .env masih kosong."}
+            </p>
+          )}
           {problems.length > 0 && (
             <>
               <p className="err">
@@ -531,6 +592,7 @@ export function Paste({
             </>
           )}
         </div>
+        <div role="status">{told.length > 0 && <Lines items={told} />}</div>
         <div className="acts">
           <button type="submit" className={setup ? "btn" : "btn go"}>
             {action}
@@ -561,6 +623,11 @@ export function Paste({
               {emptied.length > 0 && (
                 <p className="app-replaced">
                   Dikosongkan: <code>{emptied.join(", ")}</code>
+                </p>
+              )}
+              {leftOut.length > 0 && (
+                <p className="app-replaced">
+                  Tidak ikut disimpan karena diatur di Database: <code>{leftOut.join(", ")}</code>
                 </p>
               )}
               {ready.notes.length > 0 && <Lines items={ready.notes} />}

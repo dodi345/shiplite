@@ -22,7 +22,9 @@ import { LinkHint } from "../ui/link-hint";
 import { useAppSpace } from "./app/use-app-space";
 import { useLive } from "./app/use-live";
 import { ConnectStep } from "./new-app/ConnectStep";
+import { DatabaseStep } from "./new-app/DatabaseStep";
 import { DeployStep } from "./new-app/DeployStep";
+import { EMPTY_MEMORY } from "./new-app/database-setup";
 import { dnsAfterRetry, notStored, unsavedModes } from "./new-app/dns-choice";
 import {
   draftOfRepo,
@@ -65,6 +67,7 @@ const MANUAL_STEPS: [Place, string][] = [
 const REPO_STEPS: ["repo" | RepoStepName, string][] = [
   ["repo", "Repositori"],
   ["check", "Pengaturan"],
+  ["database", "Database"],
   ["variables", "Variabel"],
   ["setup", "Pull request"],
   ["progress", "Deployment"],
@@ -75,13 +78,14 @@ const TITLES: Record<Step, (app: string) => string> = {
   2: (app) => `Hubungkan ${app} ke GitHub`,
   3: (app) => `Siapkan ${app}`,
   check: (app) => `Pengaturan ${app}`,
+  database: (app) => `Database ${app}`,
   variables: (app) => `Variabel ${app}`,
   setup: (app) => `Siapkan repositori ${app}`,
   progress: (app) => `Deployment ${app}`,
 };
 
-/** A static site has no variables on the server. */
-const afterCheck = (form: AppForm) => (form.type === "static" ? "setup" : "variables");
+/** A static site has no database and no variables on the server. */
+const afterCheck = (form: AppForm) => (form.type === "static" ? "setup" : "database");
 
 /**
  * What the first step hands over. `dns` = the modes of the domains in the form, as far as they are known here.
@@ -213,7 +217,7 @@ export function NewAppPage() {
   const user = repoId === null ? undefined : userOf(repoId);
   const byRepo = isRepoStep(step) || (app === null && !manual) || (step === null && repo !== null);
   const steps: [Place, string][] = byRepo
-    ? REPO_STEPS.filter(([id]) => !(id === "variables" && isStatic))
+    ? REPO_STEPS.filter(([id]) => !((id === "database" || id === "variables") && isStatic))
     : MANUAL_STEPS;
   const place = app === null ? (repoId === null ? (manual ? 1 : "repo") : "check") : (step ?? 1);
   return (
@@ -479,6 +483,8 @@ function Registered({
   /** Pernah terlihat tanpa versi yang berjalan: yang muncul setelahnya adalah hasil penyiapan ini. */
   const [waited, setWaited] = useState(deployKey !== null);
   const [deployed, setDeployed] = useState(false);
+  /** Of the database and the variables; it may hold secrets, so it is gone when the page is left. */
+  const [memory, remember] = useState(EMPTY_MEMORY);
   /** Changed information, and the DNS modes in it that still have to be stored with a 2FA code. */
   const [unsaved, setUnsaved] = useState<(Info & { modes: DomainDns[] }) | null>(null);
   const named = NAME_RE.test(app) && app !== "panel";
@@ -695,9 +701,20 @@ function Registered({
         }}
       />
     );
-  if (step === 3) return <DeployStep app={app} form={form} dns={dns} detail={data} error={error} />;
+  if (step === 3)
+    return (
+      <DeployStep
+        app={app}
+        form={form}
+        dns={dns}
+        detail={data}
+        error={error}
+        memory={memory}
+        remember={remember}
+      />
+    );
   if (repo === null) return <Navigate to={setupPath(app, 2)} replace />;
-  if (step === "variables")
+  if (step === "database" || step === "variables")
     return (
       <Inspected state={repository} registered>
         {(inspection) => {
@@ -705,11 +722,23 @@ function Registered({
           // Filled in with another browser: the repository gives it back, only the domain has to be typed again.
           if (form === null) return <Navigate to={setupPath(app, "check")} replace />;
           if (form.type === "static") return <Navigate to={setupPath(app, "setup")} replace />;
+          if (step === "database")
+            return (
+              <DatabaseStep
+                app={app}
+                inspection={inspection}
+                memory={memory}
+                remember={remember}
+                onNext={() => navigate(setupPath(app, "variables"))}
+              />
+            );
           return (
             <VariablesStep
               app={app}
               form={form}
               inspection={inspection}
+              memory={memory}
+              remember={remember}
               onNext={() => navigate(setupPath(app, "setup"))}
             />
           );

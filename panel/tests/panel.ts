@@ -149,6 +149,27 @@ export const jobView = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+/** A database as the engine shows it (DatabaseView in panel/src/http/databases.ts). */
+export const databaseView = (id: string, name: string, app: string, space: string) => ({
+  id,
+  name,
+  space,
+  origin: "created",
+  engine: "postgres",
+  host: "127.0.0.1",
+  port: 5432,
+  database: name,
+  user: "u_0123456789ab",
+  local: true,
+  tls: "off",
+  backup: false,
+  connectionLimit: 15,
+  connections: 0,
+  bytes: 1,
+  createdAt: STARTED_AT,
+  links: [{ app, variables: [{ name: "DATABASE_URL", part: "url", scheme: "postgres" }] }],
+});
+
 // ---- A server with three spaces ---------------------------------------------------------------
 
 export const TOKO = "s1toko";
@@ -298,6 +319,41 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
   const server = (request: AgentRequest) => {
     if (request.spaces !== "*") throw notFound();
   };
+  /** One database per space that has one; the fake keeps to the protocol and hides those of other spaces. */
+  const databases = [
+    databaseView("dtoko0001", "toko", "kedai", TOKO),
+    // Connected and linked to nothing: what `db-forget` is for.
+    { ...databaseView("dtoko0002", "lama", "kedai", TOKO), origin: "connected", links: [] },
+    databaseView("dblog0001", "warta", "warta", BLOG),
+  ];
+  const noDatabase = () => new AgentError("database tidak ditemukan", "not-found");
+  const visibleDatabases = (request: AgentRequest) => {
+    const space = oneSpace(request);
+    return databases.filter((entry) => entry.space === space).map(({ space: _, ...view }) => view);
+  };
+  const openDatabase = (request: AgentRequest) => {
+    const found = visibleDatabases(request).find(({ id }) => id === request.id);
+    if (!found) throw noDatabase();
+    return found;
+  };
+  const changed = (request: AgentRequest) => ({
+    database: openDatabase(request),
+    restart: { ok: true },
+  });
+  const added = (request: AgentRequest) => {
+    const made = databaseView("dbaru0001", String(request.name), "kedai", oneSpace(request));
+    const { space: _, ...database } = made;
+    return { database, restart: request.app === undefined ? null : { ok: true } };
+  };
+  const service = {
+    engine: "postgres",
+    state: "ours",
+    product: "postgres",
+    version: "16.4",
+    port: 5432,
+    running: true,
+    problem: null,
+  };
   const forApp = (answer: unknown) => (request: AgentRequest) => {
     openApp(request);
     return answer;
@@ -317,7 +373,54 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     logs: forApp([{ time: STARTED_AT, priority: 6, message: "baris" }]),
     restart: (request: AgentRequest) => ({ restarted: openApp(request).name }),
     rollback: (request: AgentRequest) => ({ rolledBack: openApp(request).name }),
-    "env-keys": forApp({ keys: [], required: [], missing: [] }),
+    "env-keys": forApp({ keys: [], required: [], missing: [], locked: {} }),
+    "db-services": forSpace({ services: [service] }),
+    "db-overview": (request: AgentRequest) => {
+      server(request);
+      return {
+        services: [{ ...service, memoryMb: 72, databases: 2, estimate: null }],
+        databases: databases.map(({ host, port, user, database, links, ...view }) => ({
+          ...view,
+          links: links.map(({ app }) => ({ app })),
+        })),
+      };
+    },
+    "db-list": (request: AgentRequest) => ({ databases: visibleDatabases(request) }),
+    "db-get": openDatabase,
+    "db-name": (request: AgentRequest) => {
+      oneSpace(request);
+      return { database: String(request.name) };
+    },
+    "db-create": added,
+    "db-connect": added,
+    "db-link": changed,
+    "db-unlink": changed,
+    "db-update": openDatabase,
+    "db-limit": (request: AgentRequest) => {
+      server(request);
+      const found = databases.find(({ id }) => id === request.id);
+      if (!found) throw noDatabase();
+      const { host, port, user, database, space, links, ...view } = found;
+      return { ...view, links: links.map(({ app }) => ({ app })) };
+    },
+    "db-test": (request: AgentRequest) => {
+      if (request.id === undefined) oneSpace(request);
+      else openDatabase(request);
+      return {
+        steps: [{ step: "address", ok: true, ms: 1, problem: null }],
+        server: { product: "postgres", version: "16.4" },
+        encrypted: false,
+      };
+    },
+    "db-reveal": (request: AgentRequest) => {
+      const { engine, host, port, database, user } = openDatabase(request);
+      const url = `postgres://${user}:sandi-rahasia@${host}:${port}/${database}`;
+      return { engine, host, port, database, user, password: "sandi-rahasia", url };
+    },
+    "db-forget": (request: AgentRequest) => {
+      openDatabase(request);
+      return { ok: true };
+    },
     "env-set-many": forApp({ saved: ["KUNCI"], restart: { ok: true } }),
     "env-unset": forApp({ key: "KUNCI", restart: { ok: true } }),
     "app-rotate-key": (request: AgentRequest) => {
@@ -381,6 +484,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       manifest: {},
       warnings: [],
       envNames: [],
+      database: { engine: null, name: null, variables: [], evidence: null },
       existing: { deployJson: null, deployJsonProblems: [], workflow: false },
       repo: { id: 42, fullName: "budi/kedai" },
       branch: "main",

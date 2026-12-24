@@ -251,9 +251,9 @@ describe("spaceOf", () => {
 });
 
 describe("spacePaths", () => {
-  const OWN = ["backupConfig", "backupKept", "backupState", "dnsConfig", "githubConfig", "githubPending"];
+  const OWN = ["backupConfig", "backupKept", "backupState", "databases", "databasesLock", "dnsConfig", "githubConfig", "githubPending"];
 
-  it("spacePaths(main) equals paths; another space changes exactly six paths", async () => {
+  it("spacePaths(main) equals paths; another space changes exactly eight paths", async () => {
     assert.deepEqual(spacePaths(env.paths, MAIN_SPACE), env.paths);
     assert.deepEqual(spacePaths(env.paths, PANEL_SPACE), env.paths);
     const { id } = await createSpace(context(), { name: "Budi", limits: null });
@@ -270,6 +270,8 @@ describe("spacePaths", () => {
       backupKept: `${etc}/backup-kept.json`,
       githubPending: `${state}/github-pending.json`,
       backupState: `${state}/backup-state.json`,
+      databases: `${etc}/databases.json`,
+      databasesLock: `${state}/databases.lock`,
     });
   });
 
