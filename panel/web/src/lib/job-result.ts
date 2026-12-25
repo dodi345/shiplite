@@ -58,6 +58,8 @@ const PARTLY: Record<string, string> = {
     "Cadangan mungkin belum tersimpan. Periksa daftar cadangan database itu sebelum mencoba lagi.",
   "db-restore":
     "Database yang dipakai mungkin sudah diganti. Periksa halaman database itu dan baca log sebelum mencoba lagi.",
+  "db-import":
+    "Database yang dipakai mungkin sudah diganti. Periksa halaman database itu dan baca log sebelum mencoba lagi.",
   "db-switch":
     "Database yang dipakai mungkin sudah diganti. Periksa halaman database itu dan baca log sebelum mencoba lagi.",
   "db-password":
@@ -68,6 +70,7 @@ const PARTLY: Record<string, string> = {
 const DATABASE_CHANGES: Record<string, string> = {
   // Not "yang ada": a connected target can be partly filled. As a new database it is true too: no app uses one.
   "db-restore": "database yang dipakai aplikasi",
+  "db-import": "database yang dipakai",
   "db-switch": "database yang dipakai",
   "db-password": "kata sandi",
 };

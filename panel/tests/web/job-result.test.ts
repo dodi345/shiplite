@@ -94,26 +94,31 @@ describe("cadangan", () => {
 });
 
 describe("a database that gets another connection", () => {
-  it.each(["db-restore", "db-switch", "db-password"])("%s: says which one the apps use", (type) => {
-    const of = (error: string | null, status?: string) => result(type, error, { status });
-    expect(of("toko-api: health check gagal").title).toMatch(/: tidak selesai, .* tidak berubah$/);
-    const mixed = of(
-      "kasir: tidak menyala. Nilai lama dikembalikan, kasir sehat lagi. Belum selesai: .env aplikasi toko-api tidak dapat ditulis (EROFS). Aplikasi itu masih memakai nilai yang baru, jadi database baru tetap disimpan. Dicoba lagi setiap malam.",
-    );
-    expect(mixed.title).toMatch(/: belum selesai$/);
-    expect(mixed.description).toContain("Periksa aplikasi toko-api");
-    expect(mixed.description).not.toMatch(/mencoba lagi/);
-    expect(of(KILLED)).toMatchObject({ tone: "warn" });
-    expect(of(null, "lost").title).toMatch(/: terhenti$/);
-    // The engine finishes it or takes it back after it was cut off, and says where to look.
-    const hint =
-      "Periksa halaman Database: pekerjaan ini mungkin sudah diselesaikan atau dibatalkan oleh Shiplite";
-    for (const cut of ["melewati batas waktu", KILLED]) {
-      const { title, description } = of(`${cut}. ${hint}`);
-      expect(title).toMatch(/: terhenti$/);
-      expect(description).toBe(`${hint}.`);
-    }
-  });
+  it.each(["db-restore", "db-import", "db-switch", "db-password"])(
+    "%s: says which one the apps use",
+    (type) => {
+      const of = (error: string | null, status?: string) => result(type, error, { status });
+      expect(of("toko-api: health check gagal").title).toMatch(
+        /: tidak selesai, .* tidak berubah$/,
+      );
+      const mixed = of(
+        "kasir: tidak menyala. Nilai lama dikembalikan, kasir sehat lagi. Belum selesai: .env aplikasi toko-api tidak dapat ditulis (EROFS). Aplikasi itu masih memakai nilai yang baru, jadi database baru tetap disimpan. Dicoba lagi setiap malam.",
+      );
+      expect(mixed.title).toMatch(/: belum selesai$/);
+      expect(mixed.description).toContain("Periksa aplikasi toko-api");
+      expect(mixed.description).not.toMatch(/mencoba lagi/);
+      expect(of(KILLED)).toMatchObject({ tone: "warn" });
+      expect(of(null, "lost").title).toMatch(/: terhenti$/);
+      // The engine finishes it or takes it back after it was cut off, and says where to look.
+      const hint =
+        "Periksa halaman Database: pekerjaan ini mungkin sudah diselesaikan atau dibatalkan oleh Shiplite";
+      for (const cut of ["melewati batas waktu", KILLED]) {
+        const { title, description } = of(`${cut}. ${hint}`);
+        expect(title).toMatch(/: terhenti$/);
+        expect(description).toBe(`${hint}.`);
+      }
+    },
+  );
 });
 
 it("what did not change fits the job", () => {
@@ -351,7 +356,7 @@ describe("database jobs", () => {
     });
   });
 
-  it.each(["db-backup", "db-restore", "db-switch", "db-password"] as const)(
+  it.each(["db-backup", "db-restore", "db-import", "db-switch", "db-password"] as const)(
     "says what may have happened when %s was cut off",
     (type) => {
       const { tone, description } = jobResult(job(type, { status: "lost", error: null }));

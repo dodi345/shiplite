@@ -3,6 +3,7 @@ import {
   type AgentApp,
   AgentError,
   agentAppListSchema,
+  type DatabaseHealth,
   databaseHealthSchema,
   isServiceType,
   spaceUsageSchema,
@@ -14,6 +15,7 @@ import { cpuUsage } from "../probe.js";
 import { MAIN_SPACE, PANEL_SPACE, type Store } from "../store.js";
 import type { ServerStats } from "../system.js";
 import type { TunnelStatus } from "../tunnel.js";
+import { createDatabaseWatch } from "./databases.js";
 import {
   alertText,
   bytes,
@@ -36,6 +38,7 @@ import {
   type AlertLevel,
   type AppSample,
   AUDIENCE,
+  isSpaceCopy,
   type MonitorStore,
   parseAlertKey,
 } from "./store.js";
@@ -250,6 +253,16 @@ export function createMonitor(deps: MonitorDeps) {
     notify(audienceOf({ key, space }), at, () => alertText({ level, title, detail }, link));
   };
 
+  const watchDatabases = createDatabaseWatch({
+    store,
+    open,
+    resolve,
+    notify,
+    alertText,
+    resolvedText,
+    panelLink,
+  });
+
   // --- Server ---------------------------------------------------------------------------
 
   function sampleServer(ts: number): ServerStats {
@@ -426,8 +439,8 @@ export function createMonitor(deps: MonitorDeps) {
         if (kind === "cert" && subject !== null) store.forgetCert(subject);
         continue;
       }
-      // Who has a database is not in the list of apps: checkDatabaseBackups follows that.
-      if (subject === null || kind === "db-backup" || AUDIENCE[kind as AlertKind] !== "space")
+      // Who has a database is not in the list of apps: checkDatabases follows that.
+      if (subject === null || kind.startsWith("db-") || AUDIENCE[kind as AlertKind] !== "space")
         continue;
       const owner = (kind === "cert" ? domains : owners).get(subject);
       if (owner === null || owner === space) continue;
@@ -673,8 +686,8 @@ export function createMonitor(deps: MonitorDeps) {
     );
   }
 
-  /** The same for the databases that are backed up; the engine names only those. */
-  async function checkDatabaseBackups(now: number, frozen: Set<string>) {
+  /** Backups, services and connections of databases, from one answer. */
+  async function checkDatabases(now: number, frozen: Set<string>) {
     let answer: unknown;
     try {
       answer = await deps.agent.call<unknown>({ op: "db-health", actor: "monitor" });
@@ -683,7 +696,27 @@ export function createMonitor(deps: MonitorDeps) {
       if (error instanceof AgentError && error.message === "operasi tidak dikenal") return;
       throw error;
     }
-    const { backups } = databaseHealthSchema.parse(answer);
+    const health = databaseHealthSchema.parse(answer);
+    await checkDatabaseBackups(now, frozen, health);
+    await step("layanan database", async () => {
+      const present = new Set(health.databases?.map(({ space }) => space));
+      // An engine that does not tell about databases has nothing that could be missing.
+      const isAbsent = ({ key, space }: Alert) =>
+        /^db-(service|connections|unreachable):/.test(key) &&
+        space !== null &&
+        space !== PANEL_SPACE &&
+        !present.has(space);
+      const ask = health.databases !== undefined && store.listOpenAlerts().some(isAbsent);
+      watchDatabases(now, health, frozen, ask ? await unreadDatabases() : () => false);
+    });
+  }
+
+  /** The same for the databases that are backed up; the engine names only those. */
+  async function checkDatabaseBackups(
+    now: number,
+    frozen: Set<string>,
+    { backups }: DatabaseHealth,
+  ) {
     const awaited = awaitedBackups(now, "db-backup-since");
     const watched = new Set<string>();
     for (const database of backups) {
@@ -891,7 +924,7 @@ export function createMonitor(deps: MonitorDeps) {
           "disk",
           diskMb,
           limits.diskMb,
-          "Jika jatah habis, deployment, pemulihan, dan aplikasi baru ditolak.",
+          "Jika jatah habis, deployment, pemulihan, impor, serta aplikasi dan database baru ditolak.",
         );
     }
     // No quota any more, or no space.
@@ -921,6 +954,7 @@ export function createMonitor(deps: MonitorDeps) {
       !shared || space === MAIN_SPACE || space === PANEL_SPACE;
     const domains = domainSpaces(apps ?? []);
     const detailed = (alert: Alert) => {
+      if (isSpaceCopy(alert.key)) return false;
       const { kind } = parseAlertKey(alert.key);
       const ofServer = AUDIENCE[kind as AlertKind] !== "space";
       return ofServer || own(alert.space);
@@ -1046,7 +1080,7 @@ export function createMonitor(deps: MonitorDeps) {
         const apps = followed ? listed : null;
         if (apps) await step("app", () => sampleApps(now, ts, apps, frozen));
         if (stats) await step("heartbeat", () => sendHeartbeat(now));
-        if (apps) await step("cadangan database", () => checkDatabaseBackups(now, frozen));
+        if (apps) await step("cadangan database", () => checkDatabases(now, frozen));
         if (apps) await step("sertifikat", () => checkCerts(now, apps, frozen));
         if (apps) await step("jatah", () => checkQuotas(now, ts, frozen));
         // Not sent in a round without owners: the next one is still in time.

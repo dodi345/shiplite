@@ -303,7 +303,10 @@ describe("usage words", () => {
     expect(disk(899)).toEqual({ status: "ok", title: null, text: null });
     expect(disk(900)).toMatchObject({ status: "warn", title: "Disk hampir mencapai jatah" });
     expect(disk(1000)).toMatchObject({ status: "bad", title: "Jatah disk habis" });
-    expect(disk(1000).text).toContain("Deployment, pemulihan, dan aplikasi baru ditolak");
+    expect(disk(1000).text).toContain(
+      "Deployment, pemulihan, impor, serta aplikasi dan database baru ditolak.",
+    );
+    expect(disk(900).text).toContain("impor, serta aplikasi dan database baru ditolak");
     expect(disk(1000).text).toContain("minta pengelola server");
     const memory = (used: number) => quotaWords("memory", used, 1000, "manager");
     expect(memory(899).title).toBeNull();

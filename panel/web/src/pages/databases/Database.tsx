@@ -9,6 +9,7 @@ import { useLive } from "../app/use-live";
 import { RetryNotice, useBackupStatus } from "../Backups";
 import { NoStorageNotice } from "./BackupNote";
 import { BackupsTab } from "./Backups";
+import { ImportTab } from "./Import";
 import { Apps, OverviewTab } from "./Overview";
 import { ENGINE_LABELS, testPassed, useDatabaseTest } from "./parts";
 import { FailedRemoval, SettingsTab } from "./Settings";
@@ -68,7 +69,7 @@ function Detail({ id }: { id: string }) {
     );
 
   const base = `/databases/${id}`;
-  if (tab !== undefined && tab !== "backups" && tab !== "settings")
+  if (tab !== undefined && tab !== "backups" && tab !== "import" && tab !== "settings")
     return <Navigate to={base} replace />;
   const usable = isUsable(database);
   if (!usable && tab !== undefined) return <Navigate to={base} replace />;
@@ -107,6 +108,7 @@ function Detail({ id }: { id: string }) {
         tabs={[
           [base, "Ringkasan"],
           [`${base}/backups`, "Cadangan"],
+          [`${base}/import`, "Impor"],
           [`${base}/settings`, "Pengaturan"],
         ]}
         attention={database.lastBackup?.ok === false ? [`${base}/backups`] : []}
@@ -127,6 +129,8 @@ function Detail({ id }: { id: string }) {
         <OverviewTab database={database} test={test} fresh={fresh} reload={reload} />
       ) : tab === "backups" ? (
         <BackupsTab database={database} backup={backup} reload={reload} />
+      ) : tab === "import" ? (
+        <ImportTab database={database} reload={reload} />
       ) : (
         <SettingsTab database={database} busy={removing} reload={reload} />
       )}

@@ -26,8 +26,8 @@ export function quotaWords(
       ? `${over ? "Sistem" : "Jika jatahnya habis, sistem"} menghentikan aplikasi terbesar, lalu memulainya ulang. Kurangi pemakaian RAM aplikasi Anda, atau ${more}.`
       : `${
           over
-            ? "Deployment, pemulihan, dan aplikasi baru ditolak. Aplikasi yang sudah berjalan tidak dihentikan."
-            : "Jika jatahnya habis, deployment, pemulihan, dan aplikasi baru ditolak."
+            ? "Deployment, pemulihan, impor, serta aplikasi dan database baru ditolak. Aplikasi yang sudah berjalan tidak dihentikan."
+            : "Jika jatahnya habis, deployment, pemulihan, impor, serta aplikasi dan database baru ditolak."
         } Hapus berkas yang tidak diperlukan, atau ${more}.`;
   const name = kind === "memory" ? "RAM" : "disk";
   return over

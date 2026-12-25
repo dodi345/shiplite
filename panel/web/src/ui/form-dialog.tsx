@@ -30,6 +30,7 @@ export function FormDialog({
   title,
   text,
   action,
+  busyAction = action,
   busyText,
   danger,
   code: needsCode,
@@ -43,6 +44,8 @@ export function FormDialog({
   title: string;
   text?: ReactNode;
   action: string;
+  /** On the button while `run` is at work. */
+  busyAction?: string;
   /** Ditampilkan selama `run` berjalan, untuk aksi yang dapat lama. */
   busyText?: string;
   danger?: boolean;
@@ -134,7 +137,7 @@ export function FormDialog({
             aria-disabled={busy || !ready}
           >
             {busy && <Spinner />}
-            {action}
+            {busy ? busyAction : action}
           </button>
         </>
       }

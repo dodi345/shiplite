@@ -104,7 +104,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 56);
+    assert.equal(ADMIN_OPERATIONS.length, 57);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };
@@ -542,6 +542,9 @@ describe("server, DNS, cadangan, runtime", () => {
       [{ type: "db-restore", args: { id, key }, fileKey, connection: { url: "bukan alamat s@ndi-tujuan" } }, false],
       [{ type: "db-verify", args: { id, key }, fileKey, connection: { url: target } }, false],
       [{ type: "db-restore", args: { id, key }, fileKey, connection: { url: target } }, true],
+      // Only into a database that was made here (jobs.test.js has the rest).
+      [{ type: "db-import", args: { id }, connection: { url: target } }, false],
+      [{ type: "db-import", args: { id, file: "/etc/shadow" } }, false],
     ])) {
       const { response, fake, log } = await call({ op: "job-start", ...request, actor: "budi" }, undefined, extra);
       assert.equal(response.ok, ok, `${JSON.stringify(request)}: ${response.error}`);
@@ -678,6 +681,75 @@ describe("sambungan dan domain", () => {
       const port = await listen(closed);
       await new Promise((done) => closed.close(done));
       assert.equal(await certificate({ port }), "waiting", "tidak ada yang mendengarkan");
+    });
+
+    describe("app-certificates", () => {
+      const AT = Date.parse("2026-11-24T10:00:00.000Z"); // the clock of fakeSystem
+      /** Puts the file of the site there, as if Caddy loaded it so long ago. @param {string} file @param {number} minutes */
+      const loaded = (file, minutes) => {
+        fs.writeFileSync(file, "");
+        activated(file, minutes);
+      };
+      /** @param {string} file @param {number} minutes */
+      const activated = (file, minutes) => {
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) fs.lutimesSync(file, new Date(AT - minutes * 60_000), new Date(AT - minutes * 60_000));
+      };
+      const certificates = async (/** @type {string} */ name, /** @type {any} */ caddyTls) => {
+        const { response, fake } = await call({ op: "app-certificates", name }, undefined, { caddyTls });
+        assert.equal(response.ok, true, response.error);
+        assert.deepEqual([fake.calls, fake.logs], [[], []], "no command, no line in the journal");
+        return response.data.domains;
+      };
+
+      it("ready only with a valid certificate for that name; the others are waiting for 10 minutes and then failed", async () => {
+        const app = addApp("words", nodeManifest("words", { domains: ["words.example.com", "lain.example.com"] }));
+        const caddy = await serveTls("words.example.com");
+        loaded(app.site, 9);
+        const ready = { domain: "words.example.com", state: "ready", reason: null };
+        assert.deepEqual(await certificates("words", caddy), [ready, { domain: "lain.example.com", state: "waiting", reason: null }]);
+        assert.deepEqual(caddy.names.sort(), ["lain.example.com", "words.example.com"]);
+        loaded(app.site, 11);
+        activated(app.current, 5);
+        assert.equal((await certificates("words", caddy))[1].state, "waiting", "a new version is active, Caddy hears of it after the health check");
+        activated(app.current, 11);
+        const [first, second] = await certificates("words", caddy);
+        assert.deepEqual(first, ready);
+        assert.equal(second.state, "failed");
+        assert.match(second.reason, /tidak sah/);
+      });
+
+      it("the reason tells a missing certificate from a Caddy that does not answer, without addresses", async () => {
+        const app = addApp("words");
+        loaded(app.site, 11);
+        activated(app.current, 11);
+        const noCertificate = tls.createServer({ SNICallback: (_name, done) => done(new Error("no certificate")) });
+        noCertificate.on("tlsClientError", () => {});
+        const [missing] = await certificates("words", { port: await listen(noCertificate) });
+        assert.equal(missing.state, "failed");
+        assert.match(missing.reason, /belum terbit/);
+        const [down] = await certificates("words", { port: 1 });
+        assert.equal(down.state, "failed");
+        assert.match(down.reason, /Caddy.*tidak menjawab/);
+        assert.doesNotMatch(missing.reason + down.reason, /\d+\.\d+|:\d/);
+      });
+
+      it("all domains are asked at the same time, each with the time limit", async () => {
+        const domains = Array.from({ length: 8 }, (_, i) => `d${i}.example.com`);
+        loaded(addApp("words", nodeManifest("words", { domains })).site, 0);
+        const port = await listen(net.createServer((socket) => void socket.on("error", () => {})));
+        const start = Date.now();
+        assert.deepEqual((await certificates("words", { port, timeoutMs: 300 })).map((/** @type {any} */ d) => [d.domain, d.state]), domains.map((domain) => [domain, "waiting"]));
+        assert.ok(Date.now() - start < 1200, `${Date.now() - start} ms`);
+      });
+
+      it("the panel has the domain of panel.json; without domains or before the first deployment the list is empty", async () => {
+        panelDomain("panel.example.com");
+        loaded(env.paths.panelSite, 11);
+        assert.deepEqual((await certificates("panel", { port: 1 })).map((/** @type {any} */ d) => [d.domain, d.state]), [["panel.example.com", "failed"]]);
+        addApp("kosong", nodeManifest("kosong", { domains: [] }));
+        addApp("baru", null);
+        for (const name of ["kosong", "baru"]) assert.deepEqual(await certificates(name, { port: 1 }), [], name);
+      });
     });
 
     it("hanya domain aplikasi aktif, domain panel, dan domain bermode manual; yang lain ditolak tanpa bertanya ke mana pun", async () => {

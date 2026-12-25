@@ -24,7 +24,7 @@ import {
 } from "./backup.js";
 import { HEADER_LENGTH, MIN_FILE_LENGTH, parsePublic } from "./backup-crypto.js";
 import { notInBackup } from "./data-folders.js";
-import { databasesOfApp } from "./databases.js";
+import { connectionsOf, databasesOfApp, readDatabases } from "./databases.js";
 import { pruneDatabases, restoreVariables } from "./db-admin.js";
 import { databasesOverview } from "./db-backup.js";
 import { restorePackets } from "./db-sql.js";
@@ -268,6 +268,15 @@ function nightOrder({ paths }) {
     .map(({ space }) => space);
 }
 
+/** The databases on this server that count in the quota of a space, by user. @param {Pick<BackupContext, "paths">} ctx */
+function madeUsers({ paths }) {
+  try {
+    return readDatabases(paths).filter(({ origin }) => origin === "created").flatMap(connectionsOf).map(({ user }) => user);
+  } catch {
+    return []; // pruneDatabases says what is wrong
+  }
+}
+
 /**
  * Back up every space to its own storage, one after the other. A space without storage is skipped; one that fails does
  * not stop the next.
@@ -287,11 +296,16 @@ export async function backupAllSpaces(ctx, { waitMs }) {
   for (const { id } of spaces) await remeasureDisk(ctx, id);
   // Also in a space without storage.
   for (const { id } of spaces) {
+    const own = inSpace(ctx, id);
+    const before = madeUsers(own);
     try {
-      await pruneDatabases(inSpace(ctx, id));
+      await pruneDatabases(own);
     } catch (error) {
       log(`! Database ruang ${id} belum dapat dirapikan: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // The panel shows this measurement until the next night.
+    const after = madeUsers(own);
+    if (before.some((user) => !after.includes(user))) await remeasureDisk(ctx, id);
   }
   restorePackets(ctx);
   let left = waitMs;

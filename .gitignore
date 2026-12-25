@@ -5,6 +5,7 @@ coverage/
 *.tgz
 /release-out/
 panel/data/
+panel/uploads/
 .env.*
 !.env.example
 *.db

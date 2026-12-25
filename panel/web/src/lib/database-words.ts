@@ -1,6 +1,7 @@
 import type {
   BackupFile,
   DatabaseService,
+  DatabaseTest,
   DatabaseVariable,
   DatabaseView,
   ManagedDatabase,
@@ -9,6 +10,7 @@ import type {
 } from "../api";
 import { ago, dateTime, durationBetween } from "../format";
 import type { Status } from "../ui/controls";
+import { commandWord, spaceOption } from "./commands";
 import { envNameProblem } from "./dotenv";
 import { splitDatabase } from "./env-database";
 import { joinWords } from "./runtime-rules";
@@ -135,6 +137,68 @@ export function restoreEffects(database: Used, when: string): string[] {
   ];
 }
 
+// ---- Import -------------------------------------------------------------------------------------
+
+/** What an import does, one line each, before anything is asked. Only for a database that Shiplite made. */
+export function importEffects(database: Pick<DatabaseView, "name" | "links">): string[] {
+  return [
+    `Isi ${database.name} yang sekarang digantikan, tidak digabung.`,
+    ...(database.links.length === 0
+      ? []
+      : [`${appsOf(database)} dimulai ulang agar memakai isi yang baru.`]),
+    `Isi yang lama disimpan ${KEEP_DAYS} hari dan dapat dipakai kembali. Selama itu ruang disk terpakai dua kali.`,
+    "Jika impor gagal, database yang sekarang tetap dipakai.",
+  ];
+}
+
+/** For a file that is too large for the panel. */
+export const importCommand = (id: string, space: string): string =>
+  `sudo shiplite db import ${commandWord(id, "id")} <berkas>${spaceOption(space)}`;
+
+/** Why Mulai impor cannot be used yet; null = it can. `missing` = tools that the tested source needs. */
+export function importWaits({
+  busy,
+  way,
+  file,
+  passed,
+  missing,
+}: {
+  busy: boolean;
+  way: "file" | "copy";
+  file: string | null;
+  passed: boolean;
+  missing: NewerVersion | null;
+}): string | null {
+  if (busy) return "Menunggu proses lain selesai.";
+  if (way === "file") {
+    if (file === "ready") return null;
+    return file === "sending" ? "Menunggu unggahan selesai." : "Pilih berkasnya dahulu.";
+  }
+  if (!passed) return "Tes koneksi harus berhasil dahulu.";
+  return missing === null ? null : `Alat PostgreSQL ${missing} belum terpasang di server.`;
+}
+
+/** The last line of a good import (engine/lib/db-import.js), without its first words; null = not there. */
+export const importSummary = (log: string): string | null =>
+  /^Impor selesai: (.+)$/m.exec(log)?.[1] ?? null;
+
+// ---- Tools of newer versions of PostgreSQL ------------------------------------------------------
+
+/** Versions whose programs a manager can install beside those of Ubuntu. */
+export type NewerVersion = 17 | 18;
+const newer = (text: string | undefined): NewerVersion | null =>
+  text === "17" ? 17 : text === "18" ? 18 : null;
+
+/** The version that a text of the engine misses the tools of; null = it is about something else. */
+export const missingVersion = (text: string | null | undefined): NewerVersion | null =>
+  newer(/Alat PostgreSQL (\d+) belum terpasang/.exec(text ?? "")?.[1]);
+
+/** The version of a tested server, if its tools are not those of Ubuntu. */
+export function newerVersion(result: DatabaseTest | null): NewerVersion | null {
+  const server = result !== null && "steps" in result ? result.server : null;
+  return server?.product === "postgres" ? newer(/^\d+/.exec(server.version)?.[0]) : null;
+}
+
 /** Where a previous database is; "" for one made here, which is always on this server. */
 export const previousServer = (
   { origin }: Pick<Used, "origin">,
@@ -160,14 +224,18 @@ export const previousText = ({
 }: Pick<PreviousDatabase, "until" | "keptFor">): string =>
   keptFor === undefined
     ? `Disimpan sampai ${dateTime(until)}`
-    : `Masa simpannya sudah berakhir. Database ini belum dihapus karena penggunanya masih tercantum di variabel ${joinWords(keptFor)}.`;
+    : keptFor.length === 0
+      ? "Masa simpannya sudah berakhir. Masih dipakai aplikasi lain di server ini, sehingga belum dihapus."
+      : `Masa simpannya sudah berakhir. Database ini belum dihapus karena penggunanya masih tercantum di variabel ${joinWords(keptFor)}.`;
 
 /** Check and restore one backup from the terminal; `as` = the name of a new database, for one that was removed. */
 export function restoreCommands(id: string, file: string, space: string, as?: string): string[] {
-  const where = space === "main" ? "" : ` --space ${space}`;
+  const what = `${commandWord(id, "id")} ${commandWord(file, "berkas")}`;
+  const where = spaceOption(space);
+  const name = as === undefined ? "" : ` --as ${commandWord(as, "nama-baru")}`;
   return [
-    `sudo shiplite db verify ${id} ${file}${where}`,
-    `sudo shiplite db restore ${id} ${file}${as === undefined ? "" : ` --as ${as}`}${where}`,
+    `sudo shiplite db verify ${what}${where}`,
+    `sudo shiplite db restore ${what}${name}${where}`,
   ];
 }
 
@@ -202,8 +270,10 @@ export function tunnelCommand(
   { engine, host, port }: Pick<DatabaseView, "engine" | "host" | "port">,
   server: string | null,
 ): string {
-  const target = host.includes(":") ? `[${host}]` : host;
-  return `ssh -N -L ${LAPTOP_PORT[engine]}:${target}:${port} <pengguna>@${server ?? "<ip-server>"}`;
+  const target = /^[0-9a-f:.]*:[0-9a-f:.]*$/i.test(host)
+    ? `[${host}]`
+    : commandWord(host, "alamat-database");
+  return `ssh -N -L ${LAPTOP_PORT[engine]}:${target}:${port} <pengguna>@${commandWord(server ?? "", "ip-server")}`;
 }
 
 // ---- Variables of an app ------------------------------------------------------------------------

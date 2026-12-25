@@ -8,6 +8,7 @@ import { writeKeptSettings } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { main } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
+import { updateDatabases } from "../lib/databases.js";
 import { formatChecks, runChecks, runNamedChecks, versionInfo } from "../lib/doctor.js";
 import { deploy } from "../lib/deploy.js";
 import { appPaths, createAppAccount } from "../lib/registry.js";
@@ -55,6 +56,7 @@ const MEMINFO = (/** @type {number} */ total, /** @type {number} */ available, /
  * @property {typeof fetch} [fetch]
  * @property {() => Promise<string>} [detectIp]
  * @property {(apiToken: string) => import("../lib/cloudflare.js").CloudflareClient} [cloudflare]
+ * @property {typeof import("node:os").networkInterfaces} [interfaces]
  */
 
 const ok = (/** @type {string} */ stdout) => ({ status: 0, stdout, stderr: "" });
@@ -102,6 +104,7 @@ async function run(s = {}) {
     fetch: s.fetch ?? LATEST("v0.1.0"),
     detectIp: s.detectIp ?? (async () => IP),
     cloudflare: s.cloudflare,
+    interfaces: s.interfaces,
   });
   return { checks, fake, sys };
 }
@@ -657,6 +660,83 @@ describe("periksa: versi", () => {
     });
     await run({ fetch: spy });
     assert.deepEqual(seen, ["GET https://api.github.com/repos/dodi345/shiplite/releases/latest"]);
+  });
+});
+
+describe("periksa: database", () => {
+  const LABEL = /[Dd]atabase|PostgreSQL|MariaDB/;
+  const CLOSED = "port itu harus ditutup oleh firewall; lebih aman: ";
+  /** A server where these programs listen. @param {[address: string, port: number, program: string][]} listen @param {Scenario} [s] */
+  const scene = async (listen, s = {}) => {
+    healthyFiles();
+    const lines = (/** @type {typeof listen} */ found, /** @type {boolean} */ named) =>
+      found.map(([address, port, program]) => `LISTEN 0 4096 ${address}:${port} 0.0.0.0:*${named ? ` users:(("${program}",pid=7,fd=5))` : ""}\n`).join("");
+    const cmd = {
+      "ss -H -ltn": ok(SS.stdout + lines(listen, false)),
+      ...Object.fromEntries([3306, 5432, 33060].map((port) => [`ss -Hltnp sport = :${port}`, ok(lines(listen.filter((item) => item[1] === port), true))])),
+      ...s.cmd,
+    };
+    const { checks, fake } = await run({ ...s, cmd });
+    return { checks: checks.filter((c) => LABEL.test(c.label)), fake };
+  };
+  const created = (/** @type {string} */ engine, /** @type {number} */ port, id = "dtoko0001") =>
+    /** @type {any} */ ({ id, name: engine, origin: "created", connection: { engine, host: "127.0.0.1", port, database: "toko", user: `u_${id}`, password: "x", tls: "off", ca: null, options: "" }, backup: false, connectionLimit: 15, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [], pending: null });
+  const store = (/** @type {any[]} */ ...databases) => updateDatabases({ paths: env.paths, sys: fakeSystem().sys }, () => databases);
+
+  it("no line on a server without databases, also when something listens on this server only", async () => {
+    const { checks, fake } = await scene([["127.0.0.1", 5432, "postgres"], ["[::1]", 5432, "postgres"], ["127.0.0.53%lo", 3306, "x"], ["[::ffff:127.0.0.1]", 3306, "x"], ["0.0.0.0", 54321, "x"]]);
+    assert.deepEqual(checks, []);
+    assert.ok(!fake.calls.some((call) => call.startsWith("ss -Hltnp")));
+  });
+
+  it("services in use must run", async () => {
+    await store(created("postgres", 5432), created("mariadb", 3306, "dblog0001"));
+    const { checks } = await scene([["127.0.0.1", 5432, "postgres"]], { activeState: (unit) => (unit === "mariadb.service" ? "failed" : "active") });
+    assert.deepEqual(checks, [
+      { status: "ok", label: "Layanan PostgreSQL berjalan" },
+      { status: "fail", label: "Layanan MariaDB tidak berjalan (failed)", fix: "sudo systemctl restart mariadb.service" },
+      { status: "ok", label: "Port database hanya dapat dihubungi dari dalam server" },
+    ]);
+  });
+
+  it("a port on all addresses fails, whoever opened it, and says that only a firewall keeps it closed", async () => {
+    const fix = (/** @type {string} */ how) => `${CLOSED}${how}`;
+    const { checks } = await scene([["0.0.0.0", 5432, "docker-proxy"], ["[::]", 5432, "docker-proxy"], ["*", 3306, "mariadbd"], ["*", 33060, "mysqld"]]);
+    assert.deepEqual(checks, [
+      { status: "fail", label: "Port database 3306 mendengarkan di semua alamat (mariadbd)", fix: fix("isi bind-address = 127.0.0.1 di pengaturan MariaDB (/etc/mysql), lalu: sudo systemctl restart mariadb") },
+      { status: "fail", label: "Port database 5432 mendengarkan di semua alamat (docker-proxy)", fix: fix("buat ulang container-nya dengan port 127.0.0.1:5432:<port di dalam container>; ufw tidak menutup port dari Docker") },
+      { status: "fail", label: "Port database 33060 mendengarkan di semua alamat (mysqld)", fix: fix("isi mysqlx-bind-address = 127.0.0.1 di pengaturan MySQL (/etc/mysql), lalu: sudo systemctl restart mysql") },
+    ]);
+  });
+
+  it("a private address needs attention: many providers map a public one onto it; those of Docker's bridges do not", async () => {
+    const interfaces = () => /** @type {any} */ ({
+      eth0: [{ address: "10.0.0.4" }, { address: "fd00::4" }], docker0: [{ address: "172.17.0.1" }], "br-0123456789ab": [{ address: "172.18.0.1" }], docker_gwbridge: [{ address: "172.19.0.1" }],
+      // Made by the owner, not by Docker.
+      "br-lan": [{ address: "192.168.1.1" }],
+    });
+    assert.deepEqual((await scene([["172.17.0.1", 5432, "postgres"], ["172.18.0.1", 3306, "mariadbd"], ["172.19.0.1%docker_gwbridge", 33060, "x"], ["[::ffff:172.17.0.1]", 3306, "x"]], { interfaces })).checks, []);
+    const fix = (/** @type {string} */ how) => `tutup port itu di firewall penyedia server jika IP publik diteruskan ke alamat itu; atau ${how}`;
+    const { checks } = await scene([["172.17.0.1", 5432, "postgres"], ["10.0.0.4", 5432, "postgres"], ["[fd00::4]", 3306, "mariadbd"], ["192.168.1.1", 33060, "x"]], { interfaces });
+    assert.deepEqual(checks, [
+      { status: "warn", label: "Port database 3306 mendengarkan di alamat jaringan pribadi fd00::4 (mariadbd)", fix: fix("isi bind-address = 127.0.0.1 di pengaturan MariaDB (/etc/mysql), lalu: sudo systemctl restart mariadb") },
+      { status: "warn", label: "Port database 5432 mendengarkan di alamat jaringan pribadi 10.0.0.4 (postgres)", fix: fix("isi listen_addresses = 'localhost' di postgresql.conf, lalu: sudo systemctl restart postgresql") },
+      { status: "warn", label: "Port database 33060 mendengarkan di alamat jaringan pribadi 192.168.1.1 (x)", fix: fix("atur program yang memakai port itu agar hanya mendengarkan di 127.0.0.1") },
+    ]);
+    // Also link-local addresses and those between a provider and its customers.
+    for (const [address, status] of [[[100, 100, 0, 7].join("."), "warn"], [[100, 128, 0, 7].join("."), "fail"], [`${[169, 254, 3, 4].join(".")}%eth0`, "warn"], ["[fe80::1]%eth0", "warn"], ["[::ffff:10.0.0.4]", "warn"], [`[::ffff:${[100, 100, 0, 7].join(".")}]`, "warn"], ["[::ffff:203.0.113.10]", "fail"]]) {
+      assert.deepEqual((await scene([[String(address), 5432, "x"]], { interfaces })).checks.map((check) => check.status), [status], address);
+    }
+    // The worst one counts.
+    assert.equal((await scene([["10.0.0.4", 5432, "x"], ["203.0.113.10", 5432, "x"]], { interfaces })).checks[0]?.status, "fail");
+  });
+
+  it("an address of its own on the internet counts too, and a program without a name", async () => {
+    const { checks } = await scene([["127.0.0.1", 5432, "postgres"], ["203.0.113.10", 5432, "postgres"], ["[2001:db8::7]", 3306, "x"]], { cmd: { "ss -Hltnp sport = :3306": { status: 1, stdout: "", stderr: "" } } });
+    assert.deepEqual(checks, [
+      { status: "fail", label: "Port database 3306 mendengarkan di alamat publik 2001:db8::7", fix: `${CLOSED}atur program yang memakai port itu agar hanya mendengarkan di 127.0.0.1` },
+      { status: "fail", label: "Port database 5432 mendengarkan di alamat publik 203.0.113.10 (postgres)", fix: `${CLOSED}isi listen_addresses = 'localhost' di postgresql.conf, lalu: sudo systemctl restart postgresql` },
+    ]);
   });
 });
 

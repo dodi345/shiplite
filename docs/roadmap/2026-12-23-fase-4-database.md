@@ -2,8 +2,9 @@
 
 Status: **disetujui pemilik** pada 2026-12-23: rancangan pukul 19:56, alur Database sebelum Variabel pukul 23:21. Pembuktian
 selesai pada 2026-12-24, dan perubahan akibatnya sudah masuk ke bagian 2 sampai 7. Bagian 1 dari urutan kerja dirilis
-pada 2026-12-24 (`v0.7.0-rc.1`), dan bagian 2 selesai dikerjakan pada 2026-12-25; bagian 3 memerlukan persetujuan sendiri. Isinya dicocokkan dengan kode `v0.6.1`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1`
-dan **sebelum** Fase 3 (cadangan menyeluruh dan pindah server).
+pada 2026-12-24 (`v0.7.0-rc.1`) dan bagian 2 pada 2026-12-25 (`v0.7.0-rc.3`). Bagian 3 disetujui dan selesai dikerjakan pada
+2026-12-25. Isinya dicocokkan dengan kode `v0.6.1`. Rilis sasaran: `v0.7.0`, sesudah `v0.6.1` dan **sebelum** Fase 3
+(cadangan menyeluruh dan pindah server).
 
 ## Tujuan
 

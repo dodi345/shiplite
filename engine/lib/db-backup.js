@@ -22,6 +22,7 @@ import { checkSwitch, claimSwitch, KEEP_DAYS, prepareSwitch, releaseSwitch, swit
 import { DeployError, NotFoundError } from "./errors.js";
 import { oneLine } from "./github.js";
 import { backupTime } from "./retention.js";
+import { measureAfterDatabase, requireDiskRoom } from "./space-units.js";
 import { connectionSpace, readSpaces, requireActive, spacePaths } from "./spaces.js";
 
 /** @typedef {import("./databases.js").Connection} Connection */
@@ -60,17 +61,17 @@ const LONG_WAIT_MS = 600_000;
 /** How much larger than its dump a database may be, when the manifest does not say: archives of PostgreSQL are compressed. */
 const GROWTH = { "pg-archive": 5, sql: 2 };
 /** How much larger than its database a dump may become: text is larger than numbers and bytes. */
-const DUMP_SIZE = { "pg-archive": 1.2, sql: 2 };
+export const DUMP_SIZE = { "pg-archive": 1.2, sql: 2 };
 /** PostgreSQL writes what is loaded a second time, in its journal, of which it keeps about this much (max_wal_size). */
 const MAX_JOURNAL = 1024 ** 3;
 /** How often the disk is looked at while a dump is made. */
 const LOOK_MS = 500;
 
 /** @param {Context} ctx @returns {typeof realDumps} */
-const dumpsOf = ({ dumps }) => ({ ...realDumps, ...dumps });
+export const dumpsOf = ({ dumps }) => ({ ...realDumps, ...dumps });
 const notFound = () => new NotFoundError("database tidak ditemukan");
 /** Which service of this server can hold it. @param {Connection["engine"]} engine */
-const serviceOf = (engine) => (engine === "postgres" ? "postgres" : "mariadb");
+export const serviceOf = (engine) => (engine === "postgres" ? "postgres" : "mariadb");
 
 // ---- Keys and lists -------------------------------------------------------------------------
 
@@ -438,7 +439,7 @@ function freeIn(dir) {
  * @param {string} what
  * @param {string} [parts] what `need` consists of
  */
-function requireRoom(dir, need, what, parts) {
+export function requireRoom(dir, need, what, parts) {
   const free = freeIn(dir);
   const reserve = Math.min(need, RESERVE_BYTES);
   const wanted = need + reserve;
@@ -447,25 +448,40 @@ function requireRoom(dir, need, what, parts) {
 }
 
 /**
+ * How much of the disk has to stay free from now on, whatever fills it.
+ * @param {string} dir
+ * @param {string} what
+ * @returns {() => void} throws when less is left
+ */
+export function keepRoom(dir, what) {
+  const least = Math.min(freeIn(dir) / 2, RESERVE_BYTES);
+  return () => {
+    const free = freeIn(dir);
+    if (free < least) throw new BackupError(`${what} dihentikan sebelum disk server penuh: tersisa ${size(free)}, padahal ${size(least)} harus tetap kosong. Kosongkan disk server`);
+  };
+}
+
+/**
  * Do something that fills the disk, and stop it before the disk is full: a dump can be larger than expected, and others
  * write too.
  * @template T
  * @param {string} dir
  * @param {(signal: AbortSignal) => Promise<T>} work
+ * @param {{ what?: string, lookMs?: number, requireTime?: () => void }} [opts] requireTime: throws when there is no more time
  * @returns {Promise<T>}
  */
-async function whileRoom(dir, work) {
+export async function whileRoom(dir, work, { what = "pencadangan", lookMs = LOOK_MS, requireTime = () => {} } = {}) {
   const stopping = new AbortController();
-  const least = Math.min(freeIn(dir) / 2, RESERVE_BYTES);
+  const look = keepRoom(dir, what);
   const timer = setInterval(() => {
-    let free;
     try {
-      free = freeIn(dir);
-    } catch {
-      return; // thrown in a timer it would end the whole night; the next look can work again
+      look();
+      requireTime();
+    } catch (error) {
+      // Any other error, thrown in a timer, would end the whole night; the next look can work again.
+      if (error instanceof BackupError || error instanceof DeployError) stopping.abort(error);
     }
-    if (free < least) stopping.abort(new BackupError(`pencadangan dihentikan sebelum disk server penuh: tersisa ${size(free)}, padahal ${size(least)} harus tetap kosong. Kosongkan disk server`));
-  }, LOOK_MS);
+  }, lookMs);
   try {
     return await work(stopping.signal);
   } finally {
@@ -647,10 +663,19 @@ async function requireEmpty(ctx, target) {
   if (!(await dumpsOf(ctx).isEmptyTarget(ctx, connectionSpace(ctx.paths), target))) throw new DeployError("database tujuan sudah berisi tabel atau objek lain; pakai database yang kosong");
 }
 
+/**
+ * What a new database on this server needs, and beside it the journal of PostgreSQL.
+ * @param {{ engine: Connection["engine"], format: keyof typeof GROWTH, bytes: number, known?: number }} from bytes: of what
+ *   is loaded; known: how large the database is where it comes from
+ */
+export function roomFor({ engine, format, bytes, known }) {
+  const database = known ?? bytes * GROWTH[format];
+  return { database, journal: engine === "postgres" ? Math.min(database, MAX_JOURNAL) : 0 };
+}
+
 /** For a new database on this server, beside the dump. @param {string} work @param {Manifest} manifest */
-function requireRestoreRoom(work, { size: known, dump }) {
-  const database = known ?? dump.bytes * GROWTH[dump.format];
-  const journal = dump.format === "pg-archive" ? Math.min(database, MAX_JOURNAL) : 0;
+function requireRestoreRoom(work, { engine, size: known, dump }) {
+  const { database, journal } = roomFor({ engine, format: dump.format, bytes: dump.bytes, known });
   const parts = [`isi cadangan ${size(dump.bytes)}`, `database baru sekitar ${size(database)}`, ...(journal > 0 ? [`catatan transaksi ${size(journal)}`] : [])];
   requireRoom(work, dump.bytes + database + journal, "memulihkan database", parts.join(", "));
 }
@@ -669,10 +694,11 @@ export async function restoreDatabase(ctx, id, key, secret, target, { actor } = 
   const { sys } = ctx;
   const space = connectionSpace(ctx.paths);
   checkRestore(ctx, id, target);
-  const { name, connection, connectionLimit } = await prepareSwitch(ctx, id);
+  // The target is not on this server.
+  if (target === null) await requireDiskRoom(ctx, space);
+  const record = await prepareSwitch(ctx, id);
+  const { name, connection } = record;
   const service = serviceOf(connection.engine);
-  // The name people know, not that of the last restore with one more number behind it.
-  const wanted = /_\d+$/.test(connection.database) && connection.database.startsWith(`${name}_`) ? name : connection.database;
   if (target === null) requireService(ctx, service);
   else {
     await requireEmpty(ctx, target);
@@ -685,22 +711,53 @@ export async function restoreDatabase(ctx, id, key, secret, target, { actor } = 
   });
   try {
     sys.log(`✓ ${path.basename(chosen)} dibuka: dibuat ${manifest.createdAt}, ${manifest.dump.tables} tabel`);
-    try {
-      const next = target ?? (await createDatabase(ctx, service, wanted, connectionLimit ?? DEFAULT_LIMIT, (made) => claimSwitch(ctx, id, made, "restore")));
-      // Before anything is put in it: from now on what it holds is ours.
-      await claimSwitch(ctx, id, next, "restore", { made: target === null });
-      // Again, now that others can see that it is taken: of two at the same time neither gets it.
-      if (target !== null) await refuseManaged(ctx, target, id);
-      sys.log(`Mengisi database ${next.database}…`);
-      await load(ctx, space, next, file, manifest, target !== null);
-      await switchTo(ctx, id, next, { keepDays: KEEP_DAYS, actor, what: `db-restore ${name} (${id})` });
-    } catch (error) {
-      await releaseSwitch(ctx, id, { drop: true });
-      throw error;
-    }
+    await replaceDatabase(ctx, record, { target, what: `db-restore ${name} (${id})`, actor, fill: (next) => load(ctx, space, next, file, manifest, target !== null) });
   } finally {
     removeWork(sys, work);
   }
+}
+
+/**
+ * Fill another database, a new one on this server unless `target` names one, and let all apps of this database use it. The
+ * one before is kept for some days. When anything fails, or this process ends, everything is as it was: what comes is on
+ * the list before it is made (claimSwitch).
+ * @param {Context} ctx
+ * @param {Database} record of prepareSwitch
+ * @param {{ target: Connection | null, fill: (next: Connection) => Promise<void>, what: string, actor?: string }} opts what: for the journal
+ */
+export async function replaceDatabase(ctx, { id, name, connection, connectionLimit }, { target, fill, what, actor }) {
+  // The name people know, not that of the last restore with one more number behind it.
+  const wanted = /_\d+$/.test(connection.database) && connection.database.startsWith(`${name}_`) ? name : connection.database;
+  try {
+    const next = target ?? (await createDatabase(ctx, serviceOf(connection.engine), wanted, connectionLimit ?? DEFAULT_LIMIT, (made) => claimSwitch(ctx, id, made, "restore")));
+    // Before anything is put in it: from now on what it holds is ours.
+    await claimSwitch(ctx, id, next, "restore", { made: target === null });
+    // Again, now that others can see that it is taken: of two at the same time neither gets it.
+    if (target !== null) await refuseManaged(ctx, target, id);
+    ctx.sys.log(`Mengisi database ${next.database}…`);
+    await fill(next);
+    await switchTo(ctx, id, next, { keepDays: KEEP_DAYS, actor, what });
+  } catch (error) {
+    await releaseSwitch(ctx, id, { drop: true });
+    throw error;
+  }
+  if (target === null) measureAfterDatabase(ctx, connectionSpace(ctx.paths));
+}
+
+/**
+ * Put something into a database, which has to be empty, and let PostgreSQL look at it.
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {Connection} connection
+ * @param {() => Promise<void>} work
+ * @param {{ signal?: AbortSignal, limitSec?: number }} [analyze] signal: stops the look of PostgreSQL, without which the
+ *   database is as good
+ */
+export async function fillEmpty(ctx, space, connection, work, analyze = {}) {
+  // A dump of MariaDB replaces tables with the same names. Somebody may also have used it meanwhile.
+  await requireEmpty(ctx, connection);
+  await work();
+  await dumpsOf(ctx).analyzeDatabase(ctx, space, connection, analyze).catch((error) => ctx.sys.log(`! ${analyze.signal?.aborted ? "statistik tabel tidak selesai dihitung" : messageOf(error)}. Aplikasi dapat lambat sampai layanan database menghitungnya sendiri.`));
 }
 
 /**
@@ -712,18 +769,17 @@ export async function restoreDatabase(ctx, id, key, secret, target, { actor } = 
  * @param {boolean} isTheirs what was put in it is not dropped after a failure
  */
 async function load(ctx, space, connection, file, { dump: { format } }, isTheirs) {
-  const { analyzeDatabase, inspectDump, loadDatabase } = dumpsOf(ctx);
-  // A dump of MariaDB replaces tables with the same names. Somebody may also have used it while the backup was downloaded.
-  await requireEmpty(ctx, connection);
+  const { inspectDump, loadDatabase } = dumpsOf(ctx);
   const work = () => loadDatabase(ctx, space, connection, file, format);
-  try {
-    if (isTheirs || format !== "sql") await work();
-    else await withLargerPackets(ctx, (await inspectDump(ctx, space, file, format)).longest, work);
-  } catch (error) {
-    if (!isTheirs || format !== "sql" || !(error instanceof DeployError)) throw error;
-    throw new DeployError(`${error.message.replace(/\.$/, "")}. Database tujuan mungkin sudah terisi sebagian; kosongkan dahulu sebelum mencoba lagi`);
-  }
-  await analyzeDatabase(ctx, space, connection).catch((error) => ctx.sys.log(`! ${messageOf(error)}. Aplikasi dapat lambat sampai layanan database menghitungnya sendiri.`));
+  await fillEmpty(ctx, space, connection, async () => {
+    try {
+      if (isTheirs || format !== "sql") await work();
+      else await withLargerPackets(ctx, (await inspectDump(ctx, space, file, format)).longest, work);
+    } catch (error) {
+      if (!isTheirs || format !== "sql" || !(error instanceof DeployError)) throw error;
+      throw new DeployError(`${error.message.replace(/\.$/, "")}. Database tujuan mungkin sudah terisi sebagian; kosongkan dahulu sebelum mencoba lagi`);
+    }
+  });
 }
 
 /** Before the job starts, and again when it runs. @param {Context} ctx @param {string} id @param {unknown} name */
@@ -751,6 +807,7 @@ export function checkRestoreRemoved(ctx, id, name) {
 export async function restoreRemoved(ctx, id, key, secret, name, { actor } = {}) {
   const { paths, sys } = ctx;
   checkRestoreRemoved(ctx, id, name);
+  await requireDiskRoom(ctx, connectionSpace(paths));
   const foreign = isForeign(ctx, id);
   if (!foreign) requireService(ctx, serviceOf(requireRemoved(paths, id).engine));
   const { work, manifest, file } = await openDatabaseBackup(ctx, id, key, secret, (dir, found) => {
@@ -767,6 +824,7 @@ export async function restoreRemoved(ctx, id, key, secret, name, { actor } = {})
         await load(ctx, connectionSpace(paths), connection, file, manifest, false);
       },
     });
+    measureAfterDatabase(ctx, connectionSpace(paths));
     sys.log(`✓ Database "${database.name}" dibuat dari cadangan ${manifest.createdAt}. Belum ada aplikasi yang memakainya.`);
     if (foreign) return database;
     try {
@@ -837,4 +895,5 @@ export async function removeWithBackup(ctx, args) {
     await changeState(ctx, WAIT_MS, (state) => noteRemoved(state, { id, name, engine, removedAt: ctx.sys.now().toISOString() }));
   }
   await removeDatabase(ctx, { id, name });
+  if (database.origin === "created") measureAfterDatabase(ctx, connectionSpace(ctx.paths));
 }

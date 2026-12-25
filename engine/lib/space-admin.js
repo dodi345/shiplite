@@ -1,24 +1,27 @@
 // @ts-check
-// Moving an app to another space. The owner is `space` in app.json, written once, after every check and before the
-// restart, so an interruption leaves the app in one space. app.json then also has `moving_from` until the end: the same
-// move asked again finishes what was left. Only what Shiplite stores changes: no DNS record, repository, secret or
-// backup is touched. The job log and the plan are read by people of both spaces: no other app, space or path in them.
+// Moving an app to another space, with the databases that only it uses (moveRecords in lib/databases.js). The owner is
+// `space` in app.json, written once, after every check and before the restart, so an interruption leaves the app in one
+// space. app.json then also has `moving_from` until the end: the same move asked again finishes what was left. Only what
+// Shiplite stores changes: no DNS record, repository, secret or backup is touched. The job log and the plan are read by
+// people of both spaces: no other app, space or path in them. Only the refusal of a database that is shared names the other
+// apps that use it, which are in the space that the app leaves.
 import fs from "node:fs";
 import { readBackupState, withBackupLock } from "./backup.js";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
-import { databasesOfApp } from "./databases.js";
+import { databasesOfApp, finishMove, moveRecords, readDatabases, settleMove } from "./databases.js";
+import { isSwitching, switchingNow, usersOfRecord } from "./db-admin.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
 import { moveModes, movingModes } from "./dns-modes.js";
 import { findZone, readDnsConfig } from "./dns.js";
 import { DeployError } from "./errors.js";
 import { hasGithub, withRepoToken } from "./github-admin.js";
 import { GithubError, oneLine } from "./github.js";
-import { LockBusyError } from "./lock.js";
+import { LockBusyError, stillRuns } from "./lock.js";
 import { PANEL_NAME } from "./panel.js";
-import { AGENT_GROUP, appPaths, endMove, hasAgentAccess, movingFrom, readActiveManifest, readAppOrigin, writeMove } from "./registry.js";
+import { AGENT_GROUP, appPaths, hasAgentAccess, isRegistered, movingFrom, readActiveManifest, readAppOrigin, writeMove } from "./registry.js";
 import { moveConflicts } from "./space-domains.js";
 import { stoppedUnits, thawApp } from "./space-freeze.js";
-import { fitsDisk, remeasureDisk, syncSpaceUnits } from "./space-units.js";
+import { databaseSizes, fitsDisk, remeasureDisk, syncSpaceUnits, UnknownSizeError } from "./space-units.js";
 import { inSpace, isEmptying, moveSource, readSpaces, spaceOf, spacePaths, withSpacesLock } from "./spaces.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -28,7 +31,9 @@ import { inSpace, isEmptying, moveSource, readSpaces, spaceOf, spacePaths, withS
  * @typedef {object} MovePlan
  * @property {"kept" | "unlinked" | "none"} repo none = the app has no repository
  * @property {{ domain: string, mode: "kept" | "manual" }[]} domains
- * @property {"kept-at-old" | "none"} backups
+ * @property {{ id: string, name: string, engine: import("./databases.js").Connection["engine"], bytes: number | null }[]} databases
+ *   that move along; bytes null = unknown, or on a server of somebody else
+ * @property {"kept-at-old" | "none"} backups of the app or of one of these databases
  * @property {boolean} diskOk false = the move is refused
  * @property {boolean} deployed
  * @property {string[]} notes the consequences in words, also written to the job log
@@ -86,6 +91,7 @@ async function orRefuse(text, read) {
   try {
     return await read();
   } catch (error) {
+    if (error instanceof UnknownSizeError) throw new MoveError(error.message);
     if (error instanceof DeployError || error instanceof CloudflareError) throw new MoveError(text);
     throw error;
   }
@@ -170,6 +176,58 @@ function dropAgentAccess({ paths, sys }, app, report) {
 }
 
 /**
+ * Refuse to take databases along that something else uses too, or that somebody is working on. Asked by the plan, and again
+ * while the list of the space is locked.
+ * @param {Context} source in the space the app leaves
+ * @param {string} app
+ * @param {import("./databases.js").Database[]} databases that the app is linked to
+ */
+function checkDatabases(source, app, databases) {
+  for (const database of databases) {
+    const { name, pending, links } = database;
+    if (pending !== null) {
+      throw new MoveError(`database "${name}" ${stillRuns(pending.maker) ? "sedang dibuat atau dihapus; coba lagi setelah selesai" : "pernah gagal dibuat atau dihapus, jadi tidak dapat ikut pindah; hapus atau lupakan database itu di halaman Database ruang asal, lalu coba lagi"}`);
+    }
+    if (isSwitching(database)) throw new MoveError(switchingNow(database).message);
+    const linked = links.map((link) => link.app).filter((other) => other !== app && isRegistered(source.paths, other));
+    if (linked.length > 0) {
+      throw new MoveError(`database "${name}" juga dipakai aplikasi ${[...new Set(linked)].sort().join(", ")}; pindahkan database itu ke aplikasi masing-masing atau lepas tautannya dahulu`);
+    }
+    // One that kept the values when it was unlinked would go on in a database of another space.
+    const others = usersOfRecord(source, database).filter((other) => other !== app);
+    if (others.length > 0) {
+      throw new MoveError(`database "${name}" juga dipakai aplikasi ${others.join(", ")} tanpa tautan: penggunanya masih ada di variabel aplikasi itu, atau variabel itu tidak dapat dibaca. Hapus dahulu variabel itu, lalu coba lagi`);
+    }
+  }
+}
+
+/** Databases of the space that stay there although the app has their user in its variables. @param {Context} source @param {string} app */
+const usedWithoutLink = (source, app) =>
+  readDatabases(source.paths)
+    .filter((database) => !database.links.some((link) => link.app === app) && usersOfRecord(source, database).includes(app))
+    .map(({ name }) => name);
+
+/**
+ * What the plan says about databases.
+ * @param {string[]} names of those that move along
+ * @param {string[]} staying those that the app uses without a link
+ * @param {boolean} hasBackups
+ */
+function databaseNotes(names, staying, hasBackups) {
+  const notes = [];
+  if (names.length > 0) {
+    notes.push(
+      `Database yang ikut pindah: ${names.join(", ")}. Isi, kata sandi, batas koneksi, pilihan cadangan, dan database sebelumnya yang masih disimpan tidak berubah. Jika namanya sudah dipakai di ruang tujuan, nama tampilannya diberi angka, misalnya "${names[0]}_2".`,
+      `${hasBackups ? "Cadangan database yang sudah ada tetap di penyimpanan ruang asal dan tidak tampil di ruang mana pun sampai aplikasi ini dipindahkan kembali. " : ""}Cadangan pertama di ruang tujuan dibuat pada pencadangan malam berikutnya, jika penyimpanan cadangan ruang itu sudah diatur.`,
+    );
+  }
+  if (staying.length > 0) {
+    notes.push(`Database ini tidak ikut pindah, padahal variabel aplikasi masih berisi penggunanya: ${staying.join(", ")}. Aplikasi tetap dapat memakainya, dan database yang dipakainya tidak dapat dihapus di ruang asal selama variabel itu masih ada.`);
+  }
+  return notes;
+}
+
+/**
  * Every check of a move. Changes nothing, except the stored disk use of the target.
  * @param {Context} ctx
  * @param {string} app
@@ -185,19 +243,23 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
   const deployed = fs.lstatSync(appPaths(ctx.paths, app).current, { throwIfNoEntry: false }) !== undefined;
   if (deployed && manifest === null) throw new MoveError("deploy.json aplikasi ini tidak dapat dibaca, jadi domainnya tidak diketahui; deploy ulang aplikasinya, lalu coba lagi");
   const source = sourcePaths(ctx.paths, route.from);
-  // An app that is there already passed the checks below. Links are made with the lock of the app, which moveApp holds.
-  if (!route.resumed && source !== null) {
-    const databases = await orRefuse("daftar database ruang asal tidak dapat dibaca; hubungi pengelola server", async () => databasesOfApp(source, app));
-    if (databases.length > 0) {
-      throw new MoveError("aplikasi ini tertaut ke database, dan database belum dapat ikut pindah ke ruang lain. Lepas aplikasi ini dari databasenya di halaman Database ruang asal, lalu pindahkan sekali lagi");
-    }
+  // Of an app that is there already they are in the target, and it passed the checks below.
+  const here = route.resumed ? target.paths : (source ?? target.paths);
+  const databases = await orRefuse(`daftar database ruang ${route.resumed ? "tujuan" : "asal"} tidak dapat dibaca; hubungi pengelola server`, async () => databasesOfApp(here, app));
+  if (!route.resumed) {
+    checkDatabases({ ...ctx, paths: here }, app, databases);
+    await orRefuse("daftar database ruang tujuan tidak dapat dibaca; hubungi pengelola server", async () => readDatabases(target.paths));
+    checkDomains(target.paths, manifest);
   }
-  if (!route.resumed) checkDomains(target.paths, manifest);
   const { repo } = readAppOrigin(ctx.paths, app);
   const repoState = repo === null ? "none" : route.resumed || (await opensRepo(target, repo.id)) ? "kept" : "unlinked";
   const domains = await domainModes(target, route.from, manifest?.domains ?? []);
-  const diskOk = route.resumed || (await orRefuse("pemakaian disk tidak dapat diukur; coba lagi nanti", () => fitsDisk(ctx, to, app, { fresh })));
-  const backups = source !== null && (readBackupState(source).apps[app]?.lastSuccessAt ?? null) !== null ? "kept-at-old" : "none";
+  const sizes = await databaseSizes(ctx, databases);
+  const diskOk = route.resumed || (await orRefuse("pemakaian disk tidak dapat diukur; coba lagi nanti", () => fitsDisk(ctx, to, app, { fresh, databases: sizes })));
+  const old = source === null ? null : readBackupState(source);
+  const hasAppBackups = (old?.apps[app]?.lastSuccessAt ?? null) !== null;
+  const hasDatabaseBackups = databases.some(({ id }) => (old?.databases?.[id]?.lastSuccessAt ?? null) !== null);
+  const backups = hasAppBackups || hasDatabaseBackups ? "kept-at-old" : "none";
 
   const agent = usesAgent(ctx, app);
 
@@ -211,6 +273,7 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
       `Izin aplikasi ini untuk memakai agent (agent-access) dicabut, karena izin itu akan berlaku untuk semua aplikasi di ruang tujuan. Jika masih diperlukan setelah pindah, pengelola server dapat memberikannya lagi: sudo shiplite agent-access ${app}`,
     );
   }
+  notes.push(...databaseNotes(databases.map(({ name }) => name), route.resumed || source === null ? [] : usedWithoutLink({ ...ctx, paths: source }, app), hasDatabaseBackups));
   if (!deployed) notes.push("Aplikasi ini belum pernah di-deploy, jadi domain yang sudah dipilih di panel tidak ikut; pilih lagi setelah pindah.");
   if (repoState === "unlinked") {
     notes.push(
@@ -221,8 +284,9 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
     notes.push(`DNS menjadi manual, karena Cloudflare ruang tujuan tidak memuat zonanya: ${manual}`);
     if (source !== null && hadDns(source)) notes.push(`Record DNS yang sudah ada untuk ${manual} tetap ada di akun Cloudflare ruang asal; Shiplite tidak menghapus atau mengurusnya lagi.`);
   }
-  if (backups === "kept-at-old") notes.push("Cadangan lama tetap di penyimpanan ruang asal dan tidak tampil di ruang tujuan. Ruang tujuan memulai cadangannya sendiri.");
-  return { ...route, repo: repoState, domains, backups, diskOk, deployed, notes, agent };
+  if (hasAppBackups) notes.push("Cadangan lama tetap di penyimpanan ruang asal dan tidak tampil di ruang tujuan. Ruang tujuan memulai cadangannya sendiri.");
+  const moving = databases.map(({ id, name, connection }) => ({ id, name, engine: connection.engine, bytes: sizes.bytes.get(id) ?? null }));
+  return { ...route, repo: repoState, domains, databases: moving, backups, diskOk, deployed, notes, agent };
 }
 
 /**
@@ -234,12 +298,13 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
  * @throws {DeployError} the move would be refused, for another reason than the disk
  */
 export async function planMove(ctx, app, to) {
-  const { repo, domains, backups, diskOk, deployed, notes } = await checkMove(ctx, app, to, { fresh: false });
-  return { repo, domains, backups, diskOk, deployed, notes };
+  const { repo, domains, databases, backups, diskOk, deployed, notes } = await checkMove(ctx, app, to, { fresh: false });
+  return { repo, domains, databases, backups, diskOk, deployed, notes };
 }
 
 /**
- * Move an app and restart it once, in its new slice. Locks: the app, then the backups, then the list of spaces.
+ * Move an app and restart it once, in its new slice. Locks: the app, then the backups, then the list of spaces, then the
+ * lists of databases of both spaces.
  * @param {Context} ctx without `space`: the app changes space in here
  * @param {string} app
  * @param {string} to
@@ -258,7 +323,7 @@ export async function moveApp(ctx, app, to, asked = {}) {
     await withAppLock(ctx, app, "move", APP_LOCK_WAIT_MS, async () => {
       const plan = await checkMove(ctx, app, to, { ...asked, fresh: true });
       const target = inSpace(ctx, to);
-      if (!plan.diskOk) throw new MoveError("jatah disk ruang tujuan tidak cukup untuk aplikasi ini");
+      if (!plan.diskOk) throw new MoveError(`jatah disk ruang tujuan tidak cukup untuk aplikasi ini${plan.databases.length > 0 ? " beserta databasenya" : ""}`);
       for (const note of plan.notes) sys.log(note);
       // Out of a frozen space: its units do not start at boot, and its site is the page of a frozen space.
       const stopped = stoppedUnits(paths, plan.from, app);
@@ -271,17 +336,23 @@ export async function moveApp(ctx, app, to, asked = {}) {
             // Again: the checks and the locks took a while.
             checkAsked(paths, app, to, asked);
             checkDomains(target.paths, readActiveManifest(paths, app));
-            if (usesAgent(ctx, app)) dropAgentAccess(ctx, app, report);
-            writeMove(paths, app, { from: plan.from, to, unlink: plan.repo === "unlinked" });
-            left = plan.from;
+            const source = inSpace(ctx, plan.from);
+            const renamed = await moveRecords(ctx, app, { from: plan.from, to }, (databases) => checkDatabases(source, app, databases), () => {
+              if (usesAgent(ctx, app)) dropAgentAccess(ctx, app, report);
+              writeMove(paths, app, { from: plan.from, to, unlink: plan.repo === "unlinked" });
+              left = plan.from;
+            });
+            for (const names of renamed) sys.log(`Database "${names.from}" bernama "${names.to}" di ruang tujuan, karena nama itu sudah dipakai di sana.`);
           }),
         );
       }
+      // Now, and not after the restart: if that fails, the old space would keep the passwords until the move is repeated.
+      await settleMove(ctx, app);
       await moveModes(target, plan.from, plan.domains.map(({ domain, mode }) => ({ domain, manual: mode === "manual" })));
       await syncSpaceUnits(quiet);
       if (stopped !== null) thawApp(quiet, app, stopped);
       if (plan.deployed) await restartUnlocked({ ...target, name: app });
-      endMove(paths, app);
+      await finishMove(ctx, app);
     });
     sys.log("✓ Aplikasi sudah berada di ruang tujuan.");
   } catch (error) {
@@ -293,6 +364,6 @@ export async function moveApp(ctx, app, to, asked = {}) {
         : "aplikasi sudah pindah, tetapi penyelesaiannya gagal; jalankan pemindahan sekali lagi",
     );
   } finally {
-    if (left !== null) for (const id of [left, to]) await remeasureDisk(quiet, id);
+    if (left !== null) for (const id of [to, left]) await remeasureDisk(quiet, id); // the target first: what the source knew of the sizes
   }
 }

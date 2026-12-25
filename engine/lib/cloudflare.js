@@ -14,7 +14,7 @@ export class CloudflareError extends Error {
   }
 }
 
-/** @typedef {{ id: string, name: string, status: string }} Zone */
+/** nameServers: host names; absent when Cloudflare names none. @typedef {{ id: string, name: string, status: string, nameServers?: string[] }} Zone */
 /** @typedef {{ id: string, type: string, name: string, content: string, proxied: boolean, comment: string | null }} DnsRecord */
 /** @typedef {{ type: "A" | "CNAME", name: string, content: string, proxied: boolean, comment: string }} NewRecord */
 
@@ -108,7 +108,12 @@ export function createCloudflare(apiToken, deps = {}) {
     /** @returns {Promise<Zone[]>} */
     async listZones() {
       const zones = await listAll("/zones", {}, 50);
-      return zones.map((z) => ({ id: String(z.id), name: String(z.name), status: String(z.status) }));
+      return zones.map((z) => ({
+        id: String(z.id),
+        name: String(z.name),
+        status: String(z.status),
+        ...(Array.isArray(z.name_servers) ? { nameServers: z.name_servers.map(String) } : {}),
+      }));
     },
 
     /** @param {string} zoneId @returns {Promise<string>} */

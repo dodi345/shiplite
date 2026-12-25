@@ -27,6 +27,7 @@ const PLACES = [
   "/etc/systemd/system",
   "/etc/caddy",
   PANEL_DATA,
+  "/srv/apps/panel/shared/uploads",
 ];
 const SKIP = new Set(["/var/lib/shiplite/src", "/var/log/journal"]);
 /** Rahasia 2FA dan saluran notifikasi ruang memang disimpan di database panel, tetapi tidak di tempat lain. */

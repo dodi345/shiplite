@@ -35,6 +35,8 @@ type Row = {
   /** The request, about the space TOKO and its app "kedai". */
   path?: string | ((panel: Shared) => string);
   body?: Record<string, unknown> | ((panel: Shared) => Record<string, unknown>);
+  /** Takes a file instead of JSON. */
+  file?: true;
   /** Status for whoever may call it, if not 200. */
   ok?: number;
   /** Status for a manager who is not a member, if it differs from the scope. */
@@ -116,6 +118,7 @@ const MATRIX: Record<string, Row> = {
   "POST /api/unlock": { scope: "app", body: { app: "kedai" } },
   "GET /api/apps/:name": { scope: "app" },
   "GET /api/apps/:name/logs": { scope: "app" },
+  "GET /api/apps/:name/certificates": { scope: "app" },
   "POST /api/apps/:name/restart": { scope: "app" },
   "POST /api/apps/:name/rollback": { scope: "app", body: { confirm: "kedai" } },
   "POST /api/apps/:name/remove": { scope: "app", body: { confirm: "kedai", purge: false } },
@@ -166,7 +169,9 @@ const MATRIX: Record<string, Row> = {
     body: { name: "lama", connection: CONNECTION, backup: false },
   },
   "POST /api/databases/test": { scope: "space", body: { connection: CONNECTION } },
+  "GET /api/databases/tools": { scope: "space" },
   "POST /api/databases/tools": { scope: "space", body: { tool: "mariadb-client" } },
+  "POST /api/databases/tools/newer": { scope: "manager", body: { version: 18 } },
   "POST /api/databases/services/:engine/install": {
     scope: "manager",
     path: "/api/databases/services/postgres/install",
@@ -219,6 +224,16 @@ const MATRIX: Record<string, Row> = {
     body: { database: "toko_0" },
   },
   "POST /api/databases/:id/password": { scope: "space", path: `${DB}/password` },
+  "POST /api/databases/:id/import": {
+    scope: "space",
+    path: `${DB}/import`,
+    body: { connection: CONNECTION },
+  },
+  "POST /api/databases/:id/import/upload": {
+    scope: "space",
+    path: `${DB}/import/upload`,
+    file: true,
+  },
   "GET /api/metrics/server": { scope: "manager", path: "/api/metrics/server?range=24h" },
   "POST /api/alerts/test": { scope: "manager", ok: 400 },
   "GET /api/doors": { scope: "manager" },
@@ -346,6 +361,7 @@ async function call(panel: Shared, id: string, who: Who) {
   const code = panel.code(USERNAMES[who]);
   panel.state.calls.length = 0;
   const space = row.scope === "space" && who !== "homeless" ? TOKO : undefined;
+  if (row.file) return panel.sendFile(path, "isi", session, space);
   return panel.send(method, path, { code, ...pick(row.body) }, session, space);
 }
 

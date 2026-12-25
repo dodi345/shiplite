@@ -65,6 +65,9 @@ function alertTarget(key: string): { to: string; action: string } {
   if (name && kind === "backup") return { to: `/backups/${name}`, action: "Lihat cadangan" };
   if (name && kind === "db-backup")
     return { to: `/databases/${name}/backups`, action: "Lihat cadangan" };
+  if (name && (kind === "db-connections" || kind === "db-unreachable"))
+    return { to: `/databases/${name}`, action: "Lihat database" };
+  if (kind === "db-service") return { to: "/databases", action: "Lihat database" };
   if (kind === "cert") return { to: "/domains", action: "Lihat domain" };
   if (key === "ram" || key === "disk") return { to: "/server", action: "Lihat server" };
   return { to: "/activity", action: "Lihat detail" };

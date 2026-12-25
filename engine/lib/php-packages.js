@@ -3,7 +3,7 @@
 // more: a repository that may only provide PHP, and the default service of the package switched off.
 import fs from "node:fs";
 import path from "node:path";
-import { aptGet, aptProblem, onServer, simulate, tryApt } from "./apt.js";
+import { aptGet, aptProblem, onServer, simulate, sourceFiles, sourcesIn, tryApt, writeSettings } from "./apt.js";
 import { RuntimeError } from "./errors.js";
 import { lockHolder } from "./lock.js";
 import { phpPackages } from "./php.js";
@@ -39,15 +39,6 @@ const defaultService = (/** @type {string} */ version) => `php${version}-fpm.ser
 
 /** @param {unknown} error */
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
-
-/** @param {string} file @param {string | Buffer} content */
-function writeFile(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, content);
-  fs.chmodSync(tmp, 0o644);
-  fs.renameSync(tmp, file);
-}
 
 // ---- What is there -----------------------------------------------------------------------------
 
@@ -133,35 +124,8 @@ async function refreshLists(ctx) {
 
 // ---- The repository ----------------------------------------------------------------------------
 
-/**
- * The package sources in one file of /etc/apt that are switched on.
- * @param {string} file
- * @returns {{ uri: string, suites: string[] }[]}
- */
-function sourcesIn(file) {
-  const text = fs.readFileSync(file, "utf8");
-  if (file.endsWith(".list")) {
-    return text.split("\n").flatMap((line) => {
-      const [, uri, suite] = /^\s*deb\s+(?:\[[^\]]*\]\s*)?(\S+)\s+(\S+)/.exec(line) ?? [];
-      return uri === undefined || suite === undefined ? [] : [{ uri, suites: [suite] }];
-    });
-  }
-  const lines = text.split("\n").filter((line) => !line.startsWith("#"));
-  return lines.join("\n").split(/\n\s*\n/).flatMap((entry) => {
-    /** A value may go on in the next lines, which start with a space. @param {string} name */
-    const words = (name) => new RegExp(`^${name}:(.*(?:\\n[ \\t].*)*)`, "im").exec(entry)?.[1]?.trim().split(/\s+/) ?? [];
-    if (/^(no|false|off|0)$/i.test(words("Enabled")[0] ?? "") || !words("Types").includes("deb")) return [];
-    return words("URIs").map((uri) => ({ uri, suites: words("Suites") }));
-  });
-}
-
-/** The files with package sources that are not from Shiplite. @param {PlatformPaths} paths @returns {string[]} */
-function foreignSources(paths) {
-  const dir = path.join(paths.aptDir, "sources.list.d");
-  const names = (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []).filter((name) => /\.(list|sources)$/.test(name));
-  const files = [path.join(paths.aptDir, "sources.list"), ...names.map((name) => path.join(dir, name))];
-  return files.filter((file) => file !== sourceFile(paths) && fs.existsSync(file));
-}
+/** The files with package sources that are not from Shiplite. @param {PlatformPaths} paths */
+const foreignSources = (paths) => sourceFiles(paths.aptDir).filter((file) => file !== sourceFile(paths));
 
 /**
  * PHP repositories that somebody else added. same: a file with the repository of Shiplite. Two files with one repository
@@ -194,13 +158,13 @@ function addRepository({ paths, sys }) {
     removeSource(paths);
   } else {
     if (other !== null) sys.log(`! ${other} berisi repositori PHP lain. PHP untuk aplikasi diambil dari packages.sury.org.`);
-    writeFile(paths.phpKeyring, fs.readFileSync(KEY_FILE));
-    writeFile(
+    writeSettings(paths.phpKeyring, fs.readFileSync(KEY_FILE));
+    writeSettings(
       sourceFile(paths),
       `Types: deb\nURIs: ${PHP_REPOSITORY}\nSuites: ${UBUNTU}\nComponents: main\nArchitectures: amd64\nSigned-By: ${paths.phpKeyring}\n`,
     );
   }
-  writeFile(pinFile(paths), PIN);
+  writeSettings(pinFile(paths), PIN);
 }
 
 /**

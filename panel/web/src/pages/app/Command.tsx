@@ -27,6 +27,10 @@ export function CommandTab({ app }: { app: AppDetail }) {
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<{ unsure: boolean; text: ReactNode } | null>(null);
   const [selected, setSelected] = useState<JobView | null>(null);
+  /** The last one that was seen running here without being chosen; its output stays when it ends. */
+  const [followed, setFollowed] = useState<JobView | null>(null);
+  /** Ids from before a start whose answer was lost: a list of a few seconds ago can still call one of them running. */
+  const [earlier, setEarlier] = useState<string[]>([]);
   const {
     data: jobs,
     error,
@@ -41,11 +45,20 @@ export function CommandTab({ app }: { app: AppDetail }) {
   );
 
   /** Perintah aplikasi ini yang sedang berjalan, juga yang dimulai dari tab lain atau yang jawabannya hilang. */
-  const here = findRunning(runningJobs, "app-exec", name);
+  const isNew = ({ id }: JobView) => !earlier.includes(id);
+  const here = findRunning(runningJobs.filter(isNew), "app-exec", name);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sekali untuk tiap perintah yang ditemukan
   useEffect(() => {
     if (here) reload();
   }, [here?.id]);
+
+  // Perintah yang masih berjalan langsung diikuti, juga setelah halaman dimuat ulang.
+  const active = here ?? jobs?.find((job) => job.status === "running" && isNew(job)) ?? null;
+  // The list may see its end before the log does. Its output stays, also if it was not started on this page.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for every command that is found
+  useEffect(() => {
+    if (active) setFollowed(active);
+  }, [active?.id]);
 
   if (!app.current)
     return (
@@ -63,9 +76,7 @@ export function CommandTab({ app }: { app: AppDetail }) {
       </Card>
     );
 
-  // Perintah yang masih berjalan langsung diikuti, juga setelah halaman dimuat ulang.
-  const active = here ?? jobs?.find(({ status }) => status === "running") ?? null;
-  const shown = selected ?? active;
+  const shown = selected ?? active ?? followed;
   const trouble = problem?.unsure && here ? null : problem;
 
   const run = async (event: FormEvent) => {
@@ -92,7 +103,12 @@ export function CommandTab({ app }: { app: AppDetail }) {
       const unsure = err instanceof ActionProblem && err.unsure;
       setProblem({ unsure, text: problemText(err) });
       // Jika ternyata berjalan, yang tampil adalah keluarannya, bukan perintah sebelumnya.
-      if (unsure) setSelected(null);
+      if (unsure) {
+        const known = [...(jobs ?? []), ...runningJobs, shown].flatMap((job) => job?.id ?? []);
+        setEarlier(known);
+        setSelected(null);
+        setFollowed(null);
+      }
       reload();
     }
     setStarting(false);

@@ -9,7 +9,7 @@ import { handleRequest } from "../lib/agent.js";
 import { registerApp } from "../lib/app-admin.js";
 import { readBackupState, runBackup, writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
-import { updateDatabases } from "../lib/databases.js";
+import { readDatabases, updateDatabases } from "../lib/databases.js";
 import { deploy } from "../lib/deploy.js";
 import { modeSpaces, readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { writeDnsConfig } from "../lib/dns.js";
@@ -400,26 +400,19 @@ describe("moving an app", () => {
     await refused(/deploy\.json/);
   });
 
-  it("an app that is linked to a database is refused, by the plan already; after unlinking it moves", async () => {
+  it("an app that is linked to a database takes it along; the job log names it, and nothing of its connection", async () => {
     await ship("toko", budi, { domains: ["toko.example.com"], port: 4301 });
     /** @type {import("../lib/databases.js").Connection} */
-    const connection = { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi", tls: "verify", ca: null, options: "" };
-    const record = { id: "dtoko0001", name: "arsip rahasia", origin: /** @type {const} */ ("connected"), connection, backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [{ app: "toko", variables: [{ name: "DB_HOST", part: /** @type {const} */ ("host") }] }], previous: [], pending: null };
+    const connection = { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi-db", tls: "verify", ca: null, options: "" };
+    const record = { id: "dtoko0001", name: "arsip", origin: /** @type {const} */ ("connected"), connection, backup: false, connectionLimit: null, createdAt: "2026-12-24T00:00:00.000Z", links: [{ app: "toko", variables: [{ name: "DB_HOST", part: /** @type {const} */ ("host") }] }], previous: [], pending: null };
     const own = inSpace(context(), budi);
     await updateDatabases(own, () => [record]);
-    const reason = /tertaut ke database.*[Ll]epas.*halaman Database/;
-    await assert.rejects(plan("toko", sari), reason);
-    const { response } = await call(startRequest("toko", sari));
-    const error = response.ok ? (await run(response.data.id)).job.error : response.error;
-    assert.match(String(error), reason);
-    assert.doesNotMatch(String(error), /arsip|Budi/);
-    assert.equal(ownerOf(env.paths, "toko"), budi);
-    fs.writeFileSync(own.paths.databases, "{rusak");
-    await assert.rejects(plan("toko", sari), /daftar database.*tidak dapat dibaca/);
-    fs.rmSync(own.paths.databases);
-    await updateDatabases(own, () => [{ ...record, links: [] }]);
-    await move("toko", sari);
-    assert.equal(ownerOf(env.paths, "toko"), sari);
+    const answer = (await call({ op: "space-move-plan", name: "toko", to: sari, spaces: [budi, sari] })).response;
+    assert.deepEqual(answer.data.databases, [{ id: "dtoko0001", name: "arsip", engine: "postgres", bytes: null }]);
+    const { log } = await move("toko", sari);
+    assert.match(log, /Database yang ikut pindah: arsip\./);
+    assert.doesNotMatch(log + JSON.stringify(answer), /sandi-db|db\.example\.test/);
+    assert.deepEqual([ownerOf(env.paths, "toko"), readDatabases(own.paths), readDatabases(spacePaths(env.paths, sari))], [sari, [], [record]]);
   });
 
   it("the target is checked again right before the write", async () => {

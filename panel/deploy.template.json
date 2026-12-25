@@ -6,7 +6,7 @@
   "port": 4600,
   "start": ["node", "--disable-warning=ExperimentalWarning", "--max-semi-space-size=1", "dist/index.js"],
   "health": "/api/health",
-  "shared": ["data"],
+  "shared": ["data", "uploads"],
   "backup": ["data/panel.db"],
   "memory": "200M",
   "required_env": ["PANEL_DOORS_FILE"]

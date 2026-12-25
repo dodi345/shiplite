@@ -70,6 +70,7 @@ export const OPERATION_SCOPES = {
   "dns-disconnect": "space",
   "domain-mode": "space",
   "domain-check": "space",
+  "app-certificates": "app",
   "github-start": "space",
   "github-finish": "space",
   "github-status": "space",

@@ -9,6 +9,7 @@ import {
   domainModeSchema,
   domainModes,
   listedAppsSchema,
+  NoAnswer,
   type RequestSpaces,
   type SpaceView,
   spaceListSchema,
@@ -26,6 +27,7 @@ import type { TunnelReader } from "../tunnel.js";
 import { createTestLimiter, TOO_MANY_TESTS } from "./limits.js";
 import type { Scope } from "./scopes.js";
 import { createShare } from "./share.js";
+import type { Uploads } from "./uploads.js";
 
 // Yang dipakai bersama oleh semua modul rute: bahan panel, isi konteks, dan alat bantu audit + kode 2FA + agent.
 
@@ -88,6 +90,8 @@ export type PanelDeps = {
   startedAt: string;
   now: () => number;
   webRoot: string | null;
+  /** SQL files that wait for their import. */
+  uploads: Uploads;
   log?: (message: string) => void;
 };
 
@@ -210,7 +214,7 @@ export function appNameOf(value: unknown): string | null {
 /** Jawaban agent yang bentuknya tidak dikenal = kesalahan agent, bukan kesalahan panel. */
 export function parseAnswer<T>(schema: z.ZodType<T>, answer: unknown): T {
   const parsed = schema.safeParse(answer);
-  if (!parsed.success) throw new AgentError("jawaban agent tidak dapat dibaca");
+  if (!parsed.success) throw new NoAnswer("jawaban agent tidak dapat dibaca");
   return parsed.data;
 }
 
@@ -375,7 +379,7 @@ export function createTools(deps: PanelDeps) {
     try {
       return await deps.agent.call<T>({ ...request, spaces, actor: c.get("username") });
     } catch (error) {
-      if (error instanceof AgentError)
+      if (error instanceof AgentError && !(error instanceof NoAnswer))
         throw new AgentError(maskSecrets(error.message, request), error.code);
       throw error;
     }

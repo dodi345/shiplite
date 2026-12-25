@@ -15,6 +15,8 @@ import {
   readDnsConfig,
   writeDnsConfig,
 } from "../lib/dns.js";
+import { CloudflareError } from "../lib/cloudflare.js";
+import { setDnsMode } from "../lib/dns-modes.js";
 import { DeployError } from "../lib/errors.js";
 import { createTestEnv, fakeCloudflare, fakeSystem, exampleZoneRecords } from "./helpers.js";
 
@@ -258,6 +260,170 @@ describe("ensureAppDns / pruneAppDns", () => {
     assert.deepEqual(s.cf.tokens, [TOKEN]);
     assert.ok(s.fake.logs.some((l) => l.includes("[dns] lajur.example.com: dibuat")));
     s.checkInvariants();
+  });
+
+  describe("waiting for the name servers of the zone", () => {
+    const EDGE = "192.0.2.80";
+    const NS = ["ada.ns.example.test"];
+    const zone = { id: "z1", name: "example.com", status: "active", nameServers: NS };
+    /** @param {ReturnType<typeof scene>} s */
+    const waitingCtx = (s) => {
+      /** Name and what was in Cloudflare for it when it was asked. @type {[string, string[]][]} */
+      const asked = [];
+      const nameServers = {
+        addresses: async () => ["192.0.2.1"],
+        ask: async (/** @type {string} */ _address, /** @type {string} */ name) => {
+          asked.push([name, s.named(name).map(({ content }) => content)]);
+          return [EDGE];
+        },
+      };
+      return { asked, ctx: { ...s.ctx, nameServers } };
+    };
+
+    it("asks for created, repaired and adopted names, after they were written; not for names that were right", async () => {
+      const s = scene(
+        [
+          zr("c1", "CNAME", "benar.example.com", ORIGIN, "shiplite: app lajur"),
+          zr("c2", "CNAME", "salah.example.com", "lain.example.test", "shiplite: app lajur", false),
+          zr("a1", "A", "lama.example.com", SERVER_IP, null),
+        ],
+        { zones: [zone] },
+      );
+      const { asked, ctx } = waitingCtx(s);
+      assert.equal(await ensureAppDns(ctx, "lajur", ["benar.example.com", "salah.example.com", "lama.example.com", "baru.example.com"], { wait: true }), true);
+      // More than once for a name whose old answer is not known (salah).
+      assert.deepEqual([...new Set(asked.map((one) => JSON.stringify(one)))].map((one) => JSON.parse(one)).sort(), [
+        ["baru.example.com", [ORIGIN]],
+        ["lama.example.com", [ORIGIN]],
+        [ORIGIN, [SERVER_IP]],
+        ["salah.example.com", [ORIGIN]],
+      ].sort());
+      s.checkInvariants();
+    });
+
+    /**
+     * The name servers know what was in the zone before for the first `late` pauses, then `after`.
+     * @param {ReturnType<typeof scene>} s @param {(name: string) => string[]} before @param {number} late
+     */
+    async function pauses(s, before, late, domain = "lajur.example.com") {
+      let sleeps = 0;
+      s.fake.sys.monotonic = () => sleeps * 1000;
+      s.fake.sys.sleep = async (ms) => void (sleeps += ms / 1000);
+      const nameServers = {
+        addresses: async () => ["192.0.2.1"],
+        ask: async (/** @type {string} */ _address, /** @type {string} */ name) => (sleeps >= late ? [EDGE] : before(name)),
+      };
+      assert.equal(await ensureAppDns({ ...s.ctx, nameServers }, "lajur", [domain], { wait: true }), true);
+      s.checkInvariants();
+      return sleeps;
+    }
+    const wildcard = (/** @type {string} */ name, /** @type {string} */ type, /** @type {string} */ content, proxied = false) => zr(`w-${name}`, type, name, content, null, proxied);
+
+    it("the answer of a DNS-only wildcard is not the new record", async () => {
+      for (const [domain, records] of /** @type {[string, ZoneRecord[]][]} */ ([
+        ["lajur.example.com", [wildcard("*.example.com", "A", OTHER_IP)]],
+        ["a.b.example.com", [wildcard("*.b.example.com", "A", OTHER_IP)]],
+        ["a.b.example.com", [wildcard("*.example.com", "A", OTHER_IP)]],
+        ["lajur.example.com", [wildcard("*.example.com", "CNAME", "lama.example.com"), zr("a1", "A", "lama.example.com", OTHER_IP, null, false)]],
+      ])) {
+        for (const origin of [[], [ownOrigin(SERVER_IP)]]) {
+          const s = scene([...origin, ...records], { zones: [zone] });
+          assert.equal(await pauses(s, () => [OTHER_IP], 8, domain), 8, JSON.stringify([domain, records]));
+          assert.doesNotMatch(s.fake.logs.join("\n"), /⚠|\d+\.\d+\.\d+\.\d+/);
+        }
+      }
+    });
+
+    it("an old answer that cannot be told apart: five seconds, not the whole limit; longer only while there is no answer", async () => {
+      const own = (/** @type {string} */ content, /** @type {boolean} */ proxied) => [ownOrigin(SERVER_IP), zr("c1", "CNAME", "lajur.example.com", content, "shiplite: app lajur", proxied)];
+      for (const records of [
+        [wildcard("*.example.com", "A", OTHER_IP, true)],
+        [wildcard("*.example.com", "CNAME", "lama.example.net")],
+        [wildcard("*.example.com", "CNAME", "lama.example.com"), zr("a1", "A", "lama.example.com", OTHER_IP, null, true)],
+        own("lama.example.com", true),
+        own("lama.example.net", false),
+      ]) {
+        assert.equal(await pauses(scene(records, { zones: [zone] }), () => [EDGE], 0), 5, JSON.stringify(records));
+        assert.equal(await pauses(scene(records, { zones: [zone] }), () => [], 7), 7, JSON.stringify(records));
+      }
+    });
+
+    it("an own CNAME that is repaired: the address behind the old target is the old answer", async () => {
+      const records = [ownOrigin(SERVER_IP), zr("c1", "CNAME", "lajur.example.com", "lama.example.com", "shiplite: app lajur", false), zr("a1", "A", "lama.example.com", OTHER_IP, null, false)];
+      assert.equal(await pauses(scene(records, { zones: [zone] }), () => [OTHER_IP], 3), 3);
+    });
+
+    it("no pause where nothing answered for the name before: no wildcard, one of another branch, the zone itself", async () => {
+      for (const [domain, records] of /** @type {[string, ZoneRecord[]][]} */ ([
+        ["lajur.example.com", []],
+        ["lajur.example.com", [wildcard("*.lain.example.com", "A", OTHER_IP, true), wildcard("*.lajur.example.com", "A", OTHER_IP, true)]],
+        ["example.com", [ownOrigin(SERVER_IP), wildcard("*.example.com", "A", OTHER_IP, true)]],
+      ])) assert.equal(await pauses(scene(records, { zones: [zone] }), () => [], 0, domain), 0, domain);
+    });
+
+    it("the wildcards are only read for the wait; when that fails the records are made all the same", async () => {
+      const s = scene([ownOrigin(SERVER_IP)], { zones: [zone] });
+      const cloudflare = (/** @type {string} */ token) => {
+        const client = s.ctx.cloudflare(token);
+        return { ...client, listRecords: async (/** @type {string} */ id, /** @type {any} */ filter) => {
+          if (filter.name?.startsWith("*")) throw new CloudflareError("Cloudflare menolak GET (429)", 429);
+          return client.listRecords(id, filter);
+        } };
+      };
+      const { ctx, asked } = waitingCtx(s);
+      assert.equal(await ensureAppDns({ ...ctx, cloudflare }, "lajur", ["lajur.example.com"], { wait: true }), true);
+      assert.equal(s.named("lajur.example.com").length, 1);
+      assert.deepEqual([...new Set(asked.map(([name]) => name))], ["lajur.example.com"]);
+    });
+
+    it("Cloudflare fails halfway: what was made already is waited for", async () => {
+      const s = scene([ownOrigin(SERVER_IP)], { zones: [zone] });
+      const cloudflare = (/** @type {string} */ token) => {
+        const client = s.ctx.cloudflare(token);
+        return { ...client, createRecord: async (/** @type {string} */ id, /** @type {any} */ record) => {
+          if (record.name === "dua.example.com") throw new CloudflareError("Cloudflare tidak bisa dihubungi", 0);
+          return client.createRecord(id, record);
+        } };
+      };
+      const { ctx, asked } = waitingCtx(s);
+      assert.equal(await ensureAppDns({ ...ctx, cloudflare }, "lajur", ["satu.example.com", "dua.example.com"], { wait: true }), false);
+      assert.deepEqual(asked.map(([name]) => name), ["satu.example.com"]);
+    });
+
+    it("several new domains wait together, also in two zones: as long as the slowest one, not the sum", async () => {
+      const other = { id: "z2", name: "example.net", status: "active", nameServers: ["bob.ns.example.test"] };
+      const s = scene([ownOrigin(SERVER_IP)], { zones: [zone, other] });
+      const rounds = /** @type {Record<string, number>} */ ({ "satu.example.com": 4, "dua.example.com": 6, "tiga.example.net": 5 });
+      let sleeps = 0;
+      s.fake.sys.sleep = async () => void (sleeps += 1);
+      const nameServers = {
+        addresses: async () => ["192.0.2.1"],
+        // Round n comes after n - 1 pauses of one second.
+        ask: async (/** @type {string} */ _address, /** @type {string} */ name) => (sleeps + 1 >= (rounds[name] ?? 1) ? [EDGE] : []),
+      };
+      assert.equal(await ensureAppDns({ ...s.ctx, nameServers }, "lajur", Object.keys(rounds), { wait: true }), true);
+      assert.equal(sleeps, 5);
+      const waiting = s.fake.logs.filter((l) => l.includes("menunggu record"));
+      assert.equal(waiting.length, 1);
+      for (const domain of Object.keys(rounds)) assert.ok(waiting[0]?.includes(domain), waiting[0]);
+    });
+
+    it("nobody is asked without `wait`, when nothing changed, for a manual domain, in a zone that is not active, and when Cloudflare names no servers", async () => {
+      const right = [ownOrigin(SERVER_IP), zr("c1", "CNAME", "lajur.example.com", ORIGIN, "shiplite: app lajur")];
+      await setDnsMode({ paths: env.paths, sys: fakeSystem().sys }, "manual.example.com", "manual");
+      for (const [records, zones, domain, wait] of /** @type {[ZoneRecord[], any[], string, boolean][]} */ ([
+        [[], [zone], "lajur.example.com", false],
+        [right, [zone], "lajur.example.com", true],
+        [[], [zone], "manual.example.com", true],
+        [[], [{ ...zone, status: "pending" }], "lajur.example.com", true],
+        [[], [{ ...zone, nameServers: [] }], "lajur.example.com", true],
+        [[], [{ id: "z1", name: "example.com", status: "active" }], "lajur.example.com", true],
+      ])) {
+        const { asked, ctx } = waitingCtx(scene(records, { zones }));
+        assert.equal(await ensureAppDns(ctx, "lajur", [domain], { wait }), true);
+        assert.deepEqual(asked, [], JSON.stringify([zones, domain, wait]));
+      }
+    });
   });
 
   it("record app baru ditulis dengan komentar shiplite: app <nama>", async () => {

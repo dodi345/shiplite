@@ -10,6 +10,7 @@ import {
   moveOutcome,
   moveRefusal,
   moveTargets,
+  NO_ROOM,
   readOutcome,
 } from "../../web/src/lib/move-words";
 
@@ -62,6 +63,30 @@ describe("what a move changes", () => {
   it("warns that the old repository and key still reach the app and its data", () => {
     for (const repo of ["none", "kept", "unlinked"] as const)
       expect(effects({ repo })).toMatch(/repositori lama.*tetap dapat men-deploy.*membaca datanya/);
+  });
+  it("names the databases that go along, and that their backups stay behind", () => {
+    const databases: NonNullable<MovePlan["databases"]> = [
+      { id: "dtoko0001", name: "toko", engine: "postgres", bytes: 1 },
+      { id: "dtoko0002", name: "gudang", engine: "mariadb", bytes: null },
+    ];
+    const text = effects({ databases, backups: "kept-at-old" });
+    expect(text).toContain("Database toko dan gudang ikut pindah");
+    expect(text).toMatch(/Cadangan lama aplikasi dan databasenya tetap di penyimpanan ruang Utama/);
+    // Without databases, and with an older engine.
+    for (const none of [[], undefined])
+      expect(effects(none && { databases: none })).not.toMatch(/database/i);
+  });
+  it("knows the refusal for a full space, with and without databases", () => {
+    expect(moveRefusal(`${NO_ROOM} beserta databasenya`)).toBe(moveRefusal(NO_ROOM));
+  });
+  it("says of a database that other apps use too what can be done, in the words of the engine", () => {
+    expect(
+      moveRefusal(
+        'database "toko" juga dipakai aplikasi kasir; pindahkan database itu ke aplikasi masing-masing atau lepas tautannya dahulu',
+      ),
+    ).toBe(
+      'Database "toko" juga dipakai aplikasi kasir; pindahkan database itu ke aplikasi masing-masing atau lepas tautannya dahulu.',
+    );
   });
   it("names only the domains that become manual", () => {
     const domains: MovePlan["domains"] = [

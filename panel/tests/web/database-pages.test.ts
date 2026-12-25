@@ -214,10 +214,10 @@ describe("the target of a restore", () => {
     expect(connectionProblem(byUrl(SECRET_URL), familyOf("postgres"))).toBeNull();
     expect(connectionProblem(mysql, familyOf("mariadb"))).toBeNull();
     expect(connectionProblem(mysql, familyOf("postgres"))).toBe(
-      "Cadangan ini berisi PostgreSQL, jadi alamat harus diawali postgres://.",
+      "Hanya PostgreSQL yang dapat dipakai di sini, jadi alamat harus diawali postgres://.",
     );
     expect(connectionProblem(byUrl(SECRET_URL), familyOf("mysql"))).toBe(
-      "Cadangan ini berisi MySQL atau MariaDB, jadi alamat harus diawali mysql://.",
+      "Hanya MySQL atau MariaDB yang dapat dipakai di sini, jadi alamat harus diawali mysql://.",
     );
   });
 });
@@ -592,6 +592,11 @@ describe("backups of a database", () => {
     const kept = previousText({ until, keptFor: ["kasir", "blog"] });
     expect(kept).toContain("Masa simpannya sudah berakhir");
     expect(kept).toContain("kasir dan blog");
+    // Only an app of another space: no name, and no word about that space.
+    const elsewhere = previousText({ until, keptFor: [] });
+    expect(elsewhere).toBe(
+      "Masa simpannya sudah berakhir. Masih dipakai aplikasi lain di server ini, sehingga belum dihapus.",
+    );
   });
 
   it("names the apps that are not linked and still use it, before it is removed", () => {

@@ -1126,7 +1126,7 @@ async function runBackupUnlocked(ctx, opts) {
   const databases = opts.app ? null : listedDatabases(ctx, results);
   const wanted = (databases ?? []).filter((database) => (opts.database ? database.id === opts.database : isPlanned(database, opts.everything)));
   const starts = (/** @type {Item} */ item) => {
-    if (wanted.length > 0) writeBackupState(paths, Object.assign(state, { attempts: { ...state.attempts, [attemptOf(item)]: ctx.sys.now().toISOString() } }));
+    if (!opts.app) writeBackupState(paths, Object.assign(state, { attempts: { ...state.attempts, [attemptOf(item)]: ctx.sys.now().toISOString() } }));
   };
   // The state is written after each: systemd can stop a long night before the last one.
   const isDone = (/** @type {Item} */ item) => {
@@ -1173,8 +1173,8 @@ const attemptOf = ({ of, id }) => `${of}/${id}`;
 
 /**
  * What a run backs up, in its order. The unit has a time limit, and one large app or database can use it up every night. So
- * where databases are backed up too, the one that had its turn longest ago goes first, also when that turn was cut off.
- * Without databases the apps keep the order of the list.
+ * the one that had its turn longest ago goes first, also when that turn was cut off; those that never had one keep the
+ * order of the list.
  * @param {BackupState} state
  * @param {string[]} apps
  * @param {{ id: string }[]} databases
@@ -1183,7 +1183,6 @@ const attemptOf = ({ of, id }) => `${of}/${id}`;
 function inTurn(state, apps, databases) {
   /** @type {Item[]} */
   const items = [...apps.map((id) => ({ of: /** @type {const} */ ("apps"), id })), ...databases.map(({ id }) => ({ of: /** @type {const} */ ("databases"), id }))];
-  if (databases.length === 0) return items;
   const turn = (/** @type {Item} */ item) => Math.max(...[state[item.of]?.[item.id]?.at, state.attempts?.[attemptOf(item)]].map((at) => Date.parse(at ?? "") || 0));
   return items.sort((a, b) => turn(a) - turn(b));
 }

@@ -15,10 +15,14 @@ export function openDatabase(file: string): DatabaseSync {
   return db;
 }
 
-/** BEGIN → fn → COMMIT; kalau fn melempar: ROLLBACK lalu lempar ulang. Di dalam transaksi lain: langsung fn. */
+/**
+ * BEGIN → fn → COMMIT; if fn throws: ROLLBACK, then throw again. Inside another transaction: fn at once. IMMEDIATE takes the
+ * write lock at the start, where a second process waits for it (`timeout` above). A plain BEGIN takes it at the first
+ * write, and fails there at once if the other process has written since the first read.
+ */
 export function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) return fn();
-  db.exec("BEGIN");
+  db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn();
     db.exec("COMMIT");

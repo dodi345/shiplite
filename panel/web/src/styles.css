@@ -1527,6 +1527,13 @@ dialog::backdrop {
 .data-8 {
   --series: light-dark(#ec4647, #eb6263);
 }
+/* Database services stand before the apps in the bar, so these are checked beside each other and beside 1. */
+.data-postgres {
+  --series: #9a6418;
+}
+.data-mariadb {
+  --series: light-dark(#982f93, #9e45b1);
+}
 .chart .line {
   stroke: var(--series);
 }
@@ -3113,6 +3120,25 @@ label.c.quota-switch {
   color: var(--ink2);
   font-size: 13px;
   font-weight: 400;
+}
+.db-ways {
+  margin-top: 0;
+}
+.db-file {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-top: 18px;
+}
+.db-file > input {
+  display: none;
+}
+.db-file-name {
+  overflow-wrap: anywhere;
+}
+.db-file > :is(.command, .meter) {
+  width: 100%;
+  margin: 0;
 }
 .db-install .facts,
 .db-install > .acts {

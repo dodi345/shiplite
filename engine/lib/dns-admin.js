@@ -18,8 +18,8 @@ import {
   writeDnsConfig,
 } from "./dns.js";
 import { DeployError } from "./errors.js";
-import { PANEL_NAME, readPanelState } from "./panel.js";
-import { readActiveManifest } from "./registry.js";
+import { PANEL_NAME, panelDomains, readPanelState } from "./panel.js";
+import { appPaths, readActiveManifest } from "./registry.js";
 import { domainClash } from "./space-domains.js";
 import { appsHere, connectionSpace, inSpaceOf } from "./spaces.js";
 import { must } from "./system.js";
@@ -187,20 +187,24 @@ const CHECK_TLS_MS = 5000;
  * masih berlaku, dan namanya cocok. Berkas sertifikat saja tidak membuktikan bahwa Caddy memakainya.
  * @param {string} domain
  * @param {CaddyTls} [caddy]
- * @returns {Promise<"ok" | "waiting">}
+ * @returns {Promise<"ok" | "missing" | "invalid" | "down">} missing: Caddy ends the connection, because it has none for
+ *   this name; down: Caddy does not answer
  */
 function certificateState(domain, { port = 443, ca, timeoutMs = CHECK_TLS_MS } = {}) {
   return new Promise((resolve) => {
     const socket = tls.connect({ host: "127.0.0.1", port, ca, servername: domain, rejectUnauthorized: true });
-    /** @param {"ok" | "waiting"} state */
+    /** @param {"ok" | "missing" | "invalid" | "down"} state */
     const done = (state) => {
       clearTimeout(timer);
       socket.destroy();
       resolve(state);
     };
-    const timer = setTimeout(done, timeoutMs, "waiting");
+    const timer = setTimeout(done, timeoutMs, "down");
     socket.once("secureConnect", () => done("ok"));
-    socket.on("error", () => done("waiting"));
+    socket.on("error", (/** @type {NodeJS.ErrnoException} */ { code = "" }) => {
+      if (code === "ECONNREFUSED") done("down");
+      else done(code === "ECONNRESET" || code.startsWith("ERR_SSL_") ? "missing" : "invalid");
+    });
   });
 }
 
@@ -222,5 +226,40 @@ export async function checkAppDomain(ctx, domain) {
     checkManualDomain({ ...ctx, dnsTimeoutMs: ctx.dnsTimeoutMs ?? CHECK_DNS_MS }, domain),
     certificateState(domain, ctx.caddyTls),
   ]);
-  return { ...records, certificate };
+  return { ...records, certificate: certificate === "ok" ? "ok" : "waiting" };
+}
+
+/** How long Caddy may take for the certificate of a new domain before that counts as failed. */
+const CERTIFICATE_MS = 10 * 60_000;
+const APP_CERTIFICATES_MS = 3000;
+
+/** Shown in the panel, so without addresses. */
+const CERTIFICATE_REASONS = {
+  missing: "Sertifikat belum terbit. Pastikan catatan DNS domain ini mengarah ke server ini; Caddy terus mencoba dengan sendirinya.",
+  invalid: "Sertifikat yang dipakai Caddy untuk domain ini tidak sah: kedaluwarsa, untuk nama lain, atau penerbitnya tidak dipercaya.",
+  down: "Caddy di server ini tidak menjawab, sehingga sertifikatnya tidak dapat diperiksa.",
+};
+
+/**
+ * Has Caddy a valid certificate for every domain of the active version? Only Caddy on this server is asked.
+ * @param {{ paths: import("./system.js").PlatformPaths, sys: import("./system.js").System, caddyTls?: CaddyTls }} ctx
+ * @param {string} name
+ * @returns {Promise<{ domains: { domain: string, state: "ready" | "waiting" | "failed", reason: string | null }[] }>}
+ */
+export async function appCertificates({ paths, sys, caddyTls }, name) {
+  const app = appPaths(paths, name);
+  const isPanel = name === PANEL_NAME;
+  const domains = isPanel ? panelDomains(paths) : (readActiveManifest(paths, name)?.domains ?? []);
+  // Both are replaced by every deployment and rollback; the site, which tells Caddy about the domains, comes last, after
+  // the health check. Not there = not yet.
+  const times = [app.current, isPanel ? paths.panelSite : app.site].map((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs);
+  const isNew = times[1] === undefined || sys.now().getTime() - Math.max(...times.map((time) => time ?? 0)) < CERTIFICATE_MS;
+  const states = await Promise.all(domains.map((domain) => certificateState(domain, { timeoutMs: APP_CERTIFICATES_MS, ...caddyTls })));
+  return {
+    domains: domains.map((domain, i) => {
+      const state = states[i] ?? "down";
+      if (state === "ok") return { domain, state: "ready", reason: null };
+      return isNew ? { domain, state: "waiting", reason: null } : { domain, state: "failed", reason: CERTIFICATE_REASONS[state] };
+    }),
+  };
 }

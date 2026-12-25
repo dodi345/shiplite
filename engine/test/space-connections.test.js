@@ -661,7 +661,7 @@ describe("periksa", () => {
     // Data that nobody backs up is worth a warning; a space without such an app is not.
     fs.rmSync(spacePaths(env.paths, sari).backupConfig);
     assert.deepEqual((await lines({ cloudflare: cf.cloudflare })).map(({ status }) => status).sort(), ["fail", "warn"]);
-    await removeApp(context(), "blog", { purge: true });
+    await removeApp({ ...context(), cloudflare: cf.cloudflare }, "blog", { purge: true });
     assert.equal((await lines({ cloudflare: cf.cloudflare })).length, 1);
   });
 

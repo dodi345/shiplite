@@ -13,22 +13,23 @@
 #      its isolation
 #   4  go back to the old release with one space, with the steps in engine/README.md section 8: no app is restarted;
 #      login, restart and deploy work in the old release, also the first deploy of a static site that this one registered
-#   5  update again. From before 0.6.1 the PHP app is still on the FrankenPHP of the old release; its next deployment moves
+#   5  update again. From 0.7.0-rc.3 this version opens the backup of a database that the old release made, and goes back to
+#      the database that it kept after a restore. From before 0.6.1 the PHP app is still on the FrankenPHP of the old release; its next deployment moves
 #      it to PHP-FPM and FrankenPHP is deleted. A rollback to the release of the old version works. `shiplite runtime
 #      update php` restarts a running app and leaves a stopped one stopped
 #   6  give the PHP app a MariaDB and a PostgreSQL database (from 0.7.0-rc.2 it has them since step 1, and every update and
-#      way back leaves them alone), restore one of them from its backup and change the password of the other, make a second
-#      space with an app, and go back once more: the PHP app and its databases run on without the new version, also after a
-#      restart of the services and of the app. From 0.5
-#      the space is frozen first and the account of its member deleted, because 0.5 knows no spaces: the frozen app stays
-#      down
+#      way back leaves them and their services alone), restore one of them from its backup and change the password of the
+#      other (from 0.7.0-rc.3 the old release did that in step 1), make a second space with an app, and go back once more:
+#      the PHP app and its databases run on without the new version, also after a restart of the services and of the app.
+#      From 0.5 the space is frozen first and the account of its member deleted, because 0.5 knows no spaces: the frozen
+#      app stays down
 #   7  update once more: the list of databases is still there and in use, and the app still belongs to its space (from 0.5:
 #      and runs again after unfreezing it)
 #
 # After every update and every way back all apps and the site answer, and a nightly backup works.
 #
-# The old version must be 0.5, 0.6 or 0.7.0-rc.2. Installs Shiplite and changes what dpkg knows about installed packages: only for a
-# server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
+# The old version must be 0.5, 0.6, 0.7.0-rc.2 or 0.7.0-rc.3. Installs Shiplite and changes what dpkg knows about installed
+# packages: only for a server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,6 +45,7 @@ MINIO="${3:?isi path program minio}"
 if [[ "$OLD_VERSION" == v0.5.* ]]; then OLD_HAS_SPACES=""; else OLD_HAS_SPACES=1; fi
 if [[ "$OLD_VERSION" == v0.5.* || "$OLD_VERSION" == v0.6.0* ]]; then OLD_HAS_FRANKEN=1; else OLD_HAS_FRANKEN=""; fi
 if [[ "$OLD_VERSION" == v0.5.* || "$OLD_VERSION" == v0.6.* ]]; then OLD_HAS_DATABASES=""; else OLD_HAS_DATABASES=1; fi
+if [[ -z "$OLD_HAS_DATABASES" || "$OLD_VERSION" == v0.7.0-rc.[12] ]]; then OLD_HAS_RESTORE=""; else OLD_HAS_RESTORE=1; fi # backups of databases
 APP="hello"
 REPO_APP="hello-github" # connected to a repository
 SPACE_APP="kedai"       # in the second space
@@ -255,36 +257,83 @@ make_databases() {
   curl -fsS --max-time 20 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/add" || fail "$PHP_APP tidak dapat menulis ke databasenya"
   remember "$PHP_APP" "$1"
   remember_databases
+  service_pids="$(database_services)"
+}
+
+database_services() {
+  echo "$(main_pid postgresql@16-main) $(main_pid mariadb)"
+}
+
+# One process of PostgreSQL that the system stops for lack of RAM must not take the service along. Argument: stage.
+postgres_goes_on() {
+  equals "PostgreSQL tanpa RAM setelah $1" "$(systemctl show -p OOMPolicy --value postgresql@16-main)" "continue"
 }
 
 remember_databases() {
   local value
   while read -r value; do add_secret "sandi database" "$value"; done < <(sudo cat "$DATABASES" | jq -r '.databases[] | (.connection, .previous[].connection) | .password')
   database_list="$(sudo sha256sum "$DATABASES")"
+  databases_before="$(sudo cat "$DATABASES" | jq -r '[.databases[] | "\(.name): \(.previous | map(.connection.database) | join(","))"] | sort | join("; ")')"
 }
 
-# With the panel of the new version: a restore of one database, so that the list has a database before, and a new password
-# for the other. The old release has to live with both. Argument: sha that is active.
-change_databases() {
-  local id other key header file_key
+# The newest backup of a database.
+newest_backup() {
+  expect 200 GET "/api/databases/$1/backups"
+  body '.[0].key'
+}
+
+# That backup and the key of its file, as the browser makes it. Argument: id. Results: BACKUP, FILE_KEY.
+open_backup() {
+  local header
+  BACKUP="$(newest_backup "$1")"
+  expect 200 GET "/api/databases/$1/backups/header?key=$(jq -rn --arg k "$BACKUP" '$k | @uri')"
+  header="$(body .header)"
+  FILE_KEY="$(E2E_KEY="$(jq -r .privateKey <<< "$keys")" E2E_HEADER="$header" jq -nc '{privateKey: env.E2E_KEY, header: env.E2E_HEADER}' \
+    | node "$HERE/e2e/backup-key.mjs" file "$(jq -r .publicKey <<< "$keys")")"
+  add_secret "kunci berkas cadangan" "$FILE_KEY"
+}
+
+# Argument: name of a database.
+database_id() {
   expect 200 GET /api/databases
-  id="$(body '.databases[] | select(.name == "notes") | .id')"
-  other="$(body '.databases[] | select(.name == "visits") | .id')"
+  body ".databases[] | select(.name == \"$1\") | .id"
+}
+
+# The database that `notes` uses, and those before.
+notes_databases() {
+  sudo cat "$DATABASES" | jq -r '.databases[] | select(.name == "notes") | "\(.connection.database) \([.previous[].connection.database] | join(","))"'
+}
+
+# A restore of one database, so that the list has a database before, and a new password for the other. The other release has
+# to live with both. Argument: sha that is active.
+change_databases() {
+  local id other
+  id="$(database_id notes)"
+  other="$(database_id visits)"
   expect 200 POST "/api/databases/$id/backups" '{}'
   job_ends "cadangan database notes" ok 300
-  expect 200 GET "/api/databases/$id/backups"
-  key="$(body '.[0].key')"
-  expect 200 GET "/api/databases/$id/backups/header?key=$(jq -rn --arg k "$key" '$k | @uri')"
-  header="$(body .header)"
-  file_key="$(E2E_KEY="$(jq -r .privateKey <<< "$keys")" E2E_HEADER="$header" jq -nc '{privateKey: env.E2E_KEY, header: env.E2E_HEADER}' \
-    | node "$HERE/e2e/backup-key.mjs" file "$(jq -r .publicKey <<< "$keys")")"
-  add_secret "kunci berkas cadangan" "$file_key"
-  expect_with_code 200 POST "/api/databases/$id/backups/restore" "$(E2E_FILE_KEY="$file_key" jq -nc --arg k "$key" '{key: $k, fileKey: env.E2E_FILE_KEY}')"
+  open_backup "$id"
+  expect_with_code 200 POST "/api/databases/$id/backups/restore" "$(E2E_FILE_KEY="$FILE_KEY" jq -nc --arg k "$BACKUP" '{key: $k, fileKey: env.E2E_FILE_KEY}')"
   job_ends "pemulihan database notes" ok 300
   expect_with_code 200 POST "/api/databases/$other/password" '{}'
   job_ends "sandi baru database visits" ok 300
-  equals "notes sesudah dipulihkan" "$(sudo cat "$DATABASES" | jq -r '.databases[] | select(.name == "notes") | "\(.connection.database) \([.previous[].connection.database] | join(","))"')" \
-    "notes_2 notes"
+  equals "notes sesudah dipulihkan" "$(notes_databases)" "notes_2 notes"
+  remember "$PHP_APP" "$1"
+  remember_databases
+}
+
+# This version opens the backup of the old release and goes back to the database that it kept. Argument: sha that is active.
+use_old_databases() {
+  local id
+  id="$(database_id notes)"
+  open_backup "$id"
+  equals "cadangan buatan $OLD_VERSION" "$BACKUP" "$old_backup"
+  expect 200 POST "/api/databases/$id/backups/verify" "$(E2E_FILE_KEY="$FILE_KEY" jq -nc --arg k "$BACKUP" '{key: $k, fileKey: env.E2E_FILE_KEY}')"
+  job_ends "pemeriksaan cadangan buatan $OLD_VERSION" ok 300
+  expect 200 GET "/api/databases/$id"
+  expect_with_code 200 POST "/api/databases/$id/previous" "$(body '.previous[0] | {database, until}')"
+  job_ends "kembali ke database sebelumnya" ok 300
+  equals "notes sesudah kembali" "$(notes_databases)" "notes notes_2"
   remember "$PHP_APP" "$1"
   remember_databases
 }
@@ -299,6 +348,7 @@ databases_backed_up() {
 databases_work() {
   equals "data $PHP_APP setelah $1" "$(curl -fsS --max-time 20 "http://127.0.0.1:${PORT[$PHP_APP]}/data")" '{"mysql":1,"pgsql":1}'
   equals "daftar database setelah $1" "$(sudo sha256sum "$DATABASES")" "$database_list"
+  equals "proses layanan database setelah $1" "$(database_services)" "$service_pids"
   if ! sudo test -e "/etc/systemd/system/app@$PHP_APP.service.d/30-database.conf"; then fail "$PHP_APP tidak lagi dinyalakan terus setelah $1"; fi
 }
 
@@ -345,6 +395,10 @@ old_release_works() {
   deploy_app "$1"
   untouched "deploy di $OLD_VERSION"
   nightly_backup "kembali ke $OLD_VERSION"
+  if [[ -n "$OLD_HAS_RESTORE" ]]; then
+    databases_backed_up "kembali ke $OLD_VERSION"
+    old_backup="$(newest_backup "$(database_id notes)")"
+  fi
 }
 
 # Kinds of job in the panel's list, without repeats.
@@ -432,6 +486,7 @@ create_account "$(sudo shiplite panel-user add "$SECOND_USER" | setup_code)" "$S
 JAR="${owner[0]}" SECRET="${owner[1]}" LAST_STEP="${owner[2]}"
 if [[ -n "$OLD_HAS_DATABASES" ]]; then
   make_databases 1212121
+  if [[ -n "$OLD_HAS_RESTORE" ]]; then change_databases 1212121; fi
   databases_work "dibuat di $OLD_VERSION"
 fi
 panel_pid="$(main_pid app@panel)"
@@ -469,6 +524,7 @@ equals "variabel dan unit aplikasi setelah pembaruan" "$(app_files)" "$files"
 expect 200 GET /api/databases
 if [[ -n "$OLD_HAS_DATABASES" ]]; then
   databases_work "pembaruan"
+  postgres_goes_on "pembaruan"
   equals "layanan database setelah pembaruan" "$(body '"\(.databases | length) \([.services[].state] | join(" "))"')" "2 ours ours"
 else
   if sudo test -e "$DATABASES"; then fail "pembaruan membuat daftar database, padahal belum ada database"; fi
@@ -562,6 +618,10 @@ on_old_php "pembaruan kedua"
 if [[ -n "$OLD_HAS_DATABASES" ]]; then databases_work "pembaruan kedua"; fi
 
 login "$ADMIN_USER" "$password"
+if [[ -n "$OLD_HAS_RESTORE" ]]; then
+  use_old_databases 1212121
+  databases_work "kembali ke database sebelumnya"
+fi
 deploy_folder "$PHP_APP" php 1414141
 remember "$PHP_APP" 1414141
 on_fpm "deploy dengan versi baru"
@@ -596,7 +656,8 @@ step "6. Buat database dan ruang kedua, lalu kembali ke $OLD_VERSION"
 
 if [[ -z "$OLD_HAS_DATABASES" ]]; then make_databases 1515151; fi
 databases_work "ditautkan"
-change_databases 1515151
+postgres_goes_on "ditautkan"
+if [[ -z "$OLD_HAS_RESTORE" ]]; then change_databases 1515151; fi
 databases_work "dipulihkan dan diganti sandinya"
 ok "$PHP_APP memakai MariaDB dan PostgreSQL yang dipasang dari panel"
 
@@ -629,6 +690,7 @@ untouched "kembali ke $OLD_VERSION"
 databases_work "kembali ke $OLD_VERSION"
 old_release_works 6666666
 sudo systemctl restart postgresql mariadb
+service_pids="$(database_services)"
 wait_until 30 "database setelah layanannya dimulai ulang di $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$PHP_APP]}/data"
 databases_work "layanannya dimulai ulang di $OLD_VERSION"
 # Its unit names only its own release and the PHP of the system, so it does not need the version that made it.
@@ -665,7 +727,7 @@ deploy_app 9999999
 expect 200 GET /api/databases
 equals "database di panel setelah pembaruan ketiga" "$(body '[.databases[] | "\(.engine) \(.name) \(.links[].app) \(.bytes > 0)"] | sort | join(", ")')" \
   "mariadb notes $PHP_APP true, postgres visits $PHP_APP true"
-equals "database sebelumnya di panel setelah pembaruan ketiga" "$(body '[.databases[] | "\(.name): \(.previous | map(.database) | join(","))"] | sort | join("; ")')" "notes: notes; visits: "
+equals "database sebelumnya di panel setelah pembaruan ketiga" "$(body '[.databases[] | "\(.name): \(.previous | map(.database) | join(","))"] | sort | join("; ")')" "$databases_before"
 for id in $(body '.databases[].id'); do
   expect 200 POST "/api/databases/$id/test" '{}'
   equals "tes koneksi setelah pembaruan ketiga" "$(body '[.steps[].ok] | join(" ")')" "true true true true true"

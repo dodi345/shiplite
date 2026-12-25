@@ -1564,6 +1564,48 @@ describe("install.sh step_units", () => {
     assert.equal(installFn("step_units", { PATH, SP_CADDY_ROOT: path.join(tmp, "belum-ada") }).code, 0);
   });
 
+  it("a PostgreSQL that Shiplite installed gets the drop-in against OOM kills at an update, without a restart; no other one", () => {
+    const MARKER = "etc/postgresql/16/main/conf.d/shiplite.conf";
+    const DROP_IN = "etc/systemd/system/postgresql@16-main.service.d/10-shiplite.conf";
+    const log = path.join(tmp, "units-pg.log");
+    /** @param {string} name @param {string | null} marker */
+    const update = (name, marker) => {
+      const root = path.join(tmp, `pg-${name}`);
+      fs.mkdirSync(path.dirname(path.join(root, MARKER)), { recursive: true });
+      if (marker !== null) fs.writeFileSync(path.join(root, MARKER), marker);
+      fs.rmSync(log, { force: true });
+      // The units of Shiplite itself go to fixed places.
+      const install = `case "$*" in *postgresql*) echo "install" >> "${log}"; exec /usr/bin/install "$@";; esac`;
+      const r = installFn("step_units", { PATH: fakeBin(`units-pg-${name}`, { install, systemctl: `echo "systemctl $*" >> "${log}"` }), SP_CADDY_ROOT: root });
+      assert.equal(r.code, 0, r.err + r.out);
+      const file = path.join(root, DROP_IN);
+      return { text: fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null, calls: fs.readFileSync(log, "utf8").trimEnd().split("\n") };
+    };
+    const complete = "listen_addresses = 'localhost'\n# shiplite: installation complete\n";
+    const template = fs.readFileSync(path.resolve(SETUP, "../templates/postgresql-shiplite.conf"), "utf8");
+    assert.deepEqual(update("ours", complete), { text: template, calls: ["install", "systemctl daemon-reload"] });
+    for (const [name, marker] of /** @type {[string, string | null][]} */ ([["none", null], ["half", "listen_addresses = 'localhost'\n"], ["edited", `${complete}port = 1\n`]])) {
+      assert.deepEqual(update(name, marker), { text: null, calls: ["systemctl daemon-reload"] }, name);
+    }
+  });
+
+  it("a repository of PostgreSQL that an earlier version or a cut off installation left is looked at; without it nothing runs", () => {
+    const log = path.join(tmp, "units-tools.log");
+    const run = (/** @type {boolean} */ there, exit = "0") => {
+      const root = fs.mkdtempSync(path.join(tmp, "tools-"));
+      fs.mkdirSync(path.join(root, "etc/apt/sources.list.d"), { recursive: true });
+      if (there) fs.writeFileSync(path.join(root, "etc/apt/sources.list.d/shiplite-postgresql.sources"), "");
+      fs.rmSync(log, { force: true });
+      const PATH = fakeBin("units-tools", { install: "exit 0", systemctl: "exit 0", "fake-shiplite": `echo "$*" >> "${log}"; if [ "$1" = db ]; then exit "$CLEAN_EXIT"; fi` });
+      const r = installFn("step_units", { PATH, SP_SHIPLITE_BIN: "fake-shiplite", SP_CADDY_ROOT: root, SP_APT_ROOT: root, CLEAN_EXIT: exit });
+      assert.equal(r.code, 0, r.err + r.out);
+      return { calls: fs.readFileSync(log, "utf8").trimEnd().split("\n"), out: r.out };
+    };
+    assert.deepEqual(run(false).calls, ["space sync"]);
+    assert.deepEqual(run(true).calls, ["space sync", "db tools clean"]);
+    assert.match(run(true, "1").out, /^! .*sudo shiplite db tools clean$/m);
+  });
+
   it("install.sh tidak pernah menyebut unit tunnel di perintah systemctl", () => {
     const lines = fs.readFileSync(path.join(SETUP, "install.sh"), "utf8").split("\n");
     assert.deepEqual(lines.filter((l) => l.includes("systemctl") && l.includes("tunnel")), []);

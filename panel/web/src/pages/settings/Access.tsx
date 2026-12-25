@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { ApiError, api, type DoorsView, errorText } from "../../api";
 import { answerLost } from "../../lib/backup-outcome";
+import { sshCommand } from "../../lib/commands";
 import { useToast } from "../../toast";
 import { Card, Field, Notice, Pill, Spinner } from "../../ui/controls";
 import { CopyButton } from "../../ui/copy";
@@ -241,7 +242,11 @@ function DomainDialog({
       }
       action={old === null ? "Pasang domain" : "Ganti domain"}
       danger={locking}
-      busyText="Memasang domain di server…"
+      // With automatic DNS the server waits for the new record. Closing would invite a second request meanwhile.
+      hold
+      {...(view.dnsAuto
+        ? { busyAction: "Menunggu DNS…", busyText: "Menunggu DNS siap, paling lama satu menit." }
+        : { busyText: "Memasang domain di server…" })}
       check={() => {
         if (domain === "") throw new FieldProblem("domain", "Isi nama domainnya.");
         if (domain === old)
@@ -254,7 +259,11 @@ function DomainDialog({
           await api("POST", "/api/doors/domain", { domain, confirmSsh: locking && agreed });
         } catch (error) {
           if (error instanceof ApiError && error.status === 409) setRefused(true);
-          if (!answerLost(error)) throw error;
+          if (!answerLost(error)) {
+            // The doors may have changed while the server waited.
+            reload();
+            throw error;
+          }
           onPlaced({ domain, from: old, sure: false });
           reload();
           return;
@@ -314,7 +323,9 @@ function DomainDialog({
                     <button
                       type="button"
                       className="btn sm"
+                      aria-disabled={field("confirmSsh").readOnly}
                       onClick={() => {
+                        if (field("confirmSsh").readOnly) return;
                         onClose();
                         openTunnel();
                       }}
@@ -521,10 +532,8 @@ const OnlyWay = () => (
   </p>
 );
 
-const SSH = "ssh -L 4600:127.0.0.1:4600 <pengguna>@";
-
 function SshRow({ view }: { view: DoorsView }) {
-  const command = `${SSH}${view.ip ?? "<alamat-server>"}`;
+  const command = sshCommand(view.ip);
   return (
     <Row name="Melalui SSH" using={view.entry === "local"}>
       <p className="dim">

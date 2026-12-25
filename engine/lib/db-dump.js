@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import readline from "node:readline";
 import { connectionArgs, runClient } from "./db-run.js";
-import { clientTools } from "./db-service.js";
+import { clientTools, toolProblem } from "./db-service.js";
 import { DeployError } from "./errors.js";
 
 /** @typedef {import("./databases.js").Connection} Connection */
@@ -16,6 +16,10 @@ import { DeployError } from "./errors.js";
 
 /** For the content of a database, and for a question about it. */
 const WORK_SEC = 2 * 3600;
+/** In the terminal its owner decides how long it may take. This only ends what stayed behind. */
+const TERMINAL_WORK_SEC = 7 * 24 * 3600;
+/** @param {Context & { isTerminal?: boolean }} ctx */
+const workSec = ({ isTerminal = false }) => (isTerminal ? TERMINAL_WORK_SEC : WORK_SEC);
 const ASK_SEC = 60;
 const ANALYZE_SEC = 1800;
 const READ_BYTES = 256 * 1024;
@@ -45,11 +49,15 @@ const SPACE_RE = /[ \t\r\n]+/y;
 const LINE_COMMENT_RE = /#|--(?=[ \t\r\n])/y;
 const TRAILER_RE = /-- Dump completed/y;
 const SOURCE_RE = /-- Host: [^\n]*? {4}Database: ([^\n]*)/y;
-const DELIMITER_RE = /DELIMITER ([^\s]+)[^\n]*/y;
-const NAME_RE = new RegExp(NAME, "y");
+const DELIMITER_RE = /DELIMITER[ \t]+([^\s]+)[^\n]*/iy;
 const TABLE_RE = new RegExp(`CREATE TABLE (${NAME}) \\(`, "y");
 const INSERT_RE = new RegExp(`INSERT INTO (${NAME}) (\\(|VALUES)`, "y");
-const SQL_MODE_RE = /(?:\/\*!\d+ )?SET [^;'"`]*?(?<![@\w])sql_mode\s*=\s*(?:'([^']*)'|@)/iy;
+/** What a dump has between a table and its rows. Behind every other statement its columns may be others. */
+const KEEPS_RE = new RegExp(
+  `(?:/\\*M?!\\d*\\s*)?(?:(?:INSERT|LOCK|UNLOCK|COMMIT|SET(?!\\s+STATEMENT\\b))\\b|ALTER\\s+TABLE\\s+${NAME}\\s+(?:DISABLE|ENABLE)\\s+KEYS\\s*(?:\\*/)?\\s*(?![\\s,#*]|/\\*|--))`,
+  "iy",
+);
+const SQL_MODE_RE = /(?:\/\*M?!\d*\s*)?SET [^;'"`]*?(?<![@\w])sql_mode\s*=\s*(?:'([^']*)'|@)/iy;
 /** The default of a column that uses a sequence of MariaDB: the only place where a dump names its own database. */
 const SEQUENCE = "(?:next|last)val\\((?=`)";
 
@@ -65,14 +73,21 @@ function tokens(alone, begins, pattern) {
   for (const char of alone) first[char.charCodeAt(0)] = 1;
   return { first, pattern: new RegExp(pattern, "y") };
 }
+/** Where a comment begins, and the end of a statement. @param {string} delimiter */
+const ends = (delimiter) => `--(?=[ \\t\\r\\n])|/\\*(?!M?!)|${delimiter.replace(/[^\w]/g, "\\$&")}`;
 /** @param {string} delimiter */
-const bodyTokens = (delimiter) =>
-  tokens("'\"`#", `-/nl${delimiter.charAt(0)}`, `--(?=[ \\t\\r\\n])|/\\*(?!M?!)|${delimiter.replace(/[^\w]/g, "\\$&")}${delimiter === ";" ? `|${SEQUENCE}` : ""}`);
-/** What separates columns and values. The last: a column that the server calculates. */
-const PARTS = tokens("'\"`(),;", "nlG", `${SEQUENCE}|GENERATED ALWAYS AS \\(`);
+const bodyTokens = (delimiter) => tokens("'\"`#", `-/nl${delimiter.charAt(0)}`, `${ends(delimiter)}${delimiter === ";" ? `|${SEQUENCE}` : ""}`);
+/** What separates columns and values. The last two: a column that the server calculates, and a comment that only some versions read. @param {string} delimiter */
+const partTokens = (delimiter) => tokens("'\"`(),#", `-/*nlG${delimiter.charAt(0)}`, `${ends(delimiter)}|${SEQUENCE}|GENERATED ALWAYS AS \\(|/\\*M?!|\\*/`);
 const BACKSLASH = 92;
 /** No token is longer. */
 const MAX_TOKEN = 32;
+/** In front of the name of a column. A dump has only spaces there, but a file can have been changed by hand. */
+const GAP_RE = /(?:[ \t\r\n]+|(?:#|--(?=[ \t\r\n]))[^\n]*(?=\n)|\/\*(?!M?!)(?:[^*]|\*(?!\/))*\*\/|\/\*M?!\d*|\*\/)*/y;
+const COLUMN_RE = new RegExp(`${NAME}|[\\w$\\x80-\\xff]+`, "y");
+/** Only some versions read what is in it, so nobody can say here which columns and values there are. */
+const VERSION_RE = /\/\*M?!/;
+const NO_COLUMN_RE = /^(?:PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FOREIGN|FULLTEXT|SPATIAL|CHECK|PERIOD|LIKE)$/i;
 const QUALIFIER_RE = /`((?:[^`]|``)+)`\.(?=`)/y;
 /** Only the client of a recent MariaDB knows it, and an older one stops at it. */
 const SANDBOX_RE = /^\/\*M?!999999\\- [^\n]*\n/;
@@ -181,7 +196,7 @@ function headOf(words) {
  * @param {string} statement
  * @param {SqlMode} mode
  * @param {string} database @param {string | null} target both as bytes; null = change nothing
- * @returns {{ text: string, object: ProgramObject, unsure: Set<string>, certain: boolean }} unsure: what stands behind the
+ * @returns {{ text: string, moves: number, object: ProgramObject, unsure: Set<string>, certain: boolean }} unsure: what stands behind the
  *   dot where nobody can tell, and in strings, which may be run as statements; certain: one of those is surely about a
  *   database or a package
  */
@@ -210,6 +225,7 @@ function moveProgram(statement, mode, database, target) {
   }
   let text = "";
   let copied = 0;
+  let moves = 0;
   for (const index of found) {
     const word = words[index];
     const behind = words[index + 3]?.text;
@@ -223,24 +239,34 @@ function moveProgram(statement, mode, database, target) {
       if (target === null) continue;
       text += `${statement.slice(copied, word.at)}\`${target.replaceAll("`", "``")}\``;
       copied = word.at + word.text.length;
+      moves += 1;
     } else {
       unsure.add(words[index + 2]?.name ?? "");
       certain ||= call;
     }
   }
-  return { text: text + statement.slice(copied), object: { kind, name: asText(name) }, unsure, certain };
+  return { text: text + statement.slice(copied), moves, object: { kind, name: asText(name) }, unsure, certain };
 }
 
 /** @param {RegExp} pattern sticky @param {string} text @param {number} at */
-const matchAt = (pattern, text, at) => {
+export const matchAt = (pattern, text, at) => {
   pattern.lastIndex = at;
   return pattern.exec(text);
 };
 
+/** The sql_mode that a statement at `at` sets; null = it sets none. @param {string} text @param {number} at @returns {SqlMode | null} */
+export function sqlModeAt(text, at) {
+  const found = matchAt(SQL_MODE_RE, text, at);
+  if (found === null) return null;
+  const value = (found[1] ?? "").toUpperCase();
+  return { noBackslash: value.includes("NO_BACKSLASH_ESCAPES"), ansi: value.includes("ANSI_QUOTES"), oracle: value.includes("ORACLE") };
+}
+
 /**
  * Where the reader is in a list between parentheses. list: the columns of a table, the names in front of VALUES, or a row.
- * order: for each value of a row, is it calculated?
- * @typedef {{ list: "columns" | "names" | "row" | "after", depth: number, index: number, order: boolean[] }} Parts
+ * order: for each value of a row, is it calculated? inVersion: in a comment that only some versions read; isUnsure: a
+ * column or value stands in one, so no value is changed
+ * @typedef {{ list: "columns" | "names" | "row" | "after", depth: number, index: number, order: boolean[], inVersion: boolean, isUnsure: boolean }} Parts
  */
 
 /**
@@ -290,6 +316,11 @@ export function sqlReader(target = null) {
   /** A value that is left out. */
   let dropping = false;
   let body = bodyTokens(delimiter);
+  let inParts = partTokens(delimiter);
+  /** What became DEFAULT, and where the name of the old database was. */
+  let values = 0;
+  let moves = 0;
+  let hasEnded = false;
 
   /**
    * The next token at or behind `from`. A function of its own, because its loops run for every character.
@@ -316,7 +347,7 @@ export function sqlReader(target = null) {
       }
       return { token: "", at: all.length };
     }
-    const { first: kinds, pattern } = parts === null ? body : PARTS;
+    const { first: kinds, pattern } = parts === null ? body : inParts;
     for (let at = from; at < all.length; at += 1) {
       const kind = kinds[all.charCodeAt(at)];
       if (kind === 0) continue;
@@ -331,23 +362,30 @@ export function sqlReader(target = null) {
    * @returns {boolean} it has to be left out
    */
   function nextPart(state, at) {
-    if (state.list === "row") return state.order[state.index] === true;
+    const gap = state.list === "row" && state.order[state.index] !== true ? "" : (matchAt(GAP_RE, text, at)?.[0] ?? "");
+    if (VERSION_RE.test(gap)) state.isUnsure = true;
+    if (state.list === "row") return state.order[state.index] === true && !state.isUnsure;
     if (state.index >= MAX_COLUMNS) throw new DeployError(`isi cadangan tidak dapat dibaca: ada tabel dengan lebih dari ${MAX_COLUMNS} kolom`);
-    const from = at + (matchAt(SPACE_RE, text, at)?.[0].length ?? 0);
-    const name = text[from] === "`" || text[from] === '"' ? matchAt(NAME_RE, text, from)?.[0] : undefined;
+    const from = at + gap.length;
+    const written = matchAt(COLUMN_RE, text, from)?.[0];
+    if (written === undefined && hasEnded && /^(?:$|[`"/-])/.test(text.slice(from, from + 1))) return false; // cut off: it is not complete
+    // Which value belongs to which column is never guessed.
+    if (written === undefined) throw new DeployError("isi berkas tidak dapat dibaca: nama kolom tidak ditemukan di dalam CREATE TABLE atau INSERT; mungkin ada komentar yang sangat panjang di depannya");
+    const name = (/^[`"]/.test(written) ? written.slice(1, -1).replaceAll(written.charAt(0).repeat(2), written.charAt(0)) : written).toLowerCase();
     if (state.list === "names") state.order.push(table.columns.some((column) => column.name === name && column.generated));
-    // Otherwise a key or a constraint.
-    else if (name !== undefined) table.columns.push({ name, generated: false });
+    else if (!NO_COLUMN_RE.test(written)) table.columns.push({ name, generated: false });
     return false;
   }
 
   /**
-   * One token of PARTS. @param {Parts} state @param {string} token @param {number} at behind it
+   * One token of partTokens. @param {Parts} state @param {string} token @param {number} at behind it
    * @returns {boolean} a value begins that has to be left out
    */
   function countPart(state, token, at) {
+    if (state.inVersion && (state.depth <= 1 || token.startsWith("GENERATED"))) state.isUnsure = true;
     if (token === ")") {
       state.depth -= 1;
+      if (state.depth === 0 && state.list === "columns" && state.isUnsure) table = { name: "", columns: [] };
       if (state.depth === 0) state.list = state.list === "columns" ? "after" : "row";
       return false;
     }
@@ -372,8 +410,9 @@ export function sqlReader(target = null) {
     const statement = program?.join("") ?? "";
     program = null;
     if (database === null) return statement;
-    const { text: moved, object, unsure, certain } = moveProgram(statement, mode, database, target === null ? null : asBytes(target));
+    const { text: moved, moves: here, object, unsure, certain } = moveProgram(statement, mode, database, target === null ? null : asBytes(target));
     names.add(object.name.toLowerCase());
+    moves += here;
     if (unsure.size > 0) doubtful.push({ object, unsure, certain });
     return moved;
   }
@@ -406,6 +445,7 @@ export function sqlReader(target = null) {
         at += token.length;
         if (parts !== null && until === "" && (token === "," || token === ")" || token.endsWith("(")) && countPart(parts, token, at)) {
           out.push(text.slice(copied, at), "DEFAULT");
+          values += 1;
           dropping = true;
         }
         if (until !== "") until = "";
@@ -421,8 +461,12 @@ export function sqlReader(target = null) {
           const qualifier = matchAt(QUALIFIER_RE, text, at);
           if (qualifier !== null && qualifier[1]?.replaceAll("``", "`") === database) {
             replace(at, at + qualifier[0].length, "");
+            moves += 1;
             at += qualifier[0].length;
           }
+        } else if (parts !== null && (token === "*/" || VERSION_RE.test(token))) {
+          parts.inVersion = token !== "*/";
+          if (parts.list !== "columns" && parts.inVersion) parts.isUnsure = true;
         } else if (token === "/*") until = "*/";
         else if (token === "#" || token === "--") until = "\n";
         else if (token === "'" || token === '"' || token === "`") until = token;
@@ -440,36 +484,39 @@ export function sqlReader(target = null) {
         continue;
       }
       trailer = false;
+      if (text.startsWith("/*", at) && !VERSION_RE.test(text.slice(at, at + 4))) {
+        at += 2;
+        until = "*/";
+        continue;
+      }
       const command = matchAt(DELIMITER_RE, text, at);
       if (command !== null) {
         delimiter = command[1] ?? ";";
         body = bodyTokens(delimiter);
+        inParts = partTokens(delimiter);
         at += command[0].length;
         continue;
       }
       atStart = false;
       begin = before + at;
+      const definer = matchAt(DEFINER_RE, text, at);
+      if (definer === null && matchAt(KEEPS_RE, text, at) === null) table = { name: "", columns: [] };
       const create = matchAt(TABLE_RE, text, at);
       const insert = matchAt(INSERT_RE, text, at);
       if (create !== null) {
         tables += 1;
         addName(create[1]);
         table = { name: create[1] ?? "", columns: [] };
-        parts = { list: "columns", depth: 0, index: 0, order: [] };
+        parts = { list: "columns", depth: 0, index: 0, order: [], inVersion: false, isUnsure: false };
         at += create[0].length - 1;
       } else if (insert !== null) {
         const calculated = insert[1] === table.name && table.columns.some(({ generated }) => generated);
-        if (calculated) parts = { list: insert[2] === "(" ? "names" : "row", depth: 0, index: 0, order: insert[2] === "(" ? [] : table.columns.map(({ generated }) => generated) };
+        if (calculated) parts = { list: insert[2] === "(" ? "names" : "row", depth: 0, index: 0, order: insert[2] === "(" ? [] : table.columns.map(({ generated }) => generated), inVersion: false, isUnsure: false };
         at += insert[0].length - 1;
       }
       const sequence = matchAt(SEQUENCE_RE, text, at);
       if (sequence !== null) addName(sequence[1]);
-      const newMode = matchAt(SQL_MODE_RE, text, at);
-      if (newMode !== null) {
-        const value = (newMode[1] ?? "").toUpperCase();
-        mode = { noBackslash: value.includes("NO_BACKSLASH_ESCAPES"), ansi: value.includes("ANSI_QUOTES"), oracle: value.includes("ORACLE") };
-      }
-      const definer = matchAt(DEFINER_RE, text, at);
+      mode = sqlModeAt(text, at) ?? mode;
       if (definer !== null) {
         const end = at + definer[0].length;
         replace(at, at, "");
@@ -500,14 +547,17 @@ export function sqlReader(target = null) {
       text = Buffer.concat([Buffer.from(text, "latin1"), chunk]).toString("latin1");
       return read(false);
     },
-    end: () => read(true),
+    end() {
+      hasEnded = true;
+      return read(true);
+    },
     /**
      * After end(). complete: the dump program wrote its last line, outside of any statement; longest: bytes of the longest
      * statement; adapt: objects that name the old database where nobody can tell that it is one.
      */
     result: () => ({
       adapt: doubtful.filter(({ unsure, certain }) => certain || [...unsure].some((name) => names.has(plainName(name)))).map(({ object }) => object),
-      complete: trailer && atStart && delimiter === ";" && (until === "" || until === "\n"), tables, longest, bytes: before }),
+      complete: trailer && atStart && delimiter === ";" && (until === "" || until === "\n"), tables, longest, bytes: before, values, moves }),
   };
 }
 
@@ -550,6 +600,7 @@ const CAUSES = [
   [/^ERROR 2006\b/m, "Sambungan ke layanan database terputus. Mungkin layanannya berhenti, atau ada baris yang lebih besar daripada yang diterimanya (max_allowed_packet)."],
   [/permission denied to create extension/, "Ada ekstensi yang hanya dapat dipasang admin layanan database."],
   [/insuffici?ent privileges to SHOW CREATE/, "Ada fungsi atau prosedur milik pengguna lain yang tidak boleh dibaca pengguna database ini."],
+  [/invalid command \\restrict/, "Alat PostgreSQL 16 di server ini belum memiliki pengaman untuk berkas dari luar. Perbarui paket postgresql-client-16 (paling sedikit 16.10)."],
   [/references invalid table/, "Ada view yang memakai tabel, kolom, atau fungsi yang sudah tidak ada. Perbaiki atau hapus view itu."],
   [/input file is too short|unexpected end of file|could not read from input file|could not find block|does not appear to be a valid archive/, "Isi cadangan tidak lengkap atau rusak."],
 ];
@@ -576,8 +627,9 @@ const withoutValues = (line) =>
  * @param {import("./db-run.js").ClientResult} result
  * @param {Connection} connection
  * @param {number} limitSec
+ * @param {{ hasLines?: boolean }} [options] hasLines: the statements are those of a file that the user has, so its line helps
  */
-function failure(what, { status, stderr }, { host }, limitSec) {
+function failure(what, { status, stderr }, { host }, limitSec, { hasLines = false } = {}) {
   if (status === "timeout") return new DeployError(`${what}: melewati batas waktu ${limitSec >= 3600 ? `${limitSec / 3600} jam` : `${limitSec} detik`}.`);
   if (status === "out-of-memory") return new DeployError(`${what}: RAM untuk pekerjaan ini habis. Mungkin jatah RAM ruang ini sudah terpakai oleh aplikasinya.`);
   const lines = stderr.split("\n").filter((line) => line.trim() !== "" && !WARNING_RE.test(line) && !DETAIL_RE.test(line));
@@ -586,18 +638,62 @@ function failure(what, { status, stderr }, { host }, limitSec) {
   const fromServer = /^pg_dump: detail: Error message from server: (.*)/m.exec(stderr)?.[1] ?? "";
   const causeIn = (/** @type {string} */ text) => CAUSES.find(([pattern]) => pattern.test(withoutValues(text)))?.[1];
   const known = causeIn(line) ?? causeIn(fromServer);
-  const own = withoutValues(line).replace(/^[\w-]+: (?:error: )?/, "").replace(/connection to server at "[^"]*"(?: \([^)]*\))?, port \d+ failed: /, "");
+  const at = hasLines ? /^(?:psql:<stdin>:|ERROR (?:\d+ \(\w+\) )?at line )(\d+)/.exec(line)?.[1] : undefined;
+  const own = withoutValues(line).replace(/^psql:<stdin>:\d+: /, "").replace(/^[\w-]+: (?:error: )?/, "").replace(/connection to server at "[^"]*"(?: \([^)]*\))?, port \d+ failed: /, "");
   const answer = oneLine((known === undefined ? `${own} ${withoutValues(fromServer)}` : own).replaceAll(host, "<alamat>"), MAX_CAUSE);
-  return new DeployError(`${what}: ${[known, answer === "" ? "prosesnya berhenti di tengah jalan." : `Jawaban aslinya: ${answer}`].filter((part) => part !== undefined).join(" ")}`);
+  return new DeployError(`${what}: ${[at === undefined ? undefined : `Galat pertama di baris ${at}.`, known, answer === "" ? "prosesnya berhenti di tengah jalan." : `Jawaban aslinya: ${answer}`].filter((part) => part !== undefined).join(" ")}`);
 }
 
 // ---- Programs -----------------------------------------------------------------------------
 
-/** @param {Context} ctx @param {Connection["engine"]} engine */
-function requireTools(ctx, engine) {
-  const tools = clientTools(ctx, engine, null);
-  if ("missing" in tools) throw new DeployError(`program untuk database ini belum terpasang (${tools.missing}). Jalankan tes koneksi database ini untuk memasangnya`);
+/**
+ * @param {Context} ctx
+ * @param {Connection["engine"]} engine
+ * @param {number | null} [major] of the server of PostgreSQL, or of the pg_dump that made an archive; not given = to ask something
+ */
+export function requireTools(ctx, engine, major = null) {
+  const tools = clientTools(ctx, engine, major);
+  if ("missing" in tools) throw new DeployError(toolProblem(tools.missing));
   return tools;
+}
+
+/** The versions and the name of the database are in front of everything else in an archive. */
+const ARCHIVE_HEAD = 8 * 1024;
+
+/**
+ * Which pg_dump made this archive of PostgreSQL? Only a pg_restore of that version or a later one can read it.
+ * @param {string} file
+ * @returns {number | null} null = it does not say
+ */
+export function archiveVersion(file) {
+  const head = Buffer.alloc(ARCHIVE_HEAD);
+  const fd = fs.openSync(file, "r");
+  try {
+    if (fs.readSync(fd, head, 0, ARCHIVE_HEAD, 0) < 11 || head.toString("latin1", 0, 5) !== "PGDMP") return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+  // Behind the magic word: version of the format (3), size of a number, size of an offset, kind; then how it is compressed.
+  const [format = 0, minor = 0, , size = 0] = head.subarray(5);
+  if (format !== 1 || minor < 12 || size !== 4) return null;
+  let at = 11;
+  const number = () => {
+    const value = at + 5 <= ARCHIVE_HEAD ? head.readUInt32LE(at + 1) * (head[at] === 0 ? 1 : -1) : -1;
+    at += 5;
+    return value;
+  };
+  const text = () => {
+    const length = Math.max(number(), 0);
+    at += length;
+    return head.toString("latin1", at - length, at);
+  };
+  if (minor >= 15) at += 1;
+  else number();
+  for (let part = 0; part < 7; part++) number(); // when it was made
+  text(); // the database
+  text(); // the server
+  const major = Number(/^\d+/.exec(text())?.[0]);
+  return Number.isInteger(major) ? major : null;
 }
 
 /**
@@ -635,6 +731,9 @@ function nameList(names) {
   const shown = names.slice(0, MAX_NAMES).map((name) => oneLine(name, MAX_NAME));
   return `${shown.join(", ")}${names.length > MAX_NAMES ? ", dan lainnya" : ""}`;
 }
+
+/** @param {ProgramObject[]} objects */
+export const objectNames = (objects) => nameList(objects.map(({ kind, name }) => `${KIND_WORDS[kind] ?? "objek"} ${name}`));
 
 /** Tables that a dump of MariaDB or MySQL cannot take as they are at one moment, one per line behind their kind. */
 const SPECIAL_TABLES = `SELECT IF(table_type = 'SYSTEM VERSIONED', 'history', 'engine'), table_name FROM information_schema.tables
@@ -779,20 +878,40 @@ export async function inspectDump(ctx, space, file, format) {
     if (!complete || bytes !== fs.statSync(file).size) throw new DeployError("isi cadangan tidak lengkap: baris penutupnya tidak ada");
     return { tables, longest, adapt };
   }
-  const { dir } = requireTools(ctx, "postgres");
-  // The list of a large database does not fit in what runClient keeps.
-  const list = `${file}.${randomBytes(6).toString("hex")}.list`;
+  // "215; 1259 16390 TABLE public name owner": 1259 is the catalog of tables, which the line with the rows does not have.
+  const tables = await countEntries(ctx, space, file, `${file}.${randomBytes(6).toString("hex")}.list`, /^\d+; 1259 \d+ TABLE /);
+  return { tables, longest: 0, adapt: [] };
+}
+
+/**
+ * How many lines there are of one kind in the list of an archive.
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {string} file
+ * @param {string} list a file for it, which does not exist yet: that of a large database does not fit in what runClient keeps
+ * @param {RegExp} kind
+ */
+async function countEntries(ctx, space, file, list, kind) {
+  const { dir } = requireTools(ctx, "postgres", archiveVersion(file));
   try {
     const result = await runClient(ctx, { space, connection: NOWHERE, argv: [`${dir}/pg_restore`, "--list"], input: fs.createReadStream(file), output: list, limitSec: ASK_SEC });
     if (result.status !== "ok") throw failure("daftar isi cadangan tidak dapat dibaca", result, NOWHERE, ASK_SEC);
-    let tables = 0;
-    // "215; 1259 16390 TABLE public name owner": 1259 is the catalog of tables, which the line with the rows does not have.
-    for await (const line of readline.createInterface({ input: fs.createReadStream(list, "latin1") })) if (/^\d+; 1259 \d+ TABLE /.test(line)) tables += 1;
-    return { tables, longest: 0, adapt: [] };
+    let count = 0;
+    for await (const line of readline.createInterface({ input: fs.createReadStream(list, "latin1") })) if (kind.test(line)) count += 1;
+    return count;
   } finally {
     fs.rmSync(list, { force: true });
   }
 }
+
+/**
+ * Does an archive make the schema public, as one of `pg_dump -n public` does? Every new database has it.
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {string} file
+ * @param {string} list see countEntries
+ */
+export const makesPublic = async (ctx, space, file, list) => (await countEntries(ctx, space, file, list, /^\d+; 2615 \d+ SCHEMA - public /)) > 0;
 
 /**
  * Write a database to a new file. The database can be used while it runs; the content is of the moment when it began.
@@ -800,29 +919,26 @@ export async function inspectDump(ctx, space, file, format) {
  * @param {string} space
  * @param {Connection} connection
  * @param {string} file does not exist yet; removed again when the dump fails
- * @param {{ signal?: AbortSignal }} [opts] signal: stops it; its reason is then thrown
+ * @param {{ signal?: AbortSignal, isCopy?: boolean }} [opts] signal: stops it; its reason is then thrown; isCopy: it goes
+ *   into another database at once, so there are no warnings about restoring it (lib/db-import.js has its own)
  * @returns {Promise<Dump>}
  * @throws {DeployError} with the cause, without password and address
  */
-export async function dumpDatabase(ctx, space, connection, file, { signal } = {}) {
-  const what = "database tidak dapat dicadangkan";
-  const tools = requireTools(ctx, connection.engine);
+export async function dumpDatabase(ctx, space, connection, file, { signal, isCopy = false } = {}) {
+  const what = isCopy ? "database sumber tidak dapat disalin" : "database tidak dapat dicadangkan";
   const { server, warnings, maxPacket, events } = await serverOf(ctx, space, connection, what);
   const format = dumpFormat(connection.engine);
-  const tool = Number(/\/postgresql\/(\d+)\//.exec(tools.dir)?.[1]);
-  if (format === "pg-archive" && Number.parseInt(server.version, 10) > tool) {
-    throw new DeployError(`${what}: layanannya PostgreSQL ${server.version}, sedangkan alat cadangan di server ini hanya sampai versi ${tool}`);
-  }
-  const result = await runClient(ctx, { space, connection, argv: dumpCommand(connection, tools, events), output: file, limitSec: WORK_SEC, signal });
-  if (result.status !== "ok") throw failure(what, result, connection, WORK_SEC);
+  const tools = requireTools(ctx, connection.engine, Number.parseInt(server.version, 10) || null);
+  const result = await runClient(ctx, { space, connection, argv: dumpCommand(connection, tools, events), output: file, limitSec: workSec(ctx), signal });
+  if (result.status !== "ok") throw failure(what, result, connection, workSec(ctx));
   try {
     const { tables, longest, adapt } = await inspectDump(ctx, space, file, format);
-    if (longest > maxPacket && format === "sql") {
+    if (longest > maxPacket && format === "sql" && !isCopy) {
       const mb = (/** @type {number} */ bytes) => Math.ceil(bytes / 1024 ** 2);
       warnings.push(`Baris terbesar menjadi ${mb(longest)} MB di dalam cadangan, lebih besar daripada yang diterima layanan database ini (max_allowed_packet ${mb(maxPacket)} MB). Di layanan yang dipasang Shiplite batas itu dinaikkan sendiri selama pemulihan; di layanan lain, naikkan dahulu sebelum memulihkannya.`);
     }
-    if (adapt.length > 0) {
-      const objects = nameList(adapt.map(({ kind, name }) => `${KIND_WORDS[kind] ?? "objek"} ${name}`));
+    if (adapt.length > 0 && !isCopy) {
+      const objects = objectNames(adapt);
       warnings.push(`Nama database ini tertulis di dalam objek berikut dan tidak dapat disesuaikan sendiri. Hapus nama database itu dari objeknya sebelum cadangan berikutnya dipulihkan; jika tidak, objek itu gagal atau tetap memakai database yang lama: ${objects}`);
     }
     return { bytes: fs.statSync(file).size, tables, warnings, format, server };
@@ -840,24 +956,96 @@ export async function dumpDatabase(ctx, space, connection, file, { signal } = {}
  * @param {Connection} connection of a database that isEmptyTarget approved: tables with the same name would be replaced
  * @param {string} file
  * @param {DumpFormat} format
+ * @param {{ signal?: AbortSignal, what?: string }} [opts] signal: stops it; its reason is then thrown; what: for the errors
  * @returns {Promise<void>}
  * @throws {DeployError} with the cause, without password and address
  */
-export async function loadDatabase(ctx, space, connection, file, format) {
-  const what = "cadangan tidak dapat dimasukkan ke database";
+export async function loadDatabase(ctx, space, connection, file, format, { signal, what = "cadangan tidak dapat dimasukkan ke database" } = {}) {
   if (format !== dumpFormat(connection.engine)) throw new DeployError(`${what}: cadangan ini untuk ${format === "sql" ? "MariaDB atau MySQL" : "PostgreSQL"}`);
-  const tools = requireTools(ctx, connection.engine);
+  const made = format === "pg-archive" ? archiveVersion(file) : null;
+  const tools = requireTools(ctx, connection.engine, made);
   if (format === "pg-archive") {
+    // What 17 and 18 write begins with settings that an older server does not know.
+    if (made !== null && made > 16) {
+      const { version } = (await serverOf(ctx, space, connection, what)).server;
+      if (Number.parseInt(version, 10) < made) throw new DeployError(`${what}: isinya dari PostgreSQL ${made}, sedangkan layanan tujuan PostgreSQL ${version}. Pakai tujuan PostgreSQL ${made} atau yang lebih baru`);
+    }
     // An archive knows what is in it, so pg_restore itself notices that a part is missing, and nothing is committed.
     // An empty --dbname is the one of the environment (connectionEnv); a name here could be read as an address.
     const argv = [`${tools.dir}/pg_restore`, "--dbname=", "--no-password", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "--no-tablespaces"];
-    const result = await runClient(ctx, { space, connection, argv, input: fs.createReadStream(file), limitSec: WORK_SEC });
-    if (result.status !== "ok") throw failure(what, result, connection, WORK_SEC);
+    const result = await runClient(ctx, { space, connection, argv, input: fs.createReadStream(file), limitSec: workSec(ctx), signal });
+    if (result.status !== "ok") throw failure(what, result, connection, workSec(ctx));
     return;
   }
   const token = randomBytes(16).toString("hex");
-  const result = await runClient(ctx, { space, connection, argv: clientCommand(connection, tools), input: sqlWithToken(file, connection.database, token), limitSec: WORK_SEC });
-  if (result.status !== "ok" || !result.stdout.split("\n").includes(token)) throw failure(what, result, connection, WORK_SEC);
+  const result = await runClient(ctx, { space, connection, argv: clientCommand(connection, tools), input: sqlWithToken(file, connection.database, token), limitSec: workSec(ctx), signal });
+  if (result.status !== "ok" || !result.stdout.split("\n").includes(token)) throw failure(what, result, connection, workSec(ctx));
+}
+
+/**
+ * The SQL in an archive of PostgreSQL, for a server that is older than the program that made it. An archive can be small and
+ * have very much in it, so the caller watches the disk (signal).
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {string} file
+ * @param {string} output does not exist yet
+ * @param {{ signal?: AbortSignal }} [opts]
+ * @throws {DeployError}
+ */
+export async function archiveToSql(ctx, space, file, output, { signal } = {}) {
+  const { dir } = requireTools(ctx, "postgres", archiveVersion(file));
+  const argv = [`${dir}/pg_restore`, "--file=-", "--no-owner", "--no-acl", "--no-tablespaces", "--no-publications", "--no-subscriptions"];
+  const result = await runClient(ctx, { space, connection: NOWHERE, argv, input: fs.createReadStream(file), output, limitSec: workSec(ctx), signal });
+  if (result.status !== "ok") throw failure("arsip PostgreSQL tidak dapat dibaca", result, NOWHERE, workSec(ctx));
+}
+
+/** @param {AsyncIterable<Buffer>} source @param {string} end */
+async function* followedBy(source, end) {
+  yield* source;
+  yield Buffer.from(end);
+}
+
+/**
+ * Run SQL that somebody else wrote in an empty database, as its owner. It can have any content, and has been through one of
+ * lib/db-convert.js. What the client programs could be told to do in it, they refuse themselves: MariaDB's by its options
+ * (clientCommand), and psql by \restrict with a word that nobody knows, after which it obeys no command at all.
+ * As in loadDatabase, only an answer that comes behind everything else proves that all of it was run.
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {Connection} connection
+ * @param {AsyncIterable<Buffer>} source when it throws, that is what this throws
+ * @param {{ signal?: AbortSignal, hasLines?: boolean }} [opts] hasLines: its lines are those of the file that the user has
+ * @throws {DeployError} with the first error, without password and address
+ */
+export async function loadSql(ctx, space, connection, source, { signal, hasLines = true } = {}) {
+  const command = clientCommand(connection, requireTools(ctx, connection.engine));
+  const token = randomBytes(16).toString("hex");
+  const isPostgres = connection.engine === "postgres";
+  const argv = isPostgres ? [...command.slice(0, -1), "--single-transaction", `--command=\\restrict ${randomBytes(16).toString("hex")}`, ...command.slice(-1)] : command;
+  // Not as a row in PostgreSQL: a dump has a SELECT for every sequence, and only the start of the answers is kept.
+  const end = isPostgres ? `\nSET client_min_messages = warning;\nDO $end$ BEGIN RAISE WARNING '${token}'; END $end$;\n` : `\nSELECT '${token}';\n`;
+  const result = await runClient(ctx, { space, connection, argv, input: followedBy(source, end), limitSec: workSec(ctx), signal });
+  const isDone = isPostgres ? result.stderr.includes(token) : result.stdout.split("\n").includes(token);
+  if (result.status !== "ok" || !isDone) throw failure("isinya tidak dapat dimasukkan ke database", result, connection, workSec(ctx), { hasLines });
+}
+
+/**
+ * How many tables a database has. Asked as its owner.
+ * @param {Context} ctx
+ * @param {string} space
+ * @param {Connection} connection
+ * @returns {Promise<number>}
+ * @throws {DeployError} it could not be asked
+ */
+export async function countTables(ctx, space, connection) {
+  const what = "jumlah tabel tidak dapat diketahui";
+  const sql =
+    connection.engine === "postgres"
+      ? "SELECT count(*) FROM pg_class WHERE relkind IN ('r', 'p', 'f') AND relnamespace IN (SELECT oid FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema');\n"
+      : "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type <> 'VIEW';\n";
+  const [answer = ""] = await ask(ctx, space, connection, what, sql);
+  if (!/^\d+$/.test(answer)) throw new DeployError(`${what}: jawaban layanan database tidak dikenal`);
+  return Number(answer);
 }
 
 /** What is there apart from the system and extensions; an extension comes back with CREATE EXTENSION IF NOT EXISTS. */
@@ -895,14 +1083,15 @@ export async function databaseSize(ctx, space, connection) {
  * @param {Context} ctx
  * @param {string} space
  * @param {Connection} connection
+ * @param {{ signal?: AbortSignal, limitSec?: number }} [opts] signal: stops it; its reason is then thrown
  * @returns {Promise<void>}
  * @throws {DeployError}
  */
-export async function analyzeDatabase(ctx, space, connection) {
+export async function analyzeDatabase(ctx, space, connection, { signal, limitSec = ANALYZE_SEC } = {}) {
   if (connection.engine !== "postgres") return;
   const argv = clientCommand(connection, requireTools(ctx, connection.engine));
-  const result = await runClient(ctx, { space, connection, argv, input: "ANALYZE;\n", limitSec: ANALYZE_SEC });
-  if (result.status !== "ok") throw failure("statistik tabel tidak dapat dihitung", result, connection, ANALYZE_SEC);
+  const result = await runClient(ctx, { space, connection, argv, input: "ANALYZE;\n", limitSec, signal });
+  if (result.status !== "ok") throw failure("statistik tabel tidak dapat dihitung", result, connection, limitSec);
 }
 
 /**

@@ -13,6 +13,9 @@ export class AgentError extends Error {
   }
 }
 
+/** The agent gave no answer, or none that can be read: what was asked may have happened all the same. */
+export class NoAnswer extends AgentError {}
+
 /** The spaces a request may touch, or "*" for matters of the server; with "*" the agent opens no app. */
 export type RequestSpaces = string[] | "*";
 
@@ -37,8 +40,8 @@ export function createAgent(socketPath: string, timeoutMs = 300_000): Agent {
           if (error) reject(error);
           else resolve(value as T);
         };
-        socket.setTimeout(timeoutMs, () => done(new AgentError("agent tidak menjawab")));
-        socket.on("error", () => done(new AgentError("agent tidak dapat dihubungi")));
+        socket.setTimeout(timeoutMs, () => done(new NoAnswer("agent tidak menjawab")));
+        socket.on("error", () => done(new NoAnswer("agent tidak dapat dihubungi")));
         socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
         socket.setEncoding("utf8");
         socket.on("data", (chunk: string) => {
@@ -61,10 +64,10 @@ export function createAgent(socketPath: string, timeoutMs = 300_000): Agent {
                 ),
               );
           } catch {
-            done(new AgentError("jawaban agent tidak dapat dibaca"));
+            done(new NoAnswer("jawaban agent tidak dapat dibaca"));
           }
         });
-        socket.on("end", () => done(new AgentError("koneksi agent tertutup tanpa jawaban")));
+        socket.on("end", () => done(new NoAnswer("koneksi agent tertutup tanpa jawaban")));
       });
     },
   };
@@ -135,7 +138,10 @@ export const isServiceType = (type: AgentApp["type"]) =>
   type === "node" || type === "python" || type === "php" || type === "binary";
 export const agentAppListSchema = z.array(agentAppSchema);
 
-/** Answer of `db-health`: the last backup of every database that is backed up, for the monitor. */
+/**
+ * Answer of `db-health`, for the monitor: the last backup of every database that is backed up, and how the services and
+ * all databases are. An engine from before 0.7 does not tell the latter two.
+ */
 export const databaseHealthSchema = z.looseObject({
   backups: z.array(
     z.object({
@@ -146,6 +152,46 @@ export const databaseHealthSchema = z.looseObject({
       at: z.string().nullable(),
       lastSuccessAt: z.string().nullable(),
       error: z.string().nullable(),
+    }),
+  ),
+  services: z
+    .array(
+      z.object({
+        engine: z.enum(["postgres", "mariadb"]),
+        running: z.boolean(),
+        /** Both only grow while the server is up. */
+        oomKills: z.number(),
+        restarts: z.number(),
+      }),
+    )
+    .optional(),
+  databases: z
+    .array(
+      z.object({
+        id: z.string(),
+        space: z.string(),
+        name: z.string(),
+        origin: z.enum(["created", "connected"]),
+        engine: z.string(),
+        /** Only of a connected one; null = not known. */
+        reachable: z.boolean().nullable(),
+        /** Only of one that is made here; null = not known. */
+        connections: z.number().nullable(),
+        limit: z.number().nullable(),
+      }),
+    )
+    .optional(),
+});
+export type DatabaseHealth = z.infer<typeof databaseHealthSchema>;
+
+/** Answer of `app-certificates`: does Caddy have a certificate for each domain of the active version? */
+export const appCertificatesSchema = z.object({
+  domains: z.array(
+    z.object({
+      domain: z.string(),
+      /** waiting = not yet, and the domain is new; failed = it takes too long. */
+      state: z.enum(["ready", "waiting", "failed"]),
+      reason: z.string().nullable(),
     }),
   ),
 });
@@ -352,6 +398,17 @@ export const movePlanSchema = z.object({
   /** false = the move will be refused. */
   diskOk: z.boolean(),
   deployed: z.boolean(),
+  /** Those that go along; an older engine refuses to move an app that has any. */
+  databases: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        engine: z.enum(["postgres", "mariadb", "mysql"]),
+        bytes: z.number().nullable(),
+      }),
+    )
+    .optional(),
   notes: z.array(z.string()),
 });
 

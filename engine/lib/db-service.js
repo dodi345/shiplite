@@ -3,11 +3,12 @@
 // and the programs that talk to a database. A service that Shiplite did not install is used, never changed or removed.
 // What tells them apart is the settings file of Shiplite: it is written before the package, and gets its last line when
 // the installation is complete, so a cut off installation is not "installed" and can simply be run again.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { aptGet, onServer, simulate } from "./apt.js";
+import { aptGet, onServer, simulate, sourceFiles, sourcesIn, writeSettings } from "./apt.js";
 import { DeployError, RuntimeError } from "./errors.js";
-import { withLock } from "./lock.js";
+import { LockBusyError, withLock } from "./lock.js";
 import { serverSize } from "./system.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -26,7 +27,7 @@ import { serverSize } from "./system.js";
  */
 /** @typedef {ServiceView & { memoryMb: number | null, databases: number }} Service */
 /** @typedef {{ availableMb: number, afterMb: number, needsConsent: boolean }} Estimate */
-/** @typedef {Service & { estimate: Estimate | null }} ServiceDetail estimate only for state "absent" */
+/** @typedef {Service & { memoryBytes: number | null, estimate: Estimate | null }} ServiceDetail estimate only for state "absent" */
 
 /** Measured with 15 connections and the settings below (design, "Pemakaian RAM"). */
 const SERVICES = {
@@ -97,7 +98,7 @@ query_cache_size=0
 }
 
 /** @param {PlatformPaths} paths @param {ServiceEngine} engine @returns {"none" | "incomplete" | "complete"} */
-function installationOf(paths, engine) {
+export function installationOf(paths, engine) {
   try {
     return fs.readFileSync(configFile(paths, engine), "utf8").endsWith(COMPLETE) ? "complete" : "incomplete";
   } catch (error) {
@@ -105,6 +106,14 @@ function installationOf(paths, engine) {
     throw error;
   }
 }
+
+/**
+ * What lets PostgreSQL survive an OOM kill: Ubuntu's unit stops all of it when one process is killed, and never starts it
+ * again. The unit of MariaDB does start it again. For services from before this, setup/install.sh writes the same file.
+ */
+const PG_DROP_IN = new URL("../templates/postgresql-shiplite.conf", import.meta.url);
+/** @param {PlatformPaths} paths @param {string} cluster */
+const dropInFile = ({ systemdDir }, cluster) => path.join(systemdDir, `postgresql@${PG_VERSION}-${cluster}.service.d`, "10-shiplite.conf");
 
 /** Readable by the service, whatever the umask. @param {PlatformPaths} paths @param {string} file @param {string} text */
 function writeConfig(paths, file, text) {
@@ -151,7 +160,7 @@ const shortVersion = (version) => /^(?:\d+:)?(\d+(?:\.\d+)*)/.exec(version)?.[1]
  * @param {number} port
  * @returns {{ address: string, program: string | null }[] | null}
  */
-function listeners(ctx, port) {
+export function listeners(ctx, port) {
   const { status, stdout } = ctx.sys.run("ss", ["-Hltnp", `sport = :${port}`]);
   if (status !== 0) return null;
   return stdout.split("\n").filter((line) => line.trim() !== "").map((line) => ({
@@ -300,7 +309,7 @@ export const serviceView = ({ engine, state, product, version, port, running, pr
 
 /** For managers. @param {DbContext} ctx @returns {ServiceDetail[]} */
 export const serviceDetails = (ctx) =>
-  services(ctx).map((service) => ({ ...service, estimate: service.state === "absent" ? installEstimate(ctx, service.engine) : null }));
+  services(ctx).map((service) => ({ ...service, memoryBytes: service.memoryMb === null ? null : service.memoryMb * 1024 ** 2, estimate: service.state === "absent" ? installEstimate(ctx, service.engine) : null }));
 
 /**
  * The RAM that is available now and about what is left with this service; unknown counts as none.
@@ -328,6 +337,12 @@ function systemctl(ctx, action, unit) {
   if (status !== 0) throw new RuntimeError(`systemctl ${action} ${unit} gagal: ${stderr.trim().slice(-300)}`);
 }
 
+/** @param {DbContext} ctx */
+function reloadUnits(ctx) {
+  const { status, stderr } = ctx.sys.run("systemctl", ["daemon-reload"]);
+  if (status !== 0) throw new RuntimeError(`systemctl daemon-reload gagal: ${stderr.trim().slice(-300)}`);
+}
+
 /**
  * Start the service with the settings of Shiplite, close what PostgreSQL leaves open, and check that only this server
  * can reach it.
@@ -339,6 +354,8 @@ function finishInstall(ctx, engine) {
     const cluster = clusterOf(ctx, PG_VERSION);
     if (cluster === null) throw new RuntimeError(`klaster PostgreSQL ${PG_VERSION} tidak dibuat; periksa pg_lsclusters dan /etc/postgresql-common/createcluster.conf`);
     const unit = `postgresql@${PG_VERSION}-${cluster.name}.service`;
+    writeConfig(ctx.paths, dropInFile(ctx.paths, cluster.name), fs.readFileSync(PG_DROP_IN, "utf8"));
+    reloadUnits(ctx);
     systemctl(ctx, "enable", "postgresql.service");
     systemctl(ctx, "restart", unit);
     requireLoopback(ctx, unit, "postgresql.service", cluster.port);
@@ -436,6 +453,7 @@ export async function removeService(ctx, engine) {
   const busy = () => "database sedang dibuat di server ini; coba lagi nanti";
   // The lock of createDatabase, from the count until the packages are gone: apt may wait minutes for its own lock.
   await withLock(paths.databaseServerLock, "remove", { sys, waitMs: 30_000, busy }, () => removeLocked(ctx, engine));
+  await cleanTools(ctx);
 }
 
 /** @param {DbContext} ctx @param {ServiceEngine} engine */
@@ -468,57 +486,231 @@ async function removeLocked(ctx, engine) {
   } catch (error) {
     throw new RuntimeError(`${label} gagal dilepas: ${messageOf(error)}`);
   }
+  if (engine === "postgres") {
+    const file = dropInFile(ctx.paths, "main");
+    fs.rmSync(file, { force: true });
+    const dir = path.dirname(file);
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+    ctx.sys.run("systemctl", ["daemon-reload"]);
+  }
+  // Last: it says that the rest is of Shiplite.
   fs.rmSync(configFile(ctx.paths, engine), { force: true });
   ctx.sys.log(`✓ ${label} dilepas; data dan pengaturannya tidak dihapus`);
 }
 
 // ---- The client programs -----------------------------------------------------------------------
 
-const TOOLS = {
-  "postgresql-client-16": { dir: `/usr/lib/postgresql/${PG_VERSION}/bin`, programs: ["psql", "pg_dump", "pg_restore"] },
+const PG_PROGRAMS = ["psql", "pg_dump", "pg_restore"];
+/** Of Ubuntu's own packages: every space may have them installed for a database it connects. */
+const UBUNTU_TOOLS = {
+  "postgresql-client-16": { dir: `/usr/lib/postgresql/${PG_VERSION}/bin`, programs: PG_PROGRAMS },
   "mariadb-client": { dir: "/usr/bin", programs: ["mariadb", "mariadb-dump"] },
 };
+/** Of apt.postgresql.org, so installing them changes where the server gets packages from: for managers only. */
+const NEWER_TOOLS = {
+  "postgresql-client-17": { dir: "/usr/lib/postgresql/17/bin", programs: PG_PROGRAMS },
+  "postgresql-client-18": { dir: "/usr/lib/postgresql/18/bin", programs: PG_PROGRAMS },
+};
+const TOOLS = { ...UBUNTU_TOOLS, ...NEWER_TOOLS };
+/** @typedef {keyof typeof TOOLS} Tool */
+const NEWEST_PG = 18;
 
 /** Of Ubuntu's mysql-client, which mariadb-client would replace together with a MySQL server; never installed by Shiplite. */
 const MYSQL_TOOLS = { dir: "/usr/bin", programs: ["mysql", "mysqldump"] };
 
-/** @param {string} tool @returns {keyof typeof TOOLS} */
+/** @param {string} tool @returns {keyof typeof UBUNTU_TOOLS} */
 export function requireTool(tool) {
-  if (!Object.hasOwn(TOOLS, tool)) throw new DeployError(`alat tidak dikenal; yang dapat dipasang: ${Object.keys(TOOLS).join(", ")}`);
-  return /** @type {keyof typeof TOOLS} */ (tool);
+  if (!Object.hasOwn(UBUNTU_TOOLS, tool)) throw new DeployError(`alat tidak dikenal; yang dapat dipasang: ${Object.keys(UBUNTU_TOOLS).join(", ")}`);
+  return /** @type {keyof typeof UBUNTU_TOOLS} */ (tool);
 }
 
+/** @param {unknown} version @returns {17 | 18} */
+export function requireNewerVersion(version) {
+  if (version !== 17 && version !== 18) throw new DeployError("versi alat PostgreSQL harus 17 atau 18; versi 16 dan yang lebih lama memakai alat bawaan Ubuntu");
+  return version;
+}
+
+/** @param {PlatformPaths} paths @param {{ dir: string, programs: string[] }} tool */
+const isPresent = ({ root }, { dir, programs }) => programs.every((program) => fs.existsSync(path.join(root, dir, program)));
+
+/** Which tools of managers are there. @param {PlatformPaths} paths @returns {{ "17": boolean, "18": boolean }} */
+export const newerTools = (paths) => ({ 17: isPresent(paths, TOOLS["postgresql-client-17"]), 18: isPresent(paths, TOOLS["postgresql-client-18"]) });
+
 /**
- * Where the programs for a database server are, or the package that has them. A newer PostgreSQL than 16 is not refused
- * here: psql 16 can test a connection to it.
- * @param {DbContext} ctx
+ * Where the programs for a database server are, or the package that has them. PostgreSQL 17 and 18 need their own: an older
+ * pg_dump refuses them, and an older pg_restore cannot read what the newer one wrote. To log in and ask something, those of
+ * 16 are enough (serverMajor null).
+ * @param {{ paths: PlatformPaths }} ctx
  * @param {"postgres" | "mariadb" | "mysql"} engine
- * @param {number | null} [_serverMajor] null = not known yet
- * @returns {{ dir: string, client?: "mariadb" | "mysql" } | { missing: keyof typeof TOOLS }} client: whose programs they are,
+ * @param {number | null} serverMajor null = not known, or it does not matter
+ * @returns {{ dir: string, client?: "mariadb" | "mysql" } | { missing: Tool }} client: whose programs they are,
  *   not for PostgreSQL; their options differ (connectionArgs)
+ * @throws {DeployError} there are no programs for a server that is this new
  */
-export function clientTools({ paths }, engine, _serverMajor) {
-  const present = (/** @type {{ dir: string, programs: string[] }} */ { dir, programs }) => programs.every((program) => fs.existsSync(path.join(paths.root, dir, program)));
+export function clientTools({ paths }, engine, serverMajor) {
   if (engine === "postgres") {
-    const tool = "postgresql-client-16";
-    return present(TOOLS[tool]) ? { dir: TOOLS[tool].dir } : { missing: tool };
+    const major = Math.max(serverMajor ?? 0, Number(PG_VERSION));
+    if (major > NEWEST_PG) throw new DeployError(`PostgreSQL ${major} belum didukung: alat database di Shiplite hanya sampai versi ${NEWEST_PG}`);
+    const tool = /** @type {"postgresql-client-16"} */ (`postgresql-client-${major}`);
+    return isPresent(paths, TOOLS[tool]) ? { dir: TOOLS[tool].dir } : { missing: tool };
   }
-  if (present(TOOLS["mariadb-client"])) return { dir: TOOLS["mariadb-client"].dir, client: "mariadb" };
-  return present(MYSQL_TOOLS) ? { dir: MYSQL_TOOLS.dir, client: "mysql" } : { missing: "mariadb-client" };
+  if (isPresent(paths, TOOLS["mariadb-client"])) return { dir: TOOLS["mariadb-client"].dir, client: "mariadb" };
+  return isPresent(paths, MYSQL_TOOLS) ? { dir: MYSQL_TOOLS.dir, client: "mysql" } : { missing: "mariadb-client" };
+}
+
+/** What to do about a tool that is missing, for whoever reads the error of a job. @param {Tool} missing */
+export function toolProblem(missing) {
+  if (!Object.hasOwn(NEWER_TOOLS, missing)) return `program untuk database ini belum terpasang (${missing}). Jalankan tes koneksi database ini untuk memasangnya`;
+  const version = missing.replace(/\D/g, "");
+  return `Alat PostgreSQL ${version} belum terpasang. Pengelola server dapat memasangnya di halaman Database atau dengan: sudo shiplite db tools ${version}`;
 }
 
 /**
+ * Install programs, or update them when they are there. Never a service.
  * @param {DbContext} ctx
  * @param {string} missing as clientTools gave it
  */
 export async function installTools(ctx, missing) {
-  const tool = requireTool(missing);
-  ctx.sys.log(`Memasang ${tool} dari paket Ubuntu`);
+  if (!Object.hasOwn(TOOLS, missing)) requireTool(missing);
+  const newer = Object.hasOwn(NEWER_TOOLS, missing);
+  const install = async () => {
+    ctx.sys.log(`Memasang ${missing} dari ${newer ? PG_HOST : "paket Ubuntu"}`);
+    try {
+      if (newer) await usePostgresRepository(ctx);
+      else await aptGet(ctx, ["update"]);
+      // The library by name: apt-get leaves one that is new enough for the tool as it is.
+      await aptGet(ctx, ["install", "--no-install-recommends", "--no-remove", missing, ...(newer ? [PG_LIBRARY] : [])]);
+    } catch (error) {
+      if (newer) await dropPostgresRepository(ctx);
+      throw new RuntimeError(`${missing} gagal dipasang: ${messageOf(error)}`);
+    }
+    ctx.sys.log(`✓ ${missing} terpasang`);
+  };
+  await (newer ? withToolsLock(ctx, install) : install());
+}
+
+/**
+ * Take away the repository of PostgreSQL when none of its tools is installed: they were removed by hand, or their
+ * installation was cut off. Not while they are being installed. A problem is only logged, and nobody waits long for it: an
+ * update of Shiplite does this too, and the next one tries again.
+ * @param {DbContext} ctx
+ */
+export async function cleanTools(ctx) {
+  if (!hasPostgresRepository(ctx.paths)) return;
   try {
-    await aptGet(ctx, ["update"]);
-    await aptGet(ctx, ["install", "--no-install-recommends", "--no-remove", tool]);
+    await withToolsLock(ctx, () => dropPostgresRepository(ctx, 30_000));
   } catch (error) {
-    throw new RuntimeError(`${tool} gagal dipasang: ${messageOf(error)}`);
+    if (!(error instanceof LockBusyError)) throw error;
+    ctx.sys.log(`! ${error.message}`);
   }
-  ctx.sys.log(`✓ ${tool} terpasang`);
+}
+
+/** @param {DbContext} ctx @param {() => Promise<void>} work */
+async function withToolsLock({ paths, sys }, work) {
+  const dir = path.dirname(paths.databaseServerLock);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const busy = () => "alat PostgreSQL sedang dipasang atau dibersihkan; coba lagi nanti";
+  await withLock(path.join(dir, "database-tools.lock"), "database", { sys, waitMs: 0, busy }, work);
+}
+
+// ---- The repository of PostgreSQL --------------------------------------------------------------
+
+const PG_HOST = "apt.postgresql.org";
+const PG_REPOSITORY = `https://${PG_HOST}/pub/repos/apt/`;
+/** Shiplite runs on this Ubuntu only (setup/lib/choices.sh). */
+const PG_SUITE = "noble-pgdg";
+/** Its public key, from https://www.postgresql.org/media/keys/ACCC4CF8.asc (fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8). */
+const PG_KEY_FILE = new URL("./postgresql-repository.asc", import.meta.url);
+const PG_KEY_SHA256 = "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76"; // gitleaks:allow (the hash of a public key)
+const PG_LIBRARY = "libpq5";
+/**
+ * Only the programs, and the library that they need newer. Everything else stays as Ubuntu has it, also PostgreSQL 16. With
+ * 100 instead of 1, unattended-upgrades would take an installed package from here once Ubuntu no longer has its version.
+ */
+const PG_PIN = `Package: *
+Pin: origin ${PG_HOST}
+Pin-Priority: 1
+
+Package: ${Object.keys(NEWER_TOOLS).join(" ")} ${PG_LIBRARY}
+Pin: origin ${PG_HOST}
+Pin-Priority: 600
+`;
+
+/** Ubuntu's security updates no longer reach the library, and every PHP with PostgreSQL uses it. */
+const PG_UPGRADES = `// Shiplite: updates of the packages that shiplite-postgresql in /etc/apt/preferences.d allows.
+Unattended-Upgrade::Allowed-Origins:: "${PG_HOST}:${PG_SUITE}";
+`;
+
+const pgSource = (/** @type {PlatformPaths} */ paths) => path.join(paths.aptDir, "sources.list.d", "shiplite-postgresql.sources");
+const pgPin = (/** @type {PlatformPaths} */ paths) => path.join(paths.aptDir, "preferences.d", "shiplite-postgresql");
+
+const pgUpgrades = (/** @type {PlatformPaths} */ paths) => path.join(paths.aptDir, "apt.conf.d", "52shiplite-postgresql");
+/** The source first: without it the others do nothing, and without the pin it would offer everything. @param {PlatformPaths} paths */
+const pgFiles = (paths) => [pgSource(paths), pgUpgrades(paths), pgPin(paths)];
+
+/** @param {PlatformPaths} paths */
+const hasPostgresRepository = (paths) => pgFiles(paths).some((file) => fs.existsSync(file));
+
+/** The key stays while a source of the owner names it: without it, apt refuses that source. @param {PlatformPaths} paths */
+function removePostgresRepository(paths) {
+  for (const file of pgFiles(paths)) fs.rmSync(file, { force: true });
+  const needed = sourceFiles(paths.aptDir).some((file) => fs.readFileSync(file, "utf8").includes(paths.postgresKeyring));
+  if (!needed) fs.rmSync(paths.postgresKeyring, { force: true });
+}
+
+/** What the owner has added of this repository: the files, and the suites in them. @param {PlatformPaths} paths */
+function ownersPostgresRepositories(paths) {
+  const files = sourceFiles(paths.aptDir).filter((file) => file !== pgSource(paths));
+  return files.flatMap((file) => sourcesIn(file).flatMap(({ uri, suites }) => (/^https?:\/\/apt\.postgresql\.org\/pub\/repos\/apt\/?$/.test(uri) ? [{ file, suites }] : [])));
+}
+
+/**
+ * Take the repository of Shiplite away, unless one of its tools is there. If the library came from it, Ubuntu's comes back
+ * first; when that fails the repository stays, because the library would get no updates any more.
+ * @param {DbContext} ctx
+ * @param {number} [waitMs] for another program that uses apt
+ */
+async function dropPostgresRepository(ctx, waitMs) {
+  const { paths, sys } = ctx;
+  if (!hasPostgresRepository(paths)) return;
+  const tools = onServer(ctx, "postgresql-client-*");
+  const library = onServer(ctx, PG_LIBRARY);
+  if (tools === null || library === null || Object.keys(NEWER_TOOLS).some((name) => tools.has(name))) return;
+  try {
+    if (library.get(PG_LIBRARY)?.version.includes("pgdg") && ownersPostgresRepositories(paths).length === 0) {
+      await aptGet(ctx, ["install", "--no-install-recommends", "--no-remove", "--allow-downgrades", `${PG_LIBRARY}/noble-updates`], waitMs);
+    }
+    removePostgresRepository(paths);
+    await aptGet(ctx, ["update"], waitMs);
+    sys.log(`✓ Repositori ${PG_HOST} dihapus, karena alatnya tidak terpasang`);
+  } catch (error) {
+    sys.log(hasPostgresRepository(paths)
+      ? `! Repositori ${PG_HOST} tetap ada, karena ${PG_LIBRARY} tidak dapat dikembalikan ke versi Ubuntu: ${messageOf(error)}`
+      : `! Repositori ${PG_HOST} dihapus, tetapi daftar paket belum dapat diperbarui: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * Add the repository, and get its lists. One that the owner has added already is used as it is: two entries with different
+ * keys would make every apt-get on the server fail, and a pin of Shiplite would change where their packages come from.
+ * @param {DbContext} ctx
+ */
+async function usePostgresRepository(ctx) {
+  const { paths, sys } = ctx;
+  const theirs = ownersPostgresRepositories(paths).find(({ suites }) => suites.includes(PG_SUITE))?.file;
+  if (theirs !== undefined) {
+    sys.log(`! ${theirs} sudah berisi repositori ${PG_HOST}, jadi berkas itu yang dipakai.`);
+    removePostgresRepository(paths);
+  } else {
+    const key = fs.readFileSync(PG_KEY_FILE);
+    if (createHash("sha256").update(key).digest("hex") !== PG_KEY_SHA256) throw new RuntimeError(`kunci ${PG_HOST} di folder Shiplite berubah; pasang ulang Shiplite`);
+    writeSettings(paths.postgresKeyring, key);
+    writeSettings(pgPin(paths), PG_PIN);
+    writeSettings(pgUpgrades(paths), PG_UPGRADES);
+    writeSettings(pgSource(paths), `Types: deb\nURIs: ${PG_REPOSITORY}\nSuites: ${PG_SUITE}\nComponents: main\nArchitectures: amd64\nSigned-By: ${paths.postgresKeyring}\n`);
+  }
+  const output = await aptGet(ctx, ["update"]);
+  // For a repository that does not answer, apt-get only gives a warning.
+  const failed = output.split("\n").find((line) => /^[WE]: Failed to fetch \S*apt\.postgresql\.org/.test(line));
+  if (failed !== undefined) throw new RuntimeError(`daftar paket ${PG_HOST} tidak dapat diambil (${failed.trim()})`);
 }

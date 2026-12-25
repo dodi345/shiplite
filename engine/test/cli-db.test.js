@@ -73,6 +73,12 @@ const dumps = {
     return { bytes: 3, tables: 0, warnings: [], format: /** @type {const} */ ("pg-archive"), server: { product: /** @type {const} */ ("postgres"), version: "16.4" } };
   },
   loadDatabase: async (/** @type {unknown} */ _ctx, /** @type {string} */ _space, /** @type {{ database: string }} */ { database }) => void loaded.push(database),
+  loadSql: async (/** @type {unknown} */ _ctx, /** @type {string} */ _space, /** @type {{ database: string }} */ { database }, /** @type {AsyncIterable<Buffer>} */ source) => {
+    for await (const _ of source);
+    loaded.push(database);
+  },
+  countTables: async () => 2,
+  makesPublic: async () => false,
   inspectDump: async () => ({ tables: 0, longest: 0 }),
   isEmptyTarget: async () => true,
 };
@@ -173,8 +179,7 @@ async function addApp(text, space = "main") {
 
 describe("help and arguments", () => {
   it("names only the commands that exist", () => {
-    for (const sub of ["install", "uninstall", "list", "create", "connect", "link", "unlink", "test", "show", "backup", "backups", "restore", "verify", "auto-backup", "previous", "password", "remove"]) assert.match(USAGE, new RegExp(`db ${sub}\\b`), sub);
-    assert.doesNotMatch(USAGE, /db import\b/);
+    for (const sub of ["install", "uninstall", "list", "create", "connect", "link", "unlink", "test", "show", "backup", "backups", "restore", "verify", "auto-backup", "previous", "password", "remove", "tools", "import", "copy"]) assert.match(USAGE, new RegExp(`db ${sub}\\b`), sub);
   });
 
   it("refuses a password or an address as an argument, without repeating it", async () => {
@@ -187,7 +192,7 @@ describe("help and arguments", () => {
 
   it("refuses --space where the whole server is meant, and unknown subcommands and options", async () => {
     assert.match((await fails(["db", "install", "postgres", "--space", "Budi"])).out, /--space tidak berlaku untuk perintah "db install"/);
-    assert.match((await fails(["db", "import", "toko"])).out, /pemakaian: sudo shiplite db install \|/);
+    assert.match((await fails(["db", "impor", "toko"])).out, /pemakaian: sudo shiplite db install \|/);
     assert.match((await fails(["db", "list", "--semua"])).out, /pemakaian: sudo shiplite db list/);
   });
 });
@@ -217,6 +222,30 @@ describe("services", () => {
 
   it("uninstalling needs the name of the engine typed", async () => {
     assert.match((await fails(["db", "uninstall", "postgres"], { answers: ["ya"] })).out, /konfirmasi tidak cocok/);
+  });
+});
+
+describe("tools", () => {
+  it("installs the programs for PostgreSQL 17 or 18 as a job of the server", async () => {
+    const { calls } = await succeeds(["db", "tools", "18"]);
+    assert.ok(calls.some((call) => call.endsWith("install --no-install-recommends --no-remove postgresql-client-18 libpq5")), calls.join("\n"));
+    const [job] = listJobs({ paths: env.paths, sys: fakeSystem().sys });
+    assert.deepEqual([job?.type, job?.target, job?.space, job?.status], ["db-tools", "PostgreSQL 18", null, "ok"]);
+  });
+
+  it("clean is no job, and does nothing without a repository", async () => {
+    const { calls } = await succeeds(["db", "tools", "clean"]);
+    assert.ok(!calls.some((call) => call.includes("apt-get")));
+    assert.deepEqual(listJobs({ paths: env.paths, sys: fakeSystem().sys }), []);
+  });
+
+  it("knows no other version", async () => {
+    for (const version of ["16", "19", "18.1", " 18", "0x12", "postgresql-client-18"]) {
+      const { out, calls } = await fails(["db", "tools", version]);
+      assert.match(out, /harus 17 atau 18/);
+      assert.ok(!calls.some((call) => call.includes("apt-get")));
+    }
+    assert.match((await fails(["db", "tools", "18", "--space", "Budi"])).out, /--space tidak berlaku/);
   });
 });
 
@@ -586,6 +615,69 @@ describe("backups", () => {
     const done = await succeeds(["db", "password", "toko"], { answers: ["toko"] });
     assert.notEqual(passwordOf(), before);
     assert.ok(!done.out.includes(passwordOf()) && !done.out.includes(before), done.out);
+  });
+});
+
+describe("import and copy", () => {
+  const jobs = () => listJobs({ paths: env.paths, sys: fakeSystem().sys }).filter(({ type }) => type === "db-import");
+  const file = () => {
+    const name = path.join(env.root, "data.sql");
+    fs.writeFileSync(name, "CREATE TABLE a (x int);\nCREATE TABLE b (x int);\n");
+    return name;
+  };
+
+  it("loads a file into a new database after the name is typed, and leaves the file", async () => {
+    await succeeds(["db", "create", "toko", "--space", "Budi"]);
+    const name = file();
+    server.tables = 1;
+    assert.match((await fails(["db", "import", "toko", name, "--space", "Budi"], { answers: ["ya"] })).out, /konfirmasi tidak cocok/);
+    assert.deepEqual([stored(budi)[0]?.connection.database, jobs()], ["toko", []]);
+    server.tables = 0;
+    const { out } = await succeeds(["db", "import", "toko", name, "--space", "Budi"], { answers: ["toko"] });
+    assert.match(out, /Impor selesai: 2 tabel\./);
+    assert.match(out, /disimpan 7 hari/);
+    assert.deepEqual([stored(budi)[0]?.connection.database, loaded, fs.existsSync(name)], ["toko_2", ["toko_2"], true]);
+    assert.deepEqual(jobs().map(({ target, space, status }) => [target, space, status]), [["toko", budi, "ok"]]);
+    assert.ok(!out.includes(passwordOf(budi)));
+  });
+
+  it("refuses what is not a file before anything is typed", async () => {
+    await succeeds(["db", "create", "toko"]);
+    const link = path.join(env.root, "tautan");
+    fs.symlinkSync(file(), link);
+    for (const [name, message] of /** @type {[string, RegExp][]} */ ([[path.join(env.root, "tidak-ada"), /tidak ditemukan/], [env.root, /harus berkas biasa/], [link, /bukan tautan/], ["/dev/zero", /harus berkas biasa/]])) {
+      const { out } = await fails(["db", "import", "toko", name], { answers: ["toko"] });
+      assert.match(out, message);
+      assert.doesNotMatch(out, /Ketik nama/);
+    }
+    assert.deepEqual(jobs(), []);
+  });
+
+  it("copies another database, of which the address is asked without showing it", async () => {
+    await succeeds(["db", "create", "toko"]);
+    const { out, prompts, calls } = await succeeds(["db", "copy", "toko", "--tls", "off"], { secret: OUTSIDE, answers: ["toko"] });
+    assert.match(prompts[0] ?? "", /tidak tampil/);
+    assert.match(out, /Impor selesai: 2 tabel\./);
+    assert.deepEqual([stored()[0]?.connection.database, loaded], ["toko_2", ["toko_2"]]);
+    for (const text of [out, calls.join("\n"), JSON.stringify(jobs())]) assert.ok(!text.includes(SECRET), text);
+    server.loginFails = true;
+    assert.match((await fails(["db", "copy", "toko", "--tls", "off"], { secret: OUTSIDE, answers: ["toko"] })).out, /tes koneksi database sumber gagal/);
+    assert.equal(jobs().length, 1);
+  });
+
+  it("reads the address and the name from a pipe, one line each", () => {
+    const script = `import { pipedLine } from ${JSON.stringify(new URL("../lib/cli.js", import.meta.url).href)}; console.log(JSON.stringify([pipedLine(), pipedLine(), pipedLine(), pipedLine()]))`;
+    const out = execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script], { input: "postgresql://é@x\r\ntoko\nakhir", encoding: "utf8" });
+    assert.deepEqual(JSON.parse(out), ["postgresql://é@x", "toko", "akhir", ""]);
+  });
+
+  it("is only for a database that was made here", async () => {
+    await succeeds(["db", "connect", "luar", "--tls", "off"], { secret: OUTSIDE });
+    for (const args of [["import", "luar", file()], ["copy", "luar"]]) {
+      const { out, prompts } = await fails(["db", ...args], { secret: OUTSIDE, answers: ["luar"] });
+      assert.match(out, /Impor hanya untuk database yang dibuat Shiplite di server ini\./);
+      assert.deepEqual(prompts, []);
+    }
   });
 });
 

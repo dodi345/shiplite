@@ -122,6 +122,9 @@ export const AUDIENCE = {
   deploy: "space",
   backup: "space",
   "db-backup": "space",
+  "db-service": "space",
+  "db-connections": "space",
+  "db-unreachable": "space",
   cert: "space",
   runtime: "space",
   "quota-ram": "both",
@@ -143,6 +146,11 @@ export function parseAlertKey(key: string): { kind: string; subject: string | nu
     ? { kind: key, subject: null }
     : { kind: key.slice(0, colon), subject: key.slice(colon + 1) };
 }
+/**
+ * A service that is down has an alert for the managers, `db-service:<engine>`, and one for every space that uses it, with
+ * the space behind that and only its own databases in the text. Managers read the first one only.
+ */
+export const isSpaceCopy = (key: string): boolean => /^db-service:[^:]+:/.test(key);
 const KINDS_FOR_BOTH = JSON.stringify(
   Object.entries(AUDIENCE).flatMap(([kind, audience]) => (audience === "both" ? [kind] : [])),
 );
@@ -506,6 +514,7 @@ export function createMonitorStore(db: DatabaseSync, everShared: () => boolean =
       const found: Alert[] = [];
       for (const row of rows) {
         const alert = toAlert(row);
+        if (manager && isSpaceCopy(alert.key)) continue;
         if (alert.space !== null || parseAlertKey(alert.key).subject === null || legacy(alert))
           found.push(alert);
         if (found.length === limit) break;

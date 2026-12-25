@@ -1,7 +1,7 @@
 // Parts of the GitHub end-to-end test that work without a server: the checks of the fake GitHub, the build machine
 // (with a fake docker), and the redaction of its output. The test itself is e2e-github.sh.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -162,4 +162,10 @@ describe("secrets.mjs redact", () => {
     await once(redact, "close");
     assert.equal(out, "first line\ntoken <late>\n");
   });
+});
+
+it("backup-key.mjs loads the key code of the panel's page", () => {
+  const made = spawnSync(process.execPath, [path.join(HERE, "e2e/backup-key.mjs"), "new"], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  assert.deepEqual(Object.keys(JSON.parse(made.stdout)).sort(), ["privateKey", "publicKey"]);
 });

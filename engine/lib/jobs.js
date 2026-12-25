@@ -33,7 +33,8 @@ import {
   restoreRemoved,
   verifyDatabaseBackup,
 } from "./db-backup.js";
-import { installService, installTools, removeService, requireEngine, requireTool, serviceLabel } from "./db-service.js";
+import { checkImport, copyFrom, dropUpload, importFile, importUpload, requireUpload } from "./db-import.js";
+import { installService, installTools, removeService, requireEngine, requireNewerVersion, requireTool, serviceLabel } from "./db-service.js";
 import { restorePackets } from "./db-sql.js";
 import { checkSwitch, findPrevious, finishSwitches, requireCreated, resetPassword, usePrevious } from "./db-switch.js";
 import { originMoveLines, readDnsConfig } from "./dns.js";
@@ -54,8 +55,8 @@ import { appsOf, inSpace, knownFrozen, MAIN_SPACE, PANEL_SPACE, readSpaces, requ
 import { realStream } from "./system.js";
 import { appRunArgs, installedWorkers, workerUnit } from "./workers.js";
 
-/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"|"db-install"|"db-uninstall"|"db-tools"|"db-remove"|"db-backup"|"db-verify"|"db-restore"|"db-switch"|"db-password"} JobType */
-/** Never in job.json or a log. @typedef {{ fileKey?: Buffer, connection?: import("./databases.js").Connection }} JobSecret fileKey: opens one backup; connection: where a database is restored to */
+/** @typedef {"app-remove"|"app-move"|"space-freeze"|"space-unfreeze"|"space-remove"|"github-setup"|"app-exec"|"dns-sync"|"dns-origin"|"backup-now"|"backup-verify"|"backup-restore"|"runtime-add"|"runtime-update"|"runtime-remove"|"db-install"|"db-uninstall"|"db-tools"|"db-remove"|"db-backup"|"db-verify"|"db-restore"|"db-import"|"db-switch"|"db-password"} JobType */
+/** Never in job.json or a log. @typedef {{ fileKey?: Buffer, connection?: import("./databases.js").Connection }} JobSecret fileKey: opens one backup; connection: where a database is restored to, or copied from */
 /** @typedef {{ id: string, type: JobType, target: string | null, space: string | null, actor: string, startedAt: string, finishedAt: string | null, status: "running"|"ok"|"failed"|"stopped"|"lost", error: string | null }} JobView space: null = a job of the server */
 /** @typedef {JobView & { args: any, owner?: ReturnType<typeof thisProcess> }} JobRecord isi job.json; args bisa memuat perintah app, jadi tidak pernah dikembalikan; owner: the terminal that does the work itself (runHere), no unit */
 /**
@@ -200,7 +201,8 @@ function runtimeArgs(args) {
 /**
  * @typedef {object} JobKind
  * @property {"required" | "optional" | null} app target berupa nama app
- * @property {boolean} [server] acts on the server, not on one space
+ * @property {boolean | ((args: unknown) => boolean)} [server] acts on the server, not on one space; a function when that
+ *   depends on the arguments, which are not checked yet
  * @property {boolean} [move] takes the app from one space to another, so its record is in neither (visibleTo)
  * @property {boolean} [changesSpace] acts on the whole space args.space; no command of that space may run beside it
  * @property {boolean} [changesApp] a command of the same app must not run beside it
@@ -212,7 +214,7 @@ function runtimeArgs(args) {
  * @property {boolean} [secret] butuh kunci berkas cadangan
  * @property {boolean} [dumps] has a whole database in its work folder, which must go when it is killed; those with
  *   limitWithDatabasesSec have it in a space with databases
- * @property {boolean} [connection] with `secret`: may also have a connection
+ * @property {boolean} [connection] may have the connection of another database
  * @property {number} limitSec batas waktu unit pelaksana
  * @property {number} [limitWithDatabasesSec] the same in a space with databases, which may each take hours
  * @property {boolean} [github] talks to GitHub: its unit gets this process's SHIPLITE_GITHUB_API, when root has set it
@@ -267,6 +269,9 @@ function databaseLabel({ id, as }, { paths }) {
   return as ?? readDatabases(paths).find((database) => database.id === id)?.name ?? (readBackupState(paths).removedDatabases ?? []).find((removed) => removed.id === id)?.name ?? id;
 }
 
+/** @param {unknown} args */
+const namesVersion = (args) => typeof args === "object" && args !== null && "version" in args;
+
 /** @type {Record<JobType, JobKind>} */
 const KINDS = {
   "db-install": {
@@ -285,13 +290,18 @@ const KINDS = {
     label: ({ engine }) => serviceLabel(engine),
     run: ({ ctx, job }) => removeService(ctx, job.args.engine),
   },
-  // Only programs, no service: every space may, for a database it connects.
+  // Only programs, no service. Those of Ubuntu every space may have, for a database it connects; those for PostgreSQL 17 and
+  // 18 bring another source of packages, so they are a job of the server.
   "db-tools": {
     app: null,
+    server: namesVersion,
     limitSec: 1800,
-    args: (args) => ({ tool: requireTool(fields(args, { tool: "string" }).tool) }),
-    label: ({ tool }) => tool,
-    run: ({ ctx, job }) => installTools(ctx, job.args.tool),
+    args: (args) => {
+      if (namesVersion(args)) return { version: requireNewerVersion(fields(args, { version: "number" }).version) };
+      return { tool: requireTool(fields(args, { tool: "string" }).tool) };
+    },
+    label: ({ tool, version }) => tool ?? `PostgreSQL ${version}`,
+    run: ({ ctx, job: { args } }) => installTools(ctx, args.tool ?? `postgresql-client-${requireNewerVersion(args.version)}`),
   },
   "db-remove": {
     app: null,
@@ -362,6 +372,31 @@ const KINDS = {
       const { actor } = job;
       if (as === undefined) await restoreDatabase(ctx, id, key, secret, secret.connection ?? null, { actor });
       else await restoreRemoved(ctx, id, key, secret, as, { actor });
+    },
+  },
+  "db-import": {
+    app: null,
+    connection: true,
+    changesDatabase: true,
+    // It ends by itself after 60 minutes (lib/db-import.js); the rest is for cleaning up.
+    limitSec: 5_400,
+    args: (args, _app, ctx, { connection }) => {
+      const { id, upload, file } = fields(args, { id: "string", upload: "optional", file: "optional" });
+      // Any path on the server, read by root.
+      if (file !== undefined && ctx.isTerminal !== true) throw new DeployError("argumen pekerjaan tidak dikenal: file");
+      if ([upload, file, connection].filter((source) => source !== undefined).length !== 1) throw new DeployError("impor membutuhkan tepat satu sumber: berkas, atau alamat database lain");
+      if (upload !== undefined) requireUpload(upload);
+      checkImport(ctx, id, connection ?? null);
+      return { id, ...(upload !== undefined && { upload }), ...(file !== undefined && { file }) };
+    },
+    label: databaseLabel,
+    run: async ({ ctx, job, secret: { connection } }) => {
+      const { id, upload, file } = job.args;
+      const { actor } = job;
+      if (upload !== undefined) await importUpload(ctx, id, upload, { actor });
+      else if (file !== undefined) await importFile(ctx, id, file, { actor });
+      else if (connection !== undefined) await copyFrom(ctx, id, connection, { actor });
+      else throw new DeployError("alamat database sumber sudah tidak ada; mulai lagi pekerjaan ini");
     },
   },
   "db-switch": {
@@ -671,14 +706,18 @@ function checkApp(ctx, kind, target) {
  * server.
  * @param {JobType} type
  * @param {unknown} target
+ * @param {unknown} [args]
  * @returns {"app" | "move" | "space" | "server"}
  */
-export function jobScope(type, target) {
+export function jobScope(type, target, args) {
   const kind = kindOf(type);
-  if (kind.server) return "server";
+  if (isOfServer(kind, args)) return "server";
   if (kind.move) return "move";
   return kind.app === "required" || (kind.app === "optional" && (target ?? null) !== null) ? "app" : "space";
 }
+
+/** @param {JobKind} kind @param {unknown} args */
+const isOfServer = ({ server = false }, args) => (typeof server === "function" ? server(args) : server);
 
 /** Freezing, unfreezing or removing the space args.space? @param {JobType} type */
 export const isSpaceJob = (type) => Object.hasOwn(KINDS, type) && KINDS[type].changesSpace === true;
@@ -694,10 +733,11 @@ function kindOf(type) {
  * @param {JobContext} ctx
  * @param {JobKind} kind
  * @param {string} app "" = no app
+ * @param {unknown} args
  * @param {string | null} [wanted] the space it was asked for; the app must still be in it
  */
-function workSpace(ctx, kind, app, wanted) {
-  if (kind.server || kind.move) return null;
+function workSpace(ctx, kind, app, args, wanted) {
+  if (isOfServer(kind, args) || kind.move) return null;
   if (app === "") {
     const space = wanted === undefined ? MAIN_SPACE : wanted;
     requireSpace(ctx.paths, String(space)); // null here = a broken record, not main
@@ -748,7 +788,7 @@ function readRecord(ctx, id) {
 /** Records written by 0.5 have no space. @param {any} raw @returns {string | null} */
 function recordSpace({ type, target, space }) {
   if (space !== undefined) return space;
-  if (Object.hasOwn(KINDS, type) && KINDS[/** @type {JobType} */ (type)].server) return null;
+  if (Object.hasOwn(KINDS, type) && KINDS[/** @type {JobType} */ (type)].server === true) return null;
   return target === PANEL_NAME ? PANEL_SPACE : MAIN_SPACE;
 }
 
@@ -1184,10 +1224,10 @@ async function accept(ctx, request, begin) {
   const kind = kindOf(type);
   if (typeof actor !== "string" || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]{1,80}$/u.test(actor)) throw new DeployError("nama pelaku tidak valid");
   const app = checkApp(ctx, kind, request.target);
-  const space = workSpace(ctx, kind, app, request.space);
+  const space = workSpace(ctx, kind, app, request.args, request.space);
   const args = kind.args(request.args, app, space === null ? ctx : inSpace(ctx, space), secret ?? {});
   if (kind.secret) checkFileKey(secret?.fileKey);
-  if (secret !== null && (!kind.secret || (secret.connection !== undefined && !kind.connection))) throw new DeployError("pekerjaan ini tidak menerima rahasia");
+  if ((secret?.fileKey !== undefined && !kind.secret) || (secret?.connection !== undefined && !kind.connection)) throw new DeployError("pekerjaan ini tidak menerima rahasia");
   const target = app === "" ? (kind.label?.(args, space === null ? ctx : inSpace(ctx, space)) ?? null) : app;
 
   const single = readSpaces(ctx.paths).length === 1; // then one job at a time, as in 0.5
@@ -1263,6 +1303,7 @@ function launch(ctx, record, secret) {
     return viewOf(record);
   } catch (error) {
     attempt(() => fs.rmSync(secretFile(ctx, id), { force: true }));
+    dropUploadOf(ctx, type, args); // there is no unit, so no afterJob either
     /** @type {JobRecord} */
     const failed = { ...record, status: "failed", finishedAt: sys.now().toISOString(), error: `pekerjaan tidak dapat dinyalakan: ${messageOf(error)}` };
     // Gagal disimpan: catatannya tetap "running" dan menjadi lost, karena unitnya tidak pernah ada.
@@ -1319,7 +1360,7 @@ function takeSecret(ctx, id) {
     const content = fs.readFileSync(file);
     if (content.length === 32) return { fileKey: content };
     const { fileKey, connection } = JSON.parse(content.toString("utf8"));
-    return { fileKey: Buffer.from(fileKey, "base64"), connection };
+    return { fileKey: Buffer.from(fileKey ?? "", "base64"), connection };
   } catch (error) {
     if (hasCode(error, "ENOENT")) throw new DeployError("kunci berkas cadangan sudah tidak ada; mulai lagi pekerjaan ini");
     if (error instanceof SyntaxError) throw new DeployError("kunci berkas cadangan tidak dapat dibaca; mulai lagi pekerjaan ini"); // its text has a part of the secret
@@ -1418,14 +1459,14 @@ export async function runJob(ctx, id) {
     },
   };
   try {
-    const secret = kind.secret ? takeSecret(ctx, id) : { fileKey: Buffer.alloc(0) };
+    const secret = kind.secret || (kind.connection && fs.existsSync(secretFile(ctx, id))) ? takeSecret(ctx, id) : { fileKey: Buffer.alloc(0) };
     try {
       pruneJobs(ctx);
     } catch (error) {
       ctx.sys.log(`[job] pekerjaan lama tidak dapat dibersihkan: ${messageOf(error)}`);
     }
     const app = checkApp(ctx, kind, kind.app === null ? null : record.target);
-    const space = workSpace(ctx, kind, app, record.space);
+    const space = workSpace(ctx, kind, app, record.args, record.space);
     const workCtx = space === null ? jobCtx : { ...inSpace(jobCtx, space), space };
     const result = await kind.run({ ctx: workCtx, sys: ctx.sys, job: record, app, space: space ?? "", secret, write: log.write });
     return finish(result ?? "ok", null);
@@ -1442,6 +1483,11 @@ export async function runJob(ctx, id) {
   }
 }
 
+/** The uploaded file of an import. @param {JobContext} ctx @param {JobRecord["type"]} type @param {JobRecord["args"]} args */
+function dropUploadOf(ctx, type, args) {
+  if (type === "db-import" && args.upload !== undefined) attempt(() => dropUpload(ctx, args.upload));
+}
+
 /**
  * When the unit of a job with databases has ended, however that happened (ExecStopPost): without this a whole database that
  * is not encrypted would stay in its work folder. After one that changes a database, apps could also be divided over the
@@ -1451,7 +1497,8 @@ export async function runJob(ctx, id) {
  * @param {string} id
  */
 export async function afterJob(ctx, id) {
-  const { type, space } = requireJob(ctx, id);
+  const { type, space, args } = requireJob(ctx, id);
+  dropUploadOf(ctx, type, args);
   const work = path.join(ctx.paths.backupTmp, `job-${id}`);
   if (fs.existsSync(work)) removeWork(ctx.sys, work);
   if (!KINDS[type].changesDatabase || space === null) return;

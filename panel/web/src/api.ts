@@ -66,14 +66,20 @@ export async function api<T>(
   } catch {
     throw new ApiError(0, "Tidak ada jawaban dari panel. Periksa koneksi Anda.", false, true);
   }
-  const data = (await res.json().catch(() => null)) as { error?: unknown; locked?: unknown } | null;
+  const data = (await res.json().catch(() => null)) as Refusal;
   if (res.ok) return data as T;
+  throw refusal(path, res.status, data);
+}
+
+type Refusal = { error?: unknown; locked?: unknown } | null;
+/** The error for an answer that is not OK; a session or a space that is over is told to the page at once. */
+function refusal(path: string, status: number, data: Refusal): ApiError {
   const message =
-    typeof data?.error === "string" ? data.error : `Panel tidak menjawab (kode ${res.status}).`;
-  if (res.status === 401 && path !== "/api/login") sessionEnded?.(message);
-  if (res.status === 404 && message === NO_SPACE) spaceLost?.();
+    typeof data?.error === "string" ? data.error : `Panel tidak menjawab (kode ${status}).`;
+  if (status === 401 && path !== "/api/login") sessionEnded?.(message);
+  if (status === 404 && message === NO_SPACE) spaceLost?.();
   const dropped = typeof data?.error !== "string";
-  throw new ApiError(res.status, message, data?.locked === true, dropped);
+  return new ApiError(status, message, data?.locked === true, dropped);
 }
 
 const get = <T>(path: string, signal?: AbortSignal) => api<T>("GET", path, undefined, signal);
@@ -375,6 +381,7 @@ export type JobType =
   | "db-backup"
   | "db-verify"
   | "db-restore"
+  | "db-import"
   | "db-switch"
   | "db-password";
 export type JobView = {
@@ -409,6 +416,13 @@ export async function findJob(job: JobView): Promise<JobView | null> {
     throw error;
   }
 }
+export type AppCertificates = {
+  domains: { domain: string; state: "ready" | "waiting" | "failed"; reason: string | null }[];
+};
+/** Whether the domains of the active version can be opened with HTTPS. */
+export const getAppCertificates = (name: string) =>
+  get<AppCertificates>(`/api/apps/${name}/certificates`);
+
 export const stopJob = (id: string) => post<JobStarted>(`/api/jobs/${id}/stop`);
 
 // ---- Connections ----------------------------------------------------------------------------
@@ -803,6 +817,8 @@ export type MovePlan = {
   /** false = the move is refused. */
   diskOk: boolean;
   deployed: boolean;
+  /** Those that go along; absent in older engines. */
+  databases?: { id: string; name: string; engine: DatabaseEngine; bytes: number | null }[];
   notes: string[];
 };
 /** `to` = the present space of the app: is there an interrupted move to finish? Refused if there is none. */
@@ -926,7 +942,7 @@ export type DatabaseView = {
   unlinkedUsers?: string[];
   lastBackup: DatabaseBackupResult | null;
 };
-/** It can be used again until then. keptFor: that is over, but these apps still have its user in their variables. */
+/** It can be used again until then. keptFor: that is over, but these apps still have its user in their variables; [] = only an app elsewhere. */
 export type PreviousDatabase = {
   database: string;
   /** host:port; an older engine does not say it. */
@@ -960,6 +976,8 @@ export type DatabaseService = {
 /** For managers only. */
 export type DatabaseServiceDetail = DatabaseService & {
   memoryMb: number | null;
+  /** Absent in older engines. */
+  memoryBytes?: number | null;
   databases: number;
   /** Only while absent. */
   estimate: { availableMb: number; afterMb: number; needsConsent: boolean } | null;
@@ -974,7 +992,7 @@ export type DatabaseTest =
         ms: number;
         problem: string | null;
       }[];
-      server: { product: string; version: string } | null;
+      server: { product: DatabaseEngine; version: string } | null;
       encrypted: boolean | null;
     };
 /** The only answer with a password. */
@@ -1002,6 +1020,8 @@ export const getDatabases = () =>
 export const getDatabaseOverview = () =>
   get<{
     services: DatabaseServiceDetail[];
+    /** Are the programs for a newer PostgreSQL installed? Absent in older engines. */
+    tools?: { "17": boolean; "18": boolean };
     databases: (ManagedDatabase & { space: string })[];
     unreadable?: string[];
   }>("/api/databases/overview");
@@ -1030,6 +1050,11 @@ export const linkDatabase = (
 ) => guarded(body.app, post<DatabaseChanged>(databasePath(id, "/links"), body));
 export const unlinkDatabase = (id: string, app: string, keepValues: boolean) =>
   guarded(app, del<DatabaseChanged>(databasePath(id, `/links/${q(app)}`), { keepValues }));
+/** The programs for a newer PostgreSQL, for managers: it changes the server. */
+export const installNewerTools = (version: 17 | 18, code: string) =>
+  post<JobStarted>("/api/databases/tools/newer", { version, code });
+/** Are the programs for a newer PostgreSQL installed? Nothing in it = an older engine. */
+export const getNewerTools = () => get<{ "17"?: boolean; "18"?: boolean }>("/api/databases/tools");
 /** Whether a connected database is in the daily backup. */
 export const setDatabaseBackup = (id: string, backup: boolean) =>
   api<DatabaseView>("PATCH", databasePath(id), { backup });
@@ -1070,5 +1095,47 @@ export const switchBackDatabase = (
   { database, until }: Pick<PreviousDatabase, "database" | "until">,
   code: string,
 ) => post<JobStarted>(databasePath(id, "/previous"), { database, until, code });
+/**
+ * Sends a SQL file for an import. With XMLHttpRequest, because fetch does not tell how far it is. `onSent` gets the bytes
+ * that were sent so far. Aborting `signal` rejects with an AbortError.
+ */
+export function uploadSql(
+  id: string,
+  file: Blob,
+  { onSent, signal }: { onSent: (bytes: number) => void; signal: AbortSignal },
+): Promise<{ upload: string; bytes: number }> {
+  const path = databasePath(id, "/import/upload");
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const lost = () =>
+      reject(
+        new ApiError(0, "Unggahan terputus. Periksa koneksi Anda, lalu coba lagi.", false, true),
+      );
+    request.open("POST", path);
+    request.setRequestHeader("content-type", "application/octet-stream");
+    if (space !== null) request.setRequestHeader("x-space", space);
+    request.responseType = "json";
+    request.upload.onprogress = ({ loaded }) => onSent(loaded);
+    request.onerror = lost;
+    request.ontimeout = lost;
+    request.onabort = () => reject(new DOMException("aborted", "AbortError"));
+    request.onload = () => {
+      const { status, response } = request;
+      if (status === 200 && response !== null) return resolve(response);
+      // A proxy in front of the panel has a limit of its own.
+      if (status === 413 && typeof response?.error !== "string")
+        return reject(new ApiError(413, "Berkas itu terlalu besar untuk dikirim lewat panel."));
+      reject(refusal(path, status, response));
+    };
+    signal.addEventListener("abort", () => request.abort(), { once: true });
+    if (signal.aborted) return reject(new DOMException("aborted", "AbortError"));
+    request.send(file);
+  });
+}
+/** Exactly one of `upload` (from uploadSql) and `connection` (memory only, as every ConnectionInput). */
+export const importDatabase = (
+  id: string,
+  body: ({ upload: string } | { connection: ConnectionInput }) & { code: string },
+) => post<JobStarted>(databasePath(id, "/import"), body);
 export const resetDatabasePassword = (id: string, code: string) =>
   post<JobStarted>(databasePath(id, "/password"), { code });

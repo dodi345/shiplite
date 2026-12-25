@@ -245,6 +245,36 @@ describe("creating a database", () => {
     assert.match(await refused({ op: "db-create", engine: "oracle", name: "toko" }), /engine harus/);
   });
 
+  it("refused at 100% of the disk quota, measured first; a space without a quota is not measured", async () => {
+    const quota = (/** @type {{ memoryMb: number, diskMb: number } | null} */ limits) => {
+      const list = JSON.parse(fs.readFileSync(env.paths.spaces, "utf8"));
+      list.spaces.find((/** @type {{ id: string }} */ { id }) => id === budi).limits = limits;
+      fs.writeFileSync(env.paths.spaces, JSON.stringify(list));
+    };
+    await addApp("kedai");
+    let usedKb = 500 * 1024;
+    let measured = 0;
+    /** @type {Parameters<typeof fakeSystem>[0]} */
+    const options = {
+      runHook: (_cmd, args) => {
+        if (!args.includes("du")) return undefined;
+        measured++;
+        return ok(`${usedKb}\ttotal\n`);
+      },
+    };
+    quota({ memoryMb: 200, diskMb: 500 });
+    for (const link of [{}, { app: "kedai", variables: PARTS }]) {
+      assert.match(await refused({ op: "db-create", engine: "postgres", name: "toko", ...link }, options), /^jatah disk habis: terpakai 500 MB dari jatah 500 MB/);
+    }
+    assert.deepEqual([stored(), db.sql.filter((sql) => /CREATE/.test(sql)), measured], [[], [], 2]);
+    usedKb = 499 * 1024;
+    await answer({ op: "db-create", engine: "postgres", name: "toko" }, options);
+    quota(null);
+    measured = 0;
+    await answer({ op: "db-create", engine: "postgres", name: "lain" }, options);
+    assert.equal(measured, 0);
+  });
+
   it("the record is there, marked as pending, before anything is made; a failure on the server leaves none", async () => {
     /** @type {(Database | undefined)[]} */
     const during = [];
@@ -1068,7 +1098,8 @@ describe("for managers", () => {
   it("db-overview has every space, and no address, user or real name", async () => {
     await store([record()]);
     await store([record({ id: "dblog0001", name: "blog", origin: "connected", connectionLimit: null, connection: /** @type {any} */ (OUTSIDE) })], sari);
-    const { services, databases } = await answer({ op: "db-overview", spaces: "*" });
+    const { services, databases, tools } = await answer({ op: "db-overview", spaces: "*" });
+    assert.deepEqual(tools, { 17: false, 18: false });
     assert.deepEqual(services.map((/** @type {any} */ { engine, state }) => [engine, state]), [["postgres", "existing"], ["mariadb", "existing"]]);
     assert.deepEqual(databases.map((/** @type {any} */ { id, space, bytes }) => [id, space, bytes]), [["dtoko0001", budi, 8192], ["dblog0001", sari, null]]);
     for (const database of databases) for (const field of ["host", "port", "user", "database", "password", "connection"]) assert.ok(!(field in database), field);

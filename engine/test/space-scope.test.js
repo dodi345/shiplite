@@ -133,6 +133,7 @@ const APP_REQUESTS = {
   "github-runs": {},
   "backup-list": {},
   "backup-header": { key: KEY },
+  "app-certificates": {},
 };
 
 /** Valid arguments of every operation on a space. @type {Record<string, Record<string, unknown>>} */
@@ -299,10 +300,12 @@ describe("spaces", () => {
       { op: "job-start", type: "db-verify", args: { id, key: DATABASE_KEY }, fileKey },
       { op: "job-start", type: "db-restore", args: { id, key: DATABASE_KEY }, fileKey },
       { op: "job-start", type: "db-restore", args: { id, key: DATABASE_KEY, as: "baru" }, fileKey },
+      { op: "job-start", type: "db-import", args: { id, upload: "0".repeat(32) } },
+      { op: "job-start", type: "db-import", args: { id }, connection: { url: "postgresql://a:b@db.example.test/luar" } },
     ];
     for (const space of ["main", budi, sari]) connect(space, `token-of-${space}`);
     const requests = [...Object.entries(SPACE_REQUESTS).flatMap(([op, args]) => ("id" in args ? [{ op, ...args }] : [])), { op: "db-test", id }, ...jobs];
-    assert.equal(requests.length, 14);
+    assert.equal(requests.length, 16);
     for (const request of requests) {
       const args = "args" in request ? { args: { .../** @type {any} */ (request.args), id: "dhantu001" } } : { id: "dhantu001" };
       const unknown = await answer({ ...request, ...args }, [budi]);

@@ -1,5 +1,7 @@
 import dns from "node:dns";
+import type { Server } from "node:http";
 import { hostname } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAgent } from "./agent.js";
@@ -8,10 +10,12 @@ import { type Config, ConfigError, parseConfig } from "./config.js";
 import { type Access, createDoorsReader, panelUrl } from "./doors.js";
 import { createApp } from "./http/app.js";
 import { webRootIfBuilt } from "./http/static.js";
+import { createUploads } from "./http/uploads.js";
 import { createMonitor } from "./monitor/monitor.js";
 import { createMonitorStore } from "./monitor/store.js";
 import { allowSlowConnect, createChannels, createChannelsFor, createHeartbeat } from "./notify.js";
 import { checkCert, checkHealth, probeSite, readCpuTimes } from "./probe.js";
+import { limitSlowBodies } from "./slow-requests.js";
 import { createMonitorAgent } from "./space-sync.js";
 import { openStore } from "./store.js";
 import { readServerStats } from "./system.js";
@@ -77,6 +81,9 @@ const monitor = createMonitor({
   log: (message) => console.log(message),
 });
 
+const uploads = createUploads({ dir: path.resolve(config.uploadsPath), now: () => Date.now() });
+setInterval(uploads.prune, 3_600_000).unref();
+
 const app = createApp({
   config,
   store,
@@ -100,6 +107,7 @@ const app = createApp({
   },
   startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
   now: () => Date.now(),
+  uploads,
   webRoot: webRootIfBuilt(fileURLToPath(new URL("./web", import.meta.url))),
 });
 
@@ -112,9 +120,20 @@ console.log(
   `[panel] monitor ${hostname()}: Telegram ${telegramState}, Discord ${config.discordWebhookUrl ? "aktif" : "mati"}, heartbeat ${config.heartbeatUrl ? "aktif" : "mati"}`,
 );
 
-const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
-  console.log(`[panel] mendengarkan di http://${config.host}:${info.port}`);
-});
+const server = serve(
+  {
+    fetch: app.fetch,
+    hostname: config.host,
+    port: config.port,
+    // 100 MB over a slow line takes longer than the 5 minutes of Node, which limitSlowBodies keeps for all other routes.
+    serverOptions: { requestTimeout: 30 * 60_000 },
+  },
+  (info) => {
+    console.log(`[panel] mendengarkan di http://${config.host}:${info.port}`);
+  },
+);
+
+limitSlowBodies(server as Server);
 
 // Putaran monitor: sekali 5 detik setelah start, lalu tiap menit (2 detik setelah pergantian menit).
 let timer: NodeJS.Timeout | undefined;

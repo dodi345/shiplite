@@ -1,14 +1,20 @@
 // @ts-check
 // `sudo shiplite periksa`: pemeriksaan kesehatan server, hanya membaca (tidak mengubah apa pun).
 // Perintah yang boleh dijalankan: sshd -T, ss -H -ltn, ufw status, systemctl is-active, df -P /,
-// timedatectl show -p NTPSynchronized --value, uname -m, apt-config dump, systemctl show -p Id -p ControlGroup.
+// timedatectl show -p NTPSynchronized --value, uname -m, apt-config dump, systemctl show -p Id -p ControlGroup,
+// dan ss -Hltnp untuk port database yang terbuka ke luar.
 // Panggilan jaringan ada batas waktunya dan hanya GET, kecuali
 // permintaan token GitHub (POST, hanya izin baca metadata).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { backupPlan, readBackupConfig, readBackupState, setupCommand } from "./backup.js";
 import { createCloudflare, detectPublicIp } from "./cloudflare.js";
+import { readDatabases } from "./databases.js";
+import { serviceUnits } from "./db-health.js";
+import { listeners, serviceLabel } from "./db-service.js";
 import { appDomains, modeSpaces, readDnsModes, spaceModes } from "./dns-modes.js";
 import { readDnsConfig } from "./dns.js";
 import { DeployError } from "./errors.js";
@@ -19,7 +25,7 @@ import { unitsWithOldPhp } from "./php-running.js";
 import { appPaths, listAppNames, movingFrom, servesFiles } from "./registry.js";
 import { unreadableApps } from "./space-domains.js";
 import { unfinishedWork } from "./space-freeze.js";
-import { appsHere, appsWithoutSpace, inFrozenSpace, inSpace, leftFolders, MAIN_SPACE, ownerOf, readSpaces, removingApps } from "./spaces.js";
+import { appsHere, appsWithoutSpace, inFrozenSpace, inSpace, leftFolders, MAIN_SPACE, ownerOf, readSpaces, removingApps, spacePaths } from "./spaces.js";
 import { readTunnel, tunnelInstalled } from "./tunnel.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -32,6 +38,7 @@ import { readTunnel, tunnelInstalled } from "./tunnel.js";
  * @property {typeof fetch} [fetch]
  * @property {() => Promise<string>} [detectIp]
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare]
+ * @property {typeof networkInterfaces} [interfaces]
  */
 
 const BOOTSTRAP = INSTALL.replace("sudo bash", "sudo bash -s -- bootstrap --user <nama>");
@@ -216,6 +223,100 @@ function checkServices({ sys }, panelInstalled) {
       fix: unit === "app@panel" ? "sudo shiplite panel-deploy" : `sudo systemctl restart ${unit}`,
     };
   });
+}
+
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+const PRIVATE = new BlockList();
+for (const [net, bits] of /** @type {const} */ ([["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]])) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of /** @type {const} */ ([["fc00::", 7], ["fe80::", 10]])) PRIVATE.addSubnet(net, bits, "ipv6");
+/** Of one network only, and between a provider and its customers. */
+const ALSO_PRIVATE = /^(169\.254|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./;
+/** The names that Docker gives to its bridges; what they carry stays in the server. */
+const DOCKER_BRIDGE = /^(docker0|docker_gwbridge|br-[0-9a-f]{12})$/;
+
+/**
+ * From where can somebody reach a program on this address?
+ * @param {string} address as ss prints it, without the port; "*", "0.0.0.0" and "[::]" stand for all
+ * @param {ReturnType<typeof networkInterfaces>} interfaces
+ * @returns {{ ip: string | null, from: "server" | "private" | "public" }} ip null = all addresses
+ */
+function reachOf(address, interfaces) {
+  const ip = address.replace(/%[^\]]*/, "").replace(/^\[|\]$/g, "").replace(/^::ffff:(?=\d+\.)/i, "");
+  if (isIP(ip) === 0 || ip === "0.0.0.0" || ip === "::") return { ip: null, from: "public" };
+  const family = isIP(ip) === 6 ? "ipv6" : "ipv4";
+  if (LOOPBACK.check(ip, family)) return { ip, from: "server" };
+  if (!PRIVATE.check(ip, family) && !ALSO_PRIVATE.test(ip)) return { ip, from: "public" };
+  const isDocker = Object.entries(interfaces).some(([name, own = []]) => DOCKER_BRIDGE.test(name) && own.some((item) => item.address === ip));
+  return { ip, from: isDocker ? "server" : "private" };
+}
+
+/** 33060: the second protocol of MySQL, which has a setting of its own. */
+const DATABASE_PORTS = [3306, 5432, 33060];
+
+/** @param {number} port @param {string | null} program that listens on it */
+function closePort(port, program) {
+  if (program === "docker-proxy") return `buat ulang container-nya dengan port 127.0.0.1:${port}:<port di dalam container>; ufw tidak menutup port dari Docker`;
+  if (program === "postgres") return "isi listen_addresses = 'localhost' di postgresql.conf, lalu: sudo systemctl restart postgresql";
+  if (program === "mariadbd" || program === "mysqld") {
+    const [name, unit] = program === "mariadbd" ? ["MariaDB", "mariadb"] : ["MySQL", "mysql"];
+    return `isi ${port === 33060 ? "mysqlx-bind-address" : "bind-address"} = 127.0.0.1 di pengaturan ${name} (/etc/mysql), lalu: sudo systemctl restart ${unit}`;
+  }
+  return "atur program yang memakai port itu agar hanya mendengarkan di 127.0.0.1";
+}
+
+/**
+ * The database services of Shiplite, and the ports of all databases on this server, also of those that Shiplite does not
+ * know. Without databases there is only a line about a port that is open.
+ * @param {DoctorContext} ctx
+ * @returns {Check[]}
+ */
+function checkDatabases({ paths, sys, interfaces = networkInterfaces }) {
+  const units = serviceUnits(paths, readSpaces(paths).flatMap(({ id }) => databasesOf(spacePaths(paths, id))));
+  const services = units.map(({ engine, unit }) => {
+    const state = sys.run("systemctl", ["is-active", unit]).stdout.trim() || "tidak aktif";
+    const label = `Layanan ${unit === "mysql.service" ? "MySQL" : serviceLabel(engine)}`;
+    return state === "active"
+      ? { status: /** @type {const} */ ("ok"), label: `${label} berjalan` }
+      : { status: /** @type {const} */ ("fail"), label: `${label} tidak berjalan (${state})`, fix: `sudo systemctl restart ${unit}` };
+  });
+  const { status, stdout } = sys.run("ss", ["-H", "-ltn"]);
+  if (status !== 0) return [...services, ...(units.length === 0 ? [] : [{ status: /** @type {const} */ ("skip"), label: "Port database: tidak bisa dicek" }])];
+  const known = interfaces();
+  const heard = stdout.split("\n").flatMap((line) => {
+    const [, address, port] = /^(.*):(\d+)$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
+    return address === undefined ? [] : [{ address, port: Number(port), ...reachOf(address, known) }];
+  });
+  const ports = DATABASE_PORTS.flatMap(/** @param {number} port @returns {Check[]} */ (port) => {
+    const here = heard.filter((item) => item.port === port);
+    const open = here.find(({ from }) => from === "public") ?? here.find(({ from }) => from === "private");
+    if (open === undefined) return [];
+    const program = listeners({ paths, sys }, port)?.find(({ address }) => address === open.address)?.program ?? null;
+    const by = program === null ? "" : ` (${program})`;
+    const fix = closePort(port, program);
+    if (open.from === "public") {
+      const where = open.ip === null ? "semua alamat" : `alamat publik ${open.ip}`;
+      return [{ status: "fail", label: `Port database ${port} mendengarkan di ${where}${by}`, fix: `port itu harus ditutup oleh firewall; lebih aman: ${fix}` }];
+    }
+    return [{
+      status: "warn",
+      label: `Port database ${port} mendengarkan di alamat jaringan pribadi ${open.ip}${by}`,
+      fix: `tutup port itu di firewall penyedia server jika IP publik diteruskan ke alamat itu; atau ${fix}`,
+    }];
+  });
+  if (ports.length > 0 || units.length === 0) return [...services, ...ports];
+  return [...services, { status: "ok", label: "Port database hanya dapat dihubungi dari dalam server" }];
+}
+
+/** A list that cannot be read is reported where databases are used. @param {PlatformPaths} own */
+function databasesOf(own) {
+  try {
+    return readDatabases(own);
+  } catch (error) {
+    if (error instanceof DeployError) return [];
+    throw error;
+  }
 }
 
 /**
@@ -658,6 +759,7 @@ export async function runNamedChecks(ctx) {
   await run("Port 80 dan 443", () => checkPorts(ctx));
   await run("Firewall", () => checkFirewall(ctx));
   await run("Layanan", () => checkServices(ctx, state !== null));
+  await run("Database", () => checkDatabases(ctx));
   if (state !== null) {
     await run("Sertifikat", () => checkCertificates(ctx, state));
     await run("Tunnel panel", () => checkTunnel(ctx, state));

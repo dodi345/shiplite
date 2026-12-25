@@ -275,9 +275,9 @@ function tree(dir = env.root) {
   }
   return found;
 }
-/** The lines of `periksa` about spaces, without those about their connections. */
-const checks = async () =>
-  (await runNamedChecks({ ...context(), fetch: offline, detectIp: async () => IP }))
+/** The lines of `periksa` about spaces, without those about their connections. @param {Extra} [extra] */
+const checks = async (extra) =>
+  (await runNamedChecks({ ...context(), fetch: offline, detectIp: async () => IP, cloudflare: fakeCloudflare({ down: true }).factory, ...extra }))
     .filter(({ name, check }) => name === "Ruang" && !check.fix?.includes("periksa sambungan"))
     .map(({ check }) => check);
 
@@ -1398,6 +1398,8 @@ describe("interrupted", () => {
     await ship("blog", sari, { port: 4302, domains: ["blog.example.net"] });
     await setDnsMode(inSpace(context(), budi), "toko.example.org", "manual");
     connectDns(budi);
+    const cf = fakeCloudflare({ zones: [{ id: "z-b", name: "example.org", status: "active" }] });
+    const cloudflare = { cloudflare: cf.factory };
     const enabled = [...server.enabled].sort();
     const running = server.running();
     const sites = [...server.sites].sort();
@@ -1406,32 +1408,32 @@ describe("interrupted", () => {
       let stopAt = 1;
       for (; ; stopAt += 1) {
         start.restore();
-        const { error, steps } = await dying(stopAt, (ctx) => freezeSpace(ctx, budi));
+        const { error, steps } = await dying(stopAt, (ctx) => freezeSpace(ctx, budi), cloudflare);
         if (error === null && steps < stopAt) break;
         // A frozen space where something still runs is reported.
-        if (isFrozen(budi) && server.running().length > 1) assert.match(String((await checks())[0]?.label), /belum selesai/, `freeze ${stopAt}`);
+        if (isFrozen(budi) && server.running().length > 1) assert.match(String((await checks(cloudflare))[0]?.label), /belum selesai/, `freeze ${stopAt}`);
         if (stopAt % 2 === 0) server.reboot();
-        await freezeSpace(systemFor().ctx, budi);
+        await freezeSpace(systemFor(cloudflare).ctx, budi);
         assert.deepEqual(server.running(), ["app@blog.service"], `freeze ${stopAt}`);
         for (const name of ["toko", "brosur"]) assert.match(String(server.sites.get(name)), /503/, `freeze ${stopAt}`);
-        assert.deepEqual(await checks(), [], `freeze ${stopAt}`);
-        await unfreezeSpace(systemFor().ctx, budi);
+        assert.deepEqual(await checks(cloudflare), [], `freeze ${stopAt}`);
+        await unfreezeSpace(systemFor(cloudflare).ctx, budi);
         assert.deepEqual([server.running(), [...server.enabled].sort(), [...server.sites].sort()], [running, enabled, sites], `freeze ${stopAt}`);
       }
       assert.ok(stopAt > 10, `only ${stopAt} steps`);
 
       start.restore();
-      await freezeSpace(systemFor().ctx, budi);
+      await freezeSpace(systemFor(cloudflare).ctx, budi);
       const frozen = save();
       for (stopAt = 1; ; stopAt += 1) {
         frozen.restore();
-        const { error, steps } = await dying(stopAt, (ctx) => unfreezeSpace(ctx, budi));
+        const { error, steps } = await dying(stopAt, (ctx) => unfreezeSpace(ctx, budi), cloudflare);
         if (error === null && steps < stopAt) break;
         if (isFrozen(budi)) {
-          if (server.enabled.size > 1) assert.match(String((await checks())[0]?.label), /belum selesai/, `unfreeze ${stopAt}`);
+          if (server.enabled.size > 1) assert.match(String((await checks(cloudflare))[0]?.label), /belum selesai/, `unfreeze ${stopAt}`);
           // Frozen again instead: what ran before is still known.
-          if (stopAt % 2 === 0) await freezeSpace(systemFor().ctx, budi);
-          await unfreezeSpace(systemFor().ctx, budi);
+          if (stopAt % 2 === 0) await freezeSpace(systemFor(cloudflare).ctx, budi);
+          await unfreezeSpace(systemFor(cloudflare).ctx, budi);
         }
         assert.deepEqual([server.running(), [...server.enabled].sort(), [...server.sites].sort()], [running, enabled, sites], `unfreeze ${stopAt}`);
       }
@@ -1439,11 +1441,11 @@ describe("interrupted", () => {
 
       for (stopAt = 1; ; stopAt += 1) {
         frozen.restore();
-        const { error, steps } = await dying(stopAt, (ctx) => removeSpace(ctx, budi, { withoutBackup: true }));
+        const { error, steps } = await dying(stopAt, (ctx) => removeSpace(ctx, budi, { withoutBackup: true }), cloudflare);
         assert.equal(ownerOf(env.paths, "blog"), sari);
         if (error === null && steps < stopAt) break;
-        if (readSpaces(env.paths).some(({ id }) => id === budi)) await removeSpace(systemFor().ctx, budi, { withoutBackup: true });
-        else await main(["space", "sync"], systemFor().ctx); // as every night: only the slice can be left
+        if (readSpaces(env.paths).some(({ id }) => id === budi)) await removeSpace(systemFor(cloudflare).ctx, budi, { withoutBackup: true });
+        else await main(["space", "sync"], systemFor(cloudflare).ctx); // as every night: only the slice can be left
         assert.deepEqual(fs.readdirSync(env.paths.apps), ["blog"], `remove ${stopAt}`);
         assert.deepEqual([...server.users], ["app-blog"], `remove ${stopAt}`);
         assert.deepEqual(readSpaces(env.paths).map(({ id }) => id), ["main", sari], `remove ${stopAt}`);
@@ -1451,9 +1453,10 @@ describe("interrupted", () => {
         assert.equal(fs.existsSync(path.join(env.paths.systemdDir, sliceName(budi))), false, `remove ${stopAt}`);
         assert.deepEqual([[...server.sites.keys()], server.running()], [["blog"], ["app@blog.service"]], `remove ${stopAt}`);
         assert.equal(modeSpaces(context())("toko.example.org"), null, `remove ${stopAt}`);
-        assert.deepEqual(await checks(), [], `remove ${stopAt}`);
+        assert.deepEqual(await checks(cloudflare), [], `remove ${stopAt}`);
       }
       assert.ok(stopAt > 25, `only ${stopAt} steps`);
+      assert.ok(cf.calls.length > 0, "the DNS records of its apps were looked for");
       frozen.drop();
     } finally {
       start.drop();

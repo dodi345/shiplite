@@ -5,8 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { asAppUser } from "./app-files.js";
 import { isRootOnly } from "./backup.js";
+import { finishMove } from "./databases.js";
 import { spaceModes } from "./dns-modes.js";
-import { ensureAppDns, pruneAppDns } from "./dns.js";
+import { ensureAppDns, missingCertificates, pruneAppDns } from "./dns.js";
 import { envValue, missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
 import { withLock } from "./lock.js";
@@ -17,7 +18,6 @@ import { DENIED_FILE, deniesEveryone, isDenied, logStored, MARKER_MAX_BYTES, MAR
 import {
   appPaths,
   currentRelease,
-  endMove,
   foldersAbove,
   isRegistered,
   makeSharedParents,
@@ -80,6 +80,7 @@ export { DeployError };
  * @property {number} [workerStableMs] jeda cek ulang worker setelah start (default 10 detik)
  * @property {boolean} [dns] false = lewati DNS Cloudflare sama sekali (ensure maupun prune); default true
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
+ * @property {import("./dns-wait.js").NameServers} [nameServers] (replaced in tests)
  */
 
 /**
@@ -786,13 +787,13 @@ async function waitAnswering(ctx, manifest) {
   const { sys, app } = ctx;
   const url = `http://127.0.0.1:${manifest.port}${manifest.health}`;
   const timeoutMs = ctx.healthTimeoutMs ?? 60_000;
-  const deadline = sys.now().getTime() + timeoutMs;
+  const deadline = sys.monotonic() + timeoutMs;
   const ok = (/** @type {number} */ status) => status >= 200 && status < 400;
   const active = () => sys.run("systemctl", ["is-active", app.unit]).stdout.trim();
   // Restart otomatis oleh systemd = proses crash (systemd menahan state "activating" di antaranya).
   const restarts = () => Number(sys.run("systemctl", ["show", "-p", "NRestarts", "--value", app.unit]).stdout.trim()) || 0;
 
-  while (sys.now().getTime() < deadline) {
+  while (sys.monotonic() < deadline) {
     if (active() === "failed" || restarts() > 0) throw new DeployError(`${app.unit} crash saat start`);
     if (ok(await sys.httpStatus(url, 3_000))) {
       await sys.sleep(ctx.stableMs ?? 5_000);
@@ -1052,7 +1053,8 @@ export async function deploy(opts) {
       const warning = memoryWarning(paths, name, manifest);
       if (warning !== null) sys.log(`[deploy] peringatan: ${warning}`);
       // DNS sebelum app disentuh: bentrok = deploy ditolak; Cloudflare bermasalah = peringatan saja.
-      if (opts.dns !== false) await ensureAppDns(ctx, name, manifest.domains);
+      // It waits for new records: Caddy asks for a certificate as soon as it hears of a domain, and must not be too early.
+      if (opts.dns !== false) await ensureAppDns(ctx, name, manifest.domains, { wait: true });
       must(sys.run, "chown", ["-R", "-h", "root:root", tmp]);
       fs.renameSync(tmp, dir);
     } catch (error) {
@@ -1085,6 +1087,7 @@ export async function deploy(opts) {
     }
     const before = snapshot(paths, name, app);
     const domainsBefore = readActiveManifest(paths, name)?.domains ?? [];
+    const uncertified = missingCertificates(paths, manifest.domains);
     try {
       await activate(ctx, manifest, release);
     } catch (error) {
@@ -1103,10 +1106,19 @@ export async function deploy(opts) {
       history: [...state.history, { ...ref, result: "ok" }],
     });
     // It runs, in the slice of its new space: nothing is left of a move that stopped halfway.
-    if (movingFrom(paths, name) !== null) endMove(paths, name);
+    if (movingFrom(paths, name) !== null) {
+      await finishMove(ctx, name).catch((error) => {
+        // The cause can name a file of the space it came from.
+        sys.run("logger", ["-t", "shiplite"], { input: `[deploy] ${name}: pemindahan belum selesai dicatat: ${error.message}\n` });
+        sys.log("[deploy] ! Pemindahan ke ruang ini belum selesai dicatat. Jalankan pemindahan sekali lagi.");
+      });
+    }
     if (opts.dns !== false) await pruneAppDns(ctx, name, manifest.domains, domainsBefore);
     const after = readState(app, name);
     pruneReleases(app, [release, after.previous?.release ?? ""].filter(Boolean));
+    for (const domain of uncertified) {
+      sys.log(`[deploy] Sertifikat HTTPS untuk ${domain} sedang disiapkan; situs dapat dibuka setelah selesai, biasanya kurang dari satu menit.`);
+    }
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);
     return owner;
   });

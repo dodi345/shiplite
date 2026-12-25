@@ -34,7 +34,7 @@ import {
   Refused,
   SESSION_COOKIE,
 } from "./context.js";
-import { mountDatabases } from "./databases.js";
+import { mountDatabases, UPLOAD_PATH } from "./databases.js";
 import { createTickets, mountGithub } from "./github.js";
 import { mountInfra } from "./infra.js";
 import { mountJobs } from "./jobs.js";
@@ -100,6 +100,10 @@ function describeDoorChange(before: Doors, after: Doors): string {
     parts.push(`Access: ${active(before)} → ${active(after)}`);
   return parts.join("; ");
 }
+
+/** The one route that takes a file instead of JSON. */
+const isUpload = (c: { req: { method: string; path: string } }): boolean =>
+  c.req.method === "POST" && UPLOAD_PATH.test(c.req.path);
 
 type TrustedDevice = { id: number; token: string };
 
@@ -284,20 +288,23 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     const origin = c.req.header("origin");
     if (origin === undefined || !allowed.includes(origin))
       return c.json({ error: "Asal permintaan tidak diizinkan." }, 403);
-    if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
+    const type = c.req.header("content-type") ?? "";
+    if (isUpload(c)) {
+      if (type !== "application/octet-stream")
+        return c.json({ error: "Kirim isi berkasnya langsung." }, 415);
+    } else if (!type.startsWith("application/json")) {
       return c.json({ error: "Isi permintaan harus berupa JSON." }, 415);
     }
     c.set("origin", origin);
     return next();
   };
   // Body raksasa ditolak sebelum dibaca seluruhnya dan sebelum limiter login/kode dihitung.
-  app.use(
-    "/api/*",
-    bodyLimit({
-      maxSize: MAX_BODY_BYTES,
-      onError: (c) => c.json({ error: "Permintaan terlalu besar." }, 413),
-    }),
-  );
+  const limitBody = bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: "Permintaan terlalu besar." }, 413),
+  });
+  // A file has a limit of its own (uploads.ts), and is not read before the session and the space are checked.
+  app.use("/api/*", (c, next) => (isUpload(c) ? next() : limitBody(c, next)));
   app.use("/api/*", sameOrigin);
 
   // Setup lewat kode sekali pakai (admin pertama, tambah user, atur ulang user). Publik, tapi
@@ -630,7 +637,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
   mountApps(app, deps, tools);
   mountJobs(app, deps, tools);
   mountInfra(app, deps, tools);
-  mountDatabases(app, tools);
+  mountDatabases(app, deps, tools);
   mountSettings(app, deps, tools);
   mountGithub(app, deps, tools, githubTickets);
   mountConnections(app, deps, tools);

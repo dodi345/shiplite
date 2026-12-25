@@ -63,6 +63,7 @@ const ACTIONS = new Map([
   ["db-backup", "Cadangkan database"],
   ["db-verify", "Periksa cadangan database"],
   ["db-restore", "Pulihkan database"],
+  ["db-import", "Impor ke database"],
   ["db-switch", "Pakai kembali database sebelumnya"],
   ["db-password", "Ganti kata sandi database"],
   ["notifications", "Ubah notifikasi"],

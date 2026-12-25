@@ -1,5 +1,6 @@
 import type { AppInfo, Inspection } from "../api";
 import { bytes, limitBytes } from "../format";
+import { commandWord } from "./commands";
 import type { AppForm } from "./manifest";
 
 // Warnings of the engine (engine/lib/detect*.js) sorted for the page: where they belong, and whether the app can work
@@ -129,7 +130,7 @@ export function belongsElsewhere(app: Origin, fullName: string): string | null {
 const REPO = /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/;
 /** To be pasted into a terminal as root: a name that is not one of GitHub is never put in it. */
 export const linkCommand = (app: string, repo: string | undefined): string =>
-  `sudo shiplite github-link ${app} ${repo !== undefined && REPO.test(repo) ? repo : "pemilik/repo"}`;
+  `sudo shiplite github-link ${commandWord(app, "aplikasi")} ${repo !== undefined && REPO.test(repo) ? repo : "pemilik/repo"}`;
 
 /** Every limit is only a ceiling, so more than the RAM of the server is allowed, but worth knowing. */
 export function memoryWarning(

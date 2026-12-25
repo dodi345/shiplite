@@ -8,26 +8,30 @@
 #   3-4    Laravel with MariaDB and Node with PostgreSQL, from the repository to a page with data from the database
 #   5      variables of a database cannot be changed as variables of the app
 #   6      "Pakai yang sudah ada": a PostgreSQL that is not Shiplite's, on another port; a wrong password
-#   7      a second space: its own database, moving a linked app, and a last backup of its database when it is removed
+#   7      a second space: its own database, an app that moves there and back with its database, and a last backup of its
+#          database when it is removed
 #   8      back up to a real S3 server, damage the data, verify, restore, go back to the database before, new password
 #   9      the nightly run backs up apps and databases
 #   10     wrong key, storage that dies during the upload, full disk during the dump, an app that does not start with the
 #          restored database, kill -9 of a restore while it fills the database and while the apps change over
 #   11     both services are away for 50 seconds, and the apps come back by themselves
 #   12     kill -9 while a database is made, on both services: the nightly run leaves nothing of it
-#   13     unlink, remove with a last backup, and make a new database of a removed one
-#   14     a MySQL of somebody else in a container: backed up, restored into an empty database, refused into another, and
-#          never in the list twice
-#   15     take the services off the server and lose what Shiplite knows: the databases come back from the storage with the
+#   13     import a dump of mysqldump 8.4 (e2e/mysql-8.4.sql) into the database of an app that runs, through the address that
+#          a browser uses; a file with a command for psql, and one that the server refuses half-way, change nothing
+#   14     unlink, remove with a last backup, and make a new database of a removed one
+#   15     a MySQL of somebody else in a container: backed up, restored into an empty database, refused into another, never in
+#          the list twice, and copied into a new database on this server
+#   16     take the services off the server and lose what Shiplite knows: the databases come back from the storage with the
 #          commands of "Pindah VM" in engine/README.md, step 2
-#   16     MySQL from Ubuntu's package, connected by its address
-#   17     no password and no key in journald, job records, logs, the panel's database, process arguments, or this output
+#   17     MySQL from Ubuntu's package, connected by its address
+#   18     no password and no key in journald, job records, uploads, logs, the panel's database, process arguments, or this
+#          output
 #
 #   bash release/e2e-database.sh <minio>    program of MinIO, for e2e-s3.sh
 #
 #   E2E_RUNNER_IMAGE=<image>     built from release/e2e/runner; this script starts the build machine
 #   E2E_RUNNER_EXTERNAL=<folder> instead: a build machine started elsewhere uses the control socket in this folder
-#   E2E_MYSQL_PORT=<port>, E2E_MYSQL_PASSWORD_FILE=<file>    the MySQL of step 14 on 127.0.0.1, and the password of its root
+#   E2E_MYSQL_PORT=<port>, E2E_MYSQL_PASSWORD_FILE=<file>    the MySQL of step 15 on 127.0.0.1, and the password of its root
 #
 # Installs and removes database servers with everything in them: only for a server that is thrown away afterwards. Needs
 # sudo, curl, jq, git, node 24, python3-yaml, and a server without PostgreSQL, MariaDB and MySQL.
@@ -51,6 +55,7 @@ CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
 CADDY_ROOT="/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
 SITE_CA="$WORK/caddy-root.crt"
 DATABASES="/etc/shiplite/databases.json"
+UPLOADS="/srv/apps/panel/shared/uploads"
 OWN_UNIT="ci-own-postgres" # a PostgreSQL that somebody else runs, as in a container
 OWN_DIR="/var/lib/$OWN_UNIT"
 OWN_PORT=5433
@@ -272,7 +277,7 @@ all_recorded() {
 in_database() {
   local database
   database="$(record "$1" .connection.database)"
-  if [[ "${ENGINE[$1]}" == postgres ]]; then sudo -u postgres psql -XqAt -v ON_ERROR_STOP=1 -d "$database"; else sudo mariadb -N "$database"; fi
+  if [[ "${ENGINE[$1]}" == postgres ]]; then sudo -u postgres psql -XqAt -v ON_ERROR_STOP=1 -d "$database"; else sudo mariadb -N --raw --default-character-set=utf8mb4 "$database"; fi
 }
 
 # What an app answers from its database: "<name of the database> <notes>". Arguments: app, path.
@@ -705,6 +710,50 @@ new_account budi "$(body .member.setup.code)"
 expect 200 GET /api/databases
 equals "databases that budi sees" "$(body '.databases | length')" "0"
 expect 404 GET "/api/databases/${DATABASE_ID[$ARCHIVE]}"
+
+# Someone who is in both spaces moves an app. Its database goes along, unless another app uses it as well.
+as helper
+expect_with_code 200 POST "/api/spaces/$SPACE/members" '{"username":"reader"}'
+as owner main
+unlock "$SHOP"
+expect 200 POST "/api/databases/${DATABASE_ID[$ARCHIVE]}/links" "{\"app\":\"$SHOP\",\"variables\":[{\"name\":\"ARSIP_URL\",\"part\":\"url\"}]}"
+as reader main
+refused "database \"$ARCHIVE\" juga dipakai aplikasi $SHOP" GET "/api/apps/$ARCHIVE/move-plan?to=$SPACE"
+as owner main
+expect 200 DELETE "/api/databases/${DATABASE_ID[$ARCHIVE]}/links/$SHOP" '{"keepValues":false}'
+SPACE_DATABASES="/etc/shiplite/spaces/$SPACE/databases.json"
+databases_in() { sudo cat "$1" 2> /dev/null | jq -Sc '[.databases[] | {id, name, connection, links, previous}]'; }
+kept="$(databases_in "$DATABASES" | jq -c --arg name "$ARCHIVE" 'map(select(.name == $name))')"
+variables="$(env_hash "$ARCHIVE")"
+# Arguments: to, from, databases of the list it leaves, somebody who is only in the space it leaves.
+move_archive() {
+  as reader "$2"
+  expect 200 GET "/api/apps/$ARCHIVE/move-plan?to=$1"
+  equals "plan to $1" "$(body '"\(.databases | map("\(.id) \(.name) \(.engine) \(.bytes > 1000000)") | join(",")) \(.backups) \(.diskOk)"')" \
+    "${DATABASE_ID[$ARCHIVE]} $ARCHIVE postgres true none true"
+  expect_with_code 200 POST "/api/apps/$ARCHIVE/move" "{\"to\":\"$1\"}"
+  job_ends "move of $ARCHIVE to $1" ok 180
+  equals "$ARCHIVE after the move to $1" "$(sudo jq -r '.space // "main"' "/srv/apps/$ARCHIVE/app.json") $(data "$ARCHIVE" /data) $(database_unit "$ARCHIVE")" \
+    "$1 $ARCHIVE surat linked"
+  equals "variables of $ARCHIVE after the move" "$(env_hash "$ARCHIVE")" "$variables"
+  # The page of an app opens for its members, whatever space they are looking at, so for that one it takes somebody else.
+  expect 404 GET "/api/databases/${DATABASE_ID[$ARCHIVE]}"
+  as "$4" "$2"
+  for path in "databases/${DATABASE_ID[$ARCHIVE]}" "databases/${DATABASE_ID[$ARCHIVE]}/backups" "apps/$ARCHIVE"; do expect 404 GET "/api/$path"; done
+  expect 200 GET /api/databases
+  equals "databases that $2 still sees" "$(body '.databases | map(.name) | join(" ")')" "$3"
+  as reader "$1"
+  expect 200 POST "/api/databases/${DATABASE_ID[$ARCHIVE]}/test" '{}'
+  equals "test of the connection in $1" "$(steps)" "$ALL_STEPS"
+}
+move_archive "$SPACE" main "$SHOP" owner
+equals "list of the new space" "$(databases_in "$SPACE_DATABASES")" "$kept"
+equals "list of the main space" "$(databases_in "$DATABASES" | jq -r 'map(.name) | join(" ")')" "$SHOP"
+move_archive main "$SPACE" "" budi
+equals "list of the main space" "$(databases_in "$DATABASES" | jq -c --arg name "$ARCHIVE" 'map(select(.name == $name))')" "$kept"
+equals "list of the space it left" "$(databases_in "$SPACE_DATABASES")" "[]"
+
+as budi
 # PostgreSQL has one list of names for all spaces, so the second one gets a number.
 expect 200 GET "/api/databases/name?engine=postgres&name=$ARCHIVE"
 equals "name that is taken" "$(body .database)" "${ARCHIVE}_2"
@@ -720,17 +769,6 @@ as_budi() {
 }
 equals "budi in the own database" "$(as_budi "${ARCHIVE}_2")" "${ARCHIVE}_2"
 if [[ "$(as_budi "$ARCHIVE" || true)" != *"permission denied for database"* ]]; then fail "the user of budi gets into the database $ARCHIVE of another space"; fi
-
-# Someone who is in both spaces may move an app, but not one with a database.
-as helper
-expect_with_code 200 POST "/api/spaces/$SPACE/members" '{"username":"reader"}'
-as reader main
-reason="aplikasi ini tertaut ke database, dan database belum dapat ikut pindah ke ruang lain"
-refused "$reason" GET "/api/apps/$ARCHIVE/move-plan?to=$SPACE"
-expect_with_code 200 POST "/api/apps/$ARCHIVE/move" "{\"to\":\"$SPACE\"}"
-job_ends "move of an app with a database" failed
-if [[ "$JOB_ERROR" != *"$reason"* ]]; then fail "the move is refused for another reason: $JOB_ERROR"; fi
-equals "$ARCHIVE after the refused move" "$(sudo jq -r '.space // "main"' "/srv/apps/$ARCHIVE/app.json") $(data "$ARCHIVE" /data)" "main $ARCHIVE surat"
 
 # The last backup comes first, so without a storage nothing is deleted.
 sudo bash "$HERE/e2e-s3.sh" start "$MINIO" "$WORK/s3.env"
@@ -754,7 +792,7 @@ expect_with_code 200 POST "/api/spaces/$SPACE/remove" '{"confirm":"Studio Budi"}
 job_ends "removal of the space with a database" ok 300
 if [[ ! "$(bucket)" =~ ^"spaces/$SPACE/databases/${DATABASE_ID[budi]}/"[^/]+\.tar\.gz\.spb$ ]]; then fail "the storage does not have exactly one last backup of the database of budi: $(bucket)"; fi
 equals "what is on the services" "$(on_the_services)" "$ARCHIVE user $SHOP user"
-ok "a space sees and enters its own databases only; a linked app does not move; removing the space backs up its database first"
+ok "a space sees and enters its own databases only; an app takes its database along; removing the space backs up its database first"
 
 # --------------------------------------------------------------------------------------------------------------
 step "8. Back up, restore, go back, new password"
@@ -1064,7 +1102,93 @@ sudo systemctl reset-failed 'shiplite-admin@*'
 ok "the nightly run removes the database, its user and its record; the app is not touched"
 
 # --------------------------------------------------------------------------------------------------------------
-step "13. Unlink, remove with a last backup, and restore a removed database"
+step "13. Import a dump"
+
+# A file for the page Impor, sent to the address that a browser uses, because Caddy has a limit for requests as well.
+# Arguments: name in DATABASE_ID, file. Result: UPLOAD.
+upload() {
+  (umask 077 && awk 'NF == 7 { printf "%s%s=%s", (n++ ? "; " : "Cookie: "), $6, $7 } END { print "" }' "$JAR" > "$WORK/cookie.txt")
+  CODE="$(
+    PANEL_SCHEME=https PANEL_HOST="$SERVER_IP"
+    panel_request "/api/databases/${DATABASE_ID[$1]}/import/upload" -X POST --cacert "$SITE_CA" -H "@$WORK/cookie.txt" \
+      -H "Origin: https://$SERVER_IP" -H 'Content-Type: application/octet-stream' --data-binary "@$2"
+  )"
+  rm -f "$WORK/cookie.txt"
+  if [[ "$CODE" != "200" ]]; then fail "the upload of $(stat -c %s "$2") bytes answers $CODE"; fi
+  equals "bytes that arrived" "$(body .bytes)" "$(stat -c %s "$2")"
+  UPLOAD="$(body .upload)"
+  equals "$1: uploaded file" "$(sudo stat -c '%U %a' "$UPLOADS" "$UPLOADS/$UPLOAD" | paste -sd' ')" "app-panel 700 app-panel 600"
+}
+# Arguments: name in DATABASE_ID, how the job has to end.
+import() {
+  expect_with_code 200 POST "/api/databases/${DATABASE_ID[$1]}/import" "{\"upload\":\"$UPLOAD\"}"
+  job_ends "import into the database $1" "$2" 300
+  equals "$1: uploads after the import" "$(sudo find "$UPLOADS" -mindepth 1)" ""
+  no_leftovers "import into $1"
+}
+# The dump of mysqldump 8.4 with a row of this run, and larger than any other request to the panel. Argument: SQL in front of
+# its last line. The file has the tables that Laravel makes, and a view, a trigger and a procedure of root.
+mysql_dump() {
+  head -n -1 "$HERE/e2e/mysql-8.4.sql" | sed -f <(printf 's/CATATAN-RAHASIA/%s/\n' "$imported")
+  head -c 300000 /dev/zero | tr '\0' x | fold -w 100 | sed 's/^/-- /'
+  printf '\n%s\n' "${1:-}"
+  tail -n 1 "$HERE/e2e/mysql-8.4.sql"
+}
+# A row of the file: only the database may have it.
+imported="baris-impor-$(random_hex 12)"
+add_secret "row of the imported file" "$imported"
+
+turn
+before="$(untouched_state "$ARCHIVE")"
+found="$(on_the_services)"
+cat > "$WORK/import.sql" << 'SQL'
+CREATE TABLE notes (id serial PRIMARY KEY, text text NOT NULL);
+\! touch /var/tmp/import-ran
+COPY notes (text) FROM PROGRAM 'touch /var/tmp/import-ran';
+SQL
+upload "$ARCHIVE" "$WORK/import.sql"
+import "$ARCHIVE" failed
+failed_because "the import with a command for psql" "tidak diizinkan di dalam berkas impor"
+equals "$ARCHIVE after the refused import" "$(untouched_state "$ARCHIVE")" "$before"
+
+turn
+before="$(untouched_state "$SHOP")"
+mysql_dump "SELECT text FROM notes INTO OUTFILE '/var/tmp/import-ran';" > "$WORK/import.sql"
+upload "$SHOP" "$WORK/import.sql"
+import "$SHOP" failed
+failed_because "the import that writes a file" "Access denied"
+equals "$SHOP after the refused import" "$(untouched_state "$SHOP")" "$before"
+if sudo test -e /var/tmp/import-ran; then fail "an imported file ran a command or wrote a file"; fi
+equals "what is on the services after both" "$(on_the_services)" "$found"
+
+turn
+mysql_dump > "$WORK/import.sql"
+upload "$SHOP" "$WORK/import.sql"
+uploader="$ACCOUNT"
+turn
+refused "Berkas unggahan itu tidak ada lagi" POST "/api/databases/${DATABASE_ID[$SHOP]}/import" "{\"upload\":\"$UPLOAD\"}"
+as "$uploader" main
+old="$(record "$SHOP" .connection.database)"
+import "$SHOP" ok
+read_job_log
+if [[ "$JOB_LOG" != *"Impor selesai: 11 tabel."*"aturan urutan huruf disesuaikan"* ]]; then fail "the log of the import has another result: $(tail -n 3 <<< "$JOB_LOG")"; fi
+collect_passwords
+new="$(record "$SHOP" .connection.database)"
+notes="kerupuk,it's \\n \"soto\"; -- 🍲,$imported"
+equals "$SHOP with the imported data" "$(data "$SHOP" /data)" "$new $notes"
+if [[ "$new" == "$old" || " $(previous "$SHOP") " != *" $old "* ]]; then fail "$SHOP: $old is not among the databases before"; fi
+equals "$SHOP: a note after the import" "$(data "$SHOP" /add/lodeh)" "$new $notes,lodeh"
+equals "the trigger and the view of the dump" "$(in_database "$SHOP" <<< 'SELECT count(*) FROM note_log; SELECT count(*) FROM long_notes' | paste -sd' ')" "4 3"
+unlock "$SHOP"
+expect 200 POST "/api/apps/$SHOP/exec" '{"command":"php artisan migrate --force"}'
+job_ends "migration after the import" ok
+read_job_log
+if [[ "$JOB_LOG" != *"Nothing to migrate"* ]]; then fail "Laravel wants to migrate the imported tables: $JOB_LOG"; fi
+all_recorded "import"
+ok "$SHOP has the data of MySQL 8.4, and its database before is kept; refused files change nothing, and no file stays"
+
+# --------------------------------------------------------------------------------------------------------------
+step "14. Unlink, remove with a last backup, and restore a removed database"
 
 as owner
 for app in "${APPS[@]}"; do
@@ -1112,7 +1236,7 @@ for app in "${APPS[@]}"; do
   if [[ "${DATABASE_ID[$app-kembali]}" == "${DATABASE_ID[$app]}" ]]; then fail "$app: the new database has the id of the removed one"; fi
   equals "$app: apps of the new database" "$(body ".databases[] | select(.name == \"$app-kembali\") | .links | length")" "0"
   name="$(record "$app-kembali" .connection.database)"
-  if [[ "${ENGINE[$app]}" == postgres ]]; then rows="$(sudo -u postgres psql -XqAt -d "$name")"; else rows="$(sudo mariadb -N "$name")"; fi <<< 'SELECT text FROM notes ORDER BY id'
+  if [[ "${ENGINE[$app]}" == postgres ]]; then rows="$(sudo -u postgres psql -XqAt -d "$name")"; else rows="$(sudo mariadb -N --raw --default-character-set=utf8mb4 "$name")"; fi <<< 'SELECT text FROM notes ORDER BY id'
   equals "$app: data in the new database" "$(paste -sd, <<< "$rows")" "${NOTES[$app]}"
 done
 expect 200 GET /api/backup
@@ -1131,7 +1255,7 @@ equals "what is on the services" "$(on_the_services)" ""
 ok "nothing is removed without a last backup unless that is asked for, and a removed database comes back as a new one"
 
 # --------------------------------------------------------------------------------------------------------------
-step "14. A MySQL of somebody else, in a container"
+step "15. A MySQL of somebody else, in a container"
 
 root_password="$(cat "$E2E_MYSQL_PASSWORD_FILE")"
 add_secret "password of the root of MySQL in the container" "$root_password"
@@ -1197,10 +1321,27 @@ expect 200 DELETE "/api/databases/${DATABASE_ID[lapak]}/links/$SHOP" '{"keepValu
 expect 200 POST "/api/databases/${DATABASE_ID[lapak]}/forget" '{}'
 equals "both databases after Shiplite forgot them" "$(container_sql <<< 'SELECT text FROM lapak.notes UNION ALL SELECT text FROM lapak_kosong.notes' | paste -sd' ')" "rusak gula"
 no_leftovers "MySQL in a container"
-ok "backed up, and restored into an empty database only; what somebody else made is never dropped"
+
+# The same MySQL as the source of a new database here, for no app yet.
+as owner
+expect 200 POST /api/databases '{"engine":"mariadb","name":"salinan"}'
+DATABASE_ID[salinan]="$(body .database.id)" ENGINE[salinan]=mariadb
+turn
+expect_with_code 200 POST "/api/databases/${DATABASE_ID[salinan]}/import" "$(container_connection lapak_kosong | jq -c '{connection: .}')"
+job_ends "copy of a database" ok 300
+collect_passwords
+equals "copied notes" "$(in_database salinan <<< 'SELECT text FROM notes')" "gula"
+equals "the source after the copy" "$(container_sql <<< 'SELECT text FROM lapak_kosong.notes')" "gula"
+all_recorded "copy"
+no_leftovers "copy"
+turn
+expect_with_code 200 POST "/api/databases/${DATABASE_ID[salinan]}/remove" '{"name":"salinan","withoutBackup":true}'
+job_ends "removal of the copy" ok
+equals "what is on the services" "$(on_the_services)" ""
+ok "backed up, restored into an empty database only, and copied; what somebody else made is never dropped"
 
 # --------------------------------------------------------------------------------------------------------------
-step "15. A new server"
+step "16. A new server"
 
 for engine in postgres mariadb; do
   as "$([[ "$engine" == postgres ]] && echo helper || echo owner)"
@@ -1264,7 +1405,7 @@ done
 ok "the commands of the manual bring back both databases, and the apps have their data again"
 
 # --------------------------------------------------------------------------------------------------------------
-step "16. MySQL from Ubuntu's package"
+step "17. MySQL from Ubuntu's package"
 
 # The administrator clears away what is left of MariaDB, and installs MySQL without Shiplite.
 by_hand() {
@@ -1294,7 +1435,7 @@ unlock "$SHOP"
 expect 200 POST /api/databases/connect "$(jq -c --argjson variables "$LARAVEL_VARIABLES" '{name: "toko lama", backup: false, app: "toko", variables: $variables, connection: .}' <<< "$connection")"
 equals "$SHOP with MySQL" "$(body '"\(.restart.ok) \(.database.engine)"')" "true mysql"
 collect_passwords
-# These markers are meant to be found: they prove that step 17 looks in every place.
+# These markers are meant to be found: they prove that step 18 looks in every place.
 marker="penanda-$(random_hex 8)"
 for place in journald proses log audit; do add_secret "penanda-$place" "$marker"; done
 expect 200 POST "/api/apps/$SHOP/exec" "{\"command\":\"sh -c \\\"php artisan migrate --force && echo $marker && sleep 2\\\"\"}"
@@ -1304,7 +1445,7 @@ server_is "$SHOP" '^8\.[0-9.]+-[0-9]ubuntu'
 ok "MySQL $(jq -r .server "$WORK/data.json") stays as it is, and $SHOP uses it"
 
 # --------------------------------------------------------------------------------------------------------------
-step "17. No password and no key anywhere else"
+step "18. No password and no key anywhere else"
 
 collect_secrets
 collect_passwords

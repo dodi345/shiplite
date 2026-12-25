@@ -183,6 +183,9 @@ describe("quota in the form", () => {
     expect(belowUse({ memoryMb: 999, diskMb: 1024 }, usage)).toMatch(
       /^Jatah disk .*3,0 GB.*ditolak/,
     );
+    expect(belowUse({ memoryMb: 999, diskMb: 1024 }, usage)).toContain(
+      "Deployment, pemulihan, impor, serta aplikasi dan database baru akan ditolak.",
+    );
     expect(belowUse({ memoryMb: 200, diskMb: 1024 }, usage)).toMatch(/Jatah RAM .*Jatah disk /);
   });
 
@@ -303,7 +306,9 @@ describe("state of a space", () => {
 
   it("says what a full quota does and what a manager can do, and nothing when all is well", () => {
     expect(spaceState(using(1, 1)).text).toBeNull();
-    expect(spaceState(using(1, 10_240)).text).toContain("ditolak");
+    expect(spaceState(using(1, 10_240)).text).toContain(
+      "Deployment, pemulihan, impor, serta aplikasi dan database baru di ruang ini ditolak.",
+    );
     expect(spaceState(using(480, 1)).text).toContain("menghentikan aplikasi terbesar");
   });
 

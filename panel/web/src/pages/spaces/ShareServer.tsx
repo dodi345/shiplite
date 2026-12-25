@@ -156,7 +156,7 @@ function TrustStep({
   managers,
   onNext,
 }: {
-  /** Who manages the server now, if that needs a look. */
+  /** Who manages the server now, if that needs a look; false = not known yet. */
   managers: string | null | false;
   onNext: () => void;
 }) {
@@ -192,8 +192,8 @@ function TrustStep({
         </div>
       )}
       <End>
-        <button type="button" className="btn go" onClick={onNext}>
-          Lanjutkan
+        <button type="button" className="btn go" disabled={managers === false} onClick={onNext}>
+          {managers === false ? "Memeriksa pengelola server…" : "Lanjutkan"}
         </button>
       </End>
     </>

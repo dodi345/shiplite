@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { analyzeDatabase, databaseSize, dumpDatabase, inspectDump, isEmptyTarget, loadDatabase, sqlReader } from "../lib/db-dump.js";
+import { analyzeDatabase, archiveToSql, archiveVersion, countTables, databaseSize, dumpDatabase, inspectDump, isEmptyTarget, loadDatabase, loadSql, makesPublic, sqlReader } from "../lib/db-dump.js";
 import { createTestEnv, fakeSystem } from "./helpers.js";
 
 /** @typedef {import("../lib/databases.js").Connection} Connection */
@@ -44,7 +44,18 @@ function install(...programs) {
     fs.writeFileSync(path.join(env.root, program), "");
   }
 }
-const installPostgres = () => install(...["psql", "pg_dump", "pg_restore"].map((name) => `usr/lib/postgresql/16/bin/${name}`));
+const installPostgres = (version = 16) => install(...["psql", "pg_dump", "pg_restore"].map((name) => `usr/lib/postgresql/${version}/bin/${name}`));
+/** The beginning of an archive as pg_dump of this version writes it. @param {string} version @param {string} [name] of the database */
+function archive(version, name = "toko") {
+  const int = (/** @type {number} */ value) => Buffer.from([value < 0 ? 1 : 0, ...[0, 8, 16, 24].map((bits) => (Math.abs(value) >> bits) & 255)]);
+  const text = (/** @type {string} */ value) => Buffer.concat([int(value.length), Buffer.from(value)]);
+  const major = Number.parseInt(version, 10);
+  const minor = major >= 17 ? 16 : major === 16 ? 15 : 14;
+  return Buffer.concat([
+    Buffer.from("PGDMP"), Buffer.from([1, minor, 0, 4, 8, 1]), minor >= 15 ? Buffer.from([1]) : int(-1),
+    ...[7, 30, 14, 24, 11, 126, 0].map(int), text(name), text("18.1 (Debian 18.1-1.pgdg13+2)"), text(`${version} (Ubuntu ${version}-1.pgdg24.04+2)`), int(3),
+  ]).toString("latin1");
+}
 const installMariadb = () => install("usr/bin/mariadb", "usr/bin/mariadb-dump");
 const installMysql = () => install("usr/bin/mysql", "usr/bin/mysqldump");
 
@@ -252,6 +263,57 @@ describe("sqlReader", () => {
     assert.deepEqual(adapt, [{ kind: "PROCEDURE", name: "long" }]);
   });
 
+  it("follows comments and names without quotes between the columns, as in a file that was changed by hand", () => {
+    const table = (/** @type {string} */ row) =>
+      `CREATE TABLE \`t\` ( -- the customer's number\n  price int, -- without tax\n  \`total\` int GENERATED ALWAYS AS (\`price\` * 2) STORED, # it's (\n  /* a, b */ \`qty\` int /* ), */,\n  KEY (qty)\n);\nINSERT INTO \`t\` ${row};\nINSERT INTO \`u\` VALUES ('CREATE DEFINER=\`a\`@\`b\` VIEW');\n`;
+    const same = "(`price`,`qty`) VALUES (100,3),(200,4)";
+    assert.equal(cleaned(table(same)), table(same));
+    assert.equal(cleaned(table("VALUES (100,200,3), -- it's\n(1,(2),3)")), table("VALUES (100,DEFAULT,3), -- it's\n(1,DEFAULT,3)"));
+    assert.equal(cleaned(table("(qty, `Total`) VALUES (1,2)")), table("(qty, `Total`) VALUES (1,DEFAULT)"));
+    const other = "DELIMITER //\nCREATE TABLE `d` (\n  `a` int, `b` int GENERATED ALWAYS AS (1) STORED)//\nINSERT INTO `d` VALUES (1,2)//\nINSERT INTO `u` VALUES (1,2)//\ndelimiter ;\nINSERT INTO `u` VALUES (3,4);\n";
+    assert.equal(cleaned(other), other.replace("`d` VALUES (1,2)", "`d` VALUES (1,DEFAULT)"));
+    // The table is another one now.
+    const again = "CREATE TABLE `t` (`a` int GENERATED ALWAYS AS (1) STORED, `b` int);\nDROP TABLE `t`;\nCREATE TABLE IF NOT EXISTS `t` (`a` int, `b` int);\nINSERT INTO `t` VALUES (1,2);\n";
+    assert.equal(cleaned(again), again);
+    assert.throws(() => read(dumpOf(`CREATE TABLE \`t\` (\n/* ${"x".repeat(100_000)} */ \`a\` int);\n`), 8192), /nama kolom tidak ditemukan/);
+  });
+
+  it("never writes DEFAULT where the columns may be others by now", () => {
+    const table = "CREATE TABLE `t` (`price` int, `total` int GENERATED ALWAYS AS (`price`*2) STORED);\n";
+    const row = "INSERT INTO `t` VALUES (100,555);\n";
+    for (const between of [
+      "/* typed in now */ ALTER TABLE `t` MODIFY `total` int;\n",
+      "/* a */ /* it's; */\nALTER TABLE t MODIFY total int;\n",
+      "/*!50000 ALTER TABLE `t` MODIFY `total` int */;\n",
+      "/*!40000 ALTER TABLE `t` DISABLE KEYS, MODIFY `total` int */;\n",
+      "/*!40000 ALTER TABLE `t` DISABLE KEYS */, MODIFY `total` int;\n",
+      "ALTER /* x */ TABLE `t` MODIFY `total` int;\n",
+      "SET STATEMENT sql_mode='' FOR ALTER TABLE `t` MODIFY `total` int;\n",
+      "EXECUTE s;\n",
+    ]) assert.equal(cleaned(table + between + row), table + between + row, between);
+    // Those of a dump.
+    const usual = "\n--\n-- Dumping data for table `t`\n--\n\nLOCK TABLES `t` WRITE;\nset autocommit=0;\n/*!40000 ALTER TABLE `t` DISABLE KEYS */;\n/* by hand */ ";
+    assert.equal(cleaned(`${table}${usual}${row}/*!40000 ALTER TABLE \`t\` ENABLE KEYS */;\nUNLOCK TABLES;\ncommit;\n`), `${table}${usual}${row.replace("555", "DEFAULT")}/*!40000 ALTER TABLE \`t\` ENABLE KEYS */;\nUNLOCK TABLES;\ncommit;\n`);
+    for (const columns of [
+      "`a` int, /*!80000 `b` int, */ `total` int GENERATED ALWAYS AS (1) STORED",
+      "`a` int /*!80000 , `b` int */, `total` int GENERATED ALWAYS AS (1) STORED",
+      "`a` int, `total` int /*!50700 GENERATED ALWAYS AS (1) STORED */",
+      "`a` int, `total` int GENERATED ALWAYS AS (1) STORED /*M!100000 , `b` int) */",
+    ]) {
+      const text = `CREATE TABLE \`t\` (${columns});\n${row}`;
+      assert.equal(cleaned(text), text, columns);
+    }
+    const hidden = `${table}INSERT INTO \`t\` VALUES (/*!99999 1, */ 100,555);\nINSERT INTO \`t\` (/*!99999 \`x\`, */ \`price\`,\`total\`) VALUES (100,555);\n`;
+    assert.equal(cleaned(hidden), hidden);
+    const invisible = table.replace("STORED", "STORED /*!80023 INVISIBLE */");
+    assert.equal(cleaned(invisible + row), invisible + row.replace("555", "DEFAULT"));
+  });
+
+  it("knows a sql_mode behind a comment", () => {
+    const text = "CREATE TABLE `t` (`a` text, `b` int GENERATED ALWAYS AS (1) STORED);\n/* x */ SET sql_mode = 'NO_BACKSLASH_ESCAPES';\nINSERT INTO `t` VALUES ('\\',5),('a',6);\n";
+    assert.equal(cleaned(text), text.replace(",5)", ",DEFAULT)").replace(",6)", ",DEFAULT)"));
+  });
+
   it("stops at a table with more columns than a server allows", () => {
     const table = (/** @type {number} */ count) => `CREATE TABLE \`w\` (\n${Array.from({ length: count }, (_, i) => `  \`c${i}\` int`).join(",\n")}\n);\n`;
     assert.equal(read(dumpOf(table(4096))).result.tables, 1);
@@ -309,11 +371,25 @@ describe("dumpDatabase", () => {
     assert.deepEqual(fs.readdirSync(env.root).filter((name) => name.startsWith("dump")), ["dump"]);
   });
 
-  it("a PostgreSQL that is newer than the program is refused with its version, and an older one is not", async () => {
+  it("PostgreSQL 17 and 18 need the programs of their version, an older one those of 16, and a newer one is refused", async () => {
     installPostgres();
-    const newer = world({ psql: "17.2\n" });
-    await assert.rejects(dumpDatabase(newer.ctx, "main", POSTGRES, file), (/** @type {Error} */ error) => error.name === "DeployError" && /PostgreSQL 17\.2.*versi 16/.test(error.message));
-    assert.deepEqual([newer.runs.length, fs.existsSync(file)], [1, false]);
+    /** @type {[string, RegExp][]} */
+    const refused = [
+      ["17.2", /^Alat PostgreSQL 17 belum terpasang\. Pengelola server .*: sudo shiplite db tools 17$/],
+      ["18.1", /^Alat PostgreSQL 18 belum terpasang\. Pengelola server .*: sudo shiplite db tools 18$/],
+      ["19beta1", /^PostgreSQL 19 belum didukung/],
+    ];
+    for (const [version, message] of refused) {
+      const newer = world({ psql: `${version}\n` });
+      await assert.rejects(dumpDatabase(newer.ctx, "main", POSTGRES, file), (/** @type {Error} */ error) => error.name === "DeployError" && message.test(error.message), version);
+      assert.deepEqual([newer.runs.length, fs.existsSync(file)], [1, false]);
+    }
+    installPostgres(18);
+    const { ctx, runs } = world({ psql: "18.1\n", pg_dump: archive("18.1"), pg_restore: LIST });
+    assert.deepEqual((await dumpDatabase(ctx, "main", POSTGRES, file)).server, { product: "postgres", version: "18.1" });
+    // To ask the server something, those of 16 will do.
+    assert.deepEqual(runs.map(({ command }) => command[0]), ["/usr/lib/postgresql/16/bin/psql", "/usr/lib/postgresql/18/bin/pg_dump", "/usr/lib/postgresql/18/bin/pg_restore"]);
+    fs.rmSync(file);
     assert.equal((await dumpDatabase(world({ psql: "9.6.24\n", pg_dump: "x", pg_restore: LIST }).ctx, "main", POSTGRES, file)).server.version, "9.6.24");
   });
 
@@ -441,6 +517,43 @@ describe("dumpDatabase", () => {
   });
 });
 
+describe("archives of PostgreSQL 17 and 18", () => {
+  it("know which pg_dump made them", () => {
+    for (const version of ["14.20", "16.16", "17.6", "18.1"]) {
+      fs.writeFileSync(file, archive(version), "latin1");
+      assert.equal(archiveVersion(file), Number.parseInt(version, 10), version);
+    }
+    const whole = archive("18.1", "x".repeat(63));
+    for (const text of ["", "PG", "PGDMP archive", "-- PostgreSQL database dump\n", whole.slice(0, 60), whole.slice(0, whole.indexOf("18.1 (Ubuntu")), archive("18.1", "x".repeat(9000))]) {
+      fs.writeFileSync(file, text, "latin1");
+      assert.equal(archiveVersion(file), null);
+    }
+  });
+
+  it("are read and loaded with the programs of that version", async () => {
+    installPostgres();
+    fs.writeFileSync(file, archive("18.1"), "latin1");
+    const { ctx, runs } = world({ psql: "18.3\n" });
+    for (const work of [() => inspectDump(ctx, "main", file, "pg-archive"), () => loadDatabase(ctx, "main", POSTGRES, file, "pg-archive")]) {
+      await assert.rejects(work(), /^DeployError: Alat PostgreSQL 18 belum terpasang\. Pengelola server/);
+    }
+    assert.deepEqual(runs, []);
+    installPostgres(18);
+    await inspectDump(ctx, "main", file, "pg-archive");
+    await loadDatabase(ctx, "main", POSTGRES, file, "pg-archive");
+    assert.deepEqual(runs.map(({ command }) => command[0]), ["/usr/lib/postgresql/18/bin/pg_restore", "/usr/lib/postgresql/16/bin/psql", "/usr/lib/postgresql/18/bin/pg_restore"]);
+  });
+
+  it("do not go into an older server, which does not know their settings", async () => {
+    installPostgres();
+    installPostgres(18);
+    fs.writeFileSync(file, archive("18.1"), "latin1");
+    const { ctx, runs } = world({ psql: "16.16\n" });
+    await assert.rejects(loadDatabase(ctx, "main", POSTGRES, file, "pg-archive"), /^DeployError: cadangan tidak dapat dimasukkan ke database: isinya dari PostgreSQL 18, sedangkan layanan tujuan PostgreSQL 16\.16/);
+    assert.equal(runs.length, 1);
+  });
+});
+
 describe("messages", () => {
   /** @param {string} stderr */
   const said = async (stderr, connection = MARIADB) => {
@@ -557,6 +670,113 @@ describe("loadDatabase", () => {
   });
 });
 
+describe("makesPublic", () => {
+  it("looks for the schema public in the list of an archive, and leaves no file", async () => {
+    installPostgres();
+    fs.writeFileSync(file, archive("16.1"));
+    const list = path.join(env.root, "daftar");
+    const asked = (/** @type {string} */ lines) => makesPublic(world({ pg_restore: `;\n; Archive created\n${lines}` }).ctx, "main", file, list);
+    assert.equal(await asked("6; 2615 2200 SCHEMA - public pg_database_owner\n215; 1259 16390 TABLE public a u_old\n"), true);
+    assert.equal(await asked("6; 2615 16400 SCHEMA - toko u_old\n3400; 0 0 COMMENT - SCHEMA public x\n215; 1259 16390 TABLE public a u_old\n"), false);
+    assert.ok(!fs.existsSync(list));
+  });
+});
+
+describe("loadSql", () => {
+  const sql = async function* () {
+    yield Buffer.from("SELECT 1;\n");
+    yield Buffer.from("SELECT 2;\n");
+  };
+  const warned = (/** @type {string} */ input) => ({ stderr: `psql:<stdin>:4: WARNING:  ${/RAISE WARNING '([0-9a-f]{32})'/.exec(input)?.[1]}\n${report()}` });
+
+  it("PostgreSQL: psql obeys no command in it, and only its answer behind everything counts", async () => {
+    installPostgres();
+    const { ctx, runs, fake } = world({ psql: ({ input }) => warned(input) });
+    await loadSql(ctx, "main", POSTGRES, sql());
+    await loadSql(ctx, "main", POSTGRES, sql());
+    const words = runs.map(({ command }) => {
+      for (const option of ["--no-psqlrc", "--single-transaction", "--set=ON_ERROR_STOP=1"]) assert.ok(command.includes(option), option);
+      assert.equal(command.at(-1), "--file=-");
+      return /^--command=\\restrict ([0-9a-f]{32})$/.exec(command.at(-2) ?? "")?.[1];
+    });
+    assert.ok(words[0] !== undefined && words[0] !== words[1], "nobody can know it");
+    assert.ok(runs[0]?.input.startsWith(`${PASSWORD}\nSELECT 1;\nSELECT 2;\n`) && !runs[0]?.input.includes(words[0]));
+    assert.ok(!fake.calls.join("\n").includes(PASSWORD));
+    await assert.rejects(loadSql(world({ psql: "" }).ctx, "main", POSTGRES, sql()), /berhenti di tengah jalan/);
+    await assert.rejects(loadSql(world({ psql: () => failed("invalid command \\restrict\n") }).ctx, "main", POSTGRES, sql()), /Perbarui paket postgresql-client-16/);
+  });
+
+  it("MariaDB: the client obeys nothing in it either", async () => {
+    installMariadb();
+    const { ctx, runs } = world({ mariadb: ({ input }) => `${tokenOf(input)}\n` });
+    await loadSql(ctx, "main", MARIADB, sql());
+    for (const option of ["--binary-mode", "--local-infile=0"]) assert.ok(runs[0]?.command.includes(option), option);
+    await assert.rejects(loadSql(world({ mariadb: "" }).ctx, "main", MARIADB, sql()), /berhenti di tengah jalan/);
+  });
+
+  it("may take days in the terminal, and two hours in a job", async () => {
+    installPostgres();
+    const { ctx, runs } = world({ psql: ({ input }) => warned(input) });
+    await loadSql(ctx, "main", POSTGRES, sql());
+    const terminal = { ...ctx, isTerminal: true };
+    await loadSql(terminal, "main", POSTGRES, sql());
+    assert.deepEqual(runs.map(({ args }) => args.find((arg) => arg.startsWith("RuntimeMaxSec="))), ["RuntimeMaxSec=7200", "RuntimeMaxSec=604800"]);
+  });
+
+  it("says in which line of the file the first error is, unless nobody has that file", async () => {
+    installPostgres();
+    installMariadb();
+    const pg = world({ psql: () => failed('psql:<stdin>:12: ERROR:  relation "x" does not exist\npsql:<stdin>:13: ERROR:  later\n') });
+    await assert.rejects(loadSql(pg.ctx, "main", POSTGRES, sql()), /^DeployError: isinya tidak dapat dimasukkan ke database: Galat pertama di baris 12\./);
+    await assert.rejects(loadSql(pg.ctx, "main", POSTGRES, sql(), { hasLines: false }), (/** @type {Error} */ error) => !/baris|stdin/.test(error.message));
+    const mariadb = world({ mariadb: () => failed("ERROR 1064 (42000) at line 7: You have an error in your SQL syntax\n") });
+    await assert.rejects(loadSql(mariadb.ctx, "main", MARIADB, sql()), /Galat pertama di baris 7\./);
+    const command = world({ mariadb: () => failed("ERROR at line 8: Unknown command '\\!'.\n") });
+    await assert.rejects(loadSql(command.ctx, "main", MARIADB, sql()), /Galat pertama di baris 8\./);
+  });
+
+  it("throws what the source throws, and why it was stopped", async () => {
+    installPostgres();
+    const broken = async function* () {
+      yield Buffer.from("SELECT 1;\n");
+      throw new Error("baris 2: tidak");
+    };
+    await assert.rejects(loadSql(world({}).ctx, "main", POSTGRES, broken()), /baris 2: tidak/);
+    fs.writeFileSync(file, "PGDMP archive");
+    for (const program of ["psql", "pg_restore"]) {
+      const stopping = new AbortController();
+      const { signal } = stopping;
+      const { ctx } = world({ [program]: () => (stopping.abort(new Error("disk penuh")), failed("")) });
+      await assert.rejects(program === "psql" ? loadSql(ctx, "main", POSTGRES, sql(), { signal }) : loadDatabase(ctx, "main", POSTGRES, file, "pg-archive", { signal }), /disk penuh/);
+    }
+  });
+});
+
+describe("archiveToSql and countTables", () => {
+  it("write the SQL of an archive with the programs of its version, without a login", async () => {
+    installPostgres();
+    installPostgres(17);
+    fs.writeFileSync(file, archive("17.6"), "latin1");
+    const { ctx, runs } = world({ pg_restore: "SELECT 1;\n" });
+    await archiveToSql(ctx, "main", file, `${file}.sql`);
+    assert.equal(fs.readFileSync(`${file}.sql`, "utf8"), "SELECT 1;\n");
+    const { command = [], input = "" } = runs[0] ?? {};
+    assert.equal(command[0], "/usr/lib/postgresql/17/bin/pg_restore");
+    for (const option of ["--file=-", "--no-owner", "--no-acl"]) assert.ok(command.includes(option), option);
+    assert.ok(input.startsWith("\nPGDMP"));
+    await assert.rejects(archiveToSql(world({ pg_restore: () => failed("pg_restore: error: could not read from input file: end of file\n") }).ctx, "main", file, `${file}.lain`), /^DeployError: arsip PostgreSQL tidak dapat dibaca/);
+    assert.ok(!fs.existsSync(`${file}.lain`));
+  });
+
+  it("count the tables as the owner", async () => {
+    installPostgres();
+    installMariadb();
+    const { ctx } = world({ psql: "42\n", mariadb: "7\n" });
+    assert.deepEqual([await countTables(ctx, "main", POSTGRES), await countTables(ctx, "main", MARIADB)], [42, 7]);
+    await assert.rejects(countTables(world({ psql: "banyak\n" }).ctx, "main", POSTGRES), /tidak dikenal/);
+  });
+});
+
 describe("databaseSize", () => {
   it("adds up what the server says now, not what MySQL remembers", async () => {
     installPostgres();
@@ -583,6 +803,9 @@ it("analyzeDatabase: only PostgreSQL needs it", async () => {
   assert.equal(runs.length, 0);
   await analyzeDatabase(ctx, "main", POSTGRES);
   assert.deepEqual(runs.map(({ input }) => input), [`${PASSWORD}\nANALYZE;\n`]);
+  await analyzeDatabase(ctx, "main", POSTGRES, { limitSec: 300 });
+  assert.deepEqual(runs.map(({ args }) => args.find((arg) => arg.startsWith("RuntimeMaxSec="))), ["RuntimeMaxSec=1800", "RuntimeMaxSec=300"]);
+  await assert.rejects(analyzeDatabase(ctx, "main", POSTGRES, { signal: AbortSignal.abort(new Error("cukup")) }), /cukup/);
   await assert.rejects(analyzeDatabase(world({ psql: () => failed("ERROR:  canceling statement\n") }).ctx, "main", POSTGRES), /statistik tabel/);
 });
 

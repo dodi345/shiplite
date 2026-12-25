@@ -62,6 +62,13 @@ describe("klien API Cloudflare", () => {
     assert.equal(new URL(f.requests[1]?.url ?? "").searchParams.get("page"), "2");
   });
 
+  it("listZones gives the name servers of a zone", async () => {
+    const f = fakeFetch([ok([{ id: "z1", name: "example.com", status: "active", name_servers: ["ada.ns.example.test", "bob.ns.example.test"] }], { page: 1, total_pages: 1 })]);
+    assert.deepEqual(await createCloudflare(TOKEN, { fetch: f.fn }).listZones(), [
+      { id: "z1", name: "example.com", status: "active", nameServers: ["ada.ns.example.test", "bob.ns.example.test"] },
+    ]);
+  });
+
   it("listRecords memakai filter nama dan comment yang persis", async () => {
     const record = { id: "r1", type: "CNAME", name: "lajur.example.com", content: "origin.example.com", proxied: true, comment: "shiplite: app lajur", ttl: 1 };
     const f = fakeFetch([ok([record], { page: 1, total_pages: 1 })]);

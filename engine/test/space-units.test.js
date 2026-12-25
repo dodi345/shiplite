@@ -11,6 +11,7 @@ import { backupAllSpaces, restoreAndStart } from "../lib/backup-admin.js";
 import { writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { execArgs, main } from "../lib/cli.js";
+import { updateDatabases } from "../lib/databases.js";
 import { deploy, restartApp, rollback } from "../lib/deploy.js";
 import { DeployError } from "../lib/errors.js";
 import { appPaths, createAppAccount, maskUserManager, servesFiles } from "../lib/registry.js";
@@ -65,9 +66,12 @@ function runHook(cmd, args) {
   }
   return undefined;
 }
+const offline = /** @type {typeof fetch} */ (async () => {
+  throw new Error("no network");
+});
 function context() {
   const fake = fakeSystem({ runHook });
-  return { ...fake, ctx: { paths: env.paths, sys: fake.sys, stableMs: 0, workerStableMs: 0, healthTimeoutMs: 5_000 } };
+  return { ...fake, ctx: { paths: env.paths, sys: fake.sys, stableMs: 0, workerStableMs: 0, healthTimeoutMs: 5_000, fetch: offline } };
 }
 /** @param {Record<string, unknown>} request @param {unknown} [spaces] */
 async function ask(request, spaces = "*") {
@@ -529,6 +533,59 @@ describe("disk quota", () => {
     assert.equal(fs.existsSync(path.join(env.paths.spacesState, id)), false);
   });
 
+  it("databases made here count, with those before; while their server is down the last known size does", async () => {
+    const id = await newSpace("Budi", LIMITS);
+    createAppAccount(context().ctx, "toko", { space: id });
+    const connection = (/** @type {string} */ user) => ({ engine: /** @type {const} */ ("postgres"), host: "127.0.0.1", port: 5432, database: `db_${user.at(-1)}`, user, password: "sandi", tls: /** @type {const} */ ("off"), ca: null, options: "" });
+    const [now, before, making, outside] = ["u_aaaaaaaaaaa1", "u_aaaaaaaaaaa2", "u_aaaaaaaaaaa3", "u_aaaaaaaaaaa4"].map(connection);
+    /** @type {import("../lib/databases.js").Database} */
+    const record = { id: "dtoko0001", name: "toko", origin: "created", connection: /** @type {any} */ (now), backup: true, connectionLimit: 15, createdAt: "2026-12-24T00:00:00.000Z", links: [], previous: [{ connection: /** @type {any} */ (before), until: "2027-01-01T00:00:00.000Z" }], pending: null };
+    const list = [record, { ...record, id: "dluar0001", name: "luar", origin: /** @type {const} */ ("connected"), connection: /** @type {any} */ (outside), previous: [] }];
+    /** Users that the server tells the size of. @type {string[]} */
+    let known = [];
+    let mb = 100;
+    /** @type {string[]} */
+    const asked = [];
+    const measure = async () => {
+      const { ctx, logs } = context();
+      const run = (/** @type {Parameters<typeof ctx.sys.run>} */ ...[cmd, args, opts]) => {
+        const sql = /** @type {any} */ (opts)?.input ?? "";
+        if (cmd !== "runuser") return ctx.sys.run(cmd, args, opts);
+        asked.push(sql);
+        return known.length === 0 ? { status: 2, stdout: "", stderr: "refused" } : { status: 0, stdout: known.filter((user) => sql.includes(user)).map((user) => `${user}|${mb * 1024 ** 2}|0|0\n`).join(""), stderr: "" };
+      };
+      await measureDisk({ ...ctx, sys: { ...ctx.sys, run } }, id);
+      return [readSpaceUsage(context().ctx)[1]?.diskMb, logs.length];
+    };
+    assert.deepEqual(await measure(), [10, 0]);
+    await updateDatabases(inSpace(context().ctx, id), () => list.slice(1));
+    assert.deepEqual([await measure(), asked], [[10, 0], []], "nobody is asked about a database of somebody else");
+    await updateDatabases(inSpace(context().ctx, id), () => list);
+    known = ["u_aaaaaaaaaaa1", "u_aaaaaaaaaaa2", "u_aaaaaaaaaaa4"];
+    assert.deepEqual(await measure(), [210, 0]);
+    known = [];
+    duMb = 20;
+    assert.deepEqual(await measure(), [220, 1]);
+    known = ["u_aaaaaaaaaaa1"];
+    assert.deepEqual(await measure(), [220, 1]);
+    // It goes down for what is gone, also while another size is unknown.
+    mb = 40;
+    assert.deepEqual(await measure(), [160, 1]);
+    mb = 100;
+    // One that is being filled counts as far as it is there.
+    await updateDatabases(inSpace(context().ctx, id), () => [{ ...record, switching: { .../** @type {any} */ (making), kind: "restore", maker: null } }, .../** @type {any[]} */ (list.slice(1))]);
+    known = ["u_aaaaaaaaaaa1", "u_aaaaaaaaaaa2"];
+    assert.deepEqual(await measure(), [220, 0]);
+    known.push("u_aaaaaaaaaaa3");
+    assert.deepEqual(await measure(), [320, 0]);
+    fs.writeFileSync(inSpace(context().ctx, id).paths.databases, "{rusak");
+    assert.deepEqual(await measure(), [320, 1]);
+    known = [];
+    duMb = 700;
+    await measure();
+    assert.throws(() => checkDiskQuota(context().ctx, id), /1000 MB[^]*database yang tidak dipakai lagi/);
+  });
+
   it("a failed measurement keeps the last one", async () => {
     const id = await newSpace("Budi");
     createAppAccount(context().ctx, "toko", { space: id });
@@ -684,6 +741,19 @@ describe("syncSpaceUnits: release folders and user managers", () => {
     /** @type {Record<string, string>} */ files,
     fake = fakeSystem(),
   ) => deploy({ paths: env.paths, sys: fake.sys, name, sha, archive: makeArchive(env.root, manifest, files), healthTimeoutMs: 5_000, stableMs: 0 });
+
+  it("readSpaceUsage does not ask systemd for the service of a static site, which it has none of", async () => {
+    for (const name of ["situs", "blog"]) createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, name);
+    await ship("situs", "a".repeat(40), staticManifest("situs"), { "index.html": "x" });
+    const asked = () => {
+      const { ctx, calls } = context();
+      readSpaceUsage(ctx);
+      return calls.filter((line) => line.startsWith("systemctl show")).flatMap((line) => line.split(" ").filter((word) => word.endsWith(".service")));
+    };
+    assert.deepEqual(asked(), ["app@blog.service"]);
+    fs.rmSync(path.join(appPaths(env.paths, "situs").current, "deploy.json"));
+    assert.deepEqual(asked(), ["app@blog.service", "app@situs.service"], "it may be a service");
+  });
 
   it("servesFiles: true for a static site, false for a service and before the first deployment", async () => {
     createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, "app");

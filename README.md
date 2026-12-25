@@ -10,7 +10,7 @@ Deploy banyak app ke **satu VM kecil** tanpa Docker: Caddy (HTTPS otomatis), sys
 pekerjaan sehari-hari: menambah dan menghapus aplikasi, variabel lingkungan, log, perintah sekali jalan, cadangan,
 domain, runtime, dan peringatan.
 
-Status: Fase 2c (satu server untuk beberapa orang, masing-masing di ruangnya sendiri; belum diumumkan).
+Status: Fase 4 (database: dibuat, dihubungkan, dicadangkan, dan diimpor dari panel; belum diumumkan).
 
 ## Syarat
 
@@ -294,10 +294,10 @@ daftar berkas dan beberapa berkas kecil lewat API GitHub.
 | Aplikasi | Status, versi, dan RAM setiap aplikasi; mulai ulang, kembali ke versi sebelumnya, hapus (dengan atau tanpa datanya) |
 | Aplikasi › satu aplikasi | Riwayat deployment dengan judul commit, variabel lingkungan, log, perintah sekali jalan, kunci deployment baru |
 | Domain | Status DNS dan sertifikat, sinkronkan DNS, pemeriksaan domain manual, pindahkan domain ke server ini |
-| Database | Buat atau hubungkan PostgreSQL dan MariaDB/MySQL, hubungkan ke aplikasi, tes koneksi |
+| Database | Buat atau hubungkan PostgreSQL dan MariaDB/MySQL, hubungkan ke aplikasi, tes koneksi, cadangkan dan pulihkan, impor data |
 | Cadangan | Cadangkan sekarang, periksa, pulihkan |
 | Aktivitas | Peringatan, proses yang berjalan beserta log-nya, dan riwayat tindakan semua pengguna |
-| Kondisi server | CPU, RAM, disk, grafik tujuh hari, dan hasil `shiplite periksa`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
+| Kondisi server | CPU, RAM (per aplikasi dan layanan database), disk, grafik tujuh hari, dan hasil `shiplite periksa`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
 | Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Program Go, Rust, dan Bun tidak memerlukan runtime di server |
 | Sambungan | Satu tab untuk setiap jenis: repositori (GitHub), domain (Cloudflare), cadangan, dan notifikasi. Hubungkan, tes, putuskan |
 | Pengaturan | Akun, akses panel, ringkasan harian, pengguna, versi |
@@ -485,11 +485,19 @@ Database ikut dicadangkan:
 - Kata sandi database buatan Shiplite dapat diganti; aplikasinya diisi ulang dan dimulai ulang.
 - Menghapus database buatan Shiplite membuat cadangan terakhir lebih dahulu, kecuali dipilih tanpa cadangan. Cadangan itu
   dapat dipulihkan sebagai database baru.
-- Satu berkas cadangan paling besar 64 GB. PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat
-  dicadangkan.
-- Aplikasi yang terhubung ke database belum dapat dipindahkan ke ruang lain.
+- Satu berkas cadangan paling besar 64 GB. Untuk PostgreSQL 17 dan 18 di layanan lain, pengelola
+  server memasang alatnya dari panel atau dengan `sudo shiplite db tools 18`. Versi yang lebih baru belum didukung.
+- Saat aplikasi dipindahkan ke ruang lain, databasenya ikut pindah, kecuali jika aplikasi lain juga memakainya. Cadangan
+  lama tetap di penyimpanan ruang asal.
 - **Di 0.7.0-rc.2 dan 0.6, database tidak dicadangkan.** Menghapus database di 0.7.0-rc.2 juga meninggalkan database
   sebelumnya di server.
+
+Data yang sudah ada dimasukkan di tab **Impor** pada halaman database buatan Shiplite: unggah berkas `.sql`, `.sql.gz`, atau
+arsip `pg_dump` (paling besar 100 MB; berkas yang lebih besar lewat terminal), atau salin langsung dari database lain. Isi
+yang sekarang digantikan, dan yang lama disimpan 7 hari.
+
+Panel mengirim peringatan jika layanan database berhenti atau kehabisan RAM, jika koneksi satu database hampir mencapai
+batasnya, dan jika database yang dihubungkan tidak menjawab.
 
 Dari terminal (kata sandi dan alamat database tidak pernah ditulis sebagai argumen):
 
@@ -505,6 +513,8 @@ sudo shiplite db backup <nama>                cadangkan sekarang; db backups <na
 sudo shiplite db verify <nama> [latest|berkas] --key-file <berkas>    periksa cadangan
 sudo shiplite db auto-backup <nama> on|off    cadangan harian
 sudo shiplite db restore <nama> [latest|berkas] --key-file <berkas>   pulihkan (--as <nama baru>: yang sudah dihapus)
+sudo shiplite db import <nama> <berkas>       ganti isinya dengan isi berkas SQL
+sudo shiplite db copy <nama>                  ganti isinya dengan salinan dari database lain (alamatnya ditanyakan)
 sudo shiplite db previous <nama> [database]   pakai kembali database sebelumnya
 sudo shiplite db password <nama>              ganti kata sandi
 sudo shiplite db remove <nama>                cadangan terakhir, lalu hapus (--without-backup: tanpa cadangan)

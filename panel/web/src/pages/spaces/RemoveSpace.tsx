@@ -14,12 +14,13 @@ import { useJob } from "../../ui/jobs";
 /** Deletes a space with everything in it. Going without a last backup is a choice of its own. */
 export function RemoveSpaceDialog({
   space,
-  onStarted,
+  onRemoving,
   onEnded,
   onClose,
 }: {
   space: SpaceView;
-  onStarted: () => void;
+  /** Before the request, because the space can be gone before its answer comes, and `false` when it failed. */
+  onRemoving: (removing: boolean) => void;
   /** The process ended, with any result; `true` = the result has been said. */
   onEnded: (job: JobView) => unknown;
   onClose: () => void;
@@ -41,8 +42,13 @@ export function RemoveSpaceDialog({
           throw new FieldProblem("confirm", `Teks harus sama persis: ${name}`);
       }}
       run={async ({ code }) => {
-        await begin(removeSpace(id, { confirm: name, withoutBackup, code }), onEnded);
-        onStarted();
+        onRemoving(true);
+        try {
+          await begin(removeSpace(id, { confirm: name, withoutBackup, code }), onEnded);
+        } catch (error) {
+          onRemoving(false);
+          throw error;
+        }
       }}
       onClose={onClose}
     >

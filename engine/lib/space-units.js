@@ -2,7 +2,8 @@
 // Quotas of a space (lib/spaces.js). RAM, swap, CPU and processes are the limits of a systemd slice, shiplite-<id>.slice,
 // that holds every app, worker and one-off command of the space. An app joins a slice only when it starts; new limits of
 // a slice work at once. The panel app and Shiplite's own units stay in system.slice, which gets the same CPU weight as all
-// spaces together. Disk is measured with du, not locked: from 100% new work is refused, and what runs keeps running.
+// spaces together. Disk is measured with du, not locked: from 100% new work is refused, and what runs keeps running. The
+// databases that were made here for a space count too; how large they are is asked from their servers.
 import fs from "node:fs";
 import path from "node:path";
 import { isPlanned, readBackupState } from "./backup.js";
@@ -13,7 +14,7 @@ import { PANEL_NAME } from "./panel.js";
 import { appPaths, isRegistered, listAppNames, maskUserManager, protectReleases } from "./registry.js";
 import { appsOf, leftoverSpace, MIN_LIMITS, PANEL_SPACE, readSpaces, requireSpace, sliceName, sliceOf, spaceOf, spacePaths, withSpacesLock } from "./spaces.js";
 import { must, serverSize } from "./system.js";
-import { installedWorkers, SPACE_CONF, SPACE_CONF_HEADER, workerUnit, writeUnitFile, writeWorkerSpace } from "./workers.js";
+import { installedWorkers, SPACE_CONF, SPACE_CONF_HEADER, unitsOfApp, writeUnitFile, writeWorkerSpace } from "./workers.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
 /** @typedef {import("./system.js").System} System */
@@ -268,7 +269,7 @@ export function readSpaceUsage({ paths, sys }, wanted = () => true) {
     .filter(({ id }) => wanted(id))
     .map((space) => {
       const apps = appsOf(paths, space.id).filter((name) => name !== PANEL_NAME);
-      return { ...space, apps: apps.map((name) => ({ name, units: [appPaths(paths, name).unit, ...installedWorkers(paths, name).map((worker) => workerUnit(name, worker))] })) };
+      return { ...space, apps: apps.map((name) => ({ name, units: unitsOfApp(paths, name) })) };
     });
   const running = runningUnits(sys, spaces.flatMap(({ apps }) => apps.flatMap(({ units }) => units)));
   return spaces.map(({ id, limits, apps }) => {
@@ -297,11 +298,17 @@ export function readSpaceUsage({ paths, sys }, wanted = () => true) {
 /** @param {PlatformPaths} paths @param {string} id */
 const diskFile = (paths, id) => path.join(paths.spacesState, id, "disk.json");
 
-/** @param {PlatformPaths} paths @param {string} id @returns {{ diskMb: number, at: string } | null} null = not measured yet */
+/**
+ * @param {PlatformPaths} paths
+ * @param {string} id
+ * @returns {{ diskMb: number, databases: Record<string, number>, at: string } | null} diskMb: of everything; databases: bytes
+ *   by user of a database, also counted in diskMb; null = not measured yet
+ */
 function readDisk(paths, id) {
   try {
-    const { diskMb, at } = JSON.parse(fs.readFileSync(diskFile(paths, id), "utf8"));
-    return Number.isSafeInteger(diskMb) && typeof at === "string" ? { diskMb, at } : null;
+    const { diskMb, databases = {}, at } = JSON.parse(fs.readFileSync(diskFile(paths, id), "utf8"));
+    const areSizes = databases !== null && typeof databases === "object" && Object.values(databases).every((bytes) => Number.isSafeInteger(bytes));
+    return Number.isSafeInteger(diskMb) && areSizes && typeof at === "string" ? { diskMb, databases, at } : null;
   } catch {
     return null;
   }
@@ -333,19 +340,97 @@ function sizeOf(sys, folders) {
 }
 
 /**
+ * @typedef {object} DatabaseSizes
+ * @property {number} mb of all together, with those they had before
+ * @property {boolean} isComplete false = the server did not tell the size of one, so mb is too small
+ * @property {Map<string, number>} bytes by id, of the database in use; missing = unknown, or not made here
+ * @property {Record<string, number>} byUser bytes of every database that is known, by its user
+ */
+
+/** The size of a database is not known, so nobody can say what fits. The message is for people of both spaces. */
+export class UnknownSizeError extends DeployError {
+  /** @param {string} which databases */
+  constructor(which) {
+    super(
+      `ukuran database ${which} tidak dapat dibaca, jadi belum dapat dipastikan bahwa jatah disk ruang tujuan cukup. Pengelola server dapat memastikan layanan database berjalan (sudo shiplite periksa), atau menghapus jatah disk ruang tujuan untuk sementara (sudo shiplite space limit <ruang> --no-limit), lalu pindahkan sekali lagi`,
+    );
+  }
+}
+
+/** @param {Iterable<number>} sizes in bytes */
+const inMb = (sizes) => Math.ceil([...sizes].reduce((sum, bytes) => sum + bytes, 0) / MB);
+
+/**
+ * How much disk these databases use on this server. Without one that was made here no command runs.
+ * @param {Context} ctx
+ * @param {import("./databases.js").Database[]} databases
+ * @param {(user: string) => number | undefined} [lastKnown] for one of which the server does not tell the size now
+ * @returns {Promise<DatabaseSizes>}
+ */
+export async function databaseSizes(ctx, databases, lastKnown = () => undefined) {
+  const made = databases.filter(({ origin }) => origin === "created");
+  if (made.length === 0) return { mb: 0, isComplete: true, bytes: new Map(), byUser: {} };
+  // Loaded only for a space with databases.
+  const { databaseStats } = await import("./db-sql.js");
+  const kept = made.flatMap(({ connection, previous, pending }) => [...(pending === null ? [connection] : []), ...previous.map((old) => old.connection)]);
+  // Being made or removed: it may not be there, but counts when it is.
+  const others = made.flatMap(({ connection, pending, switching = null }) => [...(pending === null ? [] : [connection]), ...(switching === null ? [] : [switching])]);
+  const all = new Map([...others, ...kept].map((connection) => [connection.user, connection]));
+  const stats = databaseStats(ctx, [...all.values()]);
+  const isComplete = kept.every(({ user }) => stats.has(user));
+  const byUser = Object.fromEntries(
+    [...all.keys()].flatMap((user) => {
+      const bytes = stats.get(user)?.bytes ?? (isComplete ? undefined : lastKnown(user));
+      return bytes === undefined ? [] : [[user, bytes]];
+    }),
+  );
+  return {
+    mb: inMb(Object.values(byUser)),
+    isComplete,
+    bytes: new Map(made.flatMap(({ id, connection }) => (stats.has(connection.user) ? [/** @type {const} */ ([id, stats.get(connection.user)?.bytes ?? 0])] : []))),
+    byUser,
+  };
+}
+
+/** databaseSizes of a whole space; of a list that cannot be read, what was known. @param {Context} ctx @param {string} id @returns {Promise<DatabaseSizes>} */
+async function sizesOfSpace(ctx, id) {
+  const { paths } = ctx;
+  const known = readDisk(paths, id)?.databases ?? {};
+  // One that came along with an app was measured in the space that it left.
+  const lastKnown = (/** @type {string} */ user) => known[user] ?? readSpaces(paths).map((space) => readDisk(paths, space.id)?.databases[user]).find((bytes) => bytes !== undefined);
+  try {
+    return await databaseSizes(ctx, readDatabases(spacePaths(paths, id)), lastKnown);
+  } catch (error) {
+    if (!(error instanceof DeployError)) throw error;
+    return { mb: inMb(Object.values(known)), isComplete: false, bytes: new Map(), byUser: known };
+  }
+}
+
+/**
  * Measure the disk use of a space and store it. Takes a second or more, so never while a page waits for the answer.
  * @param {Context} ctx
  * @param {string} id
  */
-export async function measureDisk({ paths, sys }, id) {
+export async function measureDisk(ctx, id) {
+  await measure(ctx, id);
+}
+
+/** @param {Context} ctx @param {string} id @returns {Promise<DatabaseSizes>} of the databases in it */
+async function measure(ctx, id) {
+  const { paths, sys } = ctx;
   requireSpace(paths, id);
-  const diskMb = sizeOf(sys, foldersOf(paths, id));
+  const folders = sizeOf(sys, foldersOf(paths, id));
+  const databases = await sizesOfSpace(ctx, id);
+  // A service that is down for a moment makes no room.
+  if (!databases.isComplete) sys.log("! Ukuran sebagian database tidak dapat dibaca, jadi untuk database itu dipakai angka terakhir yang diketahui");
   requireSpace(paths, id); // removed meanwhile
+  const { mb, byUser } = databases;
   const file = diskFile(paths, id);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify({ diskMb, at: sys.now().toISOString() })}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, `${JSON.stringify({ diskMb: folders + mb, ...(Object.keys(byUser).length > 0 && { databases: byUser }), at: sys.now().toISOString() })}\n`, { mode: 0o600 });
   fs.renameSync(tmp, file);
+  return databases;
 }
 
 /**
@@ -363,20 +448,23 @@ export async function remeasureDisk(ctx, id) {
 }
 
 /**
- * Does an app of another space fit in the disk quota of this one? The app is measured now.
+ * Does an app of another space fit in the disk quota of this one, with its databases? The app is measured now.
  * @param {Context} ctx
  * @param {string} id
  * @param {string} app
- * @param {{ fresh: boolean }} opts fresh: measure the space too, else its last measurement counts (never measured = empty)
+ * @param {{ fresh: boolean, databases: DatabaseSizes }} opts fresh: measure the space too, else its last measurement counts (never measured = empty)
  * @returns {Promise<boolean>}
+ * @throws {UnknownSizeError}
  * @throws {DeployError} one of them cannot be measured
  */
-export async function fitsDisk(ctx, id, app, { fresh }) {
+export async function fitsDisk(ctx, id, app, { fresh, databases }) {
   const { paths, sys } = ctx;
   const allowed = diskLimit(paths, id);
   if (allowed === undefined) return true;
-  if (fresh) await measureDisk(ctx, id);
-  return (readDisk(paths, id)?.diskMb ?? 0) + sizeOf(sys, [appPaths(paths, app).dir]) <= allowed;
+  // Also of those that are there already: what is only known from before may have grown.
+  if (!databases.isComplete) throw new UnknownSizeError("aplikasi ini");
+  if (!(await (fresh ? measure(ctx, id) : sizesOfSpace(ctx, id))).isComplete) throw new UnknownSizeError("di ruang tujuan");
+  return (readDisk(paths, id)?.diskMb ?? 0) + sizeOf(sys, [appPaths(paths, app).dir]) + databases.mb <= allowed;
 }
 
 /** @param {number} ms */
@@ -395,16 +483,45 @@ function diskLimit(paths, id) {
 }
 
 /**
+ * What the databases of before, which stay for some days, take of the quota. Nobody can remove them sooner.
+ * @param {Context} ctx
+ * @param {string} id
+ * @param {Record<string, number>} bytes of the last measurement, by user
+ * @returns {string | null} null = nothing, or the list cannot be read
+ */
+function previousUse({ paths, sys }, id, bytes) {
+  let databases;
+  try {
+    databases = readDatabases(spacePaths(paths, id));
+  } catch (error) {
+    if (error instanceof DeployError) return null;
+    throw error;
+  }
+  const previous = databases.filter(({ origin }) => origin === "created").flatMap((database) => database.previous).filter(({ connection }) => (bytes[connection.user] ?? 0) > 0);
+  if (previous.length === 0) return null;
+  const mb = inMb(new Map(previous.map(({ connection }) => [connection.user, bytes[connection.user] ?? 0])).values());
+  const next = previous.map(({ until }) => Date.parse(until)).filter((until) => until > sys.now().getTime()).sort((a, b) => a - b)[0];
+  // One that is past its time goes tonight, unless an app still has its variables.
+  const when = next === undefined ? "yang dihapus otomatis malam hari jika tidak ada aplikasi yang memakainya lagi" : `yang berikutnya dihapus otomatis setelah ${new Date(next).toISOString().slice(0, 10)}`;
+  return `${mb} MB di antaranya dipakai database sebelumnya, ${when}`;
+}
+
+/**
  * Why there is no room for new work, by the last measurement; null = there is. A space that was never measured has room.
  * @param {Context} ctx
  * @param {string} id
  */
-function diskProblem({ paths, sys }, id) {
+function diskProblem(ctx, id) {
+  const { paths, sys } = ctx;
   const allowed = diskLimit(paths, id);
   const disk = readDisk(paths, id);
   if (allowed === undefined || disk === null || disk.diskMb < allowed) return null;
   const age = ago(sys.now().getTime() - Date.parse(disk.at));
-  return `jatah disk habis: terpakai ${disk.diskMb} MB dari jatah ${allowed} MB (diukur ${age}). Hapus aplikasi beserta datanya atau berkas lama di folder data aplikasi, atau minta pengelola server menambah jatah, lalu coba lagi`;
+  const used = `jatah disk habis: terpakai ${disk.diskMb} MB dari jatah ${allowed} MB (diukur ${age})`;
+  const what = `aplikasi beserta datanya${Object.keys(disk.databases).length > 0 ? ", database yang tidak dipakai lagi," : ""} atau berkas lama di folder data aplikasi`;
+  const previous = previousUse(ctx, id, disk.databases);
+  if (previous === null) return `${used}. Hapus ${what}, atau minta pengelola server menambah jatah, lalu coba lagi`;
+  return `${used}. ${previous}. Sementara itu, pengelola server dapat menambah jatah. Anda juga dapat menghapus ${what}, lalu coba lagi`;
 }
 
 /**
@@ -434,6 +551,21 @@ export function measureSoon(ctx, id) {
     // reported below
   }
   if (!started) ctx.sys.log("! Pemakaian disk tidak dapat diukur sekarang; diukur lagi malam nanti");
+}
+
+/**
+ * After a change of a database that was made here: measureSoon, but only when somebody looks at the use of this space.
+ * @param {Context} ctx
+ * @param {string} id
+ */
+export function measureAfterDatabase(ctx, id) {
+  let isWatched = true;
+  try {
+    isWatched = diskLimit(ctx.paths, id) !== undefined || readDisk(ctx.paths, id) !== null;
+  } catch {
+    // The change itself worked; measureSoon reports what is wrong.
+  }
+  if (isWatched) measureSoon(ctx, id);
 }
 
 /**

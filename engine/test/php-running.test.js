@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { unitsWithOldPhp } from "../lib/php-running.js";
 import { appPaths } from "../lib/registry.js";
-import { createTestEnv, fakeProcesses, fakeSystem } from "./helpers.js";
+import { createTestEnv, fakeProcesses, fakeSystem, nodeManifest } from "./helpers.js";
 
 /** @type {ReturnType<typeof createTestEnv>} */
 let env;
@@ -60,6 +60,22 @@ describe("unitsWithOldPhp", () => {
     processes.set("app@toko.service", [{ exe: `${FPM} (deleted)` }]);
     fs.rmSync(path.join(env.root, "proc"), { recursive: true });
     assert.deepEqual(old(), []);
+  });
+
+  it("does not ask for the service of a static site: it has none, and systemd writes a line each time somebody asks", () => {
+    addApp("portfolio");
+    addApp("toko");
+    for (const [name, manifest] of Object.entries({ portfolio: { name: "portfolio", type: "static", domains: ["portfolio.example.com"], package: ["dist"], root: "dist" }, toko: nodeManifest("toko") })) {
+      fs.mkdirSync(appPaths(env.paths, name).current, { recursive: true });
+      fs.writeFileSync(path.join(appPaths(env.paths, name).current, "deploy.json"), JSON.stringify(manifest));
+    }
+    const fake = fakeSystem({ runHook: processes.runHook });
+    unitsWithOldPhp({ paths: env.paths, sys: fake.sys });
+    assert.deepEqual(fake.calls, ["systemctl show -p Id -p ControlGroup app@toko.service"]);
+    fs.rmSync(appPaths(env.paths, "toko").dir, { recursive: true });
+    const only = fakeSystem();
+    assert.deepEqual(unitsWithOldPhp({ paths: env.paths, sys: only.sys }), []);
+    assert.deepEqual(only.calls, []);
   });
 
   it("asks nothing without apps, and says so when systemd gives no answer", () => {

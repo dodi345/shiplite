@@ -127,9 +127,14 @@ export function ServicesCard({
   );
 }
 
+export const useServices = () => useLive(getDatabaseOverview, 60_000);
+
 /** On the page about the server: only what is there, so nothing on a server without databases. */
-export function ServerDatabases() {
-  const { data, error, reload } = useLive(getDatabaseOverview, 60_000);
+export function ServerDatabases({
+  overview: { data, error, reload },
+}: {
+  overview: ReturnType<typeof useServices>;
+}) {
   const there = data?.services.filter(({ state }) => state === "ours" || state === "existing");
   if (error !== null && !data)
     return (

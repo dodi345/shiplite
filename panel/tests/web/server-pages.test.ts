@@ -127,6 +127,31 @@ it("RAM aplikasi yang tercatat lebih besar daripada yang terpakai: sistem tidak 
   expect(parts.map(({ bytes }) => bytes)).toEqual([150, 0, 850]);
 });
 
+it("RAM: database services have their own colour and are not counted as the system", () => {
+  const services = [
+    { engine: "mariadb" as const, memoryBytes: 90 },
+    { engine: "postgres" as const, memoryBytes: 150 },
+  ];
+  const parts = ramParts(
+    { totalBytes: 1000, availableBytes: 400 },
+    [{ name: "toko", unit: { memoryBytes: 100 } }],
+    "Sistem",
+    services,
+  );
+  expect(parts.map(({ key, label, bytes, slot }) => [key, label, bytes, slot])).toEqual([
+    ["db:postgres", "PostgreSQL", 150, "postgres"],
+    ["app:toko", "toko", 100, 1],
+    ["db:mariadb", "MariaDB", 90, "mariadb"],
+    ["system", "Sistem", 260, null],
+    ["free", "Tersedia", 400, null],
+  ]);
+  // Not running or not known: not a part.
+  const none = ramParts({ totalBytes: 10, availableBytes: 5 }, [], "Sistem", [
+    { engine: "postgres", memoryBytes: null },
+  ]);
+  expect(none.map(({ key }) => key)).toEqual(["system", "free"]);
+});
+
 // ---- Runtime ----------------------------------------------------------------------------------
 
 const runtime = (extra: Partial<Runtime>): Runtime => ({

@@ -363,6 +363,21 @@ export function freeName(wanted: string, databases: DatabaseView[]): string {
   return name;
 }
 
+/** For questions that can be answered out of order: false = a later question was answered already. */
+export function newestFirst(): () => () => boolean {
+  let asked = 0;
+  let answered = 0;
+  return () => {
+    asked += 1;
+    const mine = asked;
+    return () => {
+      if (mine < answered) return false;
+      answered = mine;
+      return true;
+    };
+  };
+}
+
 /** `real` is the name that the server would use now. true = it is neither the typed one nor the one the user was shown. */
 export const nameTaken = (typed: string, shown: string | null, real: string): boolean =>
   real !== typed && real !== shown;

@@ -11,6 +11,7 @@ import type { Config } from "../src/config.js";
 import { CLOSED_DOORS, createDoorsReader, type Doors } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
 import type { PanelDeps } from "../src/http/context.js";
+import { createUploads } from "../src/http/uploads.js";
 import { createMonitorStore, type MonitorStore } from "../src/monitor/store.js";
 import { openStore, type Store, type User } from "../src/store.js";
 import { createTunnelReader, type TunnelStatus } from "../src/tunnel.js";
@@ -29,6 +30,7 @@ const config: Config = {
   host: "127.0.0.1",
   port: 4600,
   databasePath: ":memory:",
+  uploadsPath: "/tmp/tidak-dipakai",
   agentSocket: "/tmp/x.sock",
   doorsFile: "/tmp/doors.json",
   devOrigin: null,
@@ -68,6 +70,7 @@ function makeApp(overrides: Partial<PanelDeps> = {}) {
   return createApp({
     config,
     store,
+    uploads: createUploads({ dir: "/tmp/tidak-dipakai", now: () => now }),
     agent,
     doors: () => doors,
     tunnel: createTunnelReader({

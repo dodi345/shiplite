@@ -94,6 +94,17 @@ export function installedWorkers(paths, name) {
     .sort();
 }
 
+/**
+ * The units of an app that can run: its service before its workers. A static site has no service, and systemd writes a line
+ * to its journal each time somebody asks for one without a program. An app whose manifest cannot be read counts as a service.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ */
+export function unitsOfApp(paths, name) {
+  const manifest = readActiveManifest(paths, name);
+  return [...(manifest !== null && !isService(manifest) ? [] : [appPaths(paths, name).unit]), ...installedWorkers(paths, name).map((worker) => workerUnit(name, worker))];
+}
+
 /** For the units of an app that uses a database. */
 const DATABASE_CONF = "30-database.conf";
 const DATABASE_CONF_TEXT = `# Shiplite: dibuat otomatis selama aplikasi tertaut ke database. Jangan diedit manual.

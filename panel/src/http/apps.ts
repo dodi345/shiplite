@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type AgentApp, isServiceType } from "../agent.js";
+import { type AgentApp, appCertificatesSchema, isServiceType } from "../agent.js";
 import {
   appNameOf,
   BAD_APP_NAME,
@@ -214,6 +214,13 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);
     return c.json(await withHealth(deps, await agentCall<AppSummary>(c, { op: "status", name })));
+  });
+
+  route(app, "app", "GET", "/api/apps/:name/certificates", async (c) => {
+    const name = appNameOf(c.req.param("name"));
+    if (!name) return c.json({ error: BAD_APP_NAME }, 400);
+    const answer = await agentCall(c, { op: "app-certificates", name });
+    return c.json(parseAnswer(appCertificatesSchema, answer));
   });
 
   route(app, "app", "GET", "/api/apps/:name/logs", async (c) => {

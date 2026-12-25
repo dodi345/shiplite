@@ -1,3 +1,5 @@
+import { spaceOption } from "./commands";
+
 // Kunci cadangan di peramban (WebCrypto). Kunci privat pemilik hanya dipakai di sini: yang dikirim ke server adalah
 // kunci untuk satu berkas. Hitungannya sama dengan engine/lib/backup-crypto.js (X25519 + HKDF-SHA256) dan formatnya
 // beku; tests/web/backup-key.test.ts mencocokkan keduanya. Pesan kesalahan tidak pernah memuat isi kunci.
@@ -194,6 +196,4 @@ export function keyFileName(publicKey: string, date: string, space: string | nul
 
 /** How the storage of a space is set up without a browser; null = this user cannot, because it takes the terminal. */
 export const setupCommand = (role: "manager" | "member", space: string): string | null =>
-  role === "manager"
-    ? `sudo shiplite backup-setup${space === "main" ? "" : ` --space ${space}`}`
-    : null;
+  role === "manager" ? `sudo shiplite backup-setup${spaceOption(space)}` : null;

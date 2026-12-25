@@ -1304,16 +1304,29 @@ async function readPrivateKey(ctx, keyFile) {
   return (await (ctx.readSecret ?? readSecretLine)("Kunci privat backup spb-priv-… (tidak tampil): ")).trim();
 }
 
+/**
+ * One line of a stdin that is not a terminal, and nothing behind it: a command can ask twice (an address, then a name).
+ * @returns {string} "" at the end
+ */
+export function pipedLine() {
+  const bytes = [];
+  const one = Buffer.alloc(1);
+  for (;;) {
+    try {
+      if (fs.readSync(0, one) === 0 || one[0] === 10) break;
+      bytes.push(one[0] ?? 0);
+    } catch (error) {
+      // Of a program that writes later, when it made the pipe that way.
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EAGAIN") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  return Buffer.from(bytes).toString("utf8").replace(/\r$/, "");
+}
+
 /** Nilai dari stdin. Di terminal: diketik tanpa tampil. */
 async function readSecretLine(prompt = "Nilai (tidak tampil): ") {
-  if (!process.stdin.isTTY) {
-    const rl = createInterface({ input: process.stdin, terminal: false });
-    for await (const line of rl) {
-      rl.close();
-      return line.replace(/\r$/, "");
-    }
-    return "";
-  }
+  if (!process.stdin.isTTY) return pipedLine();
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
   const write = process.stdout.write.bind(process.stdout);
   let muted = false;
@@ -1332,6 +1345,7 @@ async function readSecretLine(prompt = "Nilai (tidak tampil): ") {
 }
 
 async function askLine() {
+  if (!process.stdin.isTTY) return pipedLine();
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     return await rl.question("> ");

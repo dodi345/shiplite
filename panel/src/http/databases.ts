@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AgentRequest } from "../agent.js";
+import { AgentError, type AgentRequest, NoAnswer } from "../agent.js";
 import { ENV_KEY_RE, restartText } from "./apps.js";
 import {
   codeOf,
@@ -8,6 +8,7 @@ import {
   NO_APP,
   type PanelApp,
   type PanelContext,
+  type PanelDeps,
   parseAnswer,
   Refused,
   readBody,
@@ -16,20 +17,26 @@ import {
 } from "./context.js";
 import { fileKeySchema } from "./infra.js";
 import { route } from "./scopes.js";
+import { createShare } from "./share.js";
+import { GONE, UPLOAD_RE, UploadProblem } from "./uploads.js";
 
 // Databases. The engine owns the list and the passwords; the panel stores nothing of them. A password in a request goes to
 // the agent only (context.ts hides it in error texts), and the one answer that has a password is that of `db-reveal`.
 
+/** The route of an upload (app.ts): the only one that takes a file. */
+export const UPLOAD_PATH = /^\/api\/databases\/[^/]+\/import\/upload$/;
 const DATABASE_ID_RE = /^d[a-z0-9]{8}$/;
 /** One text for a database that does not exist and one of another space. */
 export const NO_DATABASE = "Database tidak ditemukan.";
 /** A test holds one of the 16 connections of the agent for up to about 18 seconds. */
 const MAX_TESTS = 4;
 const TESTS_BUSY = "Masih ada tes koneksi yang berjalan. Coba lagi sebentar lagi.";
+const TOOLS_UNKNOWN = "Alat database di server belum dapat diperiksa. Coba lagi nanti.";
 const BAD_ENGINE = "Jenis database tidak valid.";
 const BAD_REQUEST = "Isian database tidak valid.";
 const BAD_BACKUP = "Berkas cadangan atau kuncinya tidak valid.";
 const NO_PREVIOUS = "Database sebelumnya itu tidak ada.";
+const NOT_CREATED = "Impor hanya untuk database yang dibuat Shiplite di server ini.";
 const BAD_VARIABLES =
   "Variabel database tidak valid. Nama variabel hanya boleh berisi huruf, angka, dan _, serta tidak diawali angka.";
 
@@ -101,6 +108,17 @@ const updateSchema = z
   .refine(({ name, backup }) => name !== undefined || backup !== undefined);
 const limitSchema = z.object({ limit: z.number().int().min(1).max(40) });
 const toolSchema = z.object({ tool: z.enum(["postgresql-client-16", "mariadb-client"]) });
+/** Client programs for a PostgreSQL server that is newer than the one of Ubuntu. */
+const newerToolSchema = z.object({ version: z.union([z.literal(17), z.literal(18)]) });
+/** Part of `db-overview`; an older engine does not have it. */
+const newerToolsSchema = z.object({
+  tools: z.object({ "17": z.boolean(), "18": z.boolean() }).optional(),
+});
+const NEWER_TOOLS_MS = 3_000;
+const importSchema = z.union([
+  z.object({ upload: z.string().regex(UPLOAD_RE), connection: z.undefined().optional() }),
+  z.object({ connection: connectionSchema, upload: z.undefined().optional() }),
+]);
 const installSchema = z.object({ consent: z.boolean() });
 const removeSchema = z.object({ name: z.string(), withoutBackup: z.boolean() });
 const verifySchema = z.object({ key: z.string(), fileKey: fileKeySchema });
@@ -201,6 +219,7 @@ export const overviewSchema = z.object({
     z.object({
       ...serviceShape,
       memoryMb: z.number().nullable(),
+      memoryBytes: z.number().nullable().optional(),
       databases: z.number(),
       estimate: z
         .object({ availableMb: z.number(), afterMb: z.number(), needsConsent: z.boolean() })
@@ -208,6 +227,8 @@ export const overviewSchema = z.object({
     }),
   ),
   databases: z.array(managedDatabaseSchema.extend({ space: z.string() })),
+  /** Are the client programs of these newer versions of PostgreSQL installed? */
+  ...newerToolsSchema.shape,
   /** Ids of the spaces whose databases are missing above. */
   unreadable: z.array(z.string()).optional(),
 });
@@ -248,7 +269,9 @@ const backupHeaderSchema = z.object({ header: z.string() });
 /** `note` = what stays on the server although it is forgotten. */
 export const forgottenSchema = z.object({ ok: z.literal(true), note: z.string().optional() });
 
-export function mountDatabases(app: PanelApp, tools: Tools): void {
+export function mountDatabases(app: PanelApp, deps: PanelDeps, tools: Tools): void {
+  const { agent, now, uploads } = deps;
+  const log = deps.log ?? ((message: string) => console.log(`[panel] ${message}`));
   const { audit, agentCall, editableApp, refuseCode, refuseLocked, startJob } = tools;
 
   /**
@@ -416,12 +439,41 @@ export function mountDatabases(app: PanelApp, tools: Tools): void {
     return runTest(c, { op: "db-test", connection: parsed.data.connection });
   });
 
+  /** Asked by the panel itself: the engine tells this only with matters of the server, and of those nothing else goes out. */
+  const readNewerTools = async () => {
+    try {
+      const answer = await agent.call({ op: "db-overview", spaces: "*", actor: "panel" });
+      return parseAnswer(newerToolsSchema, answer).tools ?? {};
+    } catch (error) {
+      // Its text can be about another space.
+      log(`newer database tools: ${error instanceof Error ? error.message : String(error)}`);
+      throw new AgentError(TOOLS_UNKNOWN);
+    }
+  };
+  const newerTools = createShare<object>({ keepMs: NEWER_TOOLS_MS, now });
+  // Which tools for a newer PostgreSQL are there, for whoever wants to import from one.
+  route(app, "space", "GET", "/api/databases/tools", async (c) =>
+    c.json(await newerTools.read("tools", readNewerTools)),
+  );
+
   route(app, "space", "POST", "/api/databases/tools", async (c) => {
-    const parsed = toolSchema.safeParse(await readBody(c));
+    const body = await readBody(c);
+    const parsed = toolSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: "Alat database tidak valid." }, 400);
     const { tool } = parsed.data;
     const job = { type: "db-tools", args: { tool } };
     return c.json({ job: await startJob(c, { target: tool }, job) });
+  });
+
+  // Other packages than those of Ubuntu: a change of the server.
+  route(app, "manager", "POST", "/api/databases/tools/newer", async (c) => {
+    const body = await readBody(c);
+    const parsed = newerToolSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: "Versi alat database tidak valid." }, 400);
+    const target = `PostgreSQL ${parsed.data.version}`;
+    const denied = refuseCode(c, "db-tools", target, codeOf(body));
+    if (denied) return denied;
+    return c.json({ job: await startJob(c, { target }, { type: "db-tools", args: parsed.data }) });
   });
 
   route(app, "manager", "POST", "/api/databases/services/:engine/install", async (c) => {
@@ -591,6 +643,60 @@ export function mountDatabases(app: PanelApp, tools: Tools): void {
     const secrets = { fileKey, ...(connection === undefined ? {} : { connection }) };
     const job = { type: "db-restore", args, ...secrets };
     return startDatabaseJob(c, { target: name, detail: key }, job);
+  });
+
+  /** An import replaces the database, which only works for one that is made here. */
+  const viewCreated = async (c: PanelContext, id: string) => {
+    const database = await view(c, id);
+    if (database.origin !== "created") throw new Refused(409, NOT_CREATED);
+    return database;
+  };
+  /** The engine said no, so no job runs. Any other error leaves that open. */
+  const isRefusal = (error: unknown) =>
+    error instanceof Refused || (error instanceof AgentError && !(error instanceof NoAnswer));
+  const told = (c: PanelContext, error: unknown) => {
+    if (!(error instanceof UploadProblem)) throw error;
+    return c.json({ error: error.message }, error.status);
+  };
+
+  route(app, "space", "POST", "/api/databases/:id/import/upload", async (c) => {
+    const id = idOf(c);
+    await viewCreated(c, id);
+    const length = c.req.header("content-length");
+    const body = c.req.raw.body as Parameters<typeof uploads.receive>[2];
+    try {
+      const size = length === undefined ? null : Number(length);
+      const place = { space: c.get("space"), database: id };
+      return c.json(await uploads.receive(c.get("user").id, place, body, size, c.req.raw.signal));
+    } catch (error) {
+      // Nobody waits for an answer.
+      if (c.req.raw.signal.aborted) return c.body(null, 499 as 400);
+      return told(c, error);
+    }
+  });
+
+  route(app, "space", "POST", "/api/databases/:id/import", async (c) => {
+    const id = idOf(c);
+    const body = await readBody(c);
+    const parsed = importSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: BAD_REQUEST }, 400);
+    const { upload, connection } = parsed.data;
+    const { name } = await viewCreated(c, id);
+    if (upload !== undefined && !uploads.has(c.get("user").id, id, upload))
+      return c.json({ error: GONE }, 400);
+    const denied = refuseCode(c, "db-import", name, codeOf(body));
+    if (denied) return denied;
+    if (upload === undefined) {
+      const entry = { target: name, detail: "dari database lain" };
+      return startDatabaseJob(c, entry, { type: "db-import", args: { id }, connection });
+    }
+    const entry = { target: name, detail: "dari berkas SQL" };
+    const job = { type: "db-import", args: { id, upload } };
+    try {
+      return await uploads.give(upload, () => startDatabaseJob(c, entry, job), isRefusal);
+    } catch (error) {
+      return told(c, error);
+    }
   });
 
   route(app, "space", "POST", "/api/databases/:id/previous", async (c) => {

@@ -2,13 +2,15 @@
 // Which databases Shiplite has already, over all spaces. Two records of one database are dangerous: removing the first drops
 // what the second one uses. So a new record or a restore never gets one that is known, and nothing that another record
 // can log in to is dropped.
+import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { lookup } from "node:dns/promises";
-import { readDatabases } from "./databases.js";
+import { connectionsOf, readDatabases } from "./databases.js";
 import { testConnection } from "./db-probe.js";
 import { DeployError } from "./errors.js";
-import { connectionSpace, readSpaces, spacePaths } from "./spaces.js";
+import { appPaths, listAppNames } from "./registry.js";
+import { appsHere, connectionSpace, readSpaces, spacePaths } from "./spaces.js";
 
 /** @typedef {import("./databases.js").Connection} Connection */
 /** @typedef {import("./databases.js").Database} Database */
@@ -52,17 +54,20 @@ export const isSameTarget = (a, b) => sameButHost(a, b) && (plainHost(a.host) ==
 /** Does `other` name the user of the database `made` here? Its server can have a name that only DNS knows, or a public address; the random user is the same. @param {Connection} made @param {Connection} other */
 const isSameUser = (made, other) => sameButHost(made, other) && made.user === other.user && (isLocal(other.host) || MADE_USER_RE.test(made.user));
 
-/** Every database that a record has, had, or is getting. @param {Database} database @returns {Connection[]} */
-function connectionsOf({ connection, previous, pending, switching = null }) {
-  const { back } = switching ?? {};
-  return [connection, ...previous.map((old) => old.connection), ...[pending, switching].filter((other) => other !== null), ...(back === undefined ? [] : [back.connection, ...back.previous.map((old) => old.connection)])];
-}
-
 /**
  * @param {Context} ctx
  * @returns {{ records: { space: string, database: Database }[], isComplete: boolean }} of every space
  */
 function allRecords(ctx) {
+  const before = recordsNow(ctx);
+  const now = recordsNow(ctx);
+  // One that moved to a space that was read already, before the space it left was read: missing in one round, not in two.
+  const missed = before.records.filter(({ database }) => !now.records.some((record) => record.database.id === database.id));
+  return { records: [...now.records, ...missed], isComplete: before.isComplete && now.isComplete };
+}
+
+/** @param {Context} ctx @returns {ReturnType<typeof allRecords>} */
+function recordsNow(ctx) {
   let isComplete = true;
   const records = readSpaces(ctx.paths).flatMap(({ id: space }) => {
     try {
@@ -151,6 +156,67 @@ const inUse = (database) =>
  */
 const withoutLeaving = (records, leaving) => records.filter(({ space, database }) => space !== leaving || database.origin === "created");
 
+/** Those that the user of this connection has, or had until a change that was cut off. @param {{ database: Database }[]} records @param {Connection} connection made here */
+function passwordsOf(records, connection) {
+  const own = records.filter(({ database }) => database.origin === "created").flatMap(({ database }) => connectionsOf(database));
+  return new Set([connection, ...own.filter((other) => isSameUser(connection, other))].map(({ password }) => password));
+}
+
+/**
+ * Apps on this server that may use a database made here: linked, or with what they kept when they were unlinked. One whose
+ * variables cannot be read may be one. An app can move to another space and still use what stayed behind.
+ * In its own space the name of the user is enough. In another one the password has to be there too: every user of PostgreSQL
+ * can read the names of users, and nobody must be able to keep others from removing their database by writing one down.
+ * @param {Context} ctx in the space of the database
+ * @param {Connection} connection
+ * @returns {{ here: string[], elsewhere: string[] }} elsewhere: in another space, or in one that cannot be determined. Their
+ *   names are for the journal only
+ */
+export function usersOnServer(ctx, connection) {
+  const { paths } = ctx;
+  /** @type {Set<string> | undefined} */
+  let passwords;
+  /** @type {{ app: string, hasPassword: boolean }[]} */
+  const found = [];
+  for (const app of listAppNames(paths)) {
+    try {
+      const text = fs.readFileSync(appPaths(paths, app).env, "utf8");
+      if (!text.includes(connection.user)) continue;
+      passwords ??= passwordsOf(allRecords(ctx).records, connection);
+      found.push({ app, hasPassword: [...passwords].some((password) => text.includes(password)) });
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") found.push({ app, hasPassword: true });
+    }
+  }
+  if (found.length === 0) return { here: [], elsewhere: [] };
+  const own = appsHere(paths);
+  return {
+    here: found.filter(({ app }) => own.includes(app)).map(({ app }) => app),
+    elsewhere: found.filter(({ app, hasPassword }) => hasPassword && !own.includes(app)).map(({ app }) => app),
+  };
+}
+
+/** Which apps, for people of the space: those of another one have no name. @param {ReturnType<typeof usersOnServer>} users */
+export const usersText = ({ here, elsewhere }) => [...(here.length > 0 ? [`aplikasi ${here.join(", ")}`] : []), ...(elsewhere.length > 0 ? ["aplikasi lain di server ini"] : [])].join(" dan ");
+
+/** The names that usersText leaves out. @param {Context} ctx @param {Connection} connection @param {string[]} apps */
+export const journalUsers = ({ sys }, { database }, apps) =>
+  void sys.run("logger", ["-t", "shiplite"], { input: `[database] ${database} dipakai aplikasi ruang lain, atau variabelnya tidak dapat dibaca: ${apps.join(", ")}\n` });
+
+/**
+ * Refuse to drop a database that an app of another space may use. In every drop (dropDatabase); about the apps of its own
+ * space the caller decides.
+ * @param {Context} ctx in the space of the database
+ * @param {Connection} connection made here
+ * @throws {DeployError}
+ */
+export function refuseUsedElsewhere(ctx, connection) {
+  const { elsewhere } = usersOnServer(ctx, connection);
+  if (elsewhere.length === 0) return;
+  journalUsers(ctx, connection, elsewhere);
+  throw new DeployError(`database "${connection.database}" masih dipakai aplikasi lain di server ini yang tidak berada di ruang ini, atau variabel aplikasi itu tidak dapat dibaca, jadi tidak dihapus; minta pengelola server memeriksanya`);
+}
+
 /** Records that are not the one of a database made here. @param {{ database: Database }[]} records @param {(connection: Connection) => boolean} isIt */
 function strangers(records, isIt) {
   const found = records.filter(({ database }) => connectionsOf(database).some(isIt));
@@ -169,8 +235,7 @@ function strangers(records, isIt) {
  */
 export function refuseShared(ctx, connection, leaving) {
   const { records, isComplete } = allRecords(ctx);
-  const own = records.filter(({ database }) => database.origin === "created").flatMap(({ database }) => connectionsOf(database));
-  const passwords = new Set([connection, ...own.filter((other) => isSameUser(connection, other))].map(({ password }) => password));
+  const passwords = passwordsOf(records, connection);
   const isSameLogin = (/** @type {Connection} */ other) => isSameUser(connection, other) && passwords.has(other.password);
   if (strangers(withoutLeaving(records, leaving), isSameLogin).length > 0) throw inUse(connection.database);
   if (!isComplete) throw new DeployError(`tidak dapat dipastikan bahwa database "${connection.database}" tidak dipakai lewat koneksi lain, karena ada daftar database di server ini yang tidak dapat dibaca; minta pengelola server memeriksanya`);

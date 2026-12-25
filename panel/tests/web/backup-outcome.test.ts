@@ -31,9 +31,9 @@ describe("answerLost", () => {
   });
 
   it("panel yang kehilangan agent tidak mengetahui hasilnya: semua pesan di src/agent.ts", () => {
-    const texts = [...source("panel/src/agent.ts").matchAll(/new AgentError\("([^"]+)"\)/g)].map(
-      ([, text]) => text as string,
-    );
+    const texts = [
+      ...source("panel/src/agent.ts").matchAll(/new (?:AgentError|NoAnswer)\("([^"]+)"\)/g),
+    ].map(([, text]) => text as string);
     expect(texts.length).toBeGreaterThanOrEqual(4);
     for (const text of texts) expect(answerLost(new ApiError(424, text)), text).toBe(true);
     // Kesalahan tak terduga di panel: permintaannya bisa saja sudah diteruskan.

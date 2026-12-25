@@ -1,16 +1,20 @@
 // @ts-check
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
+  cleanTools,
   clientTools,
   installEstimate,
   installService,
   installTools,
+  newerTools,
   removeService,
   serviceDetails,
   services,
+  toolProblem,
 } from "../lib/db-service.js";
 import { handleRequest } from "../lib/agent.js";
 import { createDatabase } from "../lib/db-sql.js";
@@ -38,6 +42,7 @@ function meminfo(totalMb, availableMb) {
 }
 
 const pgFile = () => path.join(env.root, "etc", "postgresql", "16", "main", "conf.d", "shiplite.conf");
+const dropIn = () => path.join(env.paths.systemdDir, "postgresql@16-main.service.d", "10-shiplite.conf");
 const mariaFile = () => path.join(env.root, "etc", "mysql", "mariadb.conf.d", "90-shiplite.cnf");
 const dataDir = () => path.join(env.root, "var", "lib", "mysql");
 const ok = (/** @type {string} */ stdout = "") => ({ status: 0, stdout, stderr: "" });
@@ -196,6 +201,7 @@ describe("services", () => {
     const scene = server({ installed: { "postgresql-16": "16.10" } });
     const [postgres, mariadb] = serviceDetails(scene.ctx);
     assert.equal(postgres?.estimate, null);
+    assert.deepEqual([postgres, mariadb].map((service) => service?.memoryBytes), [50 * 1024 ** 2, null]);
     assert.deepEqual(mariadb?.estimate, { availableMb: 1200, afterMb: 1103, needsConsent: false });
   });
 });
@@ -233,6 +239,45 @@ describe("installService", () => {
     assert.equal(fs.statSync(pgFile()).mode & 0o777, 0o644);
     assert.ok(scene.fake.calls.some((call) => call.startsWith("runuser -u postgres -- psql")));
     assert.equal(find(scene, "postgres")?.state, "ours");
+  });
+
+  it("PostgreSQL gets a drop-in with which it survives an OOM kill, before it starts; it goes away with the service", async () => {
+    const scene = server();
+    await installService(scene.ctx, "postgres", { consent: false });
+    assert.equal(fs.readFileSync(dropIn(), "utf8"), fs.readFileSync(new URL("../templates/postgresql-shiplite.conf", import.meta.url), "utf8"));
+    assert.equal(fs.statSync(dropIn()).mode & 0o777, 0o644);
+    // A limit of starts would also count the restarts of the owner, and leave the databases of all spaces down.
+    assert.doesNotMatch(fs.readFileSync(dropIn(), "utf8"), /^StartLimit/m);
+    const { calls } = scene.fake;
+    assert.deepEqual(calls.filter((call) => /^systemctl (daemon-reload|restart)/.test(call)), ["systemctl daemon-reload", "systemctl restart postgresql@16-main.service"]);
+    calls.length = 0;
+    // The settings file says whose service it is, so it goes last.
+    let last = false;
+    const rmSync = fs.rmSync;
+    mock.method(fs, "rmSync", (/** @type {string} */ file, /** @type {fs.RmOptions} */ options) => {
+      if (file === pgFile()) last = !fs.existsSync(dropIn());
+      rmSync(file, options);
+    });
+    await removeService(scene.ctx, "postgres").finally(() => mock.restoreAll());
+    assert.ok(last);
+    assert.equal(fs.existsSync(path.dirname(dropIn())), false);
+    assert.ok(calls.includes("systemctl daemon-reload"));
+  });
+
+  it("the drop-in stays when the owner has put another file beside it, and a service of the owner gets none", async () => {
+    const scene = server();
+    await installService(scene.ctx, "postgres", { consent: false });
+    const own = path.join(path.dirname(dropIn()), "own.conf");
+    fs.writeFileSync(own, "");
+    await removeService(scene.ctx, "postgres");
+    assert.deepEqual([fs.existsSync(dropIn()), fs.existsSync(own)], [false, true]);
+    fs.rmSync(path.dirname(own), { recursive: true });
+    const theirs = server({ installed: { "postgresql-16": "16.10" } });
+    await assert.rejects(installService(theirs.ctx, "postgres", { consent: true }), /bukan oleh Shiplite/);
+    assert.equal(fs.existsSync(dropIn()), false);
+    // MariaDB comes with a unit that starts it again.
+    await installService(server().ctx, "mariadb", { consent: false });
+    assert.equal(fs.existsSync(path.join(env.paths.systemdDir, "mariadb.service.d")), false);
   });
 
   it("MariaDB, with the buffer bound to 32 and 256 MB", async () => {
@@ -478,11 +523,26 @@ describe("client tools", () => {
     for (const program of programs) fs.writeFileSync(path.join(env.root, dir, program), "");
   };
 
-  it("psql 16 also for a newer server; the missing package otherwise", () => {
+  it("PostgreSQL: the programs of 16 up to 16, and of 17 and 18 their own; the missing package otherwise", () => {
     const { ctx } = server();
     assert.deepEqual(clientTools(ctx, "postgres", null), { missing: "postgresql-client-16" });
-    have("usr/lib/postgresql/16/bin", ["psql", "pg_dump", "pg_restore"]);
-    for (const major of [null, 14, 16, 18]) assert.deepEqual(clientTools(ctx, "postgres", major), { dir: "/usr/lib/postgresql/16/bin" });
+    const programs = ["psql", "pg_dump", "pg_restore"];
+    have("usr/lib/postgresql/16/bin", programs);
+    for (const major of [null, 14, 16]) assert.deepEqual(clientTools(ctx, "postgres", major), { dir: "/usr/lib/postgresql/16/bin" });
+    // Those of 18 cannot stand in for 17: what they write need not fit into a 17 again.
+    have("usr/lib/postgresql/18/bin", programs);
+    assert.deepEqual(clientTools(ctx, "postgres", 18), { dir: "/usr/lib/postgresql/18/bin" });
+    assert.deepEqual(clientTools(ctx, "postgres", 17), { missing: "postgresql-client-17" });
+    assert.deepEqual(newerTools(ctx.paths), { 17: false, 18: true });
+  });
+
+  it("a PostgreSQL that is newer than 18 is refused with its version", () => {
+    for (const major of [19, 20]) assert.throws(() => clientTools(server().ctx, "postgres", major), new RegExp(`^DeployError: PostgreSQL ${major} belum didukung.*versi 18`));
+  });
+
+  it("says who can install what is missing", () => {
+    assert.equal(toolProblem("postgresql-client-18"), "Alat PostgreSQL 18 belum terpasang. Pengelola server dapat memasangnya di halaman Database atau dengan: sudo shiplite db tools 18");
+    assert.match(toolProblem("mariadb-client"), /belum terpasang \(mariadb-client\)/);
   });
 
   it("MySQL and MariaDB use the programs of MariaDB, or those of MySQL that are there already", () => {
@@ -497,14 +557,14 @@ describe("client tools", () => {
     for (const engine of both) assert.deepEqual(clientTools(ctx, engine, null), { dir: "/usr/bin", client: "mariadb" });
   });
 
-  it("installTools installs exactly the two known packages, with the guards", async () => {
+  it("installTools installs exactly the known packages of Ubuntu, with the guards", async () => {
     for (const tool of ["postgresql-client-16", "mariadb-client"]) {
       const scene = server();
       await installTools(scene.ctx, tool);
       assert.deepEqual(changes(scene.fake.calls), [`${APT_GET} update`, `${APT_GET} install --no-install-recommends --no-remove ${tool}`]);
     }
     const scene = server();
-    for (const tool of ["postgresql-client-18", "mariadb-server", "-o", "", "constructor"]) {
+    for (const tool of ["postgresql-client-19", "postgresql-18", "mariadb-server", "-o", "", "constructor"]) {
       await assert.rejects(installTools(scene.ctx, tool), /alat tidak dikenal/);
     }
     assert.deepEqual(scene.fake.calls, []);
@@ -514,6 +574,171 @@ describe("client tools", () => {
     const scene = server();
     scene.box.fail = (cmd, args) => (cmd === "env" && args.includes("install") ? failure("The following packages will be REMOVED:\n  mysql-client\nE: Packages need to be removed but remove is disabled.") : undefined);
     await assert.rejects(installTools(scene.ctx, "mariadb-client"), /mariadb-client gagal dipasang: E: .*paket yang harus dihapus: mysql-client/);
+  });
+
+  describe("of PostgreSQL 17 and 18", () => {
+    const source = () => path.join(env.paths.aptDir, "sources.list.d", "shiplite-postgresql.sources");
+    const pin = () => path.join(env.paths.aptDir, "preferences.d", "shiplite-postgresql");
+    const upgrades = () => path.join(env.paths.aptDir, "apt.conf.d", "52shiplite-postgresql");
+    const mine = () => [source(), pin(), upgrades(), env.paths.postgresKeyring].map((file) => fs.existsSync(file));
+    const ALL = [true, true, true, true];
+    const NONE = [false, false, false, false];
+    const REFRESH = `${APT_GET} update`;
+    const SHORT = APT_GET.replace("Timeout=600", "Timeout=30");
+    const REFRESH_SHORT = `${SHORT} update`;
+    const UBUNTU_LIBRARY = `${SHORT} install --no-install-recommends --no-remove --allow-downgrades libpq5/noble-updates`;
+    /** A server where the tools came, with the library that came along. @param {string[]} [tools] */
+    const withTools = async (tools = ["postgresql-client-18"]) => {
+      const scene = server();
+      for (const tool of tools) await installTools(scene.ctx, tool);
+      scene.box.packages.set("libpq5", { status: "installed", version: "19.0-2.pgdg24.04+1" });
+      scene.fake.calls.length = 0;
+      return scene;
+    };
+    const UNREACHABLE = "W: Failed to fetch https://apt.postgresql.org/pub/repos/apt/dists/noble-pgdg/InRelease  Could not connect\n";
+
+    it("come from apt.postgresql.org, which may provide only them and their library", async () => {
+      for (const tool of ["postgresql-client-17", "postgresql-client-18"]) {
+        const scene = server();
+        await installTools(scene.ctx, tool);
+        // The library by name: apt-get does not update what is there and new enough for the tool.
+        assert.deepEqual(changes(scene.fake.calls), [REFRESH, `${APT_GET} install --no-install-recommends --no-remove ${tool} libpq5`]);
+        assert.ok(!scene.fake.calls.some((call) => call.startsWith("systemctl")));
+      }
+      assert.equal(crypto.createHash("sha256").update(fs.readFileSync(env.paths.postgresKeyring)).digest("hex"), "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76");
+      assert.equal(fs.readFileSync(source(), "utf8"), `Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt/\nSuites: noble-pgdg\nComponents: main\nArchitectures: amd64\nSigned-By: ${env.paths.postgresKeyring}\n`);
+      assert.equal(fs.readFileSync(pin(), "utf8"), "Package: *\nPin: origin apt.postgresql.org\nPin-Priority: 1\n\nPackage: postgresql-client-17 postgresql-client-18 libpq5\nPin: origin apt.postgresql.org\nPin-Priority: 600\n");
+      assert.equal(fs.readFileSync(upgrades(), "utf8").replace(/^\/\/.*\n/gm, ""), 'Unattended-Upgrade::Allowed-Origins:: "apt.postgresql.org:noble-pgdg";\n');
+    });
+
+    it("tools that cannot be installed leave no repository: a later apt upgrade would take the library from it", async () => {
+      const scene = server({ installed: { libpq5: "16.16-0ubuntu1", "libpq-dev": "16.16-0ubuntu1" } });
+      scene.box.fail = (_cmd, args) => (args.includes("install") ? failure("The following packages will be REMOVED:\n  libpq-dev\nE: Packages need to be removed but remove is disabled.") : undefined);
+      await assert.rejects(installTools(scene.ctx, "postgresql-client-18"), /gagal dipasang: E: .*libpq-dev/);
+      assert.deepEqual(mine(), NONE);
+      assert.deepEqual(changes(scene.fake.calls), [REFRESH, `${APT_GET} install --no-install-recommends --no-remove postgresql-client-18 libpq5`, REFRESH]);
+    });
+
+    it("tools that were there before keep their repository when an update or the other version fails", async () => {
+      const scene = await withTools();
+      scene.box.fail = (_cmd, args) => (args.includes("install") ? failure("E: no") : undefined);
+      await assert.rejects(installTools(scene.ctx, "postgresql-client-17"), /gagal dipasang/);
+      assert.deepEqual(mine(), ALL);
+    });
+
+    it("cleanTools takes away a repository without tools, after Ubuntu's library is back", async () => {
+      const scene = await withTools();
+      await cleanTools(scene.ctx);
+      assert.deepEqual([mine(), changes(scene.fake.calls)], [ALL, []]);
+      scene.box.packages.delete("postgresql-client-18");
+      await cleanTools(scene.ctx);
+      assert.deepEqual([mine(), changes(scene.fake.calls)], [NONE, [UBUNTU_LIBRARY, REFRESH_SHORT]]);
+      scene.fake.calls.length = 0;
+      await cleanTools(scene.ctx);
+      assert.deepEqual(scene.fake.calls, []);
+    });
+
+    it("cleanTools leaves the repository when it cannot do that, so the library still gets updates, or when dpkg gives no answer", async () => {
+      const scene = await withTools();
+      scene.box.packages.delete("postgresql-client-18");
+      scene.box.fail = (_cmd, args) => (args.includes("install") ? failure("E: Packages need to be removed but remove is disabled.") : undefined);
+      await cleanTools(scene.ctx);
+      assert.deepEqual(mine(), ALL);
+      assert.match(scene.fake.logs.join("\n"), /^! .*libpq5.*remove is disabled/m);
+      scene.box.fail = (cmd) => (cmd === "dpkg-query" ? failure("no", 2) : undefined);
+      await cleanTools(scene.ctx);
+      assert.deepEqual(mine(), ALL);
+    });
+
+    it("cleanTools leaves the library to a repository of the owner, whatever its suite, and the key when that names it", async () => {
+      for (const [suite, option, left] of /** @type {const} */ ([["noble-pgdg", "", false], ["noble-pgdg-testing", "", false], ["noble-pgdg-testing", `[signed-by=${env.paths.postgresKeyring}] `, true]])) {
+        const scene = await withTools();
+        scene.box.packages.delete("postgresql-client-18");
+        const own = path.join(env.paths.aptDir, "sources.list.d", "pgdg.list");
+        fs.writeFileSync(own, `deb ${option}https://apt.postgresql.org/pub/repos/apt ${suite} main\n`);
+        await cleanTools(scene.ctx);
+        assert.deepEqual([mine(), changes(scene.fake.calls)], [[false, false, false, left], [REFRESH_SHORT]], `${suite} ${option}`);
+        // The key alone is no reason to look again.
+        await cleanTools(scene.ctx);
+        assert.deepEqual(changes(scene.fake.calls), [REFRESH_SHORT]);
+        fs.rmSync(own);
+      }
+    });
+
+    it("cleanTools gives up after 30 seconds when another program uses apt, and the next time does it", async () => {
+      const scene = await withTools();
+      scene.box.packages.delete("postgresql-client-18");
+      let now = Date.parse("2026-12-25T00:00:00Z");
+      const start = now;
+      scene.ctx.sys.now = () => new Date(now);
+      scene.ctx.sys.sleep = async (/** @type {number} */ ms) => void (now += ms);
+      /** @type {string[]} */
+      const timeouts = [];
+      scene.box.fail = (cmd, args) => {
+        if (cmd !== "env") return undefined;
+        timeouts.push(args.find((arg) => arg.startsWith("DPkg::Lock::Timeout=")) ?? "");
+        return failure("E: Could not get lock /var/lib/dpkg/lock-frontend");
+      };
+      await cleanTools(scene.ctx);
+      assert.equal(now - start, 30_000);
+      assert.deepEqual([...new Set(timeouts)], ["DPkg::Lock::Timeout=30"]);
+      assert.deepEqual(mine(), ALL);
+      assert.match(scene.fake.logs.at(-1) ?? "", /^! .*tetap ada.*Could not get lock/);
+      scene.box.fail = () => undefined;
+      await cleanTools(scene.ctx);
+      assert.deepEqual(mine(), NONE);
+    });
+
+    it("cleanTools does nothing while tools are being installed, and a second installation is refused", async () => {
+      const scene = server();
+      let during = 0;
+      const other = { paths: env.paths, sys: { ...scene.fake.sys, sleep: async () => {} } };
+      scene.box.fail = (_cmd, args) => (args.includes("install") && during++ === 0 ? failure("E: Could not get lock /var/lib/dpkg/lock-frontend") : undefined);
+      /** @type {unknown[]} */
+      const seen = [];
+      scene.ctx.sys.sleep = async () => {
+        await cleanTools(other);
+        seen.push(mine());
+        await assert.rejects(installTools(other, "postgresql-client-17"), /sedang dipasang/);
+      };
+      await installTools(scene.ctx, "postgresql-client-18");
+      assert.deepEqual([seen, mine()], [[ALL], ALL]);
+    });
+
+    it("removing a service also takes away a repository whose tools are gone", async () => {
+      const scene = await withTools();
+      await installService(scene.ctx, "mariadb", { consent: false });
+      scene.box.packages.delete("postgresql-client-18");
+      await removeService(scene.ctx, "mariadb");
+      assert.deepEqual(mine(), NONE);
+    });
+
+    it("a repository that cannot be reached is taken away again, unless tools came from it before", async () => {
+      const scene = server();
+      scene.box.fail = (_cmd, args) => (args.includes("update") ? ok(UNREACHABLE) : undefined);
+      await assert.rejects(installTools(scene.ctx, "postgresql-client-18"), /^RuntimeError: postgresql-client-18 gagal dipasang: daftar paket apt\.postgresql\.org tidak dapat diambil/);
+      assert.deepEqual(mine(), NONE);
+      assert.deepEqual(changes(scene.fake.calls), [REFRESH, REFRESH]);
+      scene.box.fail = () => undefined;
+      await installTools(scene.ctx, "postgresql-client-17");
+      scene.box.fail = (_cmd, args) => (args.includes("update") ? ok(UNREACHABLE) : undefined);
+      await assert.rejects(installTools(scene.ctx, "postgresql-client-18"), /tidak dapat diambil/);
+      assert.deepEqual(mine(), ALL);
+    });
+
+    it("the repository of the owner is used as it is: two entries with other keys would stop every apt-get", async () => {
+      const scene = server();
+      const own = path.join(env.paths.aptDir, "sources.list.d", "pgdg.list");
+      fs.mkdirSync(path.dirname(own), { recursive: true });
+      const text = "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main\n";
+      fs.writeFileSync(own, text);
+      await installTools(scene.ctx, "postgresql-client-18");
+      assert.deepEqual([mine(), fs.readFileSync(own, "utf8")], [NONE, text]);
+      // One that is switched off, or for another Ubuntu, does not count.
+      fs.writeFileSync(own, `# ${text}${text.replace("noble", "jammy")}`);
+      await installTools(scene.ctx, "postgresql-client-18");
+      assert.deepEqual(mine(), ALL);
+    });
   });
 });
 
@@ -539,6 +764,21 @@ describe("jobs and the operation db-services", () => {
     assert.deepEqual([tools.status, tools.target, tools.space], ["ok", "postgresql-client-16", "main"]);
   });
 
+  it("db-tools for 17 and 18 changes the server, so it is a job of the server: no member starts it", async () => {
+    await createSpace({ paths: env.paths, sys: fakeSystem().sys }, { name: "Budi", limits: null });
+    const scene = server();
+    const newer = await run(scene, "db-tools", { version: 18 });
+    assert.deepEqual([newer.status, newer.error, newer.target, newer.space], ["ok", null, "PostgreSQL 18", null]);
+    const before = scene.fake.calls.length;
+    const ask = (/** @type {unknown} */ args, /** @type {unknown} */ spaces) => handleRequest({ op: "job-start", type: "db-tools", args, spaces, actor: "budi" }, { paths: env.paths, sys: scene.fake.sys, admin: true });
+    for (const args of [{ version: 18 }, { version: 17, tool: "mariadb-client" }, { version: null }, { tool: "postgresql-client-18" }]) {
+      const answer = await ask(args, ["main"]);
+      assert.equal(answer.ok, false, JSON.stringify(args));
+      assert.deepEqual(scene.fake.calls.slice(before), []);
+    }
+    assert.equal((await ask({ tool: "mariadb-client" }, ["main"])).ok, true);
+  });
+
   it("a job that needs consent fails with the reason", async () => {
     meminfo(961, 150);
     const failed = await run(server(), "db-install", { engine: "postgres", consent: false });
@@ -553,6 +793,10 @@ describe("jobs and the operation db-services", () => {
       ["db-install", { engine: "postgres" }, /consent/],
       ["db-uninstall", { engine: "postgres", purge: true }, /tidak dikenal: purge/],
       ["db-tools", { tool: "postgresql-client-18" }, /alat tidak dikenal/],
+      ["db-tools", { version: 16 }, /17 atau 18/],
+      ["db-tools", { version: 19 }, /17 atau 18/],
+      ["db-tools", { version: "18" }, /version/],
+      ["db-tools", { version: 18, tool: "mariadb-client" }, /tidak dikenal: tool/],
     ])) {
       await assert.rejects(startJob(scene.ctx, { type, target: null, actor: "budi", args }), message);
     }

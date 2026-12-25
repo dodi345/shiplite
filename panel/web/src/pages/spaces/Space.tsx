@@ -443,7 +443,7 @@ function Shown({
       {open?.is === "remove" && (
         <RemoveSpaceDialog
           space={space}
-          onStarted={() => expectLoss(gone)}
+          onRemoving={(removing) => (removing ? expectLoss(gone) : onExpectLoss(null))}
           onEnded={removed}
           onClose={() => {
             setStopped(null);

@@ -8,7 +8,14 @@ import {
   type ManagedDatabase,
 } from "../api";
 import { ago, bytes, sentence } from "../format";
-import { appsOf, backupWords, isUsable, placeOf, unreadableSpaces } from "../lib/database-words";
+import {
+  appsOf,
+  backupWords,
+  isUsable,
+  missingVersion,
+  placeOf,
+  unreadableSpaces,
+} from "../lib/database-words";
 import { useSession } from "../session";
 import { Card, Empty, Notice, PageHead, Pill } from "../ui/controls";
 import { useJobsEnded } from "../ui/jobs";
@@ -19,6 +26,7 @@ import { NoStorageNotice, useStored } from "./databases/BackupNote";
 import { ConnectDialog } from "./databases/Connect";
 import { CreateDialog } from "./databases/Create";
 import { databasePage } from "./databases/LinkApp";
+import { NewerTools } from "./databases/NewerTools";
 import { capital, ENGINE_LABELS } from "./databases/parts";
 import { ServicesCard } from "./databases/Services";
 
@@ -111,6 +119,9 @@ export function DatabasesPage() {
   const unreadable = spaces && unreadableSpaces(overview?.unreadable, names);
   const databases = data?.databases ?? [];
   const frozen = space?.frozen === true;
+  const missing = new Set(
+    databases.flatMap(({ lastBackup }) => missingVersion(lastBackup?.error) ?? []),
+  );
   const actions = data && (
     <>
       <button type="button" className="btn" disabled={frozen} onClick={() => setOpen("connect")}>
@@ -136,6 +147,9 @@ export function DatabasesPage() {
       {databases.length > 0 && (
         <>
           {stored === false && <NoStorageNotice title="Isi database belum dicadangkan" />}
+          {[...missing].map((version) => (
+            <NewerTools key={version} version={version} />
+          ))}
           <Card>
             <Table
               label="Database"

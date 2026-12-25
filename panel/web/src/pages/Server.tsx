@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import {
   type Check,
+  type DatabaseServiceDetail,
   getChecks,
   type Overview,
   type RangeKey,
@@ -20,12 +21,13 @@ import { CopyButton } from "../ui/copy";
 import { type Column, Table } from "../ui/table";
 import { useLive } from "./app/use-live";
 import { RetryNotice } from "./Backups";
-import { ServerDatabases } from "./databases/Services";
+import { ServerDatabases, useServices } from "./databases/Services";
 
 const PERCENT_TICKS = [0, 0.5, 1];
 
 export function ServerPage() {
   const { data, error, loading, reload } = useOverview();
+  const services = useServices();
   return (
     <>
       <PageHead
@@ -40,8 +42,14 @@ export function ServerPage() {
         <RetryNotice title="Data server tidak dapat dibaca" reason={error} onRetry={reload} />
       )}
       {!data && error === null && loading && <p className="page-state">Memuat…</p>}
-      {data?.server && <Ram memory={data.server.memory} apps={data.apps} />}
-      <ServerDatabases />
+      {data?.server && (
+        <Ram
+          memory={data.server.memory}
+          apps={data.apps}
+          services={services.data?.services ?? []}
+        />
+      )}
+      <ServerDatabases overview={services} />
       <History />
       {data && (
         <div className="grid2">
@@ -199,11 +207,12 @@ function CheckRow({ check }: { check: Check }) {
 const ramClass = ({ kind, slot }: RamPart) =>
   slot === null ? (kind === "app" ? "rest" : kind) : `data-${slot}`;
 
-/** All RAM in one bar. Apps stand in the order of their colours, so that neighbours are easy to tell apart. */
+/** All RAM in one bar: first the database services, then the apps. Apps stand in the order of their colours, so that neighbours are easy to tell apart. */
 function RamBar({ parts, total }: { parts: RamPart[]; total: number }) {
   const width = 1000;
   let x = 0;
-  const order = ({ kind, slot }: RamPart) => slot ?? (kind === "app" ? 9 : 10);
+  const order = ({ kind, slot }: RamPart) =>
+    slot === "postgres" ? -1 : slot === "mariadb" ? 0 : (slot ?? (kind === "app" ? 9 : 10));
   return (
     <svg
       className="ram-bar"
@@ -233,18 +242,31 @@ function RamBar({ parts, total }: { parts: RamPart[]; total: number }) {
   );
 }
 
-function Ram({ memory, apps }: { memory: ServerStats["memory"]; apps: Overview["apps"] }) {
+function Ram({
+  memory,
+  apps,
+  services,
+}: {
+  memory: ServerStats["memory"];
+  apps: Overview["apps"];
+  services: DatabaseServiceDetail[];
+}) {
   // The list has only the apps of the active space.
   const { shared } = useSession().session;
-  const parts = ramParts(memory, apps, shared ? "Sistem dan ruang lain" : "Sistem");
-  const inApps = parts.filter(({ kind }) => kind === "app");
+  const parts = ramParts(memory, apps, shared ? "Sistem dan ruang lain" : "Sistem", services);
+  const inApps = parts.filter(({ kind }) => kind === "app" || kind === "database");
+  const withServices = inApps.some(({ kind }) => kind === "database");
   const largest = Math.max(...inApps.map((part) => part.bytes));
   return (
-    <Card title="Pembagian RAM" text="Aplikasi, sistem, dan yang masih tersedia" pad>
+    <Card
+      title="Pembagian RAM"
+      text={`Aplikasi, ${withServices ? "layanan database, " : ""}sistem, dan yang masih tersedia`}
+      pad
+    >
       <RamBar parts={parts} total={memory.totalBytes} />
       <ul className="ram-legend">
         {parts
-          .filter(({ kind }) => kind !== "app")
+          .filter(({ kind }) => kind === "system" || kind === "free")
           .map((part) => (
             <li key={part.key}>
               <span className={`ram-key ${ramClass(part)}`} aria-hidden="true" />
@@ -255,7 +277,9 @@ function Ram({ memory, apps }: { memory: ServerStats["memory"]; apps: Overview["
       </ul>
       {inApps.length > 0 && (
         <>
-          <h3 className="chart-title">Per aplikasi</h3>
+          <h3 className="chart-title">
+            {withServices ? "Per aplikasi dan layanan database" : "Per aplikasi"}
+          </h3>
           <ul className="ram-list">
             {inApps.map((part) => (
               <li key={part.key}>

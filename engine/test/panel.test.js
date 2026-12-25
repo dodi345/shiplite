@@ -47,14 +47,27 @@ const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite periksa, atau buka 
 const TUNNEL_CLOSED = { tunnel: false, tunnelMetrics: "http://127.0.0.1:462" };
 
 // Teks situs persis (rancangan Task 7).
+// Only the upload of an SQL file may be larger. Exactly one of the two applies to a request: both together would be 64 KB.
+const UPLOAD_ROUTE = String.raw`method POST
+vars_regexp {http.request.uri} ^/api/databases/d[a-z0-9]{8}/import/upload$`;
+const BODY_LIMITS = `\t@upload {
+\t\t${UPLOAD_ROUTE.replace("\n", "\n\t\t")}
+\t}
+\t@notUpload not {
+\t\t${UPLOAD_ROUTE.replace("\n", "\n\t\t")}
+\t}
+\trequest_body @upload {
+\t\tmax_size 110MB
+\t}
+\trequest_body @notUpload {
+\t\tmax_size 64KB
+\t}
+`;
 const SITE_DOMAIN_IP = `# Shiplite: pintu masuk panel, dibuat otomatis oleh \`shiplite panel-deploy\`. Jangan diedit manual.
 panel.example.com {
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {client_ip}
 \t\theader_up X-Shiplite-Entry domain
 \t}
@@ -68,10 +81,7 @@ https://203.0.113.10 {
 \t}
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {client_ip}
 \t\theader_up X-Shiplite-Entry ip
 \t}
@@ -86,10 +96,7 @@ https://203.0.113.10 {
 \t}
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {client_ip}
 \t\theader_up X-Shiplite-Entry ip
 \t}
@@ -99,10 +106,7 @@ const SITE_DOMAIN = `# Shiplite: pintu masuk panel, dibuat otomatis oleh \`shipl
 panel.example.com {
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {client_ip}
 \t\theader_up X-Shiplite-Entry domain
 \t}
@@ -113,10 +117,7 @@ https://203.0.113.10 {
 \ttls internal
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {client_ip}
 \t\theader_up X-Shiplite-Entry ip
 \t}
@@ -126,10 +127,7 @@ const BLOCK_TUNNEL = `http://:461 {
 \tbind 127.0.0.1
 \tencode zstd gzip
 \theader -Server
-\trequest_body {
-\t\tmax_size 64KB
-\t}
-\treverse_proxy 127.0.0.1:4600 {
+${BODY_LIMITS}\treverse_proxy 127.0.0.1:4600 {
 \t\theader_up X-Real-IP {header.Cf-Connecting-IP}
 \t\theader_up X-Shiplite-Entry tunnel
 \t}
@@ -214,6 +212,7 @@ const failing = (match) => ({
  * @property {Record<string, string>} [env]
  * @property {boolean} [caddyValid]
  * @property {ReturnType<typeof fakeCloudflare>} [cf]
+ * @property {import("../lib/dns-wait.js").NameServers} [nameServers]
  * @property {typeof fetch} [fetch] server metrics cloudflared (default: tidak menjawab)
  * @property {number} [tunnelWaitMs]
  * @property {import("./helpers.js").FakeOptions} [system] opsi fakeSystem lain (mis. activeState)
@@ -234,6 +233,7 @@ function context(opts = {}) {
       fetch: opts.fetch ?? noTunnel,
       tunnelWaitMs: opts.tunnelWaitMs ?? 0,
       ...(opts.cf ? { cloudflare: opts.cf.factory } : {}),
+      ...(opts.nameServers ? { nameServers: opts.nameServers } : {}),
     },
   };
 }
@@ -749,6 +749,38 @@ describe("renderPanelSite / renderPanelGlobal", () => {
     assert.equal(renderPanelSite(base, 4700), SITE_DOMAIN_IP.replaceAll("127.0.0.1:4600", "127.0.0.1:4700"));
   });
 
+  it("only the exact address of an upload may be larger, as the panel's own route takes it, and larger than the panel allows", () => {
+    const site = renderPanelSite({ ...base, tunnel: true }) ?? "";
+    const [, pattern = ""] = /vars_regexp \{http\.request\.uri\} (\S+)/.exec(site) ?? [];
+    const source = fs.readFileSync(path.join(import.meta.dirname, "../../panel/src/http/databases.ts"), "utf8");
+    const [, panelRoute = "", panelId = ""] = /UPLOAD_PATH = \/(.+)\/;[^]*DATABASE_ID_RE = \/\^(.+)\$\/;/.exec(source) ?? [];
+    assert.equal(pattern.replace(panelId, "[^/]+"), panelRoute.replaceAll("\\/", "/"));
+    const large = new RegExp(pattern);
+    assert.ok(large.test("/api/databases/d4mnti6ff/import/upload"));
+    for (const uri of [
+      "/api/databases/d4mnti6ff/import/upload/",
+      "/api/databases/d4mnti6ff/import/upload?x=1",
+      "/api/databases/d4mnti6ff/import",
+      "/api/databases/d4mnti6ff/import/upload/more",
+      "/API/databases/d4mnti6ff/import/upload",
+      "/api/databases/D4MNTI6FF/import/upload",
+      "/api/databases/d4mnti6ff/import/uploaD",
+      "//api/databases/d4mnti6ff/import/upload",
+      "/api//databases/d4mnti6ff/import/upload",
+      "/api/databases/d4mnti6ff%2Fimport/upload",
+      "/api/databases/d4mnti6ff/import%2fupload",
+      "/api/databases/d4mnti6ff/import/%75pload",
+      "/api/login/../databases/d4mnti6ff/import/upload",
+      "/api/login#/api/databases/d4mnti6ff/import/upload",
+      "/api/databases/../import/upload",
+      "/api/login",
+    ]) assert.ok(!large.test(uri), uri);
+    // Caddy's MB is 10^6. With room above the limit of the panel, its readable answer is the first one.
+    const uploads = fs.readFileSync(path.join(import.meta.dirname, "../../panel/src/http/uploads.ts"), "utf8");
+    assert.match(uploads, /MAX_UPLOAD_BYTES = 100 \* 1024 \*\* 2;/);
+    assert.ok(110 * 10 ** 6 > 100 * 1024 ** 2 + 4 * 10 ** 6);
+  });
+
   it("renderPanelSite: tunnel terbuka menambah situs loopback di akhir file, teks persis", () => {
     assert.equal(renderPanelSite({ ...base, tunnel: true }), `${SITE_DOMAIN_IP}\n${BLOCK_TUNNEL}`);
     assert.equal(renderPanelSite({ ...base, ipOpen: false, tunnel: true }), `${SITE_DOMAIN}\n${BLOCK_TUNNEL}`);
@@ -893,6 +925,84 @@ describe("sudo shiplite panel-ip dan aksi pintu (set*)", () => {
     assert.equal(cf.records.find((r) => r.name === "baru.example.com")?.comment, "shiplite: app panel");
   });
 
+  describe("a new panel domain waits for the name servers of the zone", () => {
+    const zone = { id: "z1", name: "example.com", status: "active", nameServers: ["ada.ns.example.test"] };
+    const doors = () => [state(), read(files().site), read(files().doors)];
+    /** A panel that is open at panel.example.com and through its IP address; `answer`: does the name server know the name? */
+    async function open(/** @type {(name: string) => boolean} */ answer) {
+      installPanelBundle(env.paths);
+      writeDnsConfig(env.paths, { apiToken: "cf-token", originIp: IP });
+      const cf = fakeCloudflare({ zones: [zone] });
+      const known = { addresses: async () => ["192.0.2.1"], ask: async () => ["192.0.2.80"] };
+      const setup = await run(["panel-deploy", "--domain", "panel.example.com"], { cf, nameServers: known });
+      assert.equal(setup.code, 0, setup.out);
+      await setPanelIpDoor(context().ctx, true);
+      /** @type {string[]} */
+      const asked = [];
+      const nameServers = {
+        addresses: async () => ["192.0.2.1"],
+        ask: async (/** @type {string} */ _address, /** @type {string} */ name) => {
+          asked.push(name);
+          return answer(name) ? ["192.0.2.80"] : [];
+        },
+      };
+      const { fake, ctx } = context({ cf, nameServers });
+      return { asked, fake, ctx, cf };
+    }
+
+    it("until then the doors are untouched; Caddy hears of it afterwards", async () => {
+      /** @type {unknown[]} */
+      const during = [];
+      const { asked, fake, ctx } = await open(() => {
+        during.push([doors(), fake.calls.filter((c) => c.startsWith("systemctl"))]);
+        return during.length === 3;
+      });
+      const before = doors();
+      assert.equal((await setPanelDomain(ctx, "baru.example.com")).domain, "baru.example.com");
+      assert.deepEqual(asked, ["baru.example.com", "baru.example.com", "baru.example.com"]);
+      assert.deepEqual(during, Array(3).fill([before, []]));
+      assert.ok(fake.calls.includes("systemctl reload caddy"));
+      assert.equal(state().domain, "baru.example.com");
+    });
+
+    it("not known in time: the domain is changed all the same, well within the 100 seconds that Cloudflare gives a request", async () => {
+      const { fake, ctx } = await open(() => false);
+      let clock = 0;
+      fake.sys.monotonic = () => clock;
+      fake.sys.sleep = async (ms) => void (clock += ms);
+      assert.equal((await setPanelDomain(ctx, "baru.example.com")).domain, "baru.example.com");
+      assert.ok(clock > 0 && clock <= 30_000, String(clock));
+      assert.equal(state().domain, "baru.example.com");
+      assert.doesNotMatch(fake.logs.join("\n"), /deploy/i, "this is not a deployment");
+    });
+
+    it("the other doors, and a domain that goes, wait for nothing", async () => {
+      const { asked, ctx } = await open(() => false);
+      await setPanelIpDoor(ctx, false);
+      await setPanelAccess(ctx, { teamDomain: "tim", aud: AUD });
+      await setPanelAccess(ctx, null);
+      await setPanelIpDoor(ctx, true);
+      await setPanelDomain(ctx, null);
+      assert.deepEqual(asked, []);
+    });
+
+    it("a door that was changed during the wait stays as it is now: this request is refused, and works the second time", async () => {
+      let first = true;
+      const { fake, ctx } = await open(() => {
+        const answer = !first;
+        first = false;
+        return answer;
+      });
+      fake.sys.sleep = async () => void (await setPanelIpDoor(context().ctx, false));
+      await assert.rejects(setPanelDomain(ctx, "baru.example.com"), { name: "DeployError", message: /diubah.*Periksa pintu panel, lalu ulangi .*menyelesaikannya/i });
+      assert.equal(state().ipOpen, false);
+      assert.equal(state().domain, "panel.example.com");
+      assert.ok(!fake.calls.includes("systemctl reload caddy"));
+      const again = await setPanelDomain(ctx, "baru.example.com");
+      assert.deepEqual([again.domain, again.ipOpen], ["baru.example.com", false]);
+    });
+  });
+
   it("setPanelIpDoor dari panel: buka saat Access aktif dan tutup tanpa domain ditolak", async () => {
     installPanelBundle(env.paths);
     assert.equal((await run(["panel-deploy"])).code, 0);
@@ -984,6 +1094,16 @@ describe("pintu tunnel", () => {
     assert.ok(!r.fake.calls.includes(START), r.fake.calls.join("\n"));
     assert.equal(read(files().site), SITE_DOMAIN);
     assert.ok(!r.out.includes("unnel"), r.out);
+  });
+
+  it("an update writes the site file anew, so a server with the limit of 64 KB for everything gets the upload route too", async () => {
+    await phase1Server();
+    const before = "\trequest_body {\n\t\tmax_size 64KB\n\t}\n";
+    fs.writeFileSync(files().site, SITE_IP.replace(BODY_LIMITS, before));
+    const r = await run(["panel-deploy"]); // what install.sh runs (step_panel)
+    assert.equal(r.code, 0, r.out);
+    assert.equal(read(files().site), SITE_IP);
+    assert.ok(r.fake.calls.includes("systemctl reload caddy"));
   });
 
   it("server lama tanpa Access: SHIPLITE_PANEL_TUNNEL tidak berpengaruh", async () => {

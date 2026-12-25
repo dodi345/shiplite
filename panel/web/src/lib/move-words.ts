@@ -17,6 +17,7 @@ export function moveEffects(
   { app, from, to }: { app: string; from: string; to: string },
 ): string[] {
   const manual = plan.domains.filter(({ mode }) => mode === "manual").map(({ domain }) => domain);
+  const databases = (plan.databases ?? []).map(({ name }) => name);
   return [
     `Anggota ruang ${to} dapat membuka aplikasi ini, termasuk data, variabel, dan lognya.`,
     `Anggota ruang ${from} yang bukan anggota ruang ${to} tidak lagi dapat membukanya.`,
@@ -25,8 +26,9 @@ export function moveEffects(
       `Hubungan dengan repositori GitHub terlepas. Untuk menyambungkannya lagi setelah pindah, hubungkan GitHub di ruang ${to}, lalu pengelola server menjalankan ${linkCommand(app, undefined)}.`,
     manual.length > 0 &&
       `DNS ${joinWords(manual)} menjadi manual, karena zonanya tidak ada di Cloudflare ruang ${to}.`,
-    plan.backups === "kept-at-old" &&
-      `Cadangan lama tetap di penyimpanan ruang ${from}. Ruang ${to} memulai cadangannya sendiri.`,
+    databases.length > 0 && `Database ${joinWords(databases)} ikut pindah.`,
+    (plan.backups === "kept-at-old" || databases.length > 0) &&
+      `Cadangan lama${databases.length > 0 ? (plan.backups === "kept-at-old" ? " aplikasi dan databasenya" : " databasenya") : ""} tetap di penyimpanan ruang ${from}. Ruang ${to} memulai cadangannya sendiri.`,
     plan.deployed
       ? "Aplikasi dimulai ulang satu kali."
       : "Domain yang sudah dipilih di panel tidak ikut. Pilih lagi setelah pindah.",
@@ -51,7 +53,8 @@ const REFUSALS = new Map([
 ]);
 
 export function moveRefusal(text: string): string {
-  const known = REFUSALS.get(text);
+  // With databases the engine adds that they do not fit either.
+  const known = REFUSALS.get(text.replace(/ beserta databasenya$/, ""));
   if (known !== undefined) return known;
   const whole = sentence(text);
   return whole.charAt(0).toUpperCase() + whole.slice(1);

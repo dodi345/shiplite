@@ -10,6 +10,7 @@ import {
   leftLines,
   mergedText,
   nameTaken,
+  newestFirst,
   ownedVariables,
   proposedChoice,
   proposedEngine,
@@ -453,5 +454,22 @@ describe("the step in the draft", () => {
       stored.set("panel-new-app:toko", JSON.stringify({ form: null, repo, step }));
       expect(resumeStep(readDraft("toko"), null)).toBe(step);
     }
+  });
+});
+
+describe("newestFirst", () => {
+  it("an answer counts unless a later question was answered before it", () => {
+    const ask = newestFirst();
+    const [look, submit] = [ask(), ask()];
+    expect(submit()).toBe(true);
+    // Asked while the name was still free, answered after "sudah dipakai".
+    expect(look()).toBe(false);
+    expect(ask()()).toBe(true);
+  });
+
+  it("answers in the order of the questions all count", () => {
+    const ask = newestFirst();
+    const [first, second] = [ask(), ask()];
+    expect([first(), second()]).toEqual([true, true]);
   });
 });

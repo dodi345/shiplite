@@ -150,7 +150,7 @@ export function belowUse(limits: SpaceLimits | null, usage: Use): string | null 
       `Jatah RAM ini tidak lebih besar daripada pemakaian sekarang (${inMb(memoryMb)}). Jatah berlaku langsung, jadi sistem akan menghentikan aplikasi di ruang ini.`,
     diskMb !== null &&
       limits.diskMb <= diskMb &&
-      `Jatah disk ini tidak lebih besar daripada pemakaian sekarang (${inMb(diskMb)}). Deployment, pemulihan, dan aplikasi baru akan ditolak.`,
+      `Jatah disk ini tidak lebih besar daripada pemakaian sekarang (${inMb(diskMb)}). Deployment, pemulihan, impor, serta aplikasi dan database baru akan ditolak.`,
   ].filter((part) => part !== false);
   return parts.length === 0 ? null : parts.join(" ");
 }
@@ -292,7 +292,7 @@ export function spaceState(
     return {
       status: "bad",
       label: "Jatah disk habis",
-      text: "Deployment, pemulihan, dan aplikasi baru di ruang ini ditolak. Tambah jatahnya, atau minta anggotanya menghapus berkas.",
+      text: "Deployment, pemulihan, impor, serta aplikasi dan database baru di ruang ini ditolak. Tambah jatahnya, atau minta anggotanya menghapus berkas.",
     };
   const stopped = apps.filter((app) => appState(app, false).status === "bad").length;
   if (stopped > 0) return { status: "bad", label: `${stopped} aplikasi berhenti`, text: null };

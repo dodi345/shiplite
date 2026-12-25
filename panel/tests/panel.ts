@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { type Agent, AgentError, type AgentRequest } from "../src/agent.js";
 import { codeAt, generateSecret } from "../src/auth/totp.js";
 import { parseConfig } from "../src/config.js";
 import { CLOSED_DOORS } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
 import { type PanelDeps, SESSION_COOKIE } from "../src/http/context.js";
+import { createUploads } from "../src/http/uploads.js";
 import { createMonitorStore } from "../src/monitor/store.js";
 import { type Grant, openStore } from "../src/store.js";
 
@@ -75,6 +79,10 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
       sendTest: async () => {},
       lastTickAt: () => null,
     },
+    uploads: createUploads({
+      dir: path.join(tmpdir(), `panel-uploads-${randomUUID()}`),
+      now: () => state.now,
+    }),
     startedAt: STARTED_AT,
     now: () => state.now,
     webRoot: null,
@@ -125,6 +133,27 @@ export function makePanel(overrides: Partial<PanelDeps> = {}) {
         },
         ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }),
       });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    },
+    async sendFile(
+      path: string,
+      body: string | ReadableStream,
+      session = token,
+      space?: string,
+      headers: Record<string, string> = {},
+    ): Promise<Answer> {
+      const res = await app.request(path, {
+        method: "POST",
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/octet-stream",
+          cookie: `${SESSION_COOKIE}=${session}`,
+          ...(space === undefined ? {} : { "x-space": space }),
+          ...headers,
+        },
+        body,
+        duplex: "half",
+      } as RequestInit);
       return { status: res.status, body: (await res.json()) as Record<string, unknown> };
     },
     ops: () => state.calls.map((call) => call.op),
@@ -387,15 +416,21 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     restart: (request: AgentRequest) => ({ restarted: openApp(request).name }),
     rollback: (request: AgentRequest) => ({ rolledBack: openApp(request).name }),
     "env-keys": forApp({ keys: [], required: [], missing: [], locked: {} }),
+    "app-certificates": forApp({
+      domains: [{ domain: "kedai.example.com", state: "ready", reason: null }],
+    }),
     "db-services": forSpace({ services: [service] }),
     "db-overview": (request: AgentRequest) => {
       server(request);
       return {
-        services: [{ ...service, memoryMb: 72, databases: 2, estimate: null }],
+        services: [
+          { ...service, memoryMb: 72, memoryBytes: 72 * 1024 ** 2, databases: 2, estimate: null },
+        ],
         databases: databases.map(({ host, port, user, database, links, previous, ...view }) => ({
           ...view,
           links: links.map(({ app }) => ({ app })),
         })),
+        tools: { "17": false, "18": false },
       };
     },
     "db-list": (request: AgentRequest) => ({ databases: visibleDatabases(request) }),
@@ -430,7 +465,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       const url = `postgres://${user}:sandi-rahasia@${host}:${port}/${database}`;
       return { engine, host, port, database, user, password: "sandi-rahasia", url };
     },
-    "db-health": () => ({ backups: [] }),
+    "db-health": () => ({ backups: [], services: [], databases: [] }),
     "db-backup-list": (request: AgentRequest) => {
       openBackups(request);
       return [];
@@ -606,6 +641,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
         backups: "none",
         diskOk: true,
         deployed: true,
+        databases: [],
         notes: [],
       };
     },

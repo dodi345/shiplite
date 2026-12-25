@@ -35,7 +35,7 @@ PANEL_JSON="${SP_PANEL_JSON:-$SL_ETC/panel.json}"
 SHIPLITE_CMD="${SP_SHIPLITE_BIN:-$SL_BIN/shiplite}"
 # Seam test: awalan path untuk step_cloudflared (keyring, sources apt, /usr/bin/cloudflared).
 APT_ROOT="${SP_APT_ROOT:-}"
-# Seam test: awalan path untuk step_caddy_config (/etc/caddy, /etc/systemd, /run/caddy, /srv/apps) dan step_units (/srv/apps).
+# Seam test: awalan path untuk step_caddy_config (/etc/caddy, /etc/systemd, /run/caddy, /srv/apps) dan step_units (/srv/apps, PostgreSQL).
 CADDY_ROOT="${SP_CADDY_ROOT:-}"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -225,10 +225,18 @@ step_units() {
   for state in "$CADDY_ROOT"/srv/apps/*/state.json; do
     if [[ -f "$state" && ! -L "$state" ]]; then chmod 600 "$state"; fi
   done
+  # Only for a PostgreSQL that Shiplite installed: its settings file ends with this line (lib/db-service.js).
+  if [[ "$(tail -n 1 "$CADDY_ROOT/etc/postgresql/16/main/conf.d/shiplite.conf" 2> /dev/null)" == "# shiplite: installation complete" ]]; then
+    install -D -m 644 "$SRC/templates/postgresql-shiplite.conf" "$CADDY_ROOT/etc/systemd/system/postgresql@16-main.service.d/10-shiplite.conf"
+  fi
   systemctl daemon-reload
   # Slices of the spaces. Running apps are not restarted; the panel names those that are not in their slice yet.
   if ! "$SHIPLITE_CMD" space sync; then
     echo "! Batas RAM dan CPU aplikasi belum dipasang. Perbaiki, lalu: sudo shiplite space sync"
+  fi
+  # Left by an installation of the tools for PostgreSQL 17 or 18 that was cut off; with the tools it stays.
+  if [[ -f "$APT_ROOT/etc/apt/sources.list.d/shiplite-postgresql.sources" ]] && ! "$SHIPLITE_CMD" db tools clean; then
+    echo "! Sumber paket PostgreSQL belum diperiksa. Ulangi: sudo shiplite db tools clean"
   fi
 }
 

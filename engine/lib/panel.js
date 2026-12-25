@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { detectPublicIp } from "./cloudflare.js";
 import { APP_LOCK_WAIT_MS, DeployError, deploy, SHA_RE, withAppLock } from "./deploy.js";
 import { ensureAppDns, isIpv4, pruneAppDns, readDnsConfig } from "./dns.js";
@@ -38,6 +39,7 @@ import { startTunnel, stopTunnel, TUNNEL_METRICS_URL, TUNNEL_PORT, tunnelInstall
  * @property {() => Promise<string>} [detectIp] deteksi IP publik (diganti di test)
  * @property {() => Record<string, os.NetworkInterfaceInfo[] | undefined>} [networkInterfaces] default os.networkInterfaces (diganti di test)
  * @property {(apiToken: string) => import("./cloudflare.js").CloudflareClient} [cloudflare] klien Cloudflare (diganti di test)
+ * @property {import("./dns-wait.js").NameServers} [nameServers] of the zone (replaced in tests)
  * @property {typeof fetch} [fetch] untuk detectPublicIp dan status tunnel (diganti di test)
  * @property {Record<string, string | undefined>} [env] default process.env (SHIPLITE_PANEL_IP_TLS, SHIPLITE_PANEL_TUNNEL, SUDO_USER)
  * @property {number} [tunnelWaitMs] batas tunggu alamat tunnel di panel-deploy (default 60000; test: 0)
@@ -257,6 +259,32 @@ export function panelDomains(paths) {
 }
 
 /**
+ * The address as it was sent, not decoded or cleaned as `path` and `path_regexp` do: what Caddy lets through as large
+ * must be what the panel takes as this route (UPLOAD_PATH in panel/src/http/databases.ts).
+ */
+const UPLOAD_ROUTE = ["\t\tmethod POST", "\t\tvars_regexp {http.request.uri} ^/api/databases/d[a-z0-9]{8}/import/upload$"];
+/**
+ * Body permintaan dibatasi 64 KB (body sah terbesar ~8 KB): satu POST raksasa tanpa login tidak bisa menghabiskan RAM
+ * panel. Only the upload of an SQL file may be larger: the panel checks the session before it reads that, streams it to
+ * disk and refuses it above 100 MB (104.9 of Caddy's MB of 10^6) with a readable answer, so the limit here lies above
+ * that. Both matchers never apply together: of two limits the smaller one would count.
+ */
+const BODY_LIMITS = [
+  "\t@upload {",
+  ...UPLOAD_ROUTE,
+  "\t}",
+  "\t@notUpload not {",
+  ...UPLOAD_ROUTE,
+  "\t}",
+  "\trequest_body @upload {",
+  "\t\tmax_size 110MB",
+  "\t}",
+  "\trequest_body @notUpload {",
+  "\t\tmax_size 64KB",
+  "\t}",
+];
+
+/**
  * Situs Caddy pintu masuk panel. Setiap pintu menimpa header X-Shiplite-Entry, jadi pengunjung tidak bisa
  * memalsukannya; panel menentukan pintu dari header itu, bukan dari Host.
  * @param {PanelState} state
@@ -267,11 +295,8 @@ export function renderPanelSite(state, port = PANEL_PORT) {
   if (state.domain !== null && !DOMAIN_RE.test(state.domain)) throw new DeployError(`domain panel tidak valid: ${state.domain}`);
   if (state.ip !== null && !isIpv4(state.ip)) throw new DeployError("IP panel bukan IPv4");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError(`port panel tidak valid: ${port}`);
-  // Body permintaan dibatasi 64 KB (body sah terbesar ~8 KB): satu POST raksasa tanpa login tidak bisa menghabiskan RAM panel.
   const proxy = (/** @type {string} */ entry, clientIp = "{client_ip}") => [
-    "\trequest_body {",
-    "\t\tmax_size 64KB",
-    "\t}",
+    ...BODY_LIMITS,
     `\treverse_proxy 127.0.0.1:${port} {`,
     `\t\theader_up X-Real-IP ${clientIp}`,
     `\t\theader_up X-Shiplite-Entry ${entry}`,
@@ -415,6 +440,7 @@ function writePanelFiles(ctx, state) {
  * DNS domain lama dibersihkan kalau domain berubah.
  * Cloudflare hanya dihubungi kalau domain berubah (atau `ensureDns`, dipakai panel-deploy untuk menyelaraskan DNS
  * setiap kali): aksi pintu lain, termasuk `panel-ip on` darurat, tidak boleh gagal karena DNS domain sedang bermasalah.
+ * Record domain yang baru ditunggu sampai dikenal server nama zona, sebelum Caddy meminta sertifikatnya.
  * Layanan tunnel yang gagal dihentikan hanya diberi peringatan: tanpa situs loopback-nya pintu itu tetap tertutup, dan
  * `panel-ip on` darurat harus tetap jalan. cloudflared tidak pernah di-restart di sini: proses baru = alamat baru.
  * @param {PanelContext} ctx
@@ -428,13 +454,15 @@ export async function applyPanel(ctx, next, opts = {}) {
   if (next.access !== null && next.domain === null) throw new DeployError("Access butuh domain panel");
   const state = validState(next);
   if (state === null) throw new DeployError("status pintu panel tidak valid");
-  /** @type {PanelState | null | undefined} undefined = tidak terbaca (bersihkan saja; prune hanya menghapus yang tidak dipakai) */
-  let previous;
-  try {
-    previous = readPanelState(paths);
-  } catch {
-    previous = undefined;
-  }
+  /** @returns {PanelState | null | undefined} undefined = tidak terbaca (bersihkan saja; prune hanya menghapus yang tidak dipakai) */
+  const stored = () => {
+    try {
+      return readPanelState(paths);
+    } catch {
+      return undefined;
+    }
+  };
+  const previous = stored();
 
   const domainChanged = previous === undefined || (previous?.domain ?? null) !== state.domain;
   if (state.domain !== null && domainChanged) {
@@ -442,7 +470,15 @@ export async function applyPanel(ctx, next, opts = {}) {
     if (clash !== null) throw new DeployError(clash);
   }
   const dns = inSpace(ctx, PANEL_SPACE);
-  if (state.domain !== null && (domainChanged || opts.ensureDns === true)) await ensureAppDns(dns, PANEL_NAME, [state.domain]);
+  if (state.domain !== null && (domainChanged || opts.ensureDns === true)) {
+    // The wait (about 48 seconds at worst) fits in a request of the panel: the agent has 300 seconds, Cloudflare gives the
+    // panel 100 seconds to answer.
+    await ensureAppDns(dns, PANEL_NAME, [state.domain], { wait: true });
+    // `next` was made before the wait: writing it now would open a door again that someone closed meanwhile.
+    if (!isDeepStrictEqual(stored(), previous)) {
+      throw new DeployError("pintu panel diubah oleh permintaan lain sementara DNS domain disiapkan, jadi domainnya belum dipasang. Periksa pintu panel, lalu ulangi permintaan yang sama untuk menyelesaikannya");
+    }
+  }
   if (!state.tunnel) {
     try {
       stopTunnel(paths, sys);

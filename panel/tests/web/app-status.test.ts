@@ -149,6 +149,15 @@ it("a failed backup of a database leads to its backups", () => {
   expect(only).toMatchObject({ to: "/databases/dtoko0001/backups", action: "Lihat cadangan" });
 });
 
+it("alerts about databases lead to the database, or to all of them for a service", () => {
+  const target = (key: string) =>
+    homeAlerts({ apps: [], openAlerts: [alert(1, key, "critical")] })[0]?.to;
+  expect(target("db-connections:dtoko0001")).toBe("/databases/dtoko0001");
+  expect(target("db-unreachable:dtoko0001")).toBe("/databases/dtoko0001");
+  expect(target("db-service:postgres")).toBe("/databases");
+  expect(target("db-service:postgres:s1toko")).toBe("/databases");
+});
+
 it("aplikasi yang tidak berjalan dan deployment-nya gagal tanpa peringatan monitor", () => {
   const [only] = homeAlerts({
     apps: [app({ unit: unit("failed"), lastDeploy: failed })],

@@ -12,6 +12,8 @@ const schema = z.object({
   WEB_HOST: z.string().trim().default("127.0.0.1"),
   WEB_PORT: z.coerce.number().int().min(1).max(65535).default(4600),
   DATABASE_PATH: z.string().trim().min(1).default("data/panel.db"),
+  // SQL files for an import; the engine reads them there (shared/uploads of the panel app).
+  UPLOADS_PATH: z.string().trim().min(1).default("uploads"),
   AGENT_SOCKET: z.string().trim().min(1).default("/run/shiplite/admin.sock"),
   // Status pintu masuk, ditulis engine (sudo shiplite panel-*). Hilang/rusak = semua pintu tertutup
   // (terowongan SSH tetap bisa masuk).
@@ -35,6 +37,7 @@ export type Config = {
   host: string;
   port: number;
   databasePath: string;
+  uploadsPath: string;
   agentSocket: string;
   doorsFile: string;
   /** Origin dev server (http://localhost:<port>); null = tidak ada. */
@@ -96,6 +99,7 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
     host: e.WEB_HOST,
     port: e.WEB_PORT,
     databasePath: e.DATABASE_PATH,
+    uploadsPath: e.UPLOADS_PATH,
     agentSocket: e.AGENT_SOCKET,
     doorsFile: e.PANEL_DOORS_FILE,
     devOrigin: e.PANEL_DEV_ORIGIN ?? null,

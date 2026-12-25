@@ -1,6 +1,8 @@
 // @ts-check
 // apt and dpkg, with the guards every installation needs (lib/php-packages.js, lib/db-service.js): wait for the lock,
 // finish an interrupted dpkg, never restart the agent in the middle of its job, and errors a person can read.
+import fs from "node:fs";
+import path from "node:path";
 import { RuntimeError } from "./errors.js";
 
 /** @typedef {import("./system.js").System} System */
@@ -12,8 +14,8 @@ const LOCK_RETRY_MS = 10_000;
 /** NEEDRESTART_SUSPEND: needrestart would restart services after apt-get, also the agent in the middle of its own job. */
 const APT_ENV = ["LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1"];
 /** Files in /etc that somebody changed stay as they are; without --force-conf* dpkg would ask, and fail. */
-const APT_OPTIONS = [
-  "-y", "-q", "-o", `DPkg::Lock::Timeout=${LOCK_WAIT_MS / 1000}`,
+const aptOptions = (/** @type {number} */ waitMs) => [
+  "-y", "-q", "-o", `DPkg::Lock::Timeout=${waitMs / 1000}`,
   "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
 ];
 
@@ -56,11 +58,12 @@ export function aptProblem(output) {
  * finished first.
  * @param {System} sys
  * @param {string[]} args
+ * @param {number} [waitMs] for the lock of dpkg
  * @returns {{ ok: boolean, output: string }}
  */
-export function tryApt(sys, args) {
+export function tryApt(sys, args, waitMs = LOCK_WAIT_MS) {
   const attempt = () => {
-    const { status, stdout, stderr } = sys.run("env", [...APT_ENV, "apt-get", ...APT_OPTIONS, ...args]);
+    const { status, stdout, stderr } = sys.run("env", [...APT_ENV, "apt-get", ...aptOptions(waitMs), ...args]);
     return { ok: status === 0, output: `${stdout}\n${stderr}` };
   };
   const result = attempt();
@@ -74,12 +77,13 @@ export function tryApt(sys, args) {
  * package lists.
  * @param {AptContext} ctx
  * @param {string[]} args
+ * @param {number} [waitMs]
  * @returns {Promise<string>} output
  */
-export async function aptGet({ sys }, args) {
-  const until = sys.now().getTime() + LOCK_WAIT_MS;
+export async function aptGet({ sys }, args, waitMs = LOCK_WAIT_MS) {
+  const until = sys.now().getTime() + waitMs;
   for (;;) {
-    const { ok, output } = tryApt(sys, args);
+    const { ok, output } = tryApt(sys, args, waitMs);
     if (ok) return output;
     if (!output.includes("Could not get lock") || sys.now().getTime() >= until) throw new RuntimeError(aptProblem(output));
     await sys.sleep(LOCK_RETRY_MS);
@@ -97,4 +101,48 @@ export function simulate({ sys }, action, args) {
   const { status, stdout, stderr } = sys.run("apt-get", ["-s", ...args]);
   if (status !== 0) throw new RuntimeError(aptProblem(`${stdout}\n${stderr}`));
   return stdout.split("\n").flatMap((line) => (line.startsWith(`${action} `) ? [line.split(" ")[1] ?? ""] : []));
+}
+
+// ---- Package sources ---------------------------------------------------------------------------
+
+/** A file in /etc that every user may read, whatever the umask. @param {string} file @param {string | Buffer} content */
+export function writeSettings(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, content);
+  fs.chmodSync(tmp, 0o644);
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * The package sources in one file of /etc/apt that are switched on.
+ * @param {string} file
+ * @returns {{ uri: string, suites: string[] }[]}
+ */
+export function sourcesIn(file) {
+  const text = fs.readFileSync(file, "utf8");
+  if (file.endsWith(".list")) {
+    return text.split("\n").flatMap((line) => {
+      const [, uri, suite] = /^\s*deb\s+(?:\[[^\]]*\]\s*)?(\S+)\s+(\S+)/.exec(line) ?? [];
+      return uri === undefined || suite === undefined ? [] : [{ uri, suites: [suite] }];
+    });
+  }
+  const lines = text.split("\n").filter((line) => !line.startsWith("#"));
+  return lines.join("\n").split(/\n\s*\n/).flatMap((entry) => {
+    /** A value may go on in the next lines, which start with a space. @param {string} name */
+    const words = (name) => new RegExp(`^${name}:(.*(?:\\n[ \\t].*)*)`, "im").exec(entry)?.[1]?.trim().split(/\s+/) ?? [];
+    if (/^(no|false|off|0)$/i.test(words("Enabled")[0] ?? "") || !words("Types").includes("deb")) return [];
+    return words("URIs").map((uri) => ({ uri, suites: words("Suites") }));
+  });
+}
+
+/**
+ * All files with package sources.
+ * @param {string} aptDir /etc/apt
+ * @returns {string[]}
+ */
+export function sourceFiles(aptDir) {
+  const dir = path.join(aptDir, "sources.list.d");
+  const names = (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []).filter((name) => /\.(list|sources)$/.test(name));
+  return [path.join(aptDir, "sources.list"), ...names.map((name) => path.join(dir, name))].filter((file) => fs.existsSync(file));
 }

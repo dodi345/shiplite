@@ -36,7 +36,7 @@ export function setupSteps(log: string, status: JobView["status"]) {
 }
 
 const REFUSAL =
-  /sudah memiliki secret (.+) yang bukan dari sambungan ini; .*?(sudo shiplite github-link \S+ \S+)/;
+  /sudah memiliki secret (.+) yang bukan dari sambungan ini; .*?(sudo shiplite github-link [a-z0-9][a-z0-9-]* [A-Za-z0-9][\w.-]*\/[\w.-]+)(?!\S)/;
 
 /** The repository has deployment secrets of something else; only the owner of the server may replace them. */
 export function secretsRefusal(error: string | null) {

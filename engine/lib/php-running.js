@@ -3,8 +3,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { RuntimeError } from "./errors.js";
-import { appPaths, listAppNames } from "./registry.js";
-import { installedWorkers, workerUnit } from "./workers.js";
+import { listAppNames } from "./registry.js";
+import { unitsOfApp } from "./workers.js";
 
 /** @typedef {{ app: string, unit: string }} AppUnit */
 
@@ -18,9 +18,7 @@ const DELETED_EXTENSION = / \/usr\/lib\/php\/.* \(deleted\)$/m;
  * @returns {AppUnit[]} by app, its service before its workers
  */
 export function unitsWithOldPhp({ paths, sys }) {
-  const units = listAppNames(paths).flatMap((app) =>
-    [appPaths(paths, app).unit, ...installedWorkers(paths, app).map((worker) => workerUnit(app, worker))].map((unit) => ({ app, unit })),
-  );
+  const units = listAppNames(paths).flatMap((app) => unitsOfApp(paths, app).map((unit) => ({ app, unit })));
   if (units.length === 0) return [];
   const { status, stdout } = sys.run("systemctl", ["show", "-p", "Id", "-p", "ControlGroup", ...units.map(({ unit }) => unit)]);
   if (status !== 0) throw new RuntimeError("systemd tidak menjawab");

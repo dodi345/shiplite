@@ -96,7 +96,7 @@ export function connectionProblem(
     const read = readUrl(draft.url);
     if (!read?.engine) return "Alamat harus diawali postgres:// atau mysql://.";
     if (!engines.includes(read.engine))
-      return `Cadangan ini berisi ${engines.map((engine) => ENGINE_LABELS[engine]).join(" atau ")}, jadi alamat harus diawali ${engines[0]}://.`;
+      return `Hanya ${engines.map((engine) => ENGINE_LABELS[engine]).join(" atau ")} yang dapat dipakai di sini, jadi alamat harus diawali ${engines[0]}://.`;
     if (!read.connection.host) return "Alamat itu belum memuat alamat server.";
     if (!read.connection.user) return "Alamat itu belum memuat nama pengguna.";
     if (!read.connection.database) return "Alamat itu belum memuat nama database.";
@@ -563,20 +563,29 @@ const STEPS: [StepName, string][] = [
   ["create-table", "Boleh membuat tabel"],
 ];
 
-/** Every step was done and went well. */
-export const testPassed = (result: DatabaseTest | null): boolean =>
+/** What is only read does not have to allow this. */
+const matters = (name: StepName, source: boolean) => !source || name !== "create-table";
+
+/** Every step was done and went well. `source` = it is only copied from. */
+export const testPassed = (result: DatabaseTest | null, source = false): boolean =>
   result !== null &&
   "steps" in result &&
-  result.steps.length > 0 &&
-  result.steps.every(({ ok }) => ok);
+  result.steps.some(({ step }) => step === "database" || !source) &&
+  result.steps.every(({ step, ok }) => ok || !matters(step, source));
 
-export function TestResultView({ result }: { result: DatabaseTest }) {
+export function TestResultView({
+  result,
+  source = false,
+}: {
+  result: DatabaseTest;
+  source?: boolean;
+}) {
   if (!("steps" in result))
     return <Notice status="warn">Alat untuk menguji database ini belum terpasang.</Notice>;
   const { steps, server, encrypted } = result;
-  const passed = testPassed(result);
+  const passed = testPassed(result, source);
   const facts = [
-    server && [server.product, server.version].filter(Boolean).join(" "),
+    server && serviceName(server),
     encrypted !== null && (encrypted ? "sambungan terenkripsi" : "sambungan tidak terenkripsi"),
   ].filter(Boolean);
   return (
@@ -586,7 +595,7 @@ export function TestResultView({ result }: { result: DatabaseTest }) {
         {facts.length > 0 && <span className="dim"> {facts.join(", ")}</span>}
       </p>
       <ul>
-        {STEPS.map(([name, label]) => {
+        {STEPS.filter(([name]) => matters(name, source)).map(([name, label]) => {
           const step = steps.find((item) => item.step === name);
           return (
             <li key={name}>
@@ -618,7 +627,7 @@ const inLine = createQueue();
  * the server, and then the test runs again. `run` tells whether every step went well; an answer after `reset`, a newer
  * test, or leaving is ignored. `busy` = another test kept the server from starting this one: the connection is untested.
  */
-export function useDatabaseTest() {
+export function useDatabaseTest(source = false) {
   const { begin } = useJob();
   const [result, setResult] = useState<DatabaseTest | null>(null);
   const [testing, setTesting] = useState(false);
@@ -677,7 +686,7 @@ export function useDatabaseTest() {
         const answer = await Promise.race([inLine(work, left), left]);
         if (!answer || !wanted()) return false;
         setResult(answer);
-        return testPassed(answer);
+        return testPassed(answer, source);
       } catch (failure) {
         if (wanted()) {
           setError(problemText(failure));
@@ -691,7 +700,7 @@ export function useDatabaseTest() {
         }
       }
     },
-    [install, nextTurn],
+    [install, nextTurn, source],
   );
 
   const reset = useCallback(() => {
@@ -706,11 +715,16 @@ export function useDatabaseTest() {
 }
 
 /** The address of an existing database, typed and tested. A test counts only for what is filled in now. */
-export function useTestedConnection(engine: DatabaseEngine, engines?: DatabaseEngine[]) {
+export function useTestedConnection(
+  engine: DatabaseEngine,
+  engines?: DatabaseEngine[],
+  /** It is only copied from, so it does not have to allow a new table. */
+  source = false,
+) {
   const [draft, setDraft] = useState(() => emptyConnection(engine));
   const [problem, setProblem] = useState<string | null>(null);
   const [passed, setPassed] = useState(false);
-  const { reset, run, ...test } = useDatabaseTest();
+  const { reset, run, ...test } = useDatabaseTest(source);
   const change = (next: ConnectionDraft) => {
     setDraft(next);
     // The answer was about another address.
@@ -722,6 +736,7 @@ export function useTestedConnection(engine: DatabaseEngine, engines?: DatabaseEn
     ...test,
     draft,
     engines,
+    source,
     problem,
     passed,
     failed: test.error !== null || (test.result !== null && !passed),
@@ -784,7 +799,7 @@ export function TestedConnection({
           {wrong}
         </p>
       )}
-      {result && <TestResultView result={result} />}
+      {result && <TestResultView result={result} source={form.source} />}
     </>
   );
 }

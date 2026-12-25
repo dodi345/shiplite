@@ -769,8 +769,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.5: before spaces. 0.7.0-rc.2: with databases, before their backups. The last one: the newest release before VERSION; add each new one.
-        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.2]
+        # 0.5: before spaces. 0.6.1: the last one without databases. The last one: the newest release before VERSION, with databases and their backups.
+        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.3]
     steps:
       - uses: actions/checkout@v7
 

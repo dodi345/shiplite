@@ -46,7 +46,7 @@
 
 Permintaan pemilik 2026-12-24: dibagi tiga. Setiap bagian dapat dipakai sendiri, menjadi satu commit dan satu rilis kandidat, dan dimulai hanya dengan izin pemilik. Pelaksana hanya mengerjakan langkah milik bagian yang sedang berjalan.
 
-**Keadaan 2026-12-25:** bagian 1 dirilis sebagai `v0.7.0-rc.1`; `v0.7.0-rc.2` hanya memuat perbaikan tampilan dan sertifikat. Bagian 2 selesai dikerjakan, ditinjau, dan diuji di laptop, dan menjadi kandidat `rc.3`. Bagian 3 belum dimulai dan menjadi kandidat berikutnya.
+**Keadaan 2026-12-25:** bagian 1 dirilis sebagai `v0.7.0-rc.1`, dan bagian 2 sebagai `v0.7.0-rc.3`; `v0.7.0-rc.2` hanya memuat perbaikan tampilan dan sertifikat. Bagian 3 selesai dikerjakan dan ditinjau di laptop, dan menjadi kandidat `rc.4`. Perbedaan dari rencana ini: cadangan ruang disk saat impor 200 MB (bukan 512 MB), impor dari panel berhenti setelah 60 menit, dan sumber paket PostgreSQL diberi prioritas 1 (bukan 100) agar tidak mengganti paket lain. Bersama bagian 3 juga masuk perbaikan sertifikat domain baru: deployment menunggu DNS siap sebelum meminta sertifikat.
 
 | Task | Bagian 1: aplikasi dengan database berjalan (`rc.1`) | Bagian 2: datanya aman (`rc.3`) | Bagian 3: data lama masuk dan sisanya (`rc.4`) |
 |---|---|---|---|

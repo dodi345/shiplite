@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { services } from "./db-service.js";
 import { emptySql } from "./db-dump.js";
-import { refuseShared } from "./db-shared.js";
+import { refuseShared, refuseUsedElsewhere } from "./db-shared.js";
 import { DeployError } from "./errors.js";
 import { stillRuns, thisProcess, withLock } from "./lock.js";
 
@@ -113,6 +113,7 @@ function sqlError(server, { stderr, stdout }, secrets) {
  * @typedef {object} Options
  * @property {string[]} [secrets] in the statement; they stay out of the error
  * @property {number} [seconds] for one statement
+ * @property {number} [within] seconds for everything, also when the server takes the connection and says nothing
  * @property {boolean} [each] go on after a statement that fails, which then only has no rows
  */
 
@@ -123,7 +124,7 @@ function sqlError(server, { stderr, stdout }, secrets) {
  * @param {Options} [options]
  * @returns {string[][]} rows of columns
  */
-function postgres(ctx, { port, database = "postgres" }, sql, { secrets = [], seconds = STATEMENT_SECONDS, each = false } = {}) {
+function postgres(ctx, { port, database = "postgres" }, sql, { secrets = [], seconds = STATEMENT_SECONDS, within, each = false } = {}) {
   const args = ["-u", "postgres", "--", "psql", "-XqAt", "-w", "-v", "ON_ERROR_STOP=1", "-h", POSTGRES_SOCKETS, "-p", String(port), "-d", database];
   const before = [
     ...(each ? ["\\set ON_ERROR_STOP off"] : []),
@@ -134,7 +135,7 @@ function postgres(ctx, { port, database = "postgres" }, sql, { secrets = [], sec
     `SET lock_timeout='${LOCK_SECONDS}s';`,
     `SET statement_timeout='${seconds}s';`,
   ];
-  const result = ctx.sys.run("runuser", args, { input: `${before.join("\n")}\n${sql}\n` });
+  const result = ctx.sys.run(...limited(within, "runuser", args), { input: `${before.join("\n")}\n${sql}\n` });
   if (result.status !== 0) throw sqlError("PostgreSQL", result, secrets);
   return rows(result.stdout, "|");
 }
@@ -145,17 +146,20 @@ function postgres(ctx, { port, database = "postgres" }, sql, { secrets = [], sec
  * @param {Options} [options]
  * @returns {string[][]} rows of columns
  */
-function mariadb(ctx, sql, { secrets = [], seconds = STATEMENT_SECONDS, each = false } = {}) {
+function mariadb(ctx, sql, { secrets = [], seconds = STATEMENT_SECONDS, within, each = false } = {}) {
   // Only MariaDB reads the first comment, and only MySQL the second one, where the limit is for SELECT alone.
   const before = `SET SESSION lock_wait_timeout=${LOCK_SECONDS}, SESSION innodb_lock_wait_timeout=${LOCK_SECONDS} /*M! , SESSION max_statement_time=${seconds} */ /*!50708 , SESSION max_execution_time=${seconds * 1000} */;`;
   const args = ["--no-defaults", "--protocol=socket", "-N", ...(each ? ["--force"] : [])];
-  const run = (/** @type {string} */ client) => ctx.sys.run(client, args, { input: `${before}\n${sql}\n` });
+  const run = (/** @type {string} */ client) => ctx.sys.run(...limited(within, client, args), { input: `${before}\n${sql}\n` });
   let result = run("mariadb");
   // Not there: a server with MySQL has only the client of that.
   if (result.status === 127) result = run("mysql");
   if (result.status !== 0) throw sqlError("MariaDB", result, secrets);
   return rows(result.stdout, "\t").map((row) => row.map((value) => value.replace(/\\(.)/g, "$1")));
 }
+
+/** @param {number | undefined} within @param {string} cmd @param {string[]} args @returns {[string, string[]]} */
+const limited = (within, cmd, args) => (within === undefined ? [cmd, args] : ["timeout", ["-k", "1", String(within), cmd, ...args]]);
 
 /** @param {string} text @param {string} separator */
 const rows = (text, separator) => text.split("\n").filter((line) => line !== "").map((line) => line.split(separator));
@@ -381,6 +385,7 @@ function makeMariadb(ctx, connection, limit) {
 export function dropDatabase(ctx, connection, { onlyEmpty = false } = {}) {
   checkOurs(connection);
   refuseShared(ctx, connection);
+  refuseUsedElsewhere(ctx, connection);
   return connection.engine === "postgres" ? dropPostgres(ctx, connection, onlyEmpty) : dropMariadb(ctx, connection, onlyEmpty);
 }
 
@@ -625,9 +630,10 @@ export function restorePackets(ctx) {
  * @param {Context} ctx
  * @param {number} need
  * @param {() => Promise<T>} work with new connections: an open one keeps the limit it began with
+ * @param {string} [what] has the row, for the error
  * @returns {Promise<T>}
  */
-export async function withLargerPackets(ctx, need, work) {
+export async function withLargerPackets(ctx, need, work, what = "cadangan") {
   if (services(ctx).find(({ engine }) => engine === "mariadb")?.state !== "ours") return work();
   restorePackets(ctx);
   const now = packetLimit(ctx);
@@ -635,7 +641,7 @@ export async function withLargerPackets(ctx, need, work) {
   const packets = readPackets(ctx);
   // One that another load raised can go down while this one works.
   if (wanted <= (packets?.before ?? now)) return work();
-  if (need > MAX_PACKET) throw new DeployError(`cadangan ini memuat baris sebesar ${Math.ceil(need / MB)} MB, sedangkan Shiplite memuat baris paling besar ${MAX_PACKET / MB} MB di dalam cadangan MariaDB`);
+  if (need > MAX_PACKET) throw new DeployError(`${what} ini memuat baris sebesar ${Math.ceil(need / MB)} MB, sedangkan Shiplite memuat baris paling besar ${MAX_PACKET / MB} MB di dalam ${what} MariaDB`);
   const raised = Math.max(wanted, now);
   const me = thisProcess();
   // Written first: a process that is killed after it is raised cannot do it.
@@ -696,6 +702,33 @@ const mariadbStats = ({ database, user }) =>
   `SELECT '${user}', COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0), (SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = '${user}'), ` +
   `COALESCE(SUM(TABLE_TYPE = 'BASE TABLE' AND DATA_LENGTH IS NULL), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${database}' ` +
   `HAVING ${hasRight({ database, user })} AND EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '${database}');`;
+
+/**
+ * How many connections the users of these databases have open; only that, so it can be asked often.
+ * @param {Context} ctx
+ * @param {Connection[]} connections
+ * @returns {Map<string, number>} by user; without those of a server that does not answer in time
+ */
+export function openConnections(ctx, connections) {
+  const ours = connections.filter(canBeOurs);
+  const options = { seconds: SIZE_SECONDS, within: SIZE_SECONDS + 2 };
+  const named = (/** @type {Connection[]} */ list) => list.map(({ user }) => `'${user}'`).join(", ");
+  const asks = [...new Set(ours.flatMap(({ engine, port }) => (engine === "postgres" ? port : [])))].map((port) => {
+    const users = named(ours.filter((connection) => connection.engine === "postgres" && connection.port === port));
+    return () => postgres(ctx, { port }, `SELECT rolname, (SELECT count(*) FROM pg_stat_activity WHERE usesysid = r.oid) FROM pg_roles r WHERE rolname IN (${users});`, options);
+  });
+  const rest = named(ours.filter(({ engine }) => engine !== "postgres"));
+  // A user has one account for each way in (accounts), but its connections count together.
+  if (rest !== "") asks.push(() => mariadb(ctx, `SELECT DISTINCT User, (SELECT COUNT(*) FROM information_schema.PROCESSLIST p WHERE p.USER = u.User) FROM mysql.user u WHERE User IN (${rest});`, options));
+  return new Map(asks.flatMap((ask) => {
+    try {
+      return ask().map(([user = "", open]) => /** @type {const} */ ([user, Number(open)]));
+    } catch (error) {
+      if (error instanceof DeployError) return [];
+      throw error;
+    }
+  }));
+}
 
 /** Has this user the right that createDatabase gave it? @param {{ database: string, user: string }} connection */
 const hasRight = ({ database, user }) =>

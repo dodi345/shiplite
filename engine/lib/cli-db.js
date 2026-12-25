@@ -8,9 +8,10 @@ import { fileKeyFor, parsePrivateKey } from "./backup-crypto.js";
 import { readBackupConfig, setupCommand } from "./backup.js";
 import { connectExisting, createFor, forget, link, list, requireReady, reveal, serverOf, unlink, update } from "./db-admin.js";
 import { checkRemove, checkRestore, checkRestoreRemoved, databaseHeader, databasesOverview, foundDatabases, listDatabaseBackups } from "./db-backup.js";
+import { checkImport, requireImportFile } from "./db-import.js";
 import { testConnection } from "./db-probe.js";
 import { readConnection } from "./db-run.js";
-import { installEstimate, requireEngine, serviceDetails, serviceLabel, services } from "./db-service.js";
+import { cleanTools, installEstimate, requireEngine, requireNewerVersion, serviceDetails, serviceLabel, services } from "./db-service.js";
 import { checkSwitch, findPrevious, requireCreated } from "./db-switch.js";
 import { SCHEME_RE, variablePart } from "./db-variables.js";
 import { checkEnvFile, envValue } from "./envfile.js";
@@ -25,7 +26,7 @@ import { connectionSpace, inSpace, inSpaceOf, MAIN_SPACE, readSpaces, requireAct
 /**
  * What cli.js lends to these commands.
  * @typedef {object} Tools
- * @property {(type: "db-install" | "db-uninstall" | "db-tools" | "db-remove" | "db-backup" | "db-verify" | "db-restore" | "db-switch" | "db-password", args: Record<string, unknown>, space: string | null, what: string, secret?: { fileKey: Buffer, connection?: import("./databases.js").Connection }) => Promise<void>} job
+ * @property {(type: "db-install" | "db-uninstall" | "db-tools" | "db-remove" | "db-backup" | "db-verify" | "db-restore" | "db-import" | "db-switch" | "db-password", args: Record<string, unknown>, space: string | null, what: string, secret?: { fileKey?: Buffer, connection?: import("./databases.js").Connection }) => Promise<void>} job
  * @property {(keyFile: string | null) => Promise<string>} readKey the private key of the backups, as for `backup-restore`
  * @property {(rows: string[][]) => void} table
  * @property {() => Promise<string>} ask
@@ -33,10 +34,13 @@ import { connectionSpace, inSpace, inSpaceOf, MAIN_SPACE, readSpaces, requireAct
  * @property {(text: string) => unknown} audit
  */
 
-export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berlaku kecuali pada install dan uninstall):
+export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berlaku kecuali pada install, uninstall, dan tools):
   db install <postgres|mariadb> [--setuju]
                                   pasang layanan di server ini (--setuju: tetap pasang walau RAM sisa sedikit)
   db uninstall <postgres|mariadb> lepas layanan yang dipasang Shiplite dan tidak berisi database
+  db tools 17|18                  pasang atau perbarui alat cadangan untuk PostgreSQL 17 atau 18 di server lain,
+                                  dari apt.postgresql.org (tidak memasang layanan)
+  db tools clean                  hapus sumber paket itu jika tidak ada lagi alatnya yang terpasang
   db list                         database di satu ruang, beserta cadangan terakhirnya
   db create <nama> [--engine postgres|mariadb]
                                   buat database di server ini, lalu tes koneksinya
@@ -61,6 +65,11 @@ export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berla
                                   dihubungkan, alamat database kosong tujuan diketik tanpa tampil
   db restore <nama> [latest|berkas] --as <nama baru> [--key-file <berkas>]
                                   buat lagi database yang sudah dihapus, dari cadangannya
+  db import <nama> <berkas>       isi database dari berkas .sql, .sql.gz, atau arsip pg_dump: dimuat ke database baru,
+                                  lalu aplikasinya dialihkan
+  db copy <nama> [--tls off|verify|unverified] [--ca <berkas>]
+                                  salin dari database di server lain dengan cara yang sama; alamatnya diketik
+                                  tanpa tampil, atau dari stdin
   db previous <nama> [database] [--until <waktu>]
                                   daftar database sebelumnya, atau pakai kembali salah satunya; --until memilih
                                   di antara yang namanya sama
@@ -78,6 +87,7 @@ const NO_SECRETS = "kata sandi dan alamat database tidak boleh ditulis sebagai a
 const COMMANDS = /** @type {const} */ ({
   install: { names: 1, flags: ["--setuju"], values: [], form: " <postgres|mariadb> [--setuju]" },
   uninstall: { names: 1, flags: [], values: [], form: " <postgres|mariadb>" },
+  tools: { names: 1, flags: [], values: [], form: " 17|18|clean" },
   list: { names: 0, flags: [], values: ["--space"], form: "" },
   create: { names: 1, flags: [], values: ["--space", "--engine"], form: " <nama> [--engine postgres|mariadb]" },
   connect: { names: 1, flags: ["--tetap"], values: ["--space", "--tls", "--ca"], form: " <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]" },
@@ -90,6 +100,8 @@ const COMMANDS = /** @type {const} */ ({
   verify: { names: 1, optional: 1, flags: [], values: ["--space", "--key-file"], form: " <nama> [latest|berkas] [--key-file <berkas>]" },
   "auto-backup": { names: 2, flags: [], values: ["--space"], form: " <nama> on|off" },
   restore: { names: 1, optional: 1, flags: [], values: ["--space", "--key-file", "--as", "--tls", "--ca"], form: " <nama> [latest|berkas] [--key-file <berkas>] [--as <nama baru>]" },
+  import: { names: 2, flags: [], values: ["--space"], form: " <nama> <berkas>" },
+  copy: { names: 1, flags: [], values: ["--space", "--tls", "--ca"], form: " <nama> [--tls off|verify|unverified] [--ca <berkas>]" },
   previous: { names: 1, optional: 1, flags: [], values: ["--space", "--until"], form: " <nama> [database] [--until <waktu>]" },
   password: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
   // --tanpa-cadangan: the name of --without-backup in 0.7.0-rc.2.
@@ -215,9 +227,10 @@ const STEPS = { address: "Alamat server dikenal", port: "Port menjawab", login: 
  * @param {CliContext} ctx in that space
  * @param {Tools} tools
  * @param {import("./databases.js").Connection} connection
+ * @param {{ isSource?: boolean }} [opts] isSource: it is only read, so it does not matter whether tables can be made in it
  * @returns {Promise<boolean>}
  */
-async function runTest(ctx, tools, connection) {
+async function runTest(ctx, tools, connection, { isSource = false } = {}) {
   const space = connectionSpace(ctx.paths);
   requireActive(ctx.paths, space);
   let result = await testConnection(ctx, space, connection);
@@ -228,11 +241,12 @@ async function runTest(ctx, tools, connection) {
     if ("missing" in result) fail(`${result.missing} belum terpasang, jadi koneksi tidak dapat diuji`);
   }
   ctx.sys.log("Tes koneksi:");
-  for (const { step, ok, ms, problem } of result.steps) ctx.sys.log(`  ${ok ? "✓" : "✗"} ${STEPS[step]} (${ms} ms)${problem === null ? "" : `\n    ${problem}`}`);
+  const steps = result.steps.filter(({ step }) => !isSource || step !== "create-table");
+  for (const { step, ok, ms, problem } of steps) ctx.sys.log(`  ${ok ? "✓" : "✗"} ${STEPS[step]} (${ms} ms)${problem === null ? "" : `\n    ${problem}`}`);
   const { server, encrypted } = result;
   const secured = encrypted === null ? [] : [encrypted ? "sambungan terenkripsi" : "sambungan tidak terenkripsi"];
   if (server !== null) ctx.sys.log(`  Server: ${[`${ENGINES[/** @type {keyof typeof ENGINES} */ (server.product)] ?? server.product} ${server.version}`, ...secured].join(", ")}`);
-  return result.steps.every(({ ok }) => ok);
+  return steps.every(({ ok }) => ok);
 }
 
 // ---- Commands ----------------------------------------------------------------------------------
@@ -623,8 +637,40 @@ async function restore(ctx, tools, wanted, which, { as, keyFile, tls, ca }) {
   const fileKey = await fileKeyOf(ctx, tools, id, key, keyFile);
   await tools.job("db-restore", { id, key }, space, `${name} (${id})`, { fileKey, ...(target !== null && { connection: target }) });
   ctx.sys.log(`✓ Database "${name}" dipulihkan.`);
-  // One without tables is not kept.
-  if (find(ctx, id).previous.length > 0) ctx.sys.log(`Database sebelumnya: sudo shiplite db previous ${inCommand(database)}${spaceOption(ctx.paths)}`);
+  showPrevious(ctx, database);
+}
+
+/** One without tables is not kept. @param {CliContext} ctx @param {DatabaseView} database */
+function showPrevious(ctx, database) {
+  if (find(ctx, database.id).previous.length > 0) ctx.sys.log(`Database sebelumnya: sudo shiplite db previous ${inCommand(database)}${spaceOption(ctx.paths)}`);
+}
+
+/**
+ * Existing data from a file, or from another server. Everything that can be refused is refused before something is typed.
+ * @param {CliContext} ctx
+ * @param {Tools} tools
+ * @param {string} wanted
+ * @param {{ file: string } | { tls?: string, ca?: string }} from
+ */
+async function importInto(ctx, tools, wanted, from) {
+  const database = find(ctx, wanted);
+  const { id, name } = database;
+  checkImport(ctx, id, null);
+  const file = "file" in from ? path.resolve(from.file) : null;
+  if (file !== null) requireImportFile(file);
+  let source = null;
+  if (!("file" in from)) {
+    source = readConnection(await askConnection(tools, from.tls, from.ca));
+    checkImport(ctx, id, source);
+    if (!(await runTest(ctx, tools, source, { isSource: true }))) fail("tes koneksi database sumber gagal; tidak ada yang diubah");
+  }
+  const apps = database.links.map(({ app }) => app).join(", ");
+  ctx.sys.log(`${source === null ? "Isi berkas dimuat" : "Database sumber disalin"} ke database baru di server ini${spaceOfDatabase(ctx)}.`);
+  ctx.sys.log(apps === "" ? `Sesudah itu "${name}" memakai database tersebut.` : `Sesudah itu aplikasi ${apps} dialihkan ke database tersebut dan dimulai ulang.`);
+  ctx.sys.log("Isi database yang sekarang tidak digabungkan. Database itu disimpan 7 hari, jadi masih dapat dipakai kembali.");
+  await confirmName(tools, ctx, name);
+  await tools.job("db-import", { id, ...(file !== null && { file }) }, connectionSpace(ctx.paths), `${name} (${id})`, source === null ? undefined : { connection: source });
+  showPrevious(ctx, database);
 }
 
 /** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {string | undefined} real @param {string | undefined} given of --until */
@@ -638,7 +684,7 @@ async function previousCommand(ctx, tools, wanted, real, given) {
     if (previous.length === 0) ctx.sys.log(`Database "${name}" tidak memiliki database sebelumnya.`);
     for (const old of previous) {
       if (old.keptFor !== undefined) {
-        ctx.sys.log(`${old.database} di ${old.server}: masa simpannya habis; tetap disimpan selama aplikasi ${old.keptFor.join(", ")} masih menyebut penggunanya.`);
+        ctx.sys.log(`${old.database} di ${old.server}: masa simpannya habis; tetap disimpan selama ${old.keptFor.length > 0 ? `aplikasi ${old.keptFor.join(", ")}` : "aplikasi lain di server ini"} masih menyebut penggunanya.`);
         continue;
       }
       const word = asWord(old.database);
@@ -731,6 +777,11 @@ export async function dbCommand(ctx, args, space, tools) {
   const { sub, names, flags, values } = parse(args);
   const [name = "", second] = names;
   const app = sub === "link" || sub === "unlink" ? (second ?? "") : "";
+  if (sub === "tools") {
+    if (name === "clean") return cleanTools(ctx);
+    const version = requireNewerVersion(/^\d+$/.test(name) ? Number(name) : null);
+    return tools.job("db-tools", { version }, null, `PostgreSQL ${version}`);
+  }
   if (sub === "install") return install(ctx, tools, name, flags.has("--setuju"));
   if (sub === "uninstall") return uninstall(ctx, tools, name);
 
@@ -771,6 +822,10 @@ export async function dbCommand(ctx, args, space, tools) {
       return listBackupsCommand(own, name, tools.size);
     case "restore":
       return restore(own, tools, name, second ?? "latest", { as: values.get("--as"), keyFile: values.get("--key-file") ?? null, tls: values.get("--tls"), ca: values.get("--ca") });
+    case "import":
+      return importInto(own, tools, name, { file: second ?? "" });
+    case "copy":
+      return importInto(own, tools, name, { tls: values.get("--tls"), ca: values.get("--ca") });
     case "verify":
       return verify(own, tools, name, second ?? "latest", values.get("--key-file") ?? null);
     case "auto-backup":

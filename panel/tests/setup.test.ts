@@ -11,6 +11,7 @@ import { setupCodeCommand } from "../src/cli/setup-code.js";
 import type { Config } from "../src/config.js";
 import { CLOSED_DOORS, type Doors } from "../src/doors.js";
 import { createApp } from "../src/http/app.js";
+import { createUploads } from "../src/http/uploads.js";
 import { createMonitorStore } from "../src/monitor/store.js";
 import { openStore, type Store } from "../src/store.js";
 import { createTunnelReader } from "../src/tunnel.js";
@@ -25,6 +26,7 @@ const config: Config = {
   host: "127.0.0.1",
   port: 4600,
   databasePath: ":memory:",
+  uploadsPath: "/tmp/tidak-dipakai",
   agentSocket: "/tmp/x.sock",
   doorsFile: "/tmp/doors.json",
   devOrigin: null,
@@ -47,6 +49,7 @@ function makeApp() {
   return createApp({
     config,
     store,
+    uploads: createUploads({ dir: "/tmp/tidak-dipakai", now: () => now }),
     agent,
     doors: () => doors,
     tunnel: createTunnelReader({

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AgentError, type AgentRequest } from "../src/agent.js";
+import { AgentError, type AgentRequest, NoAnswer } from "../src/agent.js";
 import { SESSION_COOKIE } from "../src/http/context.js";
 import { BLOG, databaseView, makePanel, makeSharedPanel, TOKO } from "./panel.js";
 
@@ -281,6 +281,59 @@ describe("database routes", () => {
     const limit = await panel.send("POST", `${DB}/limit`, { limit: 20 });
     expect(last()).toMatchObject({ op: "db-limit", id: "dtoko0001", limit: 20, spaces: "*" });
     expect(limit.body).not.toHaveProperty("host");
+  });
+
+  it("installs the PostgreSQL tools for newer servers only for a manager, as a matter of the server", async () => {
+    const panel = makeSharedPanel();
+    const send = (body: object, session = panel.token, space?: string) =>
+      panel.send("POST", "/api/databases/tools/newer", body, session, space);
+    const member = await send({ version: 18, code: panel.code("budi") }, panel.budi, TOKO);
+    expect(member.status).toBe(403);
+    expect((await send({ version: 18 })).status).toBe(400);
+    for (const version of [16, 19, "18"])
+      expect((await send({ version, code: panel.code() })).status).toBe(400);
+    expect(panel.state.calls).toEqual([]);
+    expect((await send({ version: 18, code: panel.code() })).status).toBe(200);
+    expect(panel.state.calls).toEqual([
+      { op: "job-start", type: "db-tools", args: { version: 18 }, spaces: "*", actor: "admin" },
+    ]);
+    // In the activity of the server, not of a space.
+    const [entry] = panel.store.listAudit(1, { space: "tidak-ada", server: true });
+    expect(entry).toMatchObject({ action: "db-tools", target: "PostgreSQL 18", ok: true });
+    // Also for a manager who is in no space.
+    panel.addUser("tamara", { role: "manager", space: "main" });
+    panel.store.removeMembership(panel.store.findUser("tamara")?.id ?? 0, "main");
+    const alone = panel.signIn("tamara");
+    expect((await send({ version: 17, code: panel.code("tamara") }, alone)).status).toBe(200);
+  });
+
+  it("tells a member which newer tools there are, and nothing else of the server", async () => {
+    const panel = makeSharedPanel();
+    const read = () => panel.send("GET", "/api/databases/tools", undefined, panel.budi, TOKO);
+    expect(await read()).toEqual({ status: 200, body: { "17": false, "18": false } });
+    // An engine that does not know them.
+    panel.state.answers["db-overview"] = { services: [], databases: [] };
+    panel.state.now += 60_000;
+    expect(await read()).toEqual({ status: 200, body: {} });
+  });
+
+  it("does not tell a member why the engine could not say which newer tools there are", async () => {
+    const logs: string[] = [];
+    const panel = makeSharedPanel({ log: (line) => logs.push(line) });
+    for (const error of [
+      new AgentError("ruang Blog Siti: /srv/spaces/s2blog tidak dapat dibaca"),
+      new NoAnswer("agent tidak menjawab"),
+    ]) {
+      panel.state.answers["db-overview"] = () => {
+        throw error;
+      };
+      panel.state.now += 60_000;
+      expect(await panel.send("GET", "/api/databases/tools", undefined, panel.budi, TOKO)).toEqual({
+        status: 424,
+        body: { error: "Alat database di server belum dapat diperiksa. Coba lagi nanti." },
+      });
+      expect(logs.at(-1)).toContain(error.message);
+    }
   });
 
   it("needs a 2FA code to reveal, to remove and to remove a service", async () => {

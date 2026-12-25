@@ -437,6 +437,24 @@ describe("resetPassword", () => {
     assert.match(logs.join("\n"), /tidak tertaut.*kata sandi lama.*: arsip\./);
   });
 
+  it("an app of another space that has the old password is told without a name; one that only has the user is not", async () => {
+    await shop(["kedai"]);
+    const other = (await createSpace({ paths: env.paths, sys: fakeSystem().sys }, { name: "Sari", limits: null })).id;
+    createAppAccount({ paths: env.paths, sys: context().sys }, "warung", { space: other });
+    const told = /[Aa]plikasi lain di server ini.*kata sandi lama/;
+    fs.writeFileSync(envFile("warung"), `X=${OLD_USER}\n`);
+    logs = [];
+    await resetPassword(context(), ID);
+    assert.doesNotMatch(logs.join("\n"), told);
+    const { password } = only().connection;
+    fs.writeFileSync(envFile("warung"), `URL=postgres://${OLD_USER}:${password}@127.0.0.1/toko\n`);
+    logs = [];
+    await resetPassword(context(), ID);
+    assert.match(logs.join("\n"), told);
+    assert.doesNotMatch(logs.join("\n"), /warung|Sari/);
+    assert.ok(!logs.join("\n").includes(other) && !logs.join("\n").includes(password));
+  });
+
   it("an app that does not start: the old password works again everywhere", async () => {
     await shop(["arsip", "kedai"]);
     const texts = textsOf(["arsip", "kedai"]);

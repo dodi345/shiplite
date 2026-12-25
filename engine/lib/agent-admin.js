@@ -15,11 +15,12 @@ import { backupHeader, backupOverview, disconnectStorage, openStorage, saveStora
 import { BackupKeyError } from "./backup-crypto.js";
 import { CloudflareError } from "./cloudflare.js";
 import * as databases from "./db-admin.js";
-import { databaseHeader, databaseHealth, listDatabaseBackups } from "./db-backup.js";
+import { databaseHeader, listDatabaseBackups } from "./db-backup.js";
+import { healthReport } from "./db-health.js";
 import { testConnection } from "./db-probe.js";
 import { readConnection } from "./db-run.js";
 import { dnsStatusView, isIpv4, readDnsConfig } from "./dns.js";
-import { checkAppDomain, disconnectDns, originPlan, saveDnsConfig, testDnsToken, testStoredToken } from "./dns-admin.js";
+import { appCertificates, checkAppDomain, disconnectDns, originPlan, saveDnsConfig, testDnsToken, testStoredToken } from "./dns-admin.js";
 import { services, serviceView } from "./db-service.js";
 import { setDnsMode } from "./dns-modes.js";
 import { runNamedChecks, versionInfo } from "./doctor.js";
@@ -274,6 +275,8 @@ const HANDLERS = {
 
   "domain-check": (ctx, req) => checkAppDomain(ctx, textOf(req, "domain")),
 
+  "app-certificates": (ctx, req) => appCertificates(ctx, requireApp(ctx, req.name)),
+
   // Isinya diperiksa di github-admin.js. `state` di jawaban ini hanya untuk formulir ke GitHub.
   "github-start": async (ctx, req, actor) => {
     const started = await startGithub(ctx, { owner: req.owner, returnUrl: req.returnUrl });
@@ -413,7 +416,7 @@ const HANDLERS = {
 
   "db-backup-header": async (ctx, req) => ({ header: await databaseHeader(ctx, textOf(req, "id"), textOf(req, "key")) }),
 
-  "db-health": (ctx) => databaseHealth(ctx),
+  "db-health": (ctx) => healthReport(ctx),
 
   "runtime-list": async (ctx) => {
     const runtimes = listRuntimes(ctx);
@@ -497,7 +500,7 @@ const HANDLERS = {
   "job-start": (ctx, req, actor) => {
     const type = /** @type {import("./jobs.js").JobType} */ (textOf(req, "type"));
     const target = /** @type {string | null} */ (req.name ?? null); // diperiksa startJob
-    const { space } = enterScope(ctx, jobScope(type, target), target, /** @type {{ to?: unknown } | null | undefined} */ (req.args)?.to);
+    const { space } = enterScope(ctx, jobScope(type, target, req.args), target, /** @type {{ to?: unknown } | null | undefined} */ (req.args)?.to);
     if (APP_CHANGING_JOBS.has(type)) refusePanel(target);
     return startJob(ctx, { type, target, space, actor, args: req.args, secret: secretOf(req) });
   },

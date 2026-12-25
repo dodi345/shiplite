@@ -14,10 +14,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { agentLog, readText, restartChanged, writeEnv } from "./agent.js";
 import { readBackupState } from "./backup.js";
-import { databasesOfApp, readDatabases, refuseLocked, sameConnection, sameDatabase, updateDatabases } from "./databases.js";
+import { connectionsOf, databasesOfApp, dropStrays, readDatabases, refuseLocked, sameConnection, sameDatabase, updateDatabases } from "./databases.js";
 import { readConnection } from "./db-run.js";
-import { requireEngine, serviceDetails, serviceLabel, services } from "./db-service.js";
-import { isLocal, refuseKnown, refuseOtherLogins, refuseShared } from "./db-shared.js";
+import { newerTools, requireEngine, serviceDetails, serviceLabel, services } from "./db-service.js";
+import { isLocal, refuseKnown, refuseOtherLogins, refuseShared, refuseUsedElsewhere, usersOnServer } from "./db-shared.js";
 import { createDatabase, databaseStats, dropDatabase, freeDatabaseName, setConnectionLimit } from "./db-sql.js";
 import { SCHEME_RE, variableValues } from "./db-variables.js";
 import { APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
@@ -25,6 +25,7 @@ import { ENV_KEY_RE, envValue, formatEnvLine, setEnvValue, unsetEnvValue } from 
 import { DeployError, NotFoundError } from "./errors.js";
 import { stillRuns, thisProcess } from "./lock.js";
 import { appPaths, isRegistered } from "./registry.js";
+import { requireDiskRoom } from "./space-units.js";
 import { appsHere, connectionSpace, inFrozenSpace, inSpace, inSpaceOf, knownFrozen, ownerOf, readSpaces, requireActive } from "./spaces.js";
 import { must } from "./system.js";
 import { hasDatabaseUnits, writeDatabaseUnits } from "./workers.js";
@@ -54,7 +55,8 @@ import { hasDatabaseUnits, writeDatabaseUnits } from "./workers.js";
  * @property {string} createdAt
  * @property {Database["links"]} links
  * @property {{ database: string, server: string, until: string, keptFor?: string[] }[]} previous what it had before and can go
- *   back to; oldest last. Two on different servers can have one name: `until` says which one. server: host:port. keptFor: its time is over, so nobody can go back to it, but these apps still have its user in .env
+ *   back to; oldest last. Two on different servers can have one name: `until` says which one. server: host:port. keptFor: its time is over, so nobody can go back to it, but these apps still have its user in .env; one of another
+ *   space is not named, so an empty list means: only such apps
  * @property {import("./backup.js").DatabaseBackupResult | null} lastBackup null = never backed up
  * @property {string[]} [unlinkedUsers] made here only: apps that are not linked, but may use it or one before it, so they stop
  *   working when it is removed
@@ -239,6 +241,9 @@ export const appsWith = ({ paths }, text) =>
  */
 export const usersOf = (ctx, { user }) => appsWith(ctx, user);
 
+/** Apps of this space that may use any of the databases of a record: in use, before it, or part of a switch. @param {Context} ctx @param {Database} database */
+export const usersOfRecord = (ctx, database) => (database.origin === "created" ? [...new Set(connectionsOf(database).flatMap((one) => usersOf(ctx, one)))].sort() : []);
+
 /** @param {Connection} connection */
 export const serverOf = ({ host, port }) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
@@ -258,8 +263,8 @@ function viewsOf(ctx, databases) {
       .sort((a, b) => Date.parse(b.until) - Date.parse(a.until))
       .flatMap(({ connection: old, until }) => {
         if (Date.parse(until) > now) return [{ database: old.database, server: serverOf(old), until }];
-        const keptFor = origin === "created" ? usersOf(ctx, old) : [];
-        return keptFor.length > 0 ? [{ database: old.database, server: serverOf(old), until, keptFor }] : [];
+        const { here, elsewhere } = origin === "created" ? usersOnServer(ctx, old) : { here: [], elsewhere: [] };
+        return here.length + elsewhere.length > 0 ? [{ database: old.database, server: serverOf(old), until, keptFor: here }] : [];
       });
     const { engine, host, port, database, user, tls } = connection;
     const { bytes = null, connections = null } = (origin === "created" ? stats.get(user) : null) ?? {};
@@ -310,14 +315,14 @@ function askSpaces(ctx, ask) {
 }
 
 /**
- * For managers: the services with their numbers, and the databases of every space.
+ * For managers: the services with their numbers, the databases of every space, and which tools for a newer PostgreSQL are there.
  * @param {Context} ctx
- * @returns {{ services: import("./db-service.js").ServiceDetail[], databases: (ManagedView & { space: string })[], unreadable?: string[] }}
+ * @returns {{ services: import("./db-service.js").ServiceDetail[], databases: (ManagedView & { space: string })[], tools: ReturnType<typeof newerTools>, unreadable?: string[] }}
  *   unreadable: ids of the spaces whose databases are missing here
  */
 export function overview(ctx) {
   const { found, unreadable } = askSpaces(ctx, (own, space) => list(own).map((view) => ({ ...managed(view), space })));
-  return { services: serviceDetails(ctx), databases: found, ...(unreadable.length > 0 && { unreadable: unreadable.map(({ id }) => id) }) };
+  return { services: serviceDetails(ctx), databases: found, tools: newerTools(ctx.paths), ...(unreadable.length > 0 && { unreadable: unreadable.map(({ id }) => id) }) };
 }
 
 /** The real name that a new database would get now. @param {Context} ctx @param {unknown} engine @param {string} name */
@@ -665,6 +670,8 @@ export async function createFor(ctx, request) {
   const name = displayName(request.name);
   const target = readTarget(ctx, request);
   requireService(ctx, engine);
+  // What fills it asks before it fetches anything.
+  if (fill === undefined) await requireDiskRoom(ctx, space);
   const id = newId();
   /** @type {Database | null} */
   let made = null;
@@ -866,7 +873,10 @@ function checkRemovable(database, name) {
 export function checkRemoval(ctx, { id, name }) {
   const database = shownIn(readDatabases(ctx.paths), id);
   checkRemovable(database, name);
-  for (const connection of madeOf(database)) refuseShared(ctx, connection);
+  for (const connection of madeOf(database)) {
+    refuseShared(ctx, connection);
+    refuseUsedElsewhere(ctx, connection);
+  }
 }
 
 /** Every database that goes with this record. @param {Database} database @returns {Connection[]} */
@@ -875,15 +885,18 @@ const madeOf = (database) => (database.origin === "created" ? [database.connecti
 /**
  * Would every database that this space made be dropped with it? Asked before anything of the space is deleted.
  * @param {Context} ctx in that space
- * @returns {Promise<{ name: string, cause: DeployError } | null>} the first that is used by a record of another space, or
- *   may be; the cause names it as its server does
+ * @returns {Promise<{ name: string, cause: DeployError } | null>} the first that is used by a record or an app of another
+ *   space, or may be; the cause names it as its server does
  */
 export async function sharedOfSpace(ctx) {
   const space = connectionSpace(ctx.paths);
   for (const database of readDatabases(ctx.paths)) {
     const made = madeOf(database);
     try {
-      for (const connection of made) refuseShared(ctx, connection, space);
+      for (const connection of made) {
+        refuseShared(ctx, connection, space);
+        refuseUsedElsewhere(ctx, connection);
+      }
       if (made.length > 0) await refuseOtherLogins(ctx, database.id, made, space);
     } catch (cause) {
       if (cause instanceof DeployError) return { name: database.name, cause };
@@ -999,6 +1012,7 @@ async function claimCutOff(ctx, { id, name }) {
  */
 export async function pruneDatabases(ctx) {
   const { paths, sys } = ctx;
+  await dropStrays(ctx);
   await pruneInterrupted(ctx);
   const gone = () => readDatabases(paths).flatMap(({ links }) => links).some(({ app }) => !isRegistered(paths, app));
   if (gone()) {

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { gzipSync } from "node:zlib";
 import { backupAllSpaces, backupOverview } from "../lib/backup-admin.js";
 import { decryptFile, encryptFile, generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
-import { afterBackup, readBackupState, runSpaceBackup, writeBackupConfig, writeBackupState } from "../lib/backup.js";
+import { afterBackup, readBackupState, runBackup, runSpaceBackup, writeBackupConfig, writeBackupState } from "../lib/backup.js";
 import { readDatabases, updateDatabases } from "../lib/databases.js";
 import { get, list, overview, pruneDatabases } from "../lib/db-admin.js";
 import {
@@ -460,11 +460,12 @@ describe("backup", () => {
    * Nights of the space with the apps kedai and warung and the databases toko and arsip, in which `large` takes up all the
    * time that is left: what the state says at that moment is all that stays.
    * @param {string} large
+   * @param {{ withDatabases?: boolean }} [options]
    * @returns {Promise<string[][]>} per night what was stored
    */
-  async function cutOff(large) {
+  async function cutOff(large, { withDatabases = true } = {}) {
     await shop();
-    await store([record(), record({ id: OTHER_ID, name: "arsip", connection: { ...OLD, database: "arsip" } })]);
+    await store(!withDatabases ? [] : [record(), record({ id: OTHER_ID, name: "arsip", connection: { ...OLD, database: "arsip" } })]);
     for (const [name, port] of /** @type {const} */ ([["kedai", 4303], ["warung", 4304]])) {
       createAppAccount({ paths: env.paths, sys: context().sys }, name, { space: budi });
       fs.writeFileSync(appPaths(env.paths, name).env, "A=1\n", { mode: 0o600 });
@@ -497,6 +498,21 @@ describe("backup", () => {
     }
     return nights;
   }
+
+  it("an app that takes up every night does not keep the apps behind it from theirs, also where there is no database", async () => {
+    assert.deepEqual(await cutOff("kedai", { withDatabases: false }), [[], ["warung"], ["warung"], ["warung"]]);
+    assert.deepEqual(Object.keys(readBackupState(paths()).apps), ["warung"]);
+    // After a whole night there is nothing to remember.
+    await runSpaceBackup(context("2026-12-28T03:00:00.000Z"));
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(paths().backupState, "utf8"))).sort(), ["apps", "lastRun"]);
+  });
+
+  it("a backup of one app by hand leaves nothing about turns behind", async () => {
+    await cutOff("kedai", { withDatabases: false });
+    fs.rmSync(paths().backupState);
+    await runBackup({ ...context(), paths: env.paths }, { app: "warung" });
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(paths().backupState, "utf8"))).sort(), ["apps", "lastRun"]);
+  });
 
   it("a database that takes up every night does not keep the others from theirs, nor the apps", async () => {
     const nights = await cutOff(ID);
@@ -686,6 +702,75 @@ describe("restore", () => {
     assert.equal(only().connection.database, "toko_3");
   });
 
+  it("after a restore or a removal the space is measured, but not for a database on another server", async () => {
+    await backedUp({ linked: false });
+    /** @type {string[]} */
+    let units = [];
+    const watched = () => {
+      const ctx = context();
+      const { run } = ctx.sys;
+      ctx.sys.run = (cmd, args, opts) => (args.includes("measure") ? (units.push(args.slice(-3).join(" ")), { status: 0, stdout: "", stderr: "" }) : run(cmd, args, opts));
+      return ctx;
+    };
+    const taken = () => {
+      const before = units;
+      units = [];
+      return before;
+    };
+    await restoreDatabase(watched(), ID, KEY, fileKeyOf(), null);
+    assert.deepEqual(taken(), [], "never measured, no quota");
+    const file = path.join(env.paths.spacesState, budi, "disk.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ diskMb: 5, at: NOW }));
+    const once = [`space measure ${budi}`];
+    await restoreDatabase(watched(), ID, KEY, fileKeyOf(), null);
+    assert.deepEqual(taken(), once);
+    await removeWithBackup(watched(), { id: ID, name: "toko", withoutBackup: false });
+    assert.deepEqual(taken(), once);
+    await restoreRemoved(watched(), ID, KEY, fileKeyOf(), "toko-baru");
+    assert.deepEqual(taken(), once);
+    await store([record({ origin: "connected", connectionLimit: null, connection: { ...OLD, host: "db.example.test" } })]);
+    await removeWithBackup(watched(), { id: ID, name: "toko", withoutBackup: true });
+    assert.deepEqual(taken(), []);
+  });
+
+  it("refused at 100% of the disk quota before the backup is fetched, also as a new database; without a quota nothing is measured", async () => {
+    await backedUp({ linked: false });
+    createAppAccount({ paths: env.paths, sys: context().sys }, "kedai", { space: budi });
+    const quota = (/** @type {{ memoryMb: number, diskMb: number } | null} */ limits) => {
+      const list = JSON.parse(fs.readFileSync(env.paths.spaces, "utf8"));
+      list.spaces.find((/** @type {{ id: string }} */ { id }) => id !== "main").limits = limits;
+      fs.writeFileSync(env.paths.spaces, JSON.stringify(list));
+    };
+    let measured = 0;
+    const watched = () => {
+      const ctx = context();
+      const { run } = ctx.sys;
+      ctx.sys.run = (cmd, args, opts) => (args.includes("du") ? (measured++, { status: 0, stdout: `${500 * 1024}\ttotal\n`, stderr: "" }) : run(cmd, args, opts));
+      return ctx;
+    };
+    const full = /^DeployError: jatah disk habis: terpakai 500 MB dari jatah 500 MB/;
+    const never = { ...watched(), s3: () => /** @type {any} */ ({}) }; // nothing can be asked of it
+    const key = fileKeyOf();
+    quota({ memoryMb: 200, diskMb: 500 });
+    await assert.rejects(restoreDatabase(never, ID, KEY, key, null), full);
+    assertUntouched();
+    quota(null);
+    measured = 0;
+    await restoreDatabase(watched(), ID, KEY, key, null);
+    assert.equal(measured, 0);
+    // Of a database that was removed.
+    await removeWithBackup(watched(), { id: ID, name: "toko", withoutBackup: false });
+    quota({ memoryMb: 200, diskMb: 500 });
+    await assert.rejects(restoreRemoved(never, ID, KEY, key, "toko-baru"), full);
+    assert.deepEqual(stored(), []);
+    quota(null);
+    measured = 0;
+    await restoreRemoved(watched(), ID, KEY, fileKeyOf(), "toko-baru");
+    assert.equal(measured, 0);
+    assertClean();
+  });
+
   it("a wrong key or a damaged backup: no database is made", async () => {
     await backedUp();
     await assert.rejects(restoreDatabase(context(), ID, KEY, { fileKey: crypto.randomBytes(32) }, null), /tidak bisa dibuka/);
@@ -775,7 +860,15 @@ describe("restore", () => {
     assert.deepEqual([target.tables, only().connection, only().switching ?? null], [2, OUTSIDE, null]);
     s3.client.downloadTo = downloadTo;
     target.tables = 0;
-    await restore(TARGET);
+    // Its data is not on this server, so the disk quota of the space says nothing about it.
+    const list = JSON.parse(fs.readFileSync(env.paths.spaces, "utf8"));
+    list.spaces.find((/** @type {{ id: string }} */ { id }) => id === budi).limits = { memoryMb: 200, diskMb: 500 };
+    fs.writeFileSync(env.paths.spaces, JSON.stringify(list));
+    createAppAccount({ paths: env.paths, sys: context().sys }, "kedai", { space: budi });
+    const ctx = context();
+    const { run } = ctx.sys;
+    ctx.sys.run = (cmd, args, opts) => (args.includes("du") ? { status: 0, stdout: `${500 * 1024}\ttotal\n`, stderr: "" } : run(cmd, args, opts));
+    await restoreDatabase(ctx, ID, KEY, fileKeyOf(), TARGET);
     assert.deepEqual([only().connection, only().previous[0]?.connection, world.databases.luar_baru?.tables], [TARGET, OUTSIDE, 3]);
     assert.deepEqual(Object.keys(world.databases), ["toko", "luar", "luar_baru"]);
     await store([record()]);

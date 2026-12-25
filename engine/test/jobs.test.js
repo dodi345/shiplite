@@ -1098,6 +1098,82 @@ describe("jobs of databases", () => {
     assert.deepEqual([jobIds(), secrets()], [[], []]);
   });
 
+  describe("db-import", () => {
+    const UPLOAD = "0123456789abcdef0123456789abcdef";
+    const OWN = { ...OUTSIDE, host: "127.0.0.1", database: "toko", user: "u_aaaabbbbcccc", password: "Lama".repeat(8) };
+    const own = () => addDatabase({ origin: "created", connection: OWN, connectionLimit: 15 });
+    const request = (/** @type {Record<string, unknown>} */ args, /** @type {any} */ secret = null) => ({ ...plain("db-import", null, { id: ID, ...args }), secret });
+    const uploadFile = () => {
+      const file = path.join(appPaths(env.paths, "panel").shared, "uploads", UPLOAD);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "SELECT 1;\n");
+      return file;
+    };
+
+    it("takes exactly one source, and only the terminal names a file", async () => {
+      await own();
+      const { ctx } = context();
+      const connection = { connection: TARGET };
+      for (const [asked, error] of /** @type {[any, RegExp][]} */ ([
+        [request({}), /satu sumber/],
+        [request({ upload: UPLOAD }, connection), /satu sumber/],
+        [request({ upload: "../x" }), /berkas unggahan tidak dikenal/],
+        [request({ upload: 5 }), /argumen upload wajib berupa teks/],
+        [request({ file: "/etc/shadow" }), /argumen pekerjaan tidak dikenal: file/],
+        [request({ upload: UPLOAD }, { fileKey: Buffer.from(FILE_KEY) }), /tidak menerima rahasia/],
+        [request({}, { ...connection, fileKey: Buffer.from(FILE_KEY) }), /tidak menerima rahasia/],
+        [request({}, { connection: { ...TARGET, engine: "mariadb", port: 3306 } }), /memakai PostgreSQL, sedangkan sumbernya/],
+        [request({}, { connection: OWN }), /adalah database "toko" sendiri/],
+        [{ ...request({ upload: UPLOAD }), args: { id: "dhantu001", upload: UPLOAD } }, /tidak ditemukan/],
+      ])) await assert.rejects(startJob(ctx, asked), (/** @type {any} */ e) => (assert.match(e.message, error), assert.ok(!e.message.includes("s@ndi")), true));
+      await updateDatabases(ctx, () => []);
+      await addDatabase();
+      await assert.rejects(startJob(ctx, request({ upload: UPLOAD })), /^DeployError: Impor hanya untuk database yang dibuat Shiplite di server ini\.$/);
+      assert.deepEqual([jobIds(), secrets()], [[], []]);
+    });
+
+    it("the address of a source only goes through the file that is deleted first", async () => {
+      await own();
+      const { ctx, calls, logs } = context();
+      const job = await startJob(ctx, request({}, { connection: TARGET }));
+      const file = path.join(env.paths.jobSecrets, job.id);
+      assert.deepEqual([job.target, mode(file), JSON.parse(fs.readFileSync(file, "utf8")).connection], ["toko", 0o600, TARGET]);
+      // Longer than the 60 minutes of the import itself, for the clean-up after them.
+      assert.match(started(calls)[0] ?? "", / --property=RuntimeMaxSec=5400 .*--property=ExecStopPost=/);
+      const done = await runJob(ctx, job.id);
+      assert.deepEqual([done.status, secrets()], ["failed", []]);
+      const everything = [fs.readFileSync(jobFile(job.id), "latin1"), readAll(ctx, job.id).text, ...calls, ...logs, String(done.error)].join("\n");
+      for (const form of [TARGET.password, "s%40ndi", TARGET.host, OWN.password]) assert.ok(!everything.includes(form), form);
+    });
+
+    it("a source that is gone, as after a restart of the server, is asked for again", async () => {
+      await own();
+      const { ctx } = context();
+      const job = await startJob(ctx, request({}, { connection: TARGET }));
+      fs.rmSync(path.join(env.paths.jobSecrets, job.id));
+      assert.match(String((await runJob(ctx, job.id)).error), /alamat database sumber sudah tidak ada; mulai lagi/);
+    });
+
+    it("an upload is gone afterwards, also when the job was killed before it read it", async () => {
+      await own();
+      const { ctx } = context();
+      const file = uploadFile();
+      const first = await startJob(ctx, request({ upload: UPLOAD }));
+      assert.deepEqual([secrets(), (await runJob(ctx, first.id)).status, fs.existsSync(file)], [[], "failed", false]);
+      uploadFile();
+      const second = await startJob(ctx, request({ upload: UPLOAD }));
+      await afterJob(ctx, second.id);
+      assert.ok(!fs.existsSync(file));
+    });
+
+    it("an upload is gone when its job cannot be started", async () => {
+      await own();
+      const { ctx } = context({ runHook: (cmd) => (cmd === "systemd-run" ? { status: 1, stdout: "", stderr: "Failed to connect to bus\n" } : undefined) });
+      const file = uploadFile();
+      assert.deepEqual([(await startJob(ctx, request({ upload: UPLOAD }))).status, fs.existsSync(file)], ["failed", false]);
+    });
+  });
+
   it("a space with databases gets hours for its backup and its removal", async () => {
     const id = (await createSpace(context().ctx, { name: "Budi", limits: null })).id;
     const limits = async () => {
@@ -1156,7 +1232,7 @@ describe("jobs of databases", () => {
     await addDatabase();
     const id = "20261124090000-bbbbbb";
     const { ctx } = context({ runHook: (_cmd, args) => (args[0] === "is-active" ? { status: 3, stdout: "inactive\n", stderr: "" } : undefined) });
-    for (const type of ["db-restore", "db-switch", "db-password", "db-backup"]) {
+    for (const type of ["db-restore", "db-import", "db-switch", "db-password", "db-backup"]) {
       writeJob(id, { type, target: "toko", space: "main", status: "running", finishedAt: null, args: { id: ID } });
       const { status, error } = readJob(ctx, id, 0).job;
       assert.equal(status, "lost");
@@ -1177,7 +1253,7 @@ describe("jobs of databases", () => {
     const command = (/** @type {string} */ target) => startJob(context().ctx, { ...exec(), target, space: id });
     const running = "20261124090000-aaaaaa";
     const during = (/** @type {string} */ type) => writeJob(running, { type, target: "toko", space: id, status: "running", finishedAt: null, args: { id: ID } });
-    for (const type of ["db-restore", "db-switch", "db-password"]) {
+    for (const type of ["db-restore", "db-import", "db-switch", "db-password"]) {
       during(type);
       await assert.rejects(command("kedai"), { message: `Pekerjaan lain sedang berjalan: ${type} toko` });
       const { id: beside } = await command("lain");

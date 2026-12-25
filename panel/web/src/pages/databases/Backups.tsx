@@ -21,6 +21,7 @@ import {
   appsOf,
   backupWords,
   KEEP_DAYS,
+  missingVersion,
   restoreCommands,
   restoreEffects,
 } from "../../lib/database-words";
@@ -34,6 +35,7 @@ import { JobButton, useJob } from "../../ui/jobs";
 import { OTHER_KEY, RestoreForm } from "../AppBackups";
 import { useLive } from "../app/use-live";
 import { type Configured, NotConfigured, RetryNotice, type useBackupStatus } from "../Backups";
+import { NewerTools } from "./NewerTools";
 import {
   connectionBody,
   familyOf,
@@ -49,8 +51,16 @@ export function useDatabaseBackups(id: string, status: Configured) {
   return useLive(load, null);
 }
 
-export const Effects = ({ title, lines }: { title: string; lines: string[] }) => (
-  <Card title={title} text="Yang terjadi saat dipulihkan:" pad>
+export const Effects = ({
+  title,
+  text = "Yang terjadi saat dipulihkan:",
+  lines,
+}: {
+  title: string;
+  text?: string;
+  lines: string[];
+}) => (
+  <Card title={title} text={text} pad>
     <ul className="backup-effects">
       {lines.map((line) => (
         <li key={line}>{line}</li>
@@ -90,34 +100,38 @@ export function nextStep(error: string | null): ReactNode {
   }
 }
 
-export function restoreResult(name: string, error: string | null) {
+/** A failed job that would have put another database behind the apps. `what` = "Pemulihan toko". */
+export function changeResult(what: string, error: string | null, next: ReactNode) {
   const down = appsDown(error ?? "");
   switch (databaseChangeFailure(error)) {
     case "same":
       return {
         status: "bad" as const,
-        title: `Pemulihan ${name} tidak selesai`,
+        title: `${what} tidak selesai`,
         text: (
           <>
             Database yang dipakai tidak berubah
-            {down.length > 0 && `, tetapi ${joinWords(down)} belum sehat`}. {nextStep(error)}
+            {down.length > 0 && `, tetapi ${joinWords(down)} belum sehat`}. {next}
           </>
         ),
       };
     case "mixed":
       return {
         status: "bad" as const,
-        title: `Pemulihan ${name} belum selesai`,
+        title: `${what} belum selesai`,
         text: `Sebagian aplikasi mungkin memakai database baru. ${unfinishedChange(error ?? "")}`,
       };
     default:
       return {
         status: "bad" as const,
-        title: `Pemulihan ${name} terhenti`,
+        title: `${what} terhenti`,
         text: "Database yang dipakai mungkin sudah diganti. Baca log dan periksa Pengaturan sebelum mencoba lagi.",
       };
   }
 }
+
+export const restoreResult = (name: string, error: string | null) =>
+  changeResult(`Pemulihan ${name}`, error, nextStep(error));
 
 export function BackupsTab({
   database,
@@ -168,18 +182,22 @@ function Daily({
   // How the last one went, also when it is no longer in the daily backup.
   const { label, at } = backupWords({ backup: true, lastBackup }, true);
   const { nextRunAt } = status;
+  const missing = missingVersion(lastBackup?.error);
   return (
     <>
       {lastBackup?.ok === false && (
         <div className="app-stale">
           <Notice status="bad" title={`Pencadangan terakhir gagal ${ago(lastBackup.at)}`}>
-            {lastBackup.error ?? "Alasannya ada di log pencadangan."}{" "}
-            {lastBackup.lastSuccessAt
-              ? `Terakhir berhasil ${ago(lastBackup.lastSuccessAt)}.`
-              : "Belum pernah berhasil."}
+            {lastBackup.error ?? "Alasannya ada di log pencadangan."}
+            <span className="new-line">
+              {lastBackup.lastSuccessAt
+                ? `Terakhir berhasil ${ago(lastBackup.lastSuccessAt)}.`
+                : "Belum pernah berhasil."}
+            </span>
           </Notice>
         </div>
       )}
+      {missing !== null && <NewerTools version={missing} />}
       {lastBackup?.ok && lastBackup.warnings.length > 0 && (
         <div className="app-stale">
           <Notice status="warn" title="Cadangan terakhir memiliki catatan">

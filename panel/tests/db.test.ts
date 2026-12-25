@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createStepUp } from "../src/auth/step-up.js";
 import { codeAt, generateSecret } from "../src/auth/totp.js";
@@ -87,6 +90,59 @@ describe("db", () => {
     expect(db.prepare("SELECT COUNT(*) AS c FROM t").get()).toEqual({ c: 0 });
     // transaksi sudah ditutup: yang berikutnya bisa mulai lagi
     expect(inTransaction(db, () => 5)).toBe(5);
+    db.close();
+  });
+
+  it("inTransaction: a second process that reads and writes at the same time waits, and no change is lost", {
+    timeout: 60_000,
+  }, async () => {
+    const file = path.join(dir, "two.db");
+    const db = openDatabase(file);
+    db.exec("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (0)");
+    // About the lock, not about the disk: SQLite has no queue for its lock, so on a busy disk, where every commit is slow,
+    // two processes that hardly pause can keep each other out for longer than the 5 s that they wait.
+    const noDisk = "PRAGMA synchronous = OFF";
+    db.exec(noDisk);
+    // Reads before it writes, like most transactions of the panel.
+    const add = `const add = () => inTransaction(db, () => {
+      const { n } = db.prepare("SELECT n FROM t").get();
+      db.prepare("UPDATE t SET n = ?").run(n + 1);
+    });`;
+    const source = `import { inTransaction, openDatabase } from ${JSON.stringify(new URL("../src/db.ts", import.meta.url).href)};
+      const db = openDatabase(${JSON.stringify(file)});
+      db.exec(${JSON.stringify(noDisk)});
+      ${add}
+      console.log("ready");
+      for (let i = 0; i < 100; i++) { add(); await new Promise((next) => setTimeout(next, 2)); }
+      db.close();`;
+    const child = spawn(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        source,
+      ],
+      { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let errors = "";
+    child.stderr.on("data", (chunk) => {
+      errors += chunk;
+    });
+    const ended = once(child, "exit");
+    await once(child.stdout, "data");
+    for (let i = 0; i < 100; i++) {
+      inTransaction(db, () => {
+        const { n } = db.prepare("SELECT n FROM t").get() as { n: number };
+        db.prepare("UPDATE t SET n = ?").run(n + 1);
+      });
+      await new Promise((next) => setTimeout(next, 2));
+    }
+    const [code] = await ended;
+    expect({ code, errors }).toEqual({ code: 0, errors: "" });
+    expect(db.prepare("SELECT n FROM t").get()).toEqual({ n: 200 });
     db.close();
   });
 

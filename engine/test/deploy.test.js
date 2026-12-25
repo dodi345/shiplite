@@ -290,6 +290,25 @@ describe("deploy app node", () => {
     assert.equal(fs.statSync(target).mode & 0o777, 0o750);
   });
 
+  it("the health check ends after its time also when the clock of the server jumps, and a jump ahead does not cut it short", async () => {
+    await register("words");
+    for (const jump of [-3600_000, 3600_000]) {
+      const fake = fakeSystem({ health: () => (++asked < 4 ? 502 : jump > 0 ? 200 : 502) });
+      let asked = 0;
+      let passed = 0;
+      const { now } = fake.sys;
+      fake.sys.now = () => new Date(now().getTime() + (asked > 0 ? jump : 0));
+      fake.sys.monotonic = () => passed;
+      fake.sys.sleep = async (ms) => {
+        passed += ms;
+        if (passed > 60_000) assert.fail("still waiting");
+      };
+      const result = run("words", jump > 0 ? SHA2 : SHA1, nodeManifest("words"), fake);
+      if (jump > 0) await result;
+      else await assert.rejects(result, /tidak menjawab dalam 5 detik/);
+    }
+  });
+
   it("health check gagal → kembali ke release sebelumnya, release gagal dihapus", async () => {
     await register("words");
     await run("words", SHA1, nodeManifest("words"), fakeSystem());
@@ -1575,6 +1594,50 @@ describe("deploy + DNS Cloudflare", () => {
     assert.equal(readState(appPaths(env.paths, "words"), "words").current?.sha, SHA1);
     assert.ok(fake.logs.some((l) => l.includes("[dns] words.example.com: dibuat")));
     assertCleanLogs(fake);
+  });
+
+  it("Caddy hears of a new domain only after the name servers know it; until then the old version is untouched", async () => {
+    await register("words");
+    const cf = setupDns({ zones: [{ id: "z1", name: "example.com", status: "active", nameServers: ["ada.ns.example.test"] }] });
+    const site = appPaths(env.paths, "words").site;
+    for (const [sha, domain, siteBefore] of /** @type {[string, string, string | null][]} */ ([[SHA1, "words.example.com", null], [SHA2, "baru.example.com", "words.example.com"]])) {
+      const fake = fakeSystem();
+      let asked = 0;
+      const nameServers = {
+        addresses: async () => ["192.0.2.1"],
+        ask: async (/** @type {string} */ _address, /** @type {string} */ name) => {
+          assert.ok(!fake.calls.some((c) => /^systemctl (restart|reload)/.test(c)), fake.calls.join("\n"));
+          if (siteBefore === null) assert.ok(!fs.existsSync(site));
+          else assert.ok(fs.readFileSync(site, "utf8").includes(siteBefore));
+          if (name === domain) asked += 1;
+          return name === domain && asked < 3 ? [] : ["192.0.2.80"];
+        },
+      };
+      const archive = makeArchive(env.root, nodeManifest("words", { domains: [domain] }), NODE_FILES);
+      await deploy({ paths: env.paths, sys: fake.sys, name: "words", sha, archive, healthTimeoutMs: 5_000, stableMs: 0, cloudflare: cf.factory, nameServers });
+      assert.equal(asked, 3);
+      assert.ok(fs.readFileSync(site, "utf8").includes(domain));
+      assert.ok(fake.calls.includes("systemctl reload caddy"));
+      assertCleanLogs(fake);
+    }
+  });
+
+  it("the log names every domain that has no certificate yet, only after a deployment that worked", async () => {
+    await register("words");
+    const line = (/** @type {string} */ domain) => `[deploy] Sertifikat HTTPS untuk ${domain} sedang disiapkan; situs dapat dibuka setelah selesai, biasanya kurang dari satu menit.`;
+    const lines = (/** @type {ReturnType<typeof fakeSystem>} */ fake) => fake.logs.filter((l) => l.includes("Sertifikat HTTPS"));
+    const folder = path.join(env.paths.caddyCertificates, "acme-v02.api.letsencrypt.org-directory", "words.example.com");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "words.example.com.crt"), "cert");
+    const cf = setupDns();
+    const domains = ["words.example.com", "kata.example.com", "www.example.com"];
+    const failed = fakeSystem({ health: () => 500 });
+    await assert.rejects(runDns(SHA1, domains, failed, cf), DeployError);
+    assert.deepEqual(lines(failed), []);
+    const fake = fakeSystem();
+    await runDns(SHA1, domains, fake, cf);
+    assert.deepEqual(lines(fake), [line("kata.example.com"), line("www.example.com")]);
+    assert.ok(fake.logs.at(-1)?.includes("aktif"), "still the last line");
   });
 
   it("SSL Flexible menolak deploy sebelum app disentuh; versi lama tetap aktif", async () => {

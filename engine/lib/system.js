@@ -17,6 +17,7 @@ import { pipeline } from "node:stream/promises";
  * @property {(url: string, timeoutMs: number) => Promise<number>} httpStatus 0 kalau gagal terhubung
  * @property {(ms: number) => Promise<void>} sleep
  * @property {() => Date} now
+ * @property {() => number} monotonic milliseconds for measuring how long something takes: never jumps with the clock of the server
  * @property {(message: string) => void} log
  */
 
@@ -157,6 +158,7 @@ export function realSystem() {
     },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => new Date(),
+    monotonic: () => performance.now(),
     log: (message) => console.log(message),
   };
 }
@@ -255,6 +257,8 @@ export function platformPaths(root = "/") {
     /** Catatan dan log pekerjaan panel, 700; rahasianya hanya di tmpfs, 700 (lib/jobs.js). */
     jobs: at("var", "lib", "shiplite", "jobs"),
     jobSecrets: at("run", "shiplite", "jobs"),
+    /** What happened to the database services since the server started (lib/db-health.js). */
+    databaseHealth: at("run", "shiplite", "db-health.json"),
     backupTmp: at("var", "tmp", "shiplite-backup"),
     nodeBin: "/usr/bin/node",
     /** Dari paket cloudflared; dipakai tunnel panel (lib/tunnel.js). */
@@ -268,6 +272,8 @@ export function platformPaths(root = "/") {
     /** Settings of apt; the source and the pin of the PHP packages are in here, their key is phpKeyring (lib/php-packages.js). */
     aptDir: at("etc", "apt"),
     phpKeyring: at("usr", "share", "keyrings", "shiplite-php.asc"),
+    /** Key of the repository with the client programs of PostgreSQL 17 and 18 (lib/db-service.js). */
+    postgresKeyring: at("usr", "share", "keyrings", "shiplite-postgresql.asc"),
     /** Perintah paksa key deploy di authorized_keys; meneruskan ke deployBin lewat sudo. */
     deploySsh: "/usr/local/bin/shiplite-deploy-ssh",
     /** Satu-satunya perintah yang boleh dijalankan user deploy lewat sudo (sudoers). */

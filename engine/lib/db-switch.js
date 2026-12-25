@@ -16,7 +16,7 @@ import fs from "node:fs";
 import { agentLog, restartFailure, writeEnv } from "./agent.js";
 import { readDatabases, sameConnection, sameDatabase, updateDatabases } from "./databases.js";
 import { appsWith, isSwitching, messageOf, patched, readyIn, requireReady, serverOf, switchingNow, usersOf, withValues } from "./db-admin.js";
-import { refuseOtherLogins } from "./db-shared.js";
+import { journalUsers, refuseOtherLogins, usersOnServer, usersText } from "./db-shared.js";
 import { dropDatabase, isEmpty, newPassword, setConnectionLimit, setPassword } from "./db-sql.js";
 import { variableValues } from "./db-variables.js";
 import { APP_LOCK_WAIT_MS, restartUnlocked, withAppLock } from "./deploy.js";
@@ -172,6 +172,13 @@ export async function releaseSwitch(ctx, id, { drop }) {
   }
 }
 
+/** Which apps of the server may use a database made here, in words; null = none. @param {Context} ctx @param {Connection} connection */
+function usedBy(ctx, connection) {
+  const users = usersOnServer(ctx, connection);
+  if (users.elsewhere.length > 0) journalUsers(ctx, connection, users.elsewhere);
+  return usersText(users) || null;
+}
+
 /** @param {Context} ctx @param {string} id @param {boolean} drop */
 async function release(ctx, id, drop) {
   const database = readDatabases(ctx.paths).find((item) => item.id === id);
@@ -184,9 +191,9 @@ async function release(ctx, id, drop) {
   if (switching.kind === "restore" && origin === "created" && !isPrevious(database, switching)) {
     if (!drop) return giveBack(ctx, id);
     // An app that was unlinked while it had the new values, and kept them. Only one that is made was ever given to an app.
-    const users = switching.made ? usersOf(ctx, switching) : [];
-    if (users.length > 0) {
-      ctx.sys.log(`! Database ${switching.database} tidak dihapus: penggunanya masih ada di variabel aplikasi ${users.join(", ")}, atau variabel itu tidak dapat dibaca.`);
+    const users = switching.made ? usedBy(ctx, switching) : null;
+    if (users !== null) {
+      ctx.sys.log(`! Database ${switching.database} tidak dihapus: penggunanya masih ada di variabel ${users}, atau variabel itu tidak dapat dibaca.`);
       left = [{ connection: plain(switching), until: ctx.sys.now().toISOString() }];
     } else if (!dropDatabase(ctx, switching, { onlyEmpty: switching.made !== true })) {
       ctx.sys.log(`! Database ${switching.database} dibiarkan di server: tidak dapat dipastikan bahwa Shiplite yang membuatnya, atau akun lain juga memiliki hak atasnya.`);
@@ -433,7 +440,7 @@ function keptAfterWayBack(ctx, database, { previous }, wasLeft) {
   const isIt = (/** @type {Database["previous"][number]} */ old) => sameDatabase(old.connection, switching);
   const found = previous.find(isIt);
   // dropExpired asks for users itself.
-  if (origin !== "created" || !(wasLeft || (found === undefined && usersOf(ctx, switching).length > 0))) return null;
+  if (origin !== "created" || !(wasLeft || (found === undefined && usedBy(ctx, switching) !== null))) return null;
   const week = new Date(ctx.sys.now().getTime() + KEEP_DAYS * DAY_MS).toISOString();
   const until = found !== undefined && Date.parse(found.until) > Date.parse(week) ? found.until : week;
   return { previous: [...previous.filter((old) => !isIt(old)), { connection: plain(switching), until }], until };
@@ -481,7 +488,7 @@ async function settle(ctx, id) {
 /** @param {Context} ctx @param {Connection} connection made here @returns {boolean} it is gone */
 function dropUnused(ctx, connection) {
   try {
-    return usersOf(ctx, connection).length === 0 && isEmpty(ctx, connection) && dropDatabase(ctx, connection, { onlyEmpty: true });
+    return usedBy(ctx, connection) === null && isEmpty(ctx, connection) && dropDatabase(ctx, connection, { onlyEmpty: true });
   } catch (error) {
     ctx.sys.log(`! Isi database sebelumnya, ${connection.database}, tidak dapat diperiksa, jadi database itu disimpan: ${messageOf(error)}`);
     return false;
@@ -554,6 +561,8 @@ export async function usePrevious(ctx, id, database, { actor, until } = {}) {
 export async function resetPassword(ctx, id, { actor } = {}) {
   requireCreated(checkSwitch(ctx, id));
   const { name, connection } = await prepareSwitch(ctx, id);
+  // Now, because afterwards nobody knows the old password any more. Those of this space are named by settle.
+  const { elsewhere } = usersOnServer(ctx, connection);
   await claimSwitch(ctx, id, { ...connection, password: newPassword(connection.engine) }, "password");
   try {
     await change(ctx, id, { what: `db-password ${name} (${id})`, actor });
@@ -561,6 +570,9 @@ export async function resetPassword(ctx, id, { actor } = {}) {
     await releaseSwitch(ctx, id, { drop: false });
     throw error;
   }
+  if (elsewhere.length === 0) return;
+  journalUsers(ctx, connection, elsewhere);
+  ctx.sys.log("! Aplikasi lain di server ini, yang tidak berada di ruang ini, masih memakai database ini dengan kata sandi lama di variabelnya, atau variabel itu tidak dapat dibaca. Pengelola server dapat memeriksanya.");
 }
 
 // ---- What was cut off, and what is over -----------------------------------------------------
@@ -692,9 +704,9 @@ async function dropPrevious(ctx, { id, name, origin }, connection, until) {
   const { sys } = ctx;
   const isIt = (/** @type {Database["previous"][number]} */ old) => old.until === until && sameDatabase(old.connection, connection);
   const without = (/** @type {Database} */ { previous }) => previous.filter((old) => !isIt(old));
-  const users = origin === "created" ? usersOf(ctx, connection) : [];
-  if (users.length > 0) {
-    sys.log(`! Database sebelumnya dari "${name}", ${connection.database}, tidak dihapus: masih ada di variabel aplikasi ${users.join(", ")}, atau variabel itu tidak dapat dibaca.`);
+  const users = origin === "created" ? usedBy(ctx, connection) : null;
+  if (users !== null) {
+    sys.log(`! Database sebelumnya dari "${name}", ${connection.database}, tidak dihapus: masih ada di variabel ${users}, atau variabel itu tidak dapat dibaca.`);
     return;
   }
   if (origin === "created") await refuseOtherLogins(ctx, id, [connection]);

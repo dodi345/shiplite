@@ -340,6 +340,18 @@ export const TOPICS: Topic[] = [
           <strong>Cadangkan setiap hari</strong> atau <strong>Hentikan</strong>. Cara memulihkannya
           ada di <Link to="/guide/backups">Cadangan dan pemulihan</Link>.
         </p>
+        <h2>Mengimpor data</h2>
+        <p>
+          Buka tab <strong>Impor</strong> pada halaman database buatan Shiplite, lalu pilih{" "}
+          <strong>Unggah berkas SQL</strong> atau <strong>Salin dari database lain</strong>. Isi
+          yang sekarang digantikan, tidak digabung; yang lama disimpan 7 hari di{" "}
+          <strong>Pengaturan</strong>. Berkas di atas 100 MB diimpor dari terminal server:
+        </p>
+        <Command>{"sudo shiplite db import <nama> <berkas>"}</Command>
+        <p>
+          PostgreSQL 17 dan 18 di layanan lain memerlukan alat tambahan. Panel menawarkannya kepada
+          pengelola server saat diperlukan.
+        </p>
         <h2>Mengganti kata sandi</h2>
         <p>
           Untuk database buatan Shiplite, buka <strong>Pengaturan</strong> pada halaman database,
@@ -348,7 +360,10 @@ export const TOPICS: Topic[] = [
         </p>
         <h2>Batas saat ini</h2>
         <ul>
-          <li>PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat dicadangkan.</li>
+          <li>
+            PostgreSQL yang lebih baru dari versi 18 di layanan lain belum dapat dicadangkan atau
+            disalin.
+          </li>
           <li>Build berjalan di GitHub, jadi build tidak dapat membaca database di server ini.</li>
           <li>Redis dan MongoDB diisi sebagai variabel biasa.</li>
           <li>
@@ -365,10 +380,10 @@ export const TOPICS: Topic[] = [
             dapat masuk ke database lain di sana yang aksesnya belum dibatasi. Tabelnya tetap
             tertutup, kecuali yang dibuka untuk semua pengguna.
           </li>
-          <li>Ukuran database belum dihitung ke jatah disk ruang.</li>
+          <li>Ukuran database buatan Shiplite dihitung ke jatah disk ruang.</li>
           <li>
-            Aplikasi yang terhubung ke database tidak dapat dipindahkan ke ruang lain; database
-            tetap di ruangnya.
+            Database ikut pindah ruang bersama aplikasinya, kecuali jika aplikasi lain di ruang itu
+            juga memakainya.
           </li>
         </ul>
         <h2>Dari terminal</h2>
@@ -404,6 +419,11 @@ export const TOPICS: Topic[] = [
         <p>
           Dibuat dan diperpanjang otomatis setelah aplikasi berjalan dan domainnya mengarah ke
           server ini. Perubahan DNS dapat memerlukan beberapa menit sampai berlaku.
+        </p>
+        <p>
+          Untuk domain baru, panel menampilkan <strong>Menyiapkan sertifikat HTTPS</strong> setelah
+          deployment. Sampai selesai, peramban dapat menampilkan galat keamanan; itu wajar. Buka
+          situsnya setelah panel menampilkan <strong>Siap dibuka</strong>.
         </p>
         <h2>Menambah atau mengganti domain</h2>
         <p>
@@ -549,6 +569,9 @@ export const TOPICS: Topic[] = [
           <li>RAM yang tersedia kurang dari 10% selama 5 menit.</li>
           <li>Disk terpakai 85% atau lebih.</li>
           <li>Sertifikat HTTPS bermasalah atau berakhir dalam 14 hari.</li>
+          <li>Layanan PostgreSQL atau MariaDB berhenti atau kehabisan RAM.</li>
+          <li>Database memakai 80% dari batas koneksinya selama 5 menit.</li>
+          <li>Database yang dihubungkan tidak menjawab selama 5 menit.</li>
           <li>Di server yang dipakai bersama: pemakaian ruang mencapai 90% dari jatahnya.</li>
         </ul>
         <p>
@@ -647,8 +670,8 @@ export const TOPICS: Topic[] = [
             RAM melewati jatah: aplikasi terbesar di ruang itu dihentikan, lalu dimulai ulang.
           </li>
           <li>
-            Disk melewati jatah: deployment, pemulihan, dan aplikasi baru ditolak. Aplikasi yang
-            berjalan tetap dapat menulis ke disk.
+            Disk melewati jatah: deployment, pemulihan, impor, serta aplikasi dan database baru
+            ditolak. Aplikasi yang berjalan tetap dapat menulis ke disk.
           </li>
         </ul>
         <h2>Saat anggota keluar</h2>
@@ -663,7 +686,7 @@ export const TOPICS: Topic[] = [
             deployment, dan datanya tetap. Dapat dibatalkan dengan <strong>Cairkan</strong>.
           </li>
           <li>
-            <strong>Pindahkan</strong>: aplikasi beserta datanya masuk ke ruang lain.
+            <strong>Pindahkan</strong>: aplikasi beserta data dan databasenya masuk ke ruang lain.
           </li>
           <li>
             <strong>Hapus ruang</strong>: aplikasi, database, dan datanya dihapus permanen, setelah

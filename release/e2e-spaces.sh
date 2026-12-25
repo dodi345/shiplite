@@ -175,7 +175,8 @@ merge_app() {
 }
 
 # The build machine of GitHub: takes the oldest waiting run of the app's owner and deploys over SSH with the secrets of
-# that repository. e2e-github.sh does this with the real workflow. Argument: app. Results: DEPLOY_LOG, DEPLOY_CODE, SHA.
+# that repository. e2e-github.sh does this with the real workflow. Argument: app. Results: DEPLOY_LOG, DEPLOY_CODE,
+# DEPLOY_SECONDS, SHA.
 build() {
   local app="$1" run="$WORK/run.json" dir="$WORK/build" file content id conclusion=success files=()
   local GITHUB="$GITHUB_ROOT/${OWNER[$1]}"
@@ -195,9 +196,11 @@ build() {
   printf '%s %s\n' "$SERVER_IP" "$(jq -r .secrets.DEPLOY_HOST_KEY "$run")" > "$WORK/known_hosts"
   SHA="$(jq -r .sha "$run")"
   DEPLOY_CODE=0
+  DEPLOY_SECONDS=$SECONDS
   DEPLOY_LOG="$(ssh -i "$WORK/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
     -o UserKnownHostsFile="$WORK/known_hosts" -o HostKeyAlias="$SERVER_IP" deploy@127.0.0.1 "deploy $SHA ${OWNER[$app]}/$app" \
     < "$WORK/build.tgz" 2>&1)" || DEPLOY_CODE=$?
+  DEPLOY_SECONDS=$((SECONDS - DEPLOY_SECONDS))
   if [[ "$DEPLOY_CODE" != "0" ]]; then conclusion=failure; fi
   id="$(jq -r .id "$run")"
   github step <<< "{\"id\":$id,\"name\":\"Deploy\",\"conclusion\":\"$conclusion\"}" > /dev/null
@@ -236,6 +239,13 @@ through_caddy() {
     sleep 2
   done
   printf '%s' "$status"
+}
+
+# What the page of an app says about the certificates of its domains. It may be waiting for Caddy, but nothing may have failed.
+certificate_ready() {
+  call GET "/api/apps/$1/certificates"
+  if [[ "$CODE" != "200" || "$(body '[.domains[].state] | index("failed") != null')" == "true" ]]; then fail "certificate of $1: $CODE $(cat "$BODY")"; fi
+  [[ "$(body '.domains | map("\(.domain) \(.state) \(.reason)") | join(", ")')" == "$(domain "$1") ready null" ]]
 }
 
 # Open Variabel and Perintah of an app for some minutes. This can wait for the next 2FA code. Argument: app.
@@ -511,6 +521,10 @@ merge_app warung
 # The runs of one person wait in the order of the merges.
 for app in "${APPS[@]}"; do
   deployed "$app"
+  # A new record is waited for at the name servers of its zone. This Cloudflare names none, so there is nothing to wait for.
+  if ((DEPLOY_SECONDS >= 30)) || [[ "$DEPLOY_LOG" == *"server nama zona"* ]]; then fail "$app: the deployment took $DEPLOY_SECONDS s: $DEPLOY_LOG"; fi
+  as "${OWNER[$app]}"
+  wait_until 30 "certificate of $app" certificate_ready "$app"
   equals "DNS of $app" "$(records "$app")" "${OWNER[$app]}.example.test CNAME origin.${OWNER[$app]}.example.test"
   equals "$app through Caddy" "$(through_caddy "$app")" "200"
   slice="$(systemctl show -p ControlGroup --value "app@$app")"
@@ -527,7 +541,7 @@ credentials() {
   done
 }
 credentials "${PEOPLE[@]}"
-ok "four apps are live; every App, token and key was used for its own space only"
+ok "four apps are live with a certificate; every App, token and key was used for its own space only"
 
 # --------------------------------------------------------------------------------------------------------------
 step "4. Every route of the panel against the apps of the others"
@@ -558,7 +572,11 @@ done
 
 # One request as the person at the panel. Arguments: method, path, body.
 try() {
-  call "$1" "$2" "${3:-"{}"}"
+  if [[ "$2" == */import/upload ]]; then
+    CODE="$(panel_request "$2" -X "$1" -H "Origin: $PANEL_SCHEME://$PANEL_HOST" -H 'Content-Type: application/octet-stream' -b "$JAR" --data-binary @- <<< 'SELECT 1;')"
+  else
+    call "$1" "$2" "${3:-"{}"}"
+  fi
 }
 tried=0
 for person in "${PEOPLE[@]}"; do
@@ -606,13 +624,14 @@ for person in "${PEOPLE[@]}"; do
         /api/connections/:kind | /api/connections/:kind/test) continue ;; # names no app; the account is that of the space
         /api/databases/:id | /api/databases/:id/test | /api/databases/:id/links | /api/databases/:id/links/:app | /api/databases/:id/reveal | \
           /api/databases/:id/forget | /api/databases/:id/remove | /api/databases/:id/backups | /api/databases/:id/backups/header | \
-          /api/databases/:id/backups/verify | /api/databases/:id/backups/restore | /api/databases/:id/previous | /api/databases/:id/password)
+          /api/databases/:id/backups/verify | /api/databases/:id/backups/restore | /api/databases/:id/previous | /api/databases/:id/password | \
+          /api/databases/:id/import | /api/databases/:id/import/upload)
           target="${path/:id/${DATABASE_OF[$app]}}"
           target="${target/:app/$app}"
           backup="databases/${DATABASE_OF[$app]}/2026-12-23T00-00-00Z.tar.gz.spb"
           if [[ "$path" == */header ]]; then target+="?key=$backup"; fi
           json="$(jq -nc --arg app "$app" --arg key "$backup" '{app: $app, variables: [{name: "DATABASE_URL", part: "url"}], keepValues: true,
-            backup: true, name: "data \($app)", withoutBackup: true, database: $app, key: $key, fileKey: ("A" * 43)}')" ;;
+            backup: true, name: "data \($app)", withoutBackup: true, database: $app, key: $key, fileKey: ("A" * 43), upload: ("a" * 32)}')" ;;
         *)
           if [[ "$scope" != "manager" ]]; then fail "this test does not know what to put into $method $path"; fi
           if [[ "$person" == "andi" ]]; then continue; fi

@@ -289,9 +289,12 @@ tanpa hak *mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo sh
 RAM dan swap hanya ada jika diatur; jika habis, sistem menghentikan satu aplikasi di ruang itu, lalu memulainya ulang. Angka
 jatah yang diubah langsung berlaku, tetapi aplikasi baru masuk ke *slice* saat dimulai ulang. Panel berada di luar semua
 *slice* itu. Disk hanya diukur: setiap malam, sebelum dan sesudah deployment dan pemulihan, serta sesudah aplikasi dihapus.
-Pengukuran sesudah deployment berjalan di latar belakang, jadi GitHub Action tidak menunggunya. Mulai 100% dari jatah, deployment, pemulihan, dan aplikasi baru ditolak, sedangkan mulai ulang, rollback, penghapusan, dan perubahan
-variabel tetap dapat dilakukan. Yang dihitung adalah folder aplikasi di `/srv/apps`; `/tmp` dan `/var/tmp` milik setiap
-aplikasi tidak dihitung. Jatah paling kecil 128 MB RAM dan 100 MB disk, dan paling besar sama dengan kapasitas server.
+Database buatan Shiplite yang diimpor, disalin, dipulihkan, atau dihapus juga membuat ruangnya diukur lagi, jika ruang itu
+memiliki jatah atau pernah diukur.
+Pengukuran sesudah deployment dan perubahan database berjalan di latar belakang, jadi GitHub Action tidak menunggunya. Mulai 100% dari jatah, deployment, pemulihan, impor, aplikasi baru, dan database baru ditolak, sedangkan mulai ulang, rollback, penghapusan, dan perubahan
+variabel tetap dapat dilakukan. Yang dihitung adalah folder aplikasi di `/srv/apps` dan database buatan
+Shiplite di ruang itu, termasuk database sebelumnya yang masih disimpan. Jika layanan database tidak menjawab, dipakai ukuran
+terakhir yang diketahui. `/tmp` dan `/var/tmp` milik setiap aplikasi serta database di layanan lain tidak dihitung. Jatah paling kecil 128 MB RAM dan 100 MB disk, dan paling besar sama dengan kapasitas server.
 `sudo shiplite space sync` menulis ulang semua *slice* tanpa memulai ulang aplikasi; hal yang sama dikerjakan setiap malam.
 
 **`PORT`.** App service mendapat env `PORT` = `port` di `deploy.json`, juga di perintah `release` dan
@@ -473,7 +476,7 @@ lockfile, workflow memberi peringatan dan build tetap dijalankan.
   dibatalkan, release baru dihapus, app dan worker lama tetap jalan; outputnya ada di log GitHub Actions.
 - **Migrasi tidak ikut dibatalkan oleh rollback.** Perubahan database dari `release` harus tetap cocok dengan
   versi sebelumnya.
-- Urutan deploy: paket → DNS → `release` → ganti `current` + restart app + health check → restart worker (tiap
+- Urutan deploy: paket → DNS (record baru ditunggu, bagian 10) → `release` → ganti `current` + restart app + health check → restart worker (tiap
   worker harus tetap `active` 10 detik). Worker gagal = deploy gagal dan app **dan** worker kembali ke release
   sebelumnya. Worker yang dihapus dari `deploy.json` dihentikan saat deploy.
 - `rollback`, `restart`, `status`, dan `remove` ikut mengurus worker. Log worker: `sudo shiplite logs <app> --worker <w>`.
@@ -528,14 +531,16 @@ sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cut
 sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
 sudo shiplite space list | add | rename | limit | freeze | unfreeze | move | remove | sync   ruang (bagian 12)
 sudo shiplite db install <postgres|mariadb> [--setuju] | uninstall <postgres|mariadb>   layanan database
+sudo shiplite db tools 17|18|clean           alat cadangan untuk PostgreSQL 17 atau 18 di layanan lain (bagian 7)
 sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--sandi]
 sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]   alamat dari stdin
 sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti] | unlink <nama> <aplikasi> [--simpan-variabel]
 sudo shiplite db backup <nama> | backups <nama> | backups --found | password <nama> | previous <nama> [database] [--until <waktu>]
 sudo shiplite db verify <nama> [latest|berkas] [--key-file <berkas>] | auto-backup <nama> on|off
 sudo shiplite db restore <nama> [latest|berkas] [--key-file <berkas>] [--as <nama baru>] [--tls …] [--ca <berkas>]
+sudo shiplite db import <nama> <berkas> | copy <nama> [--tls …] [--ca <berkas>]   data yang sudah ada (bagian 7)
 sudo shiplite db remove <nama> [--without-backup | --lupakan]   (--lupakan: yang gagal dihapus, tetap ada di server)
-                                                       (--space <ruang> selain pada install dan uninstall)
+                                                       (--space <ruang> selain pada install, uninstall, dan tools)
 ```
 
 ## 5. Keamanan
@@ -598,6 +603,7 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
   tidak menunggu alamat tunnel. `logs` menerima `worker` (nama worker di manifest aktif).
 - **Operasi admin** (`lib/agent-admin.js`): `app-register`, `app-rotate-key`, `manifest-check`, `env-set-many`, `checks`,
   `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `dns-test`, `dns-disconnect`, `domain-mode`, `domain-check`,
+  `app-certificates` (apakah Caddy sudah memiliki sertifikat untuk setiap domain app),
   `github-start`, `github-finish`, `github-status`, `github-repos`, `github-inspect`, `github-runs`,
   `github-disconnect`, `backup-status`, `backup-list`, `backup-header`, `backup-setup`, `backup-test`, `backup-disconnect`, `runtime-list`, `job-start`, `job-list`, `job-get`,
   `job-stop`. Di socket lama jawabannya "operasi tidak dikenal". `dns-disconnect` menjadikan semua domain otomatis manual
@@ -677,7 +683,8 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   (peringatan kalau gagal atau terlambat). Log: `journalctl -u shiplite-backup`.
 - **Ruang:** backup malam mengerjakan semua ruang bergantian, masing-masing ke penyimpanan dan dengan kunci publiknya
   sendiri. Ruang tanpa penyimpanan dilewati; ruang yang gagal tidak menghentikan yang lain, tetapi hasil akhirnya tetap
-  gagal. Yang paling lama tidak selesai dikerjakan lebih dahulu. `backup-now` dan `dns-sync` tanpa nama app hanya untuk
+  gagal. Yang paling lama tidak selesai dikerjakan lebih dahulu, begitu pula app dan database di dalam satu ruang: satu app
+  yang menghabiskan waktu setiap malam tidak menghalangi cadangan yang lain. `backup-now` dan `dns-sync` tanpa nama app hanya untuk
   ruang utama, atau ruang di `--space`. Nama objek ruang utama `apps/<app>/…` dan `databases/<id>/…`, ruang lain
   `spaces/<id ruang>/apps/<app>/…` dan `spaces/<id ruang>/databases/<id>/…`, supaya dua ruang dengan bucket yang sama
   tidak saling menghapus.
@@ -692,6 +699,44 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   sudo shiplite db restore <id> latest --as <nama baru> --key-file <berkas> --space <ruang>
   sudo shiplite db link <nama baru> <aplikasi> --ganti   # variabelnya diisi lagi dan aplikasinya dimulai ulang
   ```
+
+- **PostgreSQL 17 dan 18 di layanan lain** dicadangkan, diperiksa, dan dipulihkan dengan alat versinya sendiri, dari
+  repositori resmi apt.postgresql.org. Karena menambah sumber paket server, hanya pengelola yang dapat memasangnya, di halaman
+  Database atau dengan `sudo shiplite db tools 17` atau `18`. Yang berubah hanya paket alat itu dan pustaka `libpq5`; tidak
+  ada layanan yang dipasang, dan PostgreSQL 16 tetap dari Ubuntu. Jika pembaruan keamanan otomatis menyala, paket
+  tersebut ikut diperbarui (`/etc/apt/apt.conf.d/52shiplite-postgresql`); perintah yang sama sekali lagi memperbaruinya saat itu
+  juga. Untuk melepasnya: `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu `sudo shiplite db tools clean`,
+  yang mengembalikan `libpq5` ke versi Ubuntu dan menghapus sumber paketnya. Repositori yang sudah Anda tambahkan sendiri
+  dipakai apa adanya dan tidak pernah dihapus. Cadangan dari versi 17 atau 18 tidak dapat dipulihkan ke PostgreSQL yang lebih lama, dan versi di atas 18 ditolak.
+- **Mengimpor data yang sudah ada** ke database buatan Shiplite, dari berkas atau langsung dari database di server lain:
+
+  ```bash
+  sudo shiplite db import <nama> <berkas>   # .sql, .sql.gz, atau arsip pg_dump --format=custom
+  sudo shiplite db copy <nama>              # alamat database sumber diketik tanpa tampil, atau dari stdin
+  ```
+
+  Isinya dimuat ke database baru, lalu aplikasinya dialihkan dan dimulai ulang. Jika impor gagal, database baru itu dihapus
+  dan aplikasi tetap memakai yang lama. Database sebelumnya disimpan 7 hari (langsung dihapus jika tidak berisi tabel), dan
+  isinya tidak digabungkan dengan data impor. Dari panel, berkas paling besar 100 MB dan selalu dihapus sesudah pekerjaannya
+  selesai; dari terminal ukurannya tidak dibatasi dan berkas Anda tidak dihapus. Impor dan penyalinan dari panel dihentikan
+  jika belum selesai dalam 60 menit, lalu dibersihkan seperti impor lain yang gagal; dari terminal waktunya tidak dibatasi.
+  Selama impor dari terminal berjalan, pekerjaan lain ditolak; jika ada beberapa ruang, pekerjaan berat di semua ruang ikut
+  ditolak. Karena itu, mulailah impor yang besar pada waktu yang sepi.
+
+  Jenis database tidak diubah: ekspor MySQL atau MariaDB hanya ke MariaDB, dan ekspor PostgreSQL hanya ke PostgreSQL. Jenis
+  berkas dikenali dari isinya, bukan dari namanya. Yang disesuaikan sendiri: aturan urutan huruf MySQL 8 (`utf8mb4_0900_…`)
+  menjadi `utf8mb4_unicode_520_ci` atau `utf8mb4_bin`, sedangkan pemilik, hak akses, dan perintah tentang server lama
+  dilewati. Isi baris tidak diubah. Urutan dan perbandingan huruf dapat sedikit berbeda dari MySQL 8: misalnya, kolom yang
+  semula membedakan huruf besar dan kecil atau aksen (`_as_cs`) tidak lagi membedakannya, jadi indeks unik di kolom itu dapat
+  menolak dua nilai yang dianggap sama. Impor lalu gagal dengan nomor barisnya. Hasil impor menyebutkan jumlah setiap
+  penyesuaian. Berkas MySQL atau MariaDB tanpa `SET NAMES` harus memakai UTF-8. Nama database lama di dalam view, trigger, dan
+  prosedur hanya disesuaikan untuk berkas dari `mysqldump` dan `mariadb-dump`.
+
+  Arsip dan database PostgreSQL 17 atau 18 membutuhkan alat versinya (`sudo shiplite db tools 17` atau `18`), sedangkan
+  berkas `.sql` tidak. Ruang disk yang dibutuhkan kira-kira dua kali isi berkas sesudah dibuka, ditambah catatan transaksi
+  PostgreSQL paling banyak 1 GB dan 200 MB yang tetap kosong. `db copy` juga menyimpan salinan sementara. Berkas
+  impor dijalankan sebagai pengguna database baru itu, tanpa hak lain di server. Perintah program klien seperti `\!`, `\copy`,
+  dan `source` ditolak.
 
 **Setup (sekali):** buat bucket R2 (tanpa akses publik) dan API token **Object Read & Write** khusus bucket
 itu, lalu:
@@ -775,23 +820,41 @@ memintanya.
 
 **Cadangan database.** Jika penyimpanan cadangan ruangnya sudah diatur, backup malam memuat database buatan Shiplite dan
 database di server ini yang dihubungkan, juga yang dihubungkan di 0.7.0-rc.2. Database di layanan lain hanya jika dipilih di
-panel. Satu berkas cadangan paling besar 64 GB. PostgreSQL yang lebih baru dari versi 16 di layanan lain belum dapat
-dicadangkan. Memulihkan mengisi database baru lalu mengalihkan aplikasinya; database sebelumnya disimpan 7 hari.
+panel. Satu berkas cadangan paling besar 64 GB. PostgreSQL 17 dan 18 di layanan lain memerlukan
+alatnya: `sudo shiplite db tools 17` atau `18` (bagian 7). Memulihkan mengisi database baru lalu mengalihkan aplikasinya; database sebelumnya disimpan 7 hari.
 `db remove` membuat cadangan terakhir lebih dahulu (kecuali `--without-backup`), dan hasilnya dapat dipulihkan dengan
-`db restore <id> --as <nama baru>`. Aplikasi yang terhubung ke database tetap tidak dapat dipindahkan ke ruang lain.
+`db restore <id> --as <nama baru>`. Aplikasi yang terhubung ke database dapat dipindahkan
+ke ruang lain bersama database yang hanya dipakainya (bagian 12, "Memindahkan app").
+**Database kini ikut dihitung dalam jatah disk ruang,** termasuk database sebelumnya yang masih disimpan. Ruang yang hampir
+penuh dapat mencapai 100% sesudah pembaruan, dan deployment berikutnya ditolak. Periksa pemakaiannya, lalu tambah jatahnya
+jika perlu.
 Jika pemulihan gagal di sebuah trigger yang menulis pesan galatnya sendiri, nilai tanpa tanda kutip di pesan itu dapat muncul
 di log pekerjaan ruang yang sama.
 
-**Kembali ke 0.7.0-rc.2:** pastikan dahulu tidak ada pekerjaan atau backup malam yang sedang berjalan. Perintah ini tidak
-boleh menampilkan apa pun:
+**Kembali ke 0.7.0-rc.2:** pastikan dahulu tidak ada pekerjaan, backup malam, atau perintah `shiplite` di terminal lain
+(misalnya `db import`, `db copy`, atau `db restore`) yang sedang berjalan. Perintah ini tidak boleh menampilkan apa pun:
 
 ```bash
-systemctl list-units --no-legend --state=active,activating,deactivating 'shiplite-job-*' shiplite-backup.service
+systemctl list-units --no-legend --state=active,activating,deactivating 'shiplite-job-*' shiplite-backup.service; pgrep -af '/usr/local/bin/(shiplite|app) '
 ```
+
+Selesaikan juga pemindahan aplikasi yang terputus dengan menjalankannya sekali lagi, sebelum kembali ke versi mana pun yang
+lebih lama: versi yang belum mengenal pemindahan database dapat menampilkan database aplikasi itu di kedua ruang. Isinya tidak
+terhapus, dan backup malam merapikannya sesudah kembali ke versi ini.
 
 Di sana database tidak dicadangkan, dan menghapus database meninggalkan database sebelumnya di server. Hapus database hanya
 sesudah kembali ke versi ini. Daftar database yang sudah dihapus hilang begitu backup berjalan di rc.2. Cadangannya tetap ada
 di penyimpanan; sesudah kembali ke versi ini, `sudo shiplite db backups --found` menampilkannya.
+
+**Kembali ke 0.7.0-rc.3:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti di atas. Berbeda
+dengan rc.2, di sana database tetap dicadangkan. Yang perlu diketahui:
+
+- **Lepas alat PostgreSQL 17 dan 18 sebelum kembali:** `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu
+  `sudo shiplite db tools clean`. rc.3 tidak mengenal alat itu: cadangan database versi 17 dan 18 gagal di sana, dan tanpa
+  langkah ini sumber paket, aturan prioritas, dan aturan pembaruan otomatisnya tertinggal di server.
+- Berkas SQL yang sudah diunggah tertinggal di `/srv/apps/panel/shared/uploads`. Isinya boleh dihapus sendiri.
+- Peringatan tentang layanan, koneksi, dan database yang tidak terjangkau tetap terbuka di panel, karena rc.3 tidak
+  mengenalnya.
 
 **Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
 tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Database tidak
@@ -952,6 +1015,18 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
   `/opt/runtimes/node/<mayor>/bin/node`. App python dan static tidak berubah.
 - Pembaruan PHP datang dari apt, tidak lagi bersama Shiplite (bagian 11).
 
+**Memantau database.** Selama ada database, panel menanyakan keadaannya setiap menit: apakah layanan berjalan, RAM yang
+dipakai, berapa kali prosesnya dihentikan karena RAM habis atau dimulai ulang sendiri (dari jurnal systemd, sejak server
+menyala), jumlah koneksi database buatan Shiplite, dan apakah port database yang dihubungkan terbuka. Port itu hanya dibuka
+lalu ditutup, tanpa masuk. `sudo shiplite periksa` juga menyebut layanan yang tidak berjalan, serta port 3306, 5432, dan 33060
+yang mendengarkan di semua alamat atau di alamat publik, termasuk milik database yang Anda pasang sendiri atau dari Docker,
+beserta cara menutupnya. Firewall tidak ikut diperiksa, jadi baris itu juga muncul jika firewall sudah menutup portnya. Port di alamat jaringan pribadi disebut sebagai "perlu perhatian", karena banyak penyedia server
+meneruskan IP publik ke alamat itu; alamat jembatan Docker tidak disebut.
+
+PostgreSQL yang dipasang Shiplite tetap berjalan jika satu prosesnya dihentikan karena RAM habis, dan dimulai lagi jika seluruh
+layanannya mati (`/etc/systemd/system/postgresql@16-main.service.d/10-shiplite.conf`, ditulis
+ulang setiap pembaruan Shiplite). MariaDB sudah dimulai lagi oleh paketnya. Layanan yang Anda pasang sendiri tidak diubah.
+
 ## 9. Troubleshooting
 
 | Gejala | Penyebab / solusi |
@@ -959,7 +1034,8 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 | Job deploy: `env belum diisi: X` | `sudo shiplite env <nama>`, isi `X`, lalu Re-run job |
 | Job deploy: `crash saat start` | Lihat log yang dicetak di job, atau `sudo shiplite logs <nama>`. Versi lama tetap jalan |
 | Job deploy: `tidak menjawab dalam 60 detik` | App tidak listen di port `deploy.json`, atau path `health` salah |
-| Browser: error 526 (Cloudflare) | Sertifikat belum terbit. Cek `journalctl -u caddy` dan `sudo shiplite dns-status`. Setelah pindah VM: salin storage sertifikat Caddy dari server lama (bagian 10) |
+| Browser: error 525 (Cloudflare) sesaat setelah deploy pertama | Sertifikat sedang disiapkan; tunggu sekitar satu menit. Jika tetap demikian, lihat baris berikut |
+| Browser: error 525 atau 526 (Cloudflare) | Sertifikat belum terbit. Cek `journalctl -u caddy` dan `sudo shiplite dns-status`. Setelah pindah VM: salin storage sertifikat Caddy dari server lama (bagian 10) |
 | Job deploy: `DNS ditolak: … SSL/TLS masih Flexible` | Ubah SSL/TLS zone itu ke **Full (strict)** di Cloudflare, lalu Re-run job |
 | Job deploy: `DNS ditolak: … zone belum ada di akun Cloudflare` | Tambahkan domainnya di Cloudflare dan ganti nameserver; cek juga token mencakup zone itu |
 | Job deploy: `DNS ditolak: … sudah punya record … yang tidak dibuat platform` | Hapus record itu di Cloudflare (atau ubah jadi CNAME ke `origin.<zone>`), lalu Re-run job. **Di server pengganti saat pindah VM: jangan dihapus**; jalankan `dns-setup` + `dns-sync` di server lama dulu (bagian 10) |
@@ -1017,6 +1093,18 @@ Subdomain yang **bukan app platform** tapi dilayani server ini: ubah sekali seca
 **ditolak** sebelum app disentuh. Cloudflare tidak bisa dihubungi → deploy **tetap jalan** dengan peringatan;
 ulangi dengan `sudo shiplite dns-sync <nama>`. Domain yang dibuang dari `deploy.json` dihapus record-nya setelah
 deploy berhasil. Rollback tidak memanggil Cloudflare.
+
+**Domain baru:** Caddy meminta sertifikat begitu mengenal sebuah domain. Jika saat itu record-nya belum dikenal,
+permintaannya gagal dan baru diulang setelah satu menit. Karena itu, deploy yang membuat atau mengubah record menunggu
+sampai server nama zone di Cloudflare menjawabnya, paling lama 30 detik (hampir satu menit jika server itu tidak
+menjawab); versi lama tetap melayani. Beberapa domain baru ditunggu bersamaan. Domain panel yang baru juga ditunggu;
+pintu yang lama tetap terbuka selama itu. Server itu ditanyai langsung lewat port 53; jika port itu ditutup, proses
+berjalan tanpa menunggu. Resolver publik tidak ditanyai, karena mengingat jawaban "belum ada". Setelah deploy selesai,
+sertifikat pertama biasanya siap dalam beberapa detik; sampai saat itu Cloudflare menampilkan error 525.
+
+Record wildcard (`*.<zone>`) menjawab juga untuk domain yang belum dibuat. Jawaban wildcard *DNS only* dikenali dari
+alamatnya dan tidak dianggap sebagai record baru. Jawaban wildcard *Proxied* sama persis dengan jawaban record baru, jadi
+deploy hanya menunggu 5 detik; jika Cloudflare lebih lambat, sertifikat dapat terbit beberapa menit kemudian.
 
 **Domain manual:** `sudo shiplite dns-manual <domain>` untuk domain yang DNS-nya diatur di tempat lain. Buat sendiri
 record `A` ke IP server ini. Domain itu tidak pernah dibaca, dibuat, atau dihapus di Cloudflare, juga setelah zone-nya
@@ -1169,6 +1257,18 @@ ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
   penyimpanan lama; backup berikutnya memakai penyimpanan dan kunci ruang tujuan. Jika GitHub App ruang tujuan tidak dapat
   membuka repositorinya, hubungannya dilepas. Jika token Cloudflare ruang tujuan tidak melihat zone-nya, domainnya menjadi
   manual. Izin memakai agent (`agent-access`) dicabut; berikan lagi jika memang diperlukan. Akibatnya ditampilkan sebelum Anda menyetujui.
+  - **Database** yang hanya dipakai app itu ikut pindah: isi, kata sandi, batas koneksi, pilihan cadangan, dan database
+    sebelumnya tidak berubah. Pemindahan ditolak jika database itu juga dipakai app lain (namanya disebut), atau sedang
+    dibuat, dihapus, dipulihkan, atau diganti. Jika nama tampilannya sudah dipakai di ruang tujuan, nama itu diberi angka,
+    misalnya `toko_2`; nama database di servernya tetap. Ukurannya dihitung dalam jatah disk ruang tujuan.
+  - **Cadangan database** yang lama tetap di penyimpanan ruang asal, di `databases/<id>/` (ruang utama) atau
+    `spaces/<id ruang asal>/databases/<id>/`, dan tidak tampil di ruang mana pun. Cadangan itu tampil lagi jika app
+    dipindahkan kembali. Cadangan pertama di ruang tujuan dibuat pada malam berikutnya, jika penyimpanannya sudah diatur.
+  - Pemindahan yang terputus tidak menggandakan atau menghilangkan database. Jalankan pemindahan yang sama sekali lagi, juga
+    sebelum memasang versi yang lebih lama.
+  - App yang dilepas dari sebuah database tetapi masih menyimpan kata sandinya di variabel tetap dapat memakainya sesudah
+    pindah. Selama itu database tersebut, juga yang masa simpannya habis, tidak dihapus dari ruang asal, dan menghapus database
+    atau ruang asalnya ditolak. Nama app-nya hanya ada di log sistem: `journalctl -t shiplite`.
 - **Menghapus ruang** membekukannya, membuat backup terakhir, lalu menghapus app beserta datanya, sambungan, dan log
   pekerjaannya. Berbeda dengan membekukan, penghapusan ditolak selama pekerjaan panel lain berjalan, kecuali perintah app dan
   pembekuan di ruang lain. Berkas backup di bucket, repositori, GitHub App, record DNS yang tidak dibuat Shiplite, dan akun

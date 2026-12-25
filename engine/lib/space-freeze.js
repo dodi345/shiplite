@@ -535,7 +535,7 @@ async function refuseUsedElsewhere(hidden, id) {
   const shared = await sharedOfSpace(inSpace(hidden, id));
   if (shared === null) return;
   hidden.sys.log(messageOf(shared.cause));
-  throw new SpaceWorkError(`Database "${oneLine(shared.name)}" masih dipakai lewat koneksi lain di server ini, atau hal itu tidak dapat dipastikan; penyebabnya tercatat di log sistem (journalctl). Lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya.`);
+  throw new SpaceWorkError(`Database "${oneLine(shared.name)}" masih dipakai lewat koneksi lain atau oleh aplikasi lain di server ini, atau hal itu tidak dapat dipastikan; penyebabnya tercatat di log sistem (journalctl). Lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya.`);
 }
 
 /**

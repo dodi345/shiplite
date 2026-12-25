@@ -35,6 +35,7 @@ import {
   connectionOf,
   freeName,
   nameTaken,
+  newestFirst,
   type Source,
   type VariableForm,
 } from "./database-setup";
@@ -92,6 +93,8 @@ export function CreateForm({
   const [real, setReal] = useState<{ of: string; name: string | null; error?: string } | null>(
     null,
   );
+  /** The button asks as well: an old answer must not hide that the name is taken. */
+  const [askName] = useState(newestFirst);
   const name = typed.trim();
   const question = `${engine} ${name}`;
   const ready = serviceReady(services, engine);
@@ -101,16 +104,18 @@ export function CreateForm({
     if (!askable) return;
     let alive = true;
     const timer = setTimeout(() => {
+      const isNewest = askName();
       getDatabaseName(engine, name).then(
-        ({ database }) => alive && setReal({ of: question, name: database }),
-        (error) => alive && setReal({ of: question, name: null, error: errorText(error) }),
+        ({ database }) => alive && isNewest() && setReal({ of: question, name: database }),
+        (error) =>
+          alive && isNewest() && setReal({ of: question, name: null, error: errorText(error) }),
       );
     }, LOOK_MS);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [askable, engine, name, question]);
+  }, [askable, engine, name, question, askName]);
   const answer = askable && real?.of === question ? real : null;
   const other = answer?.name && answer.name !== name ? answer.name : null;
 
@@ -121,9 +126,10 @@ export function CreateForm({
     if (found !== null) return;
     void attach(async (link) => {
       // Taken by someone else meanwhile, or not shown yet: the name is seen before it is used.
+      const isNewest = askName();
       const { database } = await getDatabaseName(engine, name);
       if (nameTaken(name, other, database)) {
-        setReal({ of: question, name: database });
+        if (isNewest()) setReal({ of: question, name: database });
         throw new ActionProblem(
           "Nama itu sudah dipakai. Periksa nama yang akan digunakan, lalu ulangi.",
         );

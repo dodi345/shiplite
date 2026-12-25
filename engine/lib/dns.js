@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CloudflareError, createCloudflare } from "./cloudflare.js";
 import { spaceModes } from "./dns-modes.js";
+import { waitForRecords } from "./dns-wait.js";
 import { DeployError } from "./errors.js";
 import { DOMAIN_RE } from "./manifest.js";
 import { isRegistered, readActiveManifest } from "./registry.js";
@@ -162,7 +163,7 @@ export function missingCertificates(paths, domains) {
 
 // ---- Orkestrasi (memanggil Cloudflare) ------------------------------------------------------
 
-/** @typedef {{ paths: PlatformPaths, sys: System, cloudflare?: (apiToken: string) => CloudflareClient }} DnsContext */
+/** @typedef {{ paths: PlatformPaths, sys: System, cloudflare?: (apiToken: string) => CloudflareClient, nameServers?: import("./dns-wait.js").NameServers }} DnsContext */
 
 /**
  * Which app names on records this space may not read. Two spaces can share a zone. An app of another space that is gone
@@ -241,15 +242,55 @@ async function inspectZone(cf, zone, config, problems, warnings, option) {
 }
 
 /**
+ * What the name servers answered for a name before its record was made or repaired: its own record, otherwise a wildcard
+ * that covers it. Only for the wait, so it never fails.
+ * @param {CloudflareClient} cf
+ * @param {Zone} zone
+ * @param {string} name
+ * @param {DnsRecord[]} own records of that name
+ * @returns {Promise<{ before: string[], unclear: boolean }>} unclear: also an answer whose address is not known here
+ */
+async function oldAnswers(cf, zone, name, own) {
+  const isAddress = (/** @type {DnsRecord} */ { type }) => ADDRESS_TYPES.has(type);
+  const listed = async (/** @type {string} */ of) => (await cf.listRecords(zone.id, { name: of })).filter(isAddress);
+  /** @type {string[]} */
+  const before = [];
+  let unclear = false;
+  const add = (/** @type {DnsRecord} */ { type, content, proxied }) => {
+    if (proxied || type === "CNAME") unclear = true;
+    else before.push(content);
+  };
+  try {
+    let old = own.filter(isAddress);
+    if (old.length === 0) {
+      const above = name.slice(0, -zone.name.length).split(".").slice(1); // a.b.<zone>: b
+      const wildcards = above.map((_, i) => ["*", ...above.slice(i).filter(Boolean), zone.name].join("."));
+      old = (await Promise.all(wildcards.map(listed))).flat();
+    }
+    for (const record of old) {
+      const inZone = record.type === "CNAME" && !record.proxied && findZone([zone], record.content) !== null;
+      const targets = inZone ? await listed(record.content) : [];
+      for (const answer of targets.length > 0 ? targets : [record]) add(answer);
+    }
+  } catch (error) {
+    if (!(error instanceof CloudflareError)) throw error;
+    unclear = true;
+  }
+  return { before, unclear };
+}
+
+/**
  * Pastikan setiap domain app yang tidak manual punya CNAME proxied ke origin.<zone>. Semua pemeriksaan dulu, baru
  * menulis: kalau ada yang bentrok, tidak ada yang diubah. Semua domain manual = Cloudflare dan dns.json tidak disentuh.
  * @param {DnsContext} ctx
  * @param {string} name
  * @param {string[]} allDomains
+ * @param {{ wait?: boolean }} [opts] wait: until the name servers of the zone know what was created or changed; for a
+ *   caller that tells Caddy about these domains next
  * @returns {Promise<boolean>} true = DNS diperiksa/diterapkan; false = belum diatur atau Cloudflare bermasalah
  * @throws {DeployError} kalau ada bentrok (deploy ditolak)
  */
-export async function ensureAppDns(ctx, name, allDomains) {
+export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {}) {
   const { paths, sys } = ctx;
   const modes = spaceModes(ctx);
   const manual = allDomains.filter((d) => modes[d] === "manual");
@@ -262,6 +303,8 @@ export async function ensureAppDns(ctx, name, allDomains) {
     return false;
   }
   const cf = clientFor(ctx, config);
+  /** @type {import("./dns-wait.js").FreshRecord[]} */
+  const fresh = [];
   try {
     const zones = await cf.listZones();
     if (zones.length === 0) {
@@ -275,8 +318,17 @@ export async function ensureAppDns(ctx, name, allDomains) {
     const warnings = [];
     /** @type {Map<string, ZonePlan | null>} */
     const zonePlans = new Map();
-    /** @type {{ domain: string, zone: Zone, decision: RecordDecision }[]} */
+    /** @typedef {{ before: string[], unclear: boolean }} Old */
+    /** @type {{ domain: string, zone: Zone, decision: RecordDecision, old: Old }[]} */
     const plans = [];
+    // A zone that is not active has other name servers on the internet: waiting for these would prove nothing.
+    const waitsIn = (/** @type {Zone} */ { status, nameServers = [] }) => wait && status === "active" && nameServers.length > 0;
+    const written = (/** @type {Zone} */ zone, /** @type {string} */ record, /** @type {Old} */ old) => {
+      if (waitsIn(zone)) fresh.push({ name: record, nameServers: zone.nameServers ?? [], ...old });
+    };
+    /** @returns {Promise<Old>} */
+    const oldOf = async (/** @type {Zone} */ zone, /** @type {string} */ record, /** @type {DnsRecord[]} */ own) =>
+      waitsIn(zone) ? oldAnswers(cf, zone, record, own) : { before: [], unclear: false };
 
     for (const domain of domains) {
       const zone = findZone(zones, domain);
@@ -294,15 +346,18 @@ export async function ensureAppDns(ctx, name, allDomains) {
       if (!zonePlans.has(zone.id)) zonePlans.set(zone.id, await inspectZone(cf, zone, config, problems, warnings, spaceOption(paths)));
       const zonePlan = zonePlans.get(zone.id);
       if (!zonePlan) continue;
+      const records = await cf.listRecords(zone.id, { name: domain });
       const decision = decideRecord({
         app: name,
         zoneName: zone.name,
-        records: await cf.listRecords(zone.id, { name: domain }),
+        records,
         originIp: zonePlan.originIp,
         hidden: hiddenApps(paths),
       });
       if (decision.kind === "conflict") problems.push(`${domain}: ${decision.reason}; hapus atau ubah dulu di Cloudflare`);
-      else plans.push({ domain, zone, decision });
+      else if (decision.kind === "create" || decision.kind === "fix") plans.push({ domain, zone, decision, old: await oldOf(zone, domain, records) });
+      // Adopted: the old record leads to this server too, so an answer through Cloudflare is as good as the new one.
+      else plans.push({ domain, zone, decision, old: { before: records.map(({ content }) => content), unclear: false } });
     }
 
     for (const warning of warnings) sys.log(`[dns] ⚠ ${scrub(warning)}`);
@@ -311,11 +366,13 @@ export async function ensureAppDns(ctx, name, allDomains) {
     for (const zonePlan of zonePlans.values()) {
       if (!zonePlan?.createOrigin) continue;
       const origin = originName(zonePlan.zone.name);
+      const old = await oldOf(zonePlan.zone, origin, []);
       await cf.createRecord(zonePlan.zone.id, { type: "A", name: origin, content: config.originIp, proxied: true, comment: ORIGIN_COMMENT });
       sys.log(`[dns] ${origin}: dibuat (A ke IP server ini)`);
+      written(zonePlan.zone, origin, old);
     }
     let changed = 0;
-    for (const { domain, zone, decision } of plans) {
+    for (const { domain, zone, decision, old } of plans) {
       const target = originName(zone.name);
       /** @type {NewRecord} */
       const cname = { type: "CNAME", name: domain, content: target, proxied: true, comment: appComment(name) };
@@ -333,12 +390,15 @@ export async function ensureAppDns(ctx, name, allDomains) {
         continue;
       }
       changed += 1;
+      written(zone, domain, old);
     }
     if (changed === 0) sys.log(`[dns] ${domains.length} domain sudah benar`);
+    await waitForRecords(sys, fresh, ctx.nameServers);
     return true;
   } catch (error) {
     if (!(error instanceof CloudflareError)) throw error;
     sys.log(`[dns] ⚠ ${scrub(error.message)}. DNS tidak diperiksa; ulangi dengan sudo shiplite dns-sync ${name}`);
+    await waitForRecords(sys, fresh, ctx.nameServers); // what was made before it failed
     return false;
   }
 }

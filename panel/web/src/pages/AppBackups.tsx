@@ -23,6 +23,7 @@ import {
 } from "../lib/backup-key";
 import { restoreFailure, verifyFailure } from "../lib/backup-outcome";
 import { leftOut } from "../lib/backup-scope";
+import { backupCommands } from "../lib/commands";
 import { blocking } from "../lib/job-watch";
 import { useOverview } from "../overview";
 import { useSession } from "../session";
@@ -427,12 +428,13 @@ function Consequences({
 
 /** Peramban tidak dapat menghitung kunci berkas: jalan lain tanpa mengirim kunci privat. */
 function AppCommands({ name, file }: { name: string; file: string }) {
+  const [verify, restore] = backupCommands(name, file);
   return (
     <>
       <h3 className="backup-cmd-title">Periksa cadangan ini</h3>
-      <pre className="backup-cmd">{`sudo shiplite backup-verify ${name} ${file}`}</pre>
+      <pre className="backup-cmd">{verify}</pre>
       <h3 className="backup-cmd-title">Pulihkan dari cadangan ini</h3>
-      <pre className="backup-cmd">{`sudo shiplite backup-restore ${name} ${file}`}</pre>
+      <pre className="backup-cmd">{restore}</pre>
       <p className="dim">
         Tambahkan <code>--with-env</code> untuk memulihkan variabel lingkungan juga.
       </p>
@@ -853,7 +855,7 @@ function Restore({
       note={(file) =>
         isPanel && (
           <Notice status="off" title="Data panel dipulihkan melalui terminal server">
-            <code>{`sudo shiplite backup-restore panel ${file}`}</code>
+            <code>{backupCommands("panel", file)[1]}</code>
           </Notice>
         )
       }

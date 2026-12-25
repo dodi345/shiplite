@@ -20,11 +20,13 @@ REQUIRED=(
   engine/bin/shiplite-job
   engine/lib
   engine/lib/php-repository.asc
+  engine/lib/postgresql-repository.asc
   engine/vendor/README.md
   engine/vendor/tweetnacl/nacl-fast.js
   engine/vendor/tweetnacl/package.json
   engine/vendor/noble-hashes/blake2.js
   engine/templates/caller-workflow.yml
+  engine/templates/postgresql-shiplite.conf
   engine/setup/bootstrap.sh
   engine/setup/install.sh
   engine/setup/lib

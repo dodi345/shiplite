@@ -9,6 +9,7 @@ import { Card, Notice, Spinner, Tick } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
 import { problemText } from "../../ui/jobs";
 import { siteUrl, versionTitle } from "../app/actions";
+import { CERTIFICATE_WAIT, CertificateFailed, useCertificates } from "../app/certificates";
 import { Paste, useChange } from "../app/Env";
 import { useLive } from "../app/use-live";
 import { ManualRecord } from "../domains/ManualRecord";
@@ -273,38 +274,64 @@ function Variables({
 }
 
 export function Success({ app, branch = "main" }: { app: AppDetail; branch?: string }) {
+  const { name, current } = app;
   const site = siteUrl(app);
+  const certificates = useCertificates(name, site ? (current?.release ?? null) : null);
+  const { stage } = certificates;
+  const waiting = site !== null && stage === "waiting";
+  const open = `Deployment pertama berhasil${current && `: ${versionTitle(current)}`}. Setiap push ke branch ${branch} berikutnya langsung memperbarui aplikasi.`;
   return (
     <Card>
       <div className="empty" role="status">
-        <Tick status="ok" />
-        <h2>{app.name} sudah berjalan</h2>
-        <p>
-          Deployment pertama berhasil{app.current && `: ${versionTitle(app.current)}`}. Setiap push
-          ke branch {branch} berikutnya langsung memperbarui aplikasi.
-        </p>
-        <p>
-          {site ? (
-            <>
-              Jika situs belum terbuka, tunggu beberapa menit hingga DNS dan sertifikat HTTPS siap.
-              Keadaannya dapat diperiksa di halaman <Link to="/domains">Domain</Link>.
-            </>
-          ) : (
-            "Aplikasi belum memiliki domain. Tambahkan di domains pada deploy.json agar dapat dibuka dari internet."
-          )}
-        </p>
+        {waiting ? <Spinner /> : <Tick status="ok" />}
+        <h2>
+          {waiting
+            ? "Menyiapkan sertifikat HTTPS"
+            : stage === "ready"
+              ? "Siap dibuka"
+              : `${name} sudah berjalan`}
+        </h2>
+        {waiting ? (
+          <p>
+            {name} sudah berjalan, tetapi alamatnya belum dapat dibuka. {CERTIFICATE_WAIT}
+          </p>
+        ) : (
+          <p>{open}</p>
+        )}
+        {site === null && (
+          <p>
+            Aplikasi belum memiliki domain. Tambahkan di domains pada deploy.json agar dapat dibuka
+            dari internet.
+          </p>
+        )}
+        {site !== null && stage === "unknown" && (
+          <p>
+            Jika situs belum terbuka, tunggu beberapa menit hingga DNS dan sertifikat HTTPS siap.
+            Keadaannya dapat diperiksa di halaman <Link to="/domains">Domain</Link>.
+          </p>
+        )}
         <div className="acts">
-          <Link className="btn go" to={`/apps/${app.name}`}>
-            Buka halaman aplikasi
-          </Link>
-          {site && (
-            <a className="btn" href={site} target="_blank" rel="noreferrer">
+          {site !== null && (stage === "ready" || stage === "failed" || certificates.gaveUp) && (
+            <a
+              className={stage === "ready" ? "btn go" : "btn"}
+              href={site}
+              target="_blank"
+              rel="noreferrer"
+            >
               <IconExternal />
               Buka situs<span className="sr-only"> (tab baru)</span>
             </a>
           )}
+          <Link className={stage === "ready" ? "btn" : "btn go"} to={`/apps/${name}`}>
+            Buka halaman aplikasi
+          </Link>
         </div>
       </div>
+      {certificates.stage === "failed" && (
+        <div className="pad new-result">
+          <CertificateFailed state={certificates} again={certificates.again} />
+        </div>
+      )}
     </Card>
   );
 }

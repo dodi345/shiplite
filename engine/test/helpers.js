@@ -95,6 +95,7 @@ export function fakeSystem(options = {}) {
       clock += 1000;
       return new Date(clock);
     },
+    monotonic: () => sys.now().getTime(),
     log: (message) => logs.push(message),
   };
   return { sys, calls, logs };

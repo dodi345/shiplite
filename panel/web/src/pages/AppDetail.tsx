@@ -13,6 +13,7 @@ import { useJob } from "../ui/jobs";
 import { LinkHint } from "../ui/link-hint";
 import { siteUrl, useAppActions } from "./app/actions";
 import { CommandTab } from "./app/Command";
+import { CertificateNotice } from "./app/certificates";
 import { DeploymentsTab } from "./app/Deployments";
 import { EnvTab } from "./app/Env";
 import { LogsTab } from "./app/Logs";
@@ -206,6 +207,7 @@ function Detail({ name }: { name: string }) {
           </LinkHint>
         </Card>
       )}
+      {tab === undefined && <CertificateNotice app={app} />}
       {tab === undefined && (
         <OverviewTab app={full} busy={locked} onRollback={() => rollback(app)} />
       )}

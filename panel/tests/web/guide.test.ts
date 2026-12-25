@@ -269,6 +269,19 @@ it("says how databases are backed up, restored, and removed", () => {
     expect(text, part).toContain(part);
 });
 
+it("says when an alert about a database is sent, with the limits of the monitor", () => {
+  const text = words("notifications");
+  expect(text).toContain("Layanan PostgreSQL atau MariaDB berhenti");
+  expect(text).toContain("80% dari batas koneksinya selama 5 menit");
+  expect(text).toContain("Database yang dihubungkan tidak menjawab selama 5 menit");
+});
+
+it("says that a new domain waits for its certificate, and that databases move along", () => {
+  expect(words("domains")).toMatch(/Menyiapkan sertifikat HTTPS.*galat keamanan.*Siap dibuka/);
+  expect(words("sharing", MANAGER)).toContain("aplikasi beserta data dan databasenya");
+  expect(words("sharing", MANAGER)).toContain("impor, serta aplikasi dan database baru ditolak");
+});
+
 it("the database topic says when SQLite is enough, how to begin, and what it cannot do", () => {
   const text = words("database");
   for (const part of [
@@ -286,8 +299,14 @@ it("the database topic says when SQLite is enough, how to begin, and what it can
     "Ganti kata sandi",
     "db verify",
     "db auto-backup",
-    "lebih baru dari versi 16",
-    "tidak dapat dipindahkan",
+    "Mengimpor data",
+    "Unggah berkas SQL",
+    "Salin dari database lain",
+    "digantikan, tidak digabung",
+    "100 MB",
+    "sudo shiplite db import",
+    "PostgreSQL 17 dan 18",
+    "lebih baru dari versi 18",
     "build tidak dapat membaca database",
     "Redis dan MongoDB",
     ".env.example",
@@ -296,9 +315,11 @@ it("the database topic says when SQLite is enough, how to begin, and what it can
     "tidak memasang MySQL",
     "sudah ada di server sebelumnya",
     "belum dibatasi",
-    "belum dihitung ke jatah disk ruang",
+    "dihitung ke jatah disk ruang",
   ])
     expect(text, part).toContain(part);
-  expect(text).not.toMatch(/laravel|belum dicadangkan|tidak dapat dihapus/i);
+  expect(text).not.toMatch(
+    /laravel|belum dicadangkan|tidak dapat dihapus|tidak dapat dipindahkan|belum dihitung/i,
+  );
   expect(html("database")).toContain('href="/databases"');
 });

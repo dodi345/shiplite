@@ -42,6 +42,10 @@ let store: Store;
 let metrics: MonitorStore;
 let apps: App[];
 let databaseBackups: Record<string, unknown>[];
+/** What a current engine tells beside the backups; empty = an older one. */
+let databaseHealth: { services?: object[]; databases?: object[] };
+/** Spaces whose list of databases cannot be read. */
+let unreadable: string[];
 let spaces: { id: string; name: string; frozen?: boolean }[];
 let usage: Usage[] | Error;
 /** Ports that do not answer. */
@@ -58,6 +62,8 @@ let hanging: Set<string>;
 let host: string | null;
 let logs: string[];
 let calls: AgentRequest[];
+const REFUSED_AT_FULL =
+  "Jika jatah habis, deployment, pemulihan, impor, serta aplikasi dan database baru ditolak.";
 let stats: { disk: { totalBytes: number; availableBytes: number } };
 
 const release = { release: "r1", sha: "abcdef1234", at: "2026-12-23T00:00:00.000Z" };
@@ -111,6 +117,8 @@ beforeEach(() => {
   ];
   usage = [];
   databaseBackups = [];
+  databaseHealth = {};
+  unreadable = [];
   down = new Set();
   badCerts = new Set();
   sent = [];
@@ -138,7 +146,9 @@ function makeMonitor(overrides: Partial<MonitorDeps> = {}, channels = serverChan
         if (usage instanceof Error) throw usage;
         return structuredClone(usage) as T;
       }
-      if (request.op === "db-health") return structuredClone({ backups: databaseBackups }) as T;
+      if (request.op === "db-health")
+        return structuredClone({ backups: databaseBackups, ...databaseHealth }) as T;
+      if (request.op === "db-overview") return { services: [], databases: [], unreadable } as T;
       return structuredClone(apps) as T;
     },
   };
@@ -206,6 +216,9 @@ describe("audience", () => {
       deploy: "space",
       backup: "space",
       "db-backup": "space",
+      "db-service": "space",
+      "db-connections": "space",
+      "db-unreachable": "space",
       cert: "space",
       runtime: "space",
       "quota-ram": "both",
@@ -391,6 +404,7 @@ describe("quota", () => {
     const title = (what: string) => `🟠 Jatah ${what} ruang Toko Budi hampir habis`;
     for (const chat of ["1", "9"]) expect(sentTo(chat)).toEqual([title("RAM"), title("disk")]);
     expect(texts[0]).toContain("Terpakai 450 MB dari jatah 500 MB (90%)");
+    expect(texts.filter((text) => text.includes(REFUSED_AT_FULL))).toHaveLength(2);
     // Each to a page they can open.
     expect(texts.filter((text) => text.includes(`${ORIGIN}/usage`))).toHaveLength(2);
     expect(texts.filter((text) => text.includes(`${ORIGIN}/spaces/${TOKO}`))).toHaveLength(2);
@@ -995,5 +1009,341 @@ describe("database backups", () => {
     await minutes(monitor, 2);
     expect(openKeys()).toEqual([]);
     expect(sentTo("1")).toHaveLength(1);
+  });
+});
+
+describe("database services and connections", () => {
+  type Service = { running: boolean; oomKills: number; restarts: number };
+  const service = (extra: Partial<Service> = {}, engine = "postgres") => ({
+    engine,
+    running: true,
+    memoryBytes: 1,
+    oomKills: 0,
+    restarts: 0,
+    ...extra,
+  });
+  const created = (space: string, id: string, name: string, connections: number | null = 1) => ({
+    id,
+    space,
+    name,
+    origin: "created",
+    engine: "postgres",
+    reachable: null,
+    connections,
+    limit: connections === null ? null : 20,
+  });
+  const connected = (reachable: boolean | null) => ({
+    ...created(TOKO, "dluar0001", "gudang", null),
+    origin: "connected",
+    reachable,
+  });
+  const freeze = (id: string | null) => {
+    spaces = spaces.map((space) => ({ ...space, frozen: space.id === id }));
+    store.syncSpaces(spaces.map((space) => ({ frozen: false, ...space })));
+  };
+  const textTo = (part: string) => texts.filter((text) => text.includes(part));
+
+  beforeEach(() => {
+    store.saveChannels(TOKO, telegram("1"));
+    store.saveChannels(BLOG, { telegram: null, discordWebhookUrl: webhook("blog") });
+  });
+
+  it("a service that is down: the managers and the spaces that use it, each about its own; ends by itself", async () => {
+    const databases = [
+      created(TOKO, "dtoko0001", "toko", null),
+      { ...created(BLOG, "dblog0001", "warta", null), engine: "mariadb" },
+    ];
+    databaseHealth = {
+      services: [service({ running: false }), service({}, "mariadb")],
+      databases,
+    };
+    const monitor = makeMonitor();
+    // One round is not enough: it may just be starting again.
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    await minutes(monitor, 3);
+    expect(sentTo("9")).toEqual(["🔴 Layanan PostgreSQL mati"]);
+    expect(sentTo("1")).toEqual(["🔴 Layanan PostgreSQL mati"]);
+    expect(sentTo("blog")).toEqual([]);
+    expect(openKeys()).toEqual([
+      ["db-service:postgres", "panel"],
+      [`db-service:postgres:${TOKO}`, TOKO],
+    ]);
+    const forSpace = textTo("database toko");
+    expect(forSpace).toHaveLength(1);
+    expect(forSpace[0]).not.toMatch(/warta|Blog|s2blog|MariaDB/);
+    // A space sees its own, a manager only the one for managers.
+    const keys = (spaceIds: string[], manager: boolean) =>
+      metrics
+        .listVisibleAlerts({ spaces: spaceIds, manager }, { open: true })
+        .map(({ key }) => key);
+    expect(keys([TOKO], false)).toEqual([`db-service:postgres:${TOKO}`]);
+    expect(keys([TOKO], true)).toEqual(["db-service:postgres"]);
+    expect(keys([BLOG], false)).toEqual([]);
+
+    databaseHealth = { services: [service()], databases };
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    const solved = "✅ Pulih: Layanan PostgreSQL mati (setelah 3 menit)";
+    expect(sentTo("9").at(-1)).toBe(solved);
+    expect(sentTo("1").at(-1)).toBe(solved);
+  });
+
+  it("one chat for the server and the space gets one message", async () => {
+    store.saveChannels(TOKO, telegram("9"));
+    databaseHealth = {
+      services: [service({ running: false })],
+      databases: [created(TOKO, "dtoko0001", "toko", null)],
+    };
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    databaseHealth = { services: [service()], databases: [] };
+    await minutes(monitor, 1);
+    expect(sentTo("9")).toEqual([
+      "🔴 Layanan PostgreSQL mati",
+      "✅ Pulih: Layanan PostgreSQL mati (setelah 2 menit)",
+    ]);
+  });
+
+  it("a removed service closes its alert without a message", async () => {
+    databaseHealth = { services: [service({ running: false })], databases: [] };
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    databaseHealth = { services: [], databases: [] };
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("9")).toHaveLength(1);
+  });
+
+  it("killed for lack of memory, or started again by systemd: told once, also across a restart of the panel", async () => {
+    const databases = [created(TOKO, "dtoko0001", "toko")];
+    databaseHealth = { services: [service({ oomKills: 4, restarts: 2 })], databases };
+    await minutes(makeMonitor(), 2);
+    // What happened before the first look is not news.
+    expect(sent).toEqual([]);
+    databaseHealth = { services: [service({ oomKills: 5, restarts: 3 })], databases };
+    await minutes(makeMonitor(), 3);
+    expect(sentTo("9")).toEqual(["🟠 Layanan PostgreSQL kehabisan RAM"]);
+    expect(sentTo("1")).toEqual(["🟠 Layanan PostgreSQL kehabisan RAM"]);
+    now += 60 * MINUTE;
+    databaseHealth = { services: [service({ oomKills: 5, restarts: 4 })], databases };
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("9").at(-1)).toBe("🟠 Layanan PostgreSQL berhenti mendadak dan dimulai ulang");
+    // The server was started again: the counters are too, each on its own.
+    now += 60 * MINUTE;
+    databaseHealth = { services: [service({ oomKills: 0, restarts: 0 })], databases };
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("9")).toHaveLength(2);
+    databaseHealth = { services: [service({ oomKills: 0, restarts: 3 })], databases };
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("9")).toHaveLength(3);
+    now += 60 * MINUTE;
+    databaseHealth = { services: [service({ oomKills: 1, restarts: 1 })], databases };
+    await minutes(makeMonitor(), 1);
+    expect(sentTo("9").at(-1)).toBe("🟠 Layanan PostgreSQL kehabisan RAM");
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("killed every minute: one message, then at most one per hour with the count", async () => {
+    let kills = 0;
+    const databases = [created(TOKO, "dtoko0001", "toko"), created(BLOG, "dblog0001", "warta")];
+    const see = () => {
+      databaseHealth = { services: [service({ oomKills: kills, restarts: kills })], databases };
+    };
+    const monitor = makeMonitor();
+    see();
+    await minutes(monitor, 1);
+    for (kills = 1; kills <= 125; kills += 1) {
+      see();
+      await minutes(monitor, 1);
+    }
+    kills = 125;
+    const title = "🟠 Layanan PostgreSQL kehabisan RAM";
+    const told = [title, `${title} (60 kali)`, `${title} (60 kali)`];
+    for (const chat of ["9", "1", "blog"]) expect(sentTo(chat)).toEqual(told);
+    expect(textTo("Terjadi 60 kali sejak pemberitahuan sebelumnya.")).toHaveLength(6);
+    // What came after the last message is told when its hour is over, also when it has stopped.
+    see();
+    await minutes(monitor, 120);
+    expect(sentTo("9")).toEqual([...told, `${title} (4 kali)`]);
+  });
+
+  it("connections at 80% of the limit for 5 minutes: only its space; ends below 70%", async () => {
+    const using = (connections: number | null) => {
+      const database = { ...created(TOKO, "dtoko0001", "toko", connections), limit: 20 };
+      databaseHealth = { services: [service()], databases: [database] };
+    };
+    using(16);
+    const monitor = makeMonitor();
+    await minutes(monitor, 4);
+    expect(sent).toEqual([]);
+    await minutes(monitor, 2);
+    expect(sentTo("1")).toEqual(["🟠 Koneksi database toko hampir habis"]);
+    expect(texts[0]).toContain("16 dari 20 koneksi");
+    expect(texts[0]).toContain(`${ORIGIN}/databases/dtoko0001`);
+    expect(sentTo("9")).toEqual([]);
+    for (const [connections, open] of [
+      [15, true],
+      [null, true],
+      [13, false],
+    ] as const) {
+      using(connections);
+      await minutes(monitor, 1);
+      expect(openKeys()).toHaveLength(open ? 1 : 0);
+    }
+    expect(sentTo("1").at(-1)).toMatch(/^✅ Pulih: Koneksi database toko hampir habis/);
+    // A short peak is not a problem.
+    using(20);
+    await minutes(monitor, 4);
+    using(15);
+    await minutes(monitor, 1);
+    using(20);
+    await minutes(monitor, 4);
+    expect(openKeys()).toEqual([]);
+  });
+
+  it("a connected database that cannot be reached for 5 minutes, with a round without an answer in between", async () => {
+    const see = (reachable: boolean | null) => {
+      databaseHealth = { services: [], databases: [connected(reachable)] };
+    };
+    see(false);
+    await minutes(makeMonitor(), 2);
+    see(null);
+    await minutes(makeMonitor(), 1);
+    see(false);
+    // The panel was started again in between.
+    const monitor = makeMonitor();
+    await minutes(monitor, 2);
+    expect(openKeys()).toEqual([]);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([["db-unreachable:dluar0001", TOKO]]);
+    expect(sentTo("1")).toEqual(["🔴 Database gudang tidak dapat dihubungi"]);
+    expect(sentTo("9")).toEqual([]);
+    // Not known is not solved.
+    see(null);
+    await minutes(monitor, 10);
+    expect(openKeys()).toHaveLength(1);
+    see(true);
+    await minutes(monitor, 4);
+    expect(openKeys()).toHaveLength(1);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1")).toHaveLength(2);
+  });
+
+  it("a connected database whose address is known only every 4th round is told as well", async () => {
+    const monitor = makeMonitor();
+    for (let i = 0; i < 5; i += 1) {
+      databaseHealth = { services: [], databases: [connected(false)] };
+      await minutes(monitor, 1);
+      expect(openKeys()).toHaveLength(i < 4 ? 0 : 1);
+      databaseHealth = { services: [], databases: [connected(null)] };
+      await minutes(monitor, 3);
+    }
+    // Longer without an answer: nobody knows what happened in between.
+    expect(sentTo("1")).toHaveLength(1);
+  });
+
+  it("a connected database that comes and goes is one alert, which ends after 5 good minutes", async () => {
+    const see = (reachable: boolean | null) => {
+      databaseHealth = { services: [], databases: [connected(reachable)] };
+    };
+    const monitor = makeMonitor();
+    for (let i = 0; i < 10; i += 1) {
+      see(false);
+      await minutes(monitor, 5);
+      see(true);
+      await minutes(monitor, 1);
+    }
+    expect(sentTo("1")).toEqual(["🔴 Database gudang tidak dapat dihubungi"]);
+    await minutes(monitor, 2);
+    see(null);
+    await minutes(monitor, 1);
+    see(true);
+    await minutes(monitor, 1);
+    expect(openKeys()).toHaveLength(1);
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1")).toHaveLength(2);
+  });
+
+  it("a service whose only space cannot be read stays an open alert, also for the managers", async () => {
+    const down = {
+      services: [service({ running: false })],
+      databases: [created(TOKO, "dtoko0001", "toko", null)],
+    };
+    databaseHealth = down;
+    const monitor = makeMonitor();
+    await minutes(monitor, 3);
+    databaseHealth = { services: [], databases: [] };
+    unreadable = [TOKO];
+    await minutes(monitor, 5);
+    expect(openKeys()).toHaveLength(2);
+    databaseHealth = down;
+    unreadable = [];
+    await minutes(monitor, 3);
+    expect(sentTo("9")).toEqual(["🔴 Layanan PostgreSQL mati"]);
+    expect(sentTo("1")).toEqual(["🔴 Layanan PostgreSQL mati"]);
+  });
+
+  it("minutes of long ago do not count", async () => {
+    databaseHealth = { services: [], databases: [connected(false)] };
+    const monitor = makeMonitor();
+    await minutes(monitor, 4);
+    now += 30 * MINUTE;
+    await minutes(monitor, 4);
+    expect(openKeys()).toEqual([]);
+    await minutes(monitor, 1);
+    expect(openKeys()).toHaveLength(1);
+  });
+
+  it("a space whose list cannot be read keeps its alerts; a removed database does not", async () => {
+    databaseHealth = { services: [], databases: [connected(false)] };
+    const monitor = makeMonitor();
+    await minutes(monitor, 5);
+    databaseHealth = { services: [], databases: [] };
+    unreadable = [TOKO];
+    await minutes(monitor, 2);
+    expect(openKeys()).toHaveLength(1);
+    unreadable = [];
+    await minutes(monitor, 1);
+    expect(openKeys()).toEqual([]);
+    expect(sentTo("1")).toHaveLength(1);
+  });
+
+  it("says nothing about a frozen space, also not that something is solved", async () => {
+    const databases = [created(TOKO, "dtoko0001", "toko", null), connected(false)];
+    databaseHealth = { services: [service({ running: false })], databases };
+    const monitor = makeMonitor();
+    await minutes(monitor, 6);
+    expect(openKeys()).toHaveLength(3);
+    freeze(TOKO);
+    await minutes(monitor, 6);
+    expect(openKeys()).toEqual([["db-service:postgres", "panel"]]);
+    expect(sentTo("1")).toHaveLength(2);
+  });
+
+  it("an engine without these numbers: nothing is watched, and what was open closes without a message", async () => {
+    databaseHealth = { services: [service({ running: false })], databases: [connected(false)] };
+    const monitor = makeMonitor();
+    await minutes(monitor, 5);
+    expect(openKeys()).toHaveLength(2);
+    const before = sent.length;
+    databaseHealth = {};
+    await minutes(monitor, 2);
+    expect(openKeys()).toEqual([]);
+    expect(sent).toHaveLength(before);
+    expect(logs).toEqual([]);
+  });
+
+  it("the daily summary names a service that is down once", async () => {
+    databaseHealth = {
+      services: [service({ running: false })],
+      databases: [created("main", "dmain0001", "portal", null)],
+    };
+    now = Date.UTC(2026, 11, 23, 0, 57, 0);
+    await minutes(makeMonitor(), 5);
+    const [summary = ""] = texts.filter((text) => text.startsWith("📋"));
+    expect(summary.split("Layanan PostgreSQL mati")).toHaveLength(2);
   });
 });

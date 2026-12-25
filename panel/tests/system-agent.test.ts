@@ -7,6 +7,7 @@ import {
   AgentError,
   agentAppSchema,
   createAgent,
+  NoAnswer,
   panelDoorsSchema,
   spaceListSchema,
 } from "../src/agent.js";
@@ -102,6 +103,29 @@ describe("klien agent (socket Unix)", () => {
     await expect(createAgent(silent, 200).call({ op: "list" })).rejects.toThrow(
       "agent tidak menjawab",
     );
+  });
+
+  it("no answer is something else than a refusal", async () => {
+    const call = async (onLine: Parameters<typeof fakeAgent>[0]) =>
+      createAgent(await fakeAgent(onLine), 200)
+        .call({ op: "job-start" })
+        .then(null, (error: unknown) => error);
+    const refusal = await call((_line, socket) =>
+      socket.end(`${JSON.stringify({ ok: false, error: "ruang ini sedang dibekukan" })}\n`),
+    );
+    expect(refusal).toBeInstanceOf(AgentError);
+    expect(refusal).not.toBeInstanceOf(NoAnswer);
+    server?.close();
+    expect(await call(() => {})).toBeInstanceOf(NoAnswer);
+    server?.close();
+    expect(await call((_line, socket) => socket.end())).toBeInstanceOf(NoAnswer);
+    server?.close();
+    expect(await call((_line, socket) => socket.end("aneh\n"))).toBeInstanceOf(NoAnswer);
+    expect(
+      await createAgent(path.join(dir, "tidak-ada.sock"))
+        .call({ op: "list" })
+        .then(null, (error: unknown) => error),
+    ).toBeInstanceOf(NoAnswer);
   });
 });
 

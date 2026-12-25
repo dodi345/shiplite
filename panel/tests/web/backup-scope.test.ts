@@ -84,3 +84,8 @@ it("the list and the page of the app say it beside the state, and nothing when a
   expect(list(none)).toContain("Isi kolom backup di deploy.json");
   expect(page(none)).not.toContain("tidak ikut");
 });
+
+it("the panel does not ask for its own uploads: they are only kept until an import", () => {
+  expect(leftOut({ name: "panel", unlisted: ["uploads"] })).toBeNull();
+  expect(leftOut({ name: "toko", unlisted: ["uploads"] })).toMatch(/^Folder uploads /);
+});

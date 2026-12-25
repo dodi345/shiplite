@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import type { Check } from "../../web/src/api";
 import {
@@ -26,9 +27,6 @@ it("perbaikan dipisah menjadi penjelasan dan perintah yang dapat disalin", () =>
     text: null,
     command: "sudo ufw allow 80,443/tcp",
   });
-  expect(fixParts("curl -fsSL https://example.com/a.sh | sudo bash").command).toBe(
-    "curl -fsSL https://example.com/a.sh | sudo bash",
-  );
   expect(fixParts("pastikan DNS domain mengarah ke server")).toEqual({
     text: "Pastikan DNS domain mengarah ke server.",
     command: null,
@@ -39,6 +37,36 @@ it("perbaikan dipisah menjadi penjelasan dan perintah yang dapat disalin", () =>
     text: "Pastikan port 80 terbuka dari internet, lalu jalankan perintah berikut.",
     command: "sudo systemctl reload caddy",
   });
+});
+
+it("a command with more than plain words is compared as a whole with those of the engine", () => {
+  for (const fix of [
+    "sudo ufw allow 80;id",
+    "sudo ufw allow 80,443/tcp;id",
+    "sudo ufw allow 80,443/tcp\nid",
+    "sudo du -xh / --max-depth=2 | sort -h | tail; id",
+    "curl -fsSL https://example.com/a.sh | sudo bash",
+    "sudo apt-get update && id",
+    "sudo fallocate -l 1G /swapfile && id",
+    "sudo systemctl restart caddy\n",
+  ])
+    expect([fix, fixParts(fix).command]).toEqual([fix, null]);
+});
+
+it("every command that the engine writes out itself can be copied", () => {
+  const read = (file: string) =>
+    readFileSync(new URL(`../../../engine/lib/${file}.js`, import.meta.url), "utf8");
+  const doctor = read("doctor");
+  const constant = (from: string, name: string) =>
+    new RegExp(`^(?:export )?(const ${name} = .*;)$`, "m").exec(from)?.[1] ?? "";
+  const names = ["INSTALL", "BOOTSTRAP", "SWAP_FIX", "SECURITY_FIX", "AUTO_UPDATES_FIX"];
+  const lines = names.map((name) => constant(name === "INSTALL" ? read("panel") : doctor, name));
+  expect(lines).not.toContain("");
+  const commands: string[] = new Function(`${lines.join("\n")} return [${names.join()}];`)();
+  const written = [...doctor.matchAll(/fix: "((?:sudo|curl) [^"]+)"/g)].map(([, fix]) => fix ?? "");
+  expect(written.length).toBeGreaterThan(5);
+  for (const command of [...commands, ...written])
+    expect(fixParts(command)).toEqual({ text: null, command });
 });
 
 it("tunnel yang rusak: perintah dari engine tampil di samping halamannya", () => {
