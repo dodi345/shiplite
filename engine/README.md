@@ -55,8 +55,8 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 Ubuntu 24.04 x86_64, setelah install ulang:
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.1
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
+  | sudo bash -s -- --version v0.8.0-rc.2
 ```
 
 Versinya disebut di dua tempat, di sini dan di perintah lain di dokumen ini: alamat `latest` di GitHub hanya menunjuk rilis
@@ -158,8 +158,8 @@ Selalu, apa pun pilihannya:
 Server yang sudah punya user, firewall, dan aturan sendiri cukup memasang platformnya:
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh
-sudo bash shiplite-install.sh --version v0.8.0-rc.1 install --runtime node:24,php:8.6
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.8.0-rc.2 install --runtime node:24,php:8.6
 ```
 
 - `--runtime` hanya **menambah** runtime, tidak pernah mencopot. Tanpa `--runtime`, yang dipasang = isi
@@ -790,8 +790,8 @@ yang aktif. Pesannya menyebut berkasnya dan urutan perintah untuk memulihkannya.
 ## 8. Memperbarui platform
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh
-sudo bash shiplite-install.sh --version v0.8.0-rc.1 install
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.8.0-rc.2 install
 sudo shiplite version     # Shiplite <versi> (<commit>)
 ```
 

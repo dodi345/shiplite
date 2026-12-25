@@ -51,8 +51,8 @@ Domain tidak wajib untuk memasang dan membuka panel.
 **1. Pasang di server.** Prosesnya diakhiri dengan alamat panel dan kode setup.
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.1
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
+  | sudo bash -s -- --version v0.8.0-rc.2
 ```
 
 **2. Buka alamat panel**, masukkan kode setup, lalu buat akun admin.

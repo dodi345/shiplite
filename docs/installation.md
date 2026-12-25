@@ -13,8 +13,8 @@
 ## Memasang
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.1
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
+  | sudo bash -s -- --version v0.8.0-rc.2
 ```
 
 Versinya disebut dua kali: untuk skrip dan untuk paket yang diunduhnya. Alamat `releases/latest` belum digunakan, karena hanya
@@ -26,12 +26,12 @@ cloudflared, dan panel.
 **Opsi.** Tulis `bootstrap` dan opsinya sesudah versi, misalnya:
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.1 bootstrap --user budi --runtime node:24
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
+  | sudo bash -s -- --version v0.8.0-rc.2 bootstrap --user budi --runtime node:24
 ```
 
 Menu pilihan hanya muncul jika skripnya diunduh lebih dahulu, lalu dijalankan dari terminal dengan
-`sudo bash shiplite-install.sh --version v0.8.0-rc.1`. Untuk melewati menu, tambahkan `bootstrap --yes`.
+`sudo bash shiplite-install.sh --version v0.8.0-rc.2`. Untuk melewati menu, tambahkan `bootstrap --yes`.
 
 Di akhir, installer mencetak:
 

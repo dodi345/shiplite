@@ -517,7 +517,7 @@ export async function restartChanged(ctx, { name, what, actor }, revert) {
   } catch (error) {
     const reason = restartFailure(ctx, error);
     await revert();
-    agentLog(ctx, `${what}: restart gagal, nilai lama dikembalikan`, actor);
+    agentLog(ctx, `${what}: restart gagal (${reason.replace(/\s+/g, " ")}), nilai lama dikembalikan`, actor);
     try {
       await restartUnlocked({ ...ctx, name });
       return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, ${name} sehat lagi.` };

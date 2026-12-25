@@ -22,7 +22,7 @@ import { pipeline } from "node:stream/promises";
  */
 
 /** @type {Run} */
-export function realRun(cmd, args, opts = {}) {
+function runOnce(cmd, args, opts = {}) {
   const result = spawnSync(cmd, args, {
     encoding: "utf8",
     input: opts.input,
@@ -30,6 +30,27 @@ export function realRun(cmd, args, opts = {}) {
   });
   if (result.error) return { status: 127, stdout: "", stderr: result.error.message };
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/**
+ * What systemctl says when systemd starts itself again, as it does while some packages are installed. The services run on;
+ * without another try, a healthy app would count as stopped and its deployment would be undone.
+ */
+const SYSTEMD_AWAY_RE =
+  /Transport endpoint is not connected|Connection reset by peer|disconnected from message bus|D-Bus connection terminated/;
+const SYSTEMD_AWAY_TRIES = 50;
+const SYSTEMD_AWAY_PAUSE_MS = 200;
+
+/** @type {Run} */
+export function realRun(cmd, args, opts = {}) {
+  let result = runOnce(cmd, args, opts);
+  if (cmd !== "systemctl") return result;
+  // Also for commands that change something: each of them may be given twice.
+  for (let left = SYSTEMD_AWAY_TRIES; left > 0 && result.status !== 0 && SYSTEMD_AWAY_RE.test(result.stderr); left--) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SYSTEMD_AWAY_PAUSE_MS);
+    result = runOnce(cmd, args, opts);
+  }
+  return result;
 }
 
 /** @typedef {(cmd: string, args: string[], onData: (data: Buffer) => void) => Promise<number>} Stream hasil: kode keluar */

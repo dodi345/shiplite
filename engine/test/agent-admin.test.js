@@ -231,9 +231,10 @@ describe("env-set-many", () => {
     assert.equal(restarts(bad.fake.calls), 2);
     assert.doesNotMatch(bad.log + JSON.stringify(bad.response), /salah-ketik|rahasia-sekali/);
     const audit = bad.fake.logs.filter((line) => line.startsWith("[agent]"));
+    const [reason] = restart.error.split(". Nilai lama");
     assert.deepEqual(audit, [
       "[agent] env-set-many words TOKEN, LAIN dimulai oleh budi",
-      "[agent] env-set-many words TOKEN, LAIN: restart gagal, nilai lama dikembalikan oleh budi",
+      `[agent] env-set-many words TOKEN, LAIN: restart gagal (${reason}), nilai lama dikembalikan oleh budi`,
       "[agent] env-set-many words TOKEN, LAIN oleh budi",
     ]);
 
