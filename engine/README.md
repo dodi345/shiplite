@@ -55,11 +55,12 @@ git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)�
 Ubuntu 24.04 x86_64, setelah install ulang:
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.8.0-rc.1
 ```
 
-`latest`, di sini dan di perintah lain di dokumen ini, adalah rilis penuh terbaru; memasang rilis uji (`-rc.N`) ada di
-bagian 8.
+Versinya disebut di dua tempat, di sini dan di perintah lain di dokumen ini: alamat `latest` di GitHub hanya menunjuk rilis
+penuh, bukan rilis uji (`-rc.N`), dan rilis penuh terakhir jauh lebih lama.
 
 Tanpa perintah, installer memilih sendiri: `bootstrap` di server baru (atau bootstrap yang terputus, supaya
 dilanjutkan), `install` (update) kalau Shiplite sudah terpasang. Lewat `sudo`, user yang menjalankan jadi user harian
@@ -157,8 +158,8 @@ Selalu, apa pun pilihannya:
 Server yang sudah punya user, firewall, dan aturan sendiri cukup memasang platformnya:
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh
-sudo bash shiplite-install.sh install --runtime node:24,php:8.6
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.8.0-rc.1 install --runtime node:24,php:8.6
 ```
 
 - `--runtime` hanya **menambah** runtime, tidak pernah mencopot. Tanpa `--runtime`, yang dipasang = isi
@@ -789,19 +790,12 @@ yang aktif. Pesannya menyebut berkasnya dan urutan perintah untuk memulihkannya.
 ## 8. Memperbarui platform
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh
-sudo bash shiplite-install.sh install
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.1/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.8.0-rc.1 install
 sudo shiplite version     # Shiplite <versi> (<commit>)
 ```
 
-`latest` adalah rilis penuh terbaru, bukan rilis uji (`-rc.N`). Untuk rilis uji, atau versi tertentu, sebutkan versinya di
-dua tempat (contoh `v0.4.0-rc.1`; ganti dengan versi yang dituju). Di server baru, pakai `bootstrap` sebagai pengganti
-`install`:
-
-```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.4.0-rc.1/shiplite-install.sh \
-  | sudo bash -s -- --version v0.4.0-rc.1 install
-```
+Ganti versinya di dua tempat dengan versi yang dituju. Di server baru, gunakan `bootstrap` sebagai pengganti `install`.
 
 App yang sedang jalan tidak terganggu. Dari 0.3, installer menambah grup `platform-admin`, `shiplite-admin.socket`, dan
 folder pekerjaan; panel lama tetap bekerja lewat `agent.sock` sampai panel dipasang ulang di langkah terakhir.
@@ -1320,7 +1314,7 @@ ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
 - **Galat `caddy validate`** di log app hanya memuat baris tentang situs app itu; selengkapnya di `journalctl -t shiplite`.
 
 **Batasnya:** root melihat semua ruang; app dapat menghubungi port app lain di `127.0.0.1`; jatah disk diukur, bukan dikunci;
-dan semua ruang memakai satu alamat IP. Selengkapnya di [README utama](../README.md#berbagi-server).
+dan semua ruang memakai satu alamat IP. Selengkapnya di [Berbagi server](../docs/sharing.md).
 
 `space freeze`, `unfreeze`, `move`, dan `remove` dari terminal juga tampil di daftar proses panel milik pengelola, dan menahan
 pekerjaan lain seperti jika dijalankan dari panel. `freeze` hanya menahan pekerjaan lain pada ruang yang sama dan pemindahan

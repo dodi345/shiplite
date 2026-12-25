@@ -509,17 +509,29 @@ describe("check-package.sh", () => {
   });
 });
 
-describe("README: perintah pasang", () => {
-  const README = fs.readFileSync(path.resolve(import.meta.dirname, "../../README.md"), "utf8");
+describe("documentation: how to install", () => {
+  const read = (/** @type {string} */ file) => fs.readFileSync(path.resolve(import.meta.dirname, "../..", file), "utf8");
+  const README = read("docs/installation.md");
+
+  it("the front page and the guide install this version, not an older one", () => {
+    const version = read("VERSION").trim().replaceAll(".", "\\.");
+    // `latest` is the last full release, far behind the release candidates.
+    for (const file of ["README.md", "docs/installation.md", "engine/README.md"]) assert.doesNotMatch(read(file), /releases\/latest\/download/, file);
+    for (const file of ["README.md", "docs/installation.md"]) {
+      const text = read(file);
+      assert.match(text, new RegExp(`releases/download/v${version}(-rc\\.\\d+)?/shiplite-install\\.sh`), file);
+      assert.equal(new Set(text.match(/v\d+\.\d+\.\d+(-rc\.\d+)?/g)).size, 1, file);
+    }
+  });
 
   it("contoh opsi --user memakai perintah bootstrap (di server terpasang perintah default adalah install)", () => {
     const examples = README.split("\n").filter((l) => l.includes("sudo bash -s --") && l.includes("--user"));
     assert.ok(examples.length > 0, "contoh --user tidak ada");
-    for (const line of examples) assert.match(line, /sudo bash -s -- bootstrap --user /, line);
+    for (const line of examples) assert.match(line, /sudo bash -s -- (--version \S+ )?bootstrap --user /, line);
   });
 
   it("menu hanya dijanjikan untuk skrip yang dijalankan dari terminal, bukan curl … | sudo bash", () => {
-    const paragraph = README.split("\n\n").find((p) => p.includes("menu")) ?? "";
+    const paragraph = README.split("\n\n").find((p) => /\bmenu pilihan\b/i.test(p)) ?? "";
     assert.ok(!paragraph.includes("Dari terminal ia menampilkan menu pilihan"), paragraph);
     assert.match(paragraph.replace(/\s+/g, " "), /menu pilihan hanya muncul .*sudo bash shiplite-install\.sh/i, paragraph);
   });
