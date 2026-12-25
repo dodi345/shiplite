@@ -1,0 +1,25 @@
+# expect: {"rule":"frontend-not-built","values":{"folder":"public/build","kind":"vite"},"shows":"[2026-12-25 10:42:57] production.ERROR: Vite manifest not found at: /srv/apps/to"}
+# facts: {"ports":[4500],"port":4500,"oom":false,"exitCode":null,"error":"http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[deploy] toko: release 20261225102015-4f1c2ab (php, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+"}
+[2026-12-25 10:42:57] production.ERROR: Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+"}
+[2026-12-25 10:42:58] production.ERROR: Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+"}
+[2026-12-25 10:42:59] production.ERROR: Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json (View: /srv/apps/toko/releases/20261225104155-4f1c2ab/resources/views/welcome.blade.php) at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/toko/releases/20261225104155-4f1c2ab/public/build/manifest.json at /srv/apps/toko/releases/20261225104155-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:981)
+[stacktrace]
+"}
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399

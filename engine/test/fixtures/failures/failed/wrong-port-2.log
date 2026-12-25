@@ -1,0 +1,11 @@
+# expect: {"rule":"wrong-port","values":{"port":"4102","ports":"8000","one":"yes","variable":"no"},"shows":"http://127.0.0.1:4102/ tidak menjawab dalam 60 detik"}
+# facts: {"port":4102,"oom":false,"exitCode":null,"ports":[8000],"error":"http://127.0.0.1:4102/ tidak menjawab dalam 60 detik"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225091814-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: http://127.0.0.1:4102/ tidak menjawab dalam 60 detik
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Listening on 8000
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4102/ tidak menjawab dalam 60 detik

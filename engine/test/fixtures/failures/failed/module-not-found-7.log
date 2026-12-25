@@ -1,0 +1,35 @@
+# expect: {"rule":"module-not-found","values":{"module":"canvas-confetti","kind":"package"},"shows":"✘ [ERROR] Could not resolve \"canvas-confetti\""}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx esbuild src/app.js --bundle --outfile=public/app.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 75 packages, and audited 76 packages in 7s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.4200001Z npm warn install-scripts   esbuild@0.27.0 (postinstall: node install.js)
+2026-01-02T03:04:00.4400001Z npm warn install-scripts
+2026-01-02T03:04:00.4600001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.4800001Z ✘ [ERROR] Could not resolve "canvas-confetti"
+2026-01-02T03:04:00.5000001Z 
+2026-01-02T03:04:00.5200001Z     src/app.js:1:21:
+2026-01-02T03:04:00.5400001Z       1 │ import confetti from "canvas-confetti"; confetti();
+2026-01-02T03:04:00.5600001Z         ╵                      ~~~~~~~~~~~~~~~~~
+2026-01-02T03:04:00.5800001Z 
+2026-01-02T03:04:00.6000001Z   You can mark the path "canvas-confetti" as external to exclude it from the bundle, which will remove this error and leave the unresolved path in the bundle.
+2026-01-02T03:04:00.6200001Z 
+2026-01-02T03:04:00.6400001Z 1 error
+2026-01-02T03:04:00.6600001Z ##[error]Process completed with exit code 1.

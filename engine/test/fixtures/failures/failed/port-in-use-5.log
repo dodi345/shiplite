@@ -1,0 +1,25 @@
+# expect: {"rule":"port-in-use","values":{"port":"5432","own":"no"},"shows":"[2026-12-25 11:14:53 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 543"}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225111452-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+[2026-12-25 11:14:53 +0000] [18399] [INFO] Starting gunicorn 27.0.1
+[2026-12-25 11:14:53 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 5432)
+[2026-12-25 11:14:53 +0000] [18399] [ERROR] connection to ('127.0.0.1', 5432) failed: [Errno 98] Address already in use
+[2026-12-25 11:14:54 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 5432)
+[2026-12-25 11:14:54 +0000] [18399] [ERROR] connection to ('127.0.0.1', 5432) failed: [Errno 98] Address already in use
+[2026-12-25 11:14:55 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 5432)
+[2026-12-25 11:14:55 +0000] [18399] [ERROR] connection to ('127.0.0.1', 5432) failed: [Errno 98] Address already in use
+[2026-12-25 11:14:56 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 5432)
+[2026-12-25 11:14:56 +0000] [18399] [ERROR] connection to ('127.0.0.1', 5432) failed: [Errno 98] Address already in use
+[2026-12-25 11:14:57 +0000] [18399] [ERROR] Connection in use: ('127.0.0.1', 5432)
+[2026-12-25 11:14:57 +0000] [18399] [ERROR] connection to ('127.0.0.1', 5432) failed: [Errno 98] Address already in use
+[2026-12-25 11:14:58 +0000] [18399] [ERROR] Can't connect to ('127.0.0.1', 5432)
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

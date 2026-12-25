@@ -1,0 +1,25 @@
+# expect: {"rule":"table-missing","values":{"table":"produk"},"shows":"Error: Table 'toko.produk' doesn't exist"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225111242-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:internal/process/promises:394
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+Error: Table 'toko.produk' doesn't exist
+    at /srv/apps/toko/releases/20261225111242-a1b2c3d00000/server.js:2:125
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  code: 'ER_NO_SUCH_TABLE',
+  errno: 1146,
+  sqlState: '42S02',
+  sqlMessage: "Table 'toko.produk' doesn't exist",
+  sql: 'select * from produk'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

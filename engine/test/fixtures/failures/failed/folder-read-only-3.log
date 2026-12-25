@@ -1,0 +1,17 @@
+# expect: {"rule":"folder-read-only","values":{"path":"unggahan","folder":"unggahan","kind":"folder"},"shows":"OSError: [Errno 30] Read-only file system: 'unggahan'"}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225111412-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225111412-a1b2c3d00000/app.py", line 2, in <module>
+    os.makedirs("unggahan", exist_ok=True)
+  File "<frozen os>", line 226, in makedirs
+OSError: [Errno 30] Read-only file system: 'unggahan'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

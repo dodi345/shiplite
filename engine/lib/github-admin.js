@@ -1,6 +1,6 @@
 // @ts-check
 // The user's GitHub App: connect through a manifest, connection state, repository list, and disconnect.
-// Used by the agent and `shiplite periksa`. The App key exists only in github.json (root, 600) and in this process's
+// Used by the agent and `shiplite check`. The App key exists only in github.json (root, 600) and in this process's
 // memory; the panel never receives it or the tokens made from it. The App's client_secret is not stored: it is unused.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -350,6 +350,21 @@ export async function listRepos(ctx) {
 }
 
 /**
+ * @template T
+ * @param {GithubContext} ctx
+ * @param {Permissions} permissions
+ * @param {number | undefined} repoId
+ * @param {(client: import("./github.js").RepoClient) => T | Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withToken(ctx, permissions, repoId, fn) {
+  const levels = Object.values(permissions ?? {});
+  if (levels.length === 0 || !levels.every((level) => level === "read" || level === "write")) throw new DeployError("izin token tidak valid");
+  const { github, client, installation } = await openInstalledApp(ctx);
+  return fn(github.installation(await client.token(installation, permissions, repoId)));
+}
+
+/**
  * Run fn with a client whose token is valid for one repository and those permissions only. The token stays in memory.
  * @template T
  * @param {GithubContext} ctx
@@ -360,8 +375,15 @@ export async function listRepos(ctx) {
  */
 export async function withRepoToken(ctx, repoId, permissions, fn) {
   if (!isId(repoId)) throw new DeployError("ID repositori tidak valid");
-  const levels = Object.values(permissions ?? {});
-  if (levels.length === 0 || !levels.every((level) => level === "read" || level === "write")) throw new DeployError("izin token tidak valid");
-  const { github, client, installation } = await openInstalledApp(ctx);
-  return fn(github.installation(await client.token(installation, permissions, repoId)));
+  return withToken(ctx, permissions, repoId, fn);
 }
+
+/**
+ * Like withRepoToken, but for all repositories the owner allowed: one token for work that looks at every app of a space.
+ * @template T
+ * @param {GithubContext} ctx
+ * @param {Permissions} permissions
+ * @param {(client: import("./github.js").RepoClient) => T | Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export const withInstallationToken = (ctx, permissions, fn) => withToken(ctx, permissions, undefined, fn);

@@ -18,6 +18,7 @@ import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, w
 import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { isService } from "./manifest.js";
 import { NotFoundError } from "./errors.js";
+import { explain, openFailure, readFailures } from "./failures.js";
 import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
 import { appPaths, hasAgentAccess, isRegistered, listAppNames, movingFrom, readActiveManifest, readAppOrigin, readState, registeredAt } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
@@ -71,6 +72,8 @@ export const OPERATION_SCOPES = {
   "domain-mode": "space",
   "domain-check": "space",
   "app-certificates": "app",
+  "app-build": "app",
+  "builds-watch": "server",
   "github-start": "space",
   "github-finish": "space",
   "github-status": "space",
@@ -245,6 +248,29 @@ function backupSummary(ctx, name) {
 }
 
 /**
+ * Why the last deployment failed, as long as nothing worked since, and the last build on GitHub.
+ * @param {AgentContext} ctx
+ * @param {string} name
+ */
+export function buildView({ paths }, name) {
+  const failure = openFailure(paths, name);
+  return { build: readFailures(paths, name).build, failure: failure === null ? null : explain(failure) };
+}
+
+/**
+ * The same for `list` and `status`, without the lines of the log. Only for the panel: on agent.sock any app may ask.
+ * @param {AgentContext} ctx
+ * @param {string} name
+ */
+function failureSummary(ctx, name) {
+  if (ctx.admin !== true) return {};
+  const { build, failure } = buildView(ctx, name);
+  if (failure === null) return { failure, build };
+  const { evidence: _, ...summary } = failure;
+  return { failure: summary, build };
+}
+
+/**
  * @param {AgentContext} ctx
  * @param {string} name
  */
@@ -269,6 +295,7 @@ export function appSummary(ctx, name) {
     previous: state.previous,
     // Hasil deploy/rollback terakhir (termasuk yang gagal): panel memakainya untuk peringatan.
     lastDeploy: state.history.at(-1) ?? null,
+    ...failureSummary(ctx, name),
     /** A move into this space was not finished. Not from where: its members need not know that space. */
     movePending: movingFrom(ctx.paths, name) !== null,
     backup: space === null ? null : backupSummary(inSpace(ctx, space), name),
@@ -573,7 +600,8 @@ async function dispatch(op, req, ctx, actor) {
     case "status": {
       const name = requireApp(ctx, req.name);
       const app = appPaths(paths, name);
-      return { ...appSummary(ctx, name), history: readState(app, name).history.slice(-20) };
+      const failures = ctx.admin === true ? { failures: readFailures(paths, name).entries.toReversed().map(explain) } : {};
+      return { ...appSummary(ctx, name), history: readState(app, name).history.slice(-20), ...failures };
     }
 
     case "logs": {

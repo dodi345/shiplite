@@ -1,0 +1,44 @@
+# expect: {"rule":"table-missing","values":{"table":"sessions"},"shows":"[2026-12-25 10:48:41] production.ERROR: SQLSTATE[42P01]: Undefined table: 7 ERRO"}
+# facts: {"ports":[4500],"port":4500,"oom":false,"exitCode":null,"error":"http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[deploy] toko: release 20261225102015-4f1c2ab (php, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+[stacktrace]
+"}
+[2026-12-25 10:48:41] production.ERROR: SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation "sessions" does not exist
+LINE 1: select * from "sessions" where "id" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from "sessions" where "id" = NzLI00pI68jURc3QvVnaZMc7DPTKQ71nRlhKvYBf limit 1) {"exception":"[object] (Illuminate\\Database\\QueryException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from \"sessions\" where \"id\" = NzLI00pI68jURc3QvVnaZMc7DPTKQ71nRlhKvYBf limit 1) at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:862)
+[stacktrace]
+[previous exception] [object] (PDOException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:455)
+[stacktrace]
+"}
+[2026-12-25 10:48:42] production.ERROR: SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation "sessions" does not exist
+LINE 1: select * from "sessions" where "id" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from "sessions" where "id" = smyDQ8J7JAD9FDLoNX0J1SsLSvIhwY3X46wW6FBJ limit 1) {"exception":"[object] (Illuminate\\Database\\QueryException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from \"sessions\" where \"id\" = smyDQ8J7JAD9FDLoNX0J1SsLSvIhwY3X46wW6FBJ limit 1) at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:862)
+[stacktrace]
+[previous exception] [object] (PDOException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:455)
+[stacktrace]
+"}
+[2026-12-25 10:48:43] production.ERROR: SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation "sessions" does not exist
+LINE 1: select * from "sessions" where "id" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from "sessions" where "id" = SRYYuS4kTHLq2YTZopcl59f06QiQh5gl8DvFpyYz limit 1) {"exception":"[object] (Illuminate\\Database\\QueryException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko, SQL: select * from \"sessions\" where \"id\" = SRYYuS4kTHLq2YTZopcl59f06QiQh5gl8DvFpyYz limit 1) at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:862)
+[stacktrace]
+[previous exception] [object] (PDOException(code: 42P01): SQLSTATE[42P01]: Undefined table: 7 ERROR:  relation \"sessions\" does not exist
+LINE 1: select * from \"sessions\" where \"id\" = $1 limit 1
+                      ^ at /srv/apps/toko/releases/20261225104736-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Connection.php:455)
+[stacktrace]
+"}
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399

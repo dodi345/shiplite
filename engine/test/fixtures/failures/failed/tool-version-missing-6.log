@@ -1,0 +1,12 @@
+# expect: {"rule":"tool-version-missing","values":{"tool":"Rust","version":"1.999"},"shows":"error: could not download nonexistent rust version `1.999-x86_64-unknown-linux-g"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run rustup toolchain install "$RUST_VERSION" --profile minimal
+2026-01-02T03:04:00.0200001Z [36;1mrustup toolchain install "$RUST_VERSION" --profile minimal[0m
+2026-01-02T03:04:00.0400001Z [36;1mrustup default "$RUST_VERSION"[0m
+2026-01-02T03:04:00.0600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0800001Z env:
+2026-01-02T03:04:00.1000001Z   RUST_VERSION: 1.999
+2026-01-02T03:04:00.1200001Z ##[endgroup]
+2026-01-02T03:04:00.1400001Z info: syncing channel updates for '1.999-x86_64-unknown-linux-gnu'
+2026-01-02T03:04:00.1600001Z info: downloading component 'rust'
+2026-01-02T03:04:00.1800001Z error: could not download nonexistent rust version `1.999-x86_64-unknown-linux-gnu`: could not download file from 'https://static.rust-lang.org/dist/rust-1.999-x86_64-unknown-linux-gnu.tar.gz.sha256' to '/home/runner/.rustup/tmp/rk9vci93gibhprqv_file': http request returned an unsuccessful status code: 404
+2026-01-02T03:04:00.2000001Z ##[error]Process completed with exit code 1.

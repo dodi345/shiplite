@@ -1,0 +1,61 @@
+# expect: {"rule":"build-variable-missing","values":{"name":"DJANGO_SECRET_KEY","kind":"value"},"shows":"KeyError: 'DJANGO_SECRET_KEY'"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ python -m pip install --target vendor django==5.1.4 whitenoise==6.8.2 && PYTHONPATH=vendor python manage.py collectstatic --noinput
+2026-01-02T03:04:00.2600001Z Collecting django==5.1.4
+2026-01-02T03:04:00.2800001Z   Using cached Django-5.1.4-py3-none-any.whl.metadata (4.2 kB)
+2026-01-02T03:04:00.3000001Z Collecting whitenoise==6.8.2
+2026-01-02T03:04:00.3200001Z   Using cached whitenoise-6.8.2-py3-none-any.whl.metadata (3.6 kB)
+2026-01-02T03:04:00.3400001Z Collecting asgiref<4,>=3.8.1 (from django==5.1.4)
+2026-01-02T03:04:00.3600001Z   Using cached asgiref-3.14.0-py3-none-any.whl.metadata (13 kB)
+2026-01-02T03:04:00.3800001Z Collecting sqlparse>=0.3.1 (from django==5.1.4)
+2026-01-02T03:04:00.4000001Z   Using cached sqlparse-0.6.1-py3-none-any.whl.metadata (6.9 kB)
+2026-01-02T03:04:00.4200001Z Using cached Django-5.1.4-py3-none-any.whl (8.3 MB)
+2026-01-02T03:04:00.4400001Z Using cached whitenoise-6.8.2-py3-none-any.whl (20 kB)
+2026-01-02T03:04:00.4600001Z Using cached asgiref-3.14.0-py3-none-any.whl (28 kB)
+2026-01-02T03:04:00.4800001Z Using cached sqlparse-0.6.1-py3-none-any.whl (51 kB)
+2026-01-02T03:04:00.5000001Z Installing collected packages: whitenoise, sqlparse, asgiref, django
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z Successfully installed asgiref-3.14.0 django-5.1.4 sqlparse-0.6.1 whitenoise-6.8.2
+2026-01-02T03:04:00.5600001Z Traceback (most recent call last):
+2026-01-02T03:04:00.5800001Z   File "/home/runner/work/toko/toko/manage.py", line 22, in <module>
+2026-01-02T03:04:00.6000001Z     main()
+2026-01-02T03:04:00.6200001Z   File "/home/runner/work/toko/toko/manage.py", line 18, in main
+2026-01-02T03:04:00.6400001Z     execute_from_command_line(sys.argv)
+2026-01-02T03:04:00.6600001Z   File "/home/runner/work/toko/toko/vendor/django/core/management/__init__.py", line 442, in execute_from_command_line
+2026-01-02T03:04:00.6800001Z     utility.execute()
+2026-01-02T03:04:00.7000001Z   File "/home/runner/work/toko/toko/vendor/django/core/management/__init__.py", line 382, in execute
+2026-01-02T03:04:00.7200001Z     settings.INSTALLED_APPS
+2026-01-02T03:04:00.7400001Z   File "/home/runner/work/toko/toko/vendor/django/conf/__init__.py", line 81, in __getattr__
+2026-01-02T03:04:00.7600001Z     self._setup(name)
+2026-01-02T03:04:00.7800001Z   File "/home/runner/work/toko/toko/vendor/django/conf/__init__.py", line 68, in _setup
+2026-01-02T03:04:00.8000001Z     self._wrapped = Settings(settings_module)
+2026-01-02T03:04:00.8200001Z                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:00.8400001Z   File "/home/runner/work/toko/toko/vendor/django/conf/__init__.py", line 166, in __init__
+2026-01-02T03:04:00.8600001Z     mod = importlib.import_module(self.SETTINGS_MODULE)
+2026-01-02T03:04:00.8800001Z           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:00.9000001Z   File "/usr/lib/python3.12/importlib/__init__.py", line 90, in import_module
+2026-01-02T03:04:00.9200001Z     return _bootstrap._gcd_import(name[level:], package, level)
+2026-01-02T03:04:00.9400001Z            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:00.9600001Z   File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+2026-01-02T03:04:00.9800001Z   File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+2026-01-02T03:04:01.0000001Z   File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+2026-01-02T03:04:01.0200001Z   File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+2026-01-02T03:04:01.0400001Z   File "<frozen importlib._bootstrap_external>", line 995, in exec_module
+2026-01-02T03:04:01.0600001Z   File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+2026-01-02T03:04:01.0800001Z   File "/home/runner/work/toko/toko/toko/settings.py", line 24, in <module>
+2026-01-02T03:04:01.1000001Z     SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+2026-01-02T03:04:01.1200001Z                  ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:01.1400001Z   File "<frozen os>", line 686, in __getitem__
+2026-01-02T03:04:01.1600001Z KeyError: 'DJANGO_SECRET_KEY'
+2026-01-02T03:04:01.1800001Z ##[error]Process completed with exit code 1.

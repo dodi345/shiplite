@@ -1,0 +1,32 @@
+# expect: {"rule":"folder-read-only","values":{"path":"data.json","folder":"","kind":"file"},"shows":"Error: EROFS: read-only file system, open 'data.json'"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225111424-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:fs:2490
+    return binding.writeFileUtf8(
+                   ^
+Error: EROFS: read-only file system, open 'data.json'
+    at Object.writeFileSync (node:fs:2490:20)
+    at Object.<anonymous> (/srv/apps/toko/releases/20261225111424-a1b2c3d00000/server.js:2:4)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47 {
+  errno: -30,
+  code: 'EROFS',
+  syscall: 'open',
+  path: 'data.json'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

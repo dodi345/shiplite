@@ -1,0 +1,5 @@
+[deploy] paket diterima: 0.0 MB
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] situs: release 20261225092238-a1b2c3d00000 (static, situs.example.test)
+[deploy] Sertifikat HTTPS untuk situs.example.test sedang disiapkan; situs dapat dibuka setelah selesai, biasanya kurang dari satu menit.
+[deploy] situs a1b2c3d aktif ✅

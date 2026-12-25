@@ -12,6 +12,7 @@ import { readBackupState, writeBackupConfig } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
 import { updateDatabases } from "../lib/databases.js";
 import { withAppLock } from "../lib/deploy.js";
+import { updateFailures } from "../lib/failures.js";
 import { writeDnsConfig } from "../lib/dns.js";
 import { jobScope, listJobs, pruneJobs, readJob, runJob, startJob } from "../lib/jobs.js";
 import { appPaths, createAppAccount, registeredAt, writeAppOrigin } from "../lib/registry.js";
@@ -134,6 +135,7 @@ const APP_REQUESTS = {
   "backup-list": {},
   "backup-header": { key: KEY },
   "app-certificates": {},
+  "app-build": {},
 };
 
 /** Valid arguments of every operation on a space. @type {Record<string, Record<string, unknown>>} */
@@ -182,6 +184,18 @@ const addDatabase = (space, id) =>
       connection: { engine: "postgres", host: "db.example.test", port: 5432, database: "arsip", user: "arsip", password: "sandi-arsip", tls: "verify", ca: null, options: "" },
     },
   ]);
+
+const MARK = "PENANDA-BARIS-LOG";
+/** A failed build, with a line of its log. @param {string} name */
+const addFailure = (name) =>
+  updateFailures({ paths: env.paths, sys: fakeSystem().sys }, name, () => {
+    const run = { id: 7, attempt: 1, url: `https://github.com/contoh/${name}/actions/runs/7` };
+    const at = new Date(Date.now() + 60_000).toISOString();
+    return {
+      build: { ...run, status: "failed", sha: "abcdef1234", title: null, startedAt: at },
+      entries: [{ id: `f-${name}`, at, source: "github", sha: "abcdef1234", title: null, branch: "main", run, step: "Build", rule: "ssh-key-refused", values: {}, evidence: [`${MARK} ${name}`], count: 1 }],
+    };
+  });
 
 describe("scope of every operation", () => {
   it("every operation has a scope; an operation without one makes this test fail", () => {
@@ -545,6 +559,28 @@ describe("spaces", () => {
   });
 });
 
+describe("explained failures", () => {
+  it("a member of another space gets nothing of them; list has them without the evidence", async () => {
+    const { budi, sari } = await threeSpaces();
+    await addFailure("toko");
+    for (const spaces of [[sari], ["main", "panel"], "*"]) {
+      for (const op of ["app-build", "status"]) assert.deepEqual(await answer({ op, name: "toko" }, spaces), NOT_FOUND, `${op} ${spaces}`);
+    }
+    assert.doesNotMatch(JSON.stringify(await answer({ op: "list" }, [sari])), /f-toko|"title":"Server menolak/);
+
+    const build = (await answer({ op: "app-build", name: "toko" }, [budi])).data;
+    assert.deepEqual([build.failure.id, build.failure.evidence, build.build.status], ["f-toko", [`${MARK} toko`], "failed"]);
+    for (const spaces of [[budi], "*"]) {
+      const { data } = await answer({ op: "list" }, spaces);
+      const toko = data.find((/** @type {any} */ app) => app.name === "toko");
+      assert.deepEqual([toko.failure.id, toko.build.id, "evidence" in toko.failure], ["f-toko", 7, false]);
+      assert.doesNotMatch(JSON.stringify(data), new RegExp(MARK));
+    }
+    // What a manager sees of other spaces.
+    assert.doesNotMatch(JSON.stringify(await answer({ op: "space-list" }, "*")), /f-toko|failure|PENANDA/);
+  });
+});
+
 describe("agent.sock", () => {
   const UIDS = { 990: "app-toko", 991: "app-words", 992: "app-panel", 993: "app-gone", 1000: "budi", 0: "root" };
   let members = "app-panel,app-toko,app-words";
@@ -575,6 +611,22 @@ describe("agent.sock", () => {
     }
     // An older unit does not pass the caller on.
     assert.deepEqual(await ask(undefined, { op: "list", spaces: "*" }), { ok: false, error: "permintaan harus menyebut ruangnya" });
+  });
+
+  it("never has failure, failures or build, also not for the panel's user", async () => {
+    const { budi } = await threeSpaces();
+    await addFailure("toko");
+    for (const [peer, spaces] of [["1-2-990", undefined], ["1-2-992", [budi]]]) {
+      for (const request of [{ op: "list", spaces }, { op: "status", name: "toko", spaces }]) {
+        const response = await ask(String(peer), request);
+        assert.equal(response.ok, true);
+        const [app] = [response.data].flat();
+        assert.equal(app.name, "toko");
+        for (const field of ["failure", "failures", "build"]) assert.equal(field in app, false, `${request.op} ${field}`);
+        assert.doesNotMatch(JSON.stringify(response), /PENANDA|f-toko/);
+      }
+      for (const op of ["app-build", "builds-watch"]) assert.deepEqual(await ask(String(peer), { op, name: "toko", spaces }), { ok: false, error: "operasi tidak dikenal" });
+    }
   });
 
   it("agent-access that was taken away ends at once, also for a process that still has the group", async () => {

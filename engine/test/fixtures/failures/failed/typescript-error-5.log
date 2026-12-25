@@ -1,0 +1,65 @@
+# expect: {"rule":"typescript-error","values":{"file":"app/page.tsx","line":"2","code":""},"shows":"Type error: Type 'string' is not assignable to type 'number'."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx next build 
+2026-01-02T03:04:00.2600001Z npm warn deprecated next@15.5.4: This version has a security vulnerability. Please upgrade to a patched version. See https://nextjs.org/blog/CVE-2025-66478 for more details.
+2026-01-02T03:04:00.2800001Z 
+2026-01-02T03:04:00.3000001Z added 27 packages, and audited 29 packages in 19s
+2026-01-02T03:04:00.3200001Z 
+2026-01-02T03:04:00.3400001Z 6 packages are looking for funding
+2026-01-02T03:04:00.3600001Z   run `npm fund` for details
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z 3 vulnerabilities (2 high, 1 critical)
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z To address all issues, run:
+2026-01-02T03:04:00.4600001Z   npm audit fix --force
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5200001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.5400001Z npm warn install-scripts   sharp@0.34.5 (install: node install/check.js || npm run build)
+2026-01-02T03:04:00.5600001Z npm warn install-scripts
+2026-01-02T03:04:00.5800001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.6000001Z ⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+2026-01-02T03:04:00.6200001Z Attention: Next.js now collects completely anonymous telemetry regarding usage.
+2026-01-02T03:04:00.6400001Z This information is used to shape Next.js' roadmap and prioritize features.
+2026-01-02T03:04:00.6600001Z You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+2026-01-02T03:04:00.6800001Z https://nextjs.org/telemetry
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z    ▲ Next.js 15.5.4
+2026-01-02T03:04:00.7400001Z 
+2026-01-02T03:04:00.7600001Z    Creating an optimized production build ...
+2026-01-02T03:04:00.7800001Z  ⚠ Compiled with warnings in 2.5s
+2026-01-02T03:04:00.8000001Z 
+2026-01-02T03:04:00.8200001Z ./paket/pelogger/index.js
+2026-01-02T03:04:00.8400001Z Module not found: Can't resolve 'pino-pretty' in '/home/runner/work/toko/toko/paket/pelogger'
+2026-01-02T03:04:00.8600001Z 
+2026-01-02T03:04:00.8800001Z Import trace for requested module:
+2026-01-02T03:04:00.9000001Z ./paket/pelogger/index.js
+2026-01-02T03:04:00.9200001Z ./app/page.tsx
+2026-01-02T03:04:00.9400001Z 
+2026-01-02T03:04:00.9600001Z  ✓ Compiled successfully in 5.7s
+2026-01-02T03:04:00.9800001Z    Linting and checking validity of types ...
+2026-01-02T03:04:01.0000001Z 
+2026-01-02T03:04:01.0200001Z    We detected TypeScript in your project and created a tsconfig.json file for you.
+2026-01-02T03:04:01.0400001Z Failed to compile.
+2026-01-02T03:04:01.0600001Z 
+2026-01-02T03:04:01.0800001Z ./app/page.tsx:2:7
+2026-01-02T03:04:01.1000001Z Type error: Type 'string' is not assignable to type 'number'.
+2026-01-02T03:04:01.1200001Z 
+2026-01-02T03:04:01.1400001Z [0m [90m 1 |[39m [36mimport[39m { tulis } [36mfrom[39m [32m"pelogger"[39m[33m;[39m
+2026-01-02T03:04:01.1600001Z [31m[1m>[22m[39m[90m 2 |[39m [36mconst[39m jumlah[33m:[39m number [33m=[39m [32m"tiga"[39m[33m;[39m
+2026-01-02T03:04:01.1800001Z  [90m   |[39m       [31m[1m^[22m[39m
+2026-01-02T03:04:01.2000001Z  [90m 3 |[39m [36mexport[39m [36mdefault[39m [36mfunction[39m [33mP[39m() { [36mreturn[39m [33m<[39m[33mp[39m[33m>[39m{tulis(jumlah)}[33m<[39m[33m/[39m[33mp[39m[33m>[39m[33m;[39m }
+2026-01-02T03:04:01.2200001Z  [90m 4 |[39m[0m
+2026-01-02T03:04:01.2400001Z Next.js build worker exited with code: 1 and signal: null
+2026-01-02T03:04:01.2600001Z ##[error]Process completed with exit code 1.

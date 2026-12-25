@@ -1,0 +1,32 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app ci (php), domain: ci.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ composer install --no-dev --optimize-autoloader --no-interaction
+2026-01-02T03:04:00.3400001Z Installing dependencies from lock file
+2026-01-02T03:04:00.3600001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3800001Z Package operations: 3 installs, 0 updates, 0 removals
+2026-01-02T03:04:00.4000001Z   - Downloading laminas/laminas-escaper (2.18.0)
+2026-01-02T03:04:00.4200001Z   - Downloading codeigniter4/framework (v4.7.7)
+2026-01-02T03:04:00.4400001Z   - Installing psr/log (3.0.2): Extracting archive
+2026-01-02T03:04:00.4600001Z   - Installing laminas/laminas-escaper (2.18.0): Extracting archive
+2026-01-02T03:04:00.4800001Z   - Installing codeigniter4/framework (v4.7.7): Extracting archive
+2026-01-02T03:04:00.5000001Z Generating optimized autoload files
+2026-01-02T03:04:00.5200001Z 1 package you are using is looking for funding.
+2026-01-02T03:04:00.5400001Z Use the `composer fund` command to find out more!
+2026-01-02T03:04:00.5600001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.5800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.6000001Z ##[endgroup]
+2026-01-02T03:04:00.6200001Z -rw-r--r-- 1 runner runner 861K Dec 25 09:01 /home/runner/work/_temp/release.tgz

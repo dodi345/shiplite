@@ -1,0 +1,11 @@
+# expect: {"rule":"release-command-failed","values":{"command":"python seed.py","code":"1"},"shows":"[release]     raise ValueError(\"Tanggal tidak valid: 31-02-2026\")"}
+# facts: {"port":4102,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225092329-a1b2c3d00000 (python, tanpa domain)
+[release] $ python seed.py
+[release] Traceback (most recent call last):
+[release]   File "/srv/apps/blog/releases/20261225092329-a1b2c3d00000/seed.py", line 1, in <module>
+[release]     raise ValueError("Tanggal tidak valid: 31-02-2026")
+[release] ValueError: Tanggal tidak valid: 31-02-2026
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

@@ -3,6 +3,7 @@ import {
   type AgentApp,
   AgentError,
   agentAppListSchema,
+  buildsWatchSchema,
   type DatabaseHealth,
   databaseHealthSchema,
   isServiceType,
@@ -79,6 +80,9 @@ export const RULES = {
   /** Tunnel panel dianggap mati setelah dua pemeriksaan gagal berturut-turut. */
   tunnelFailures: 2,
   heartbeatIntervalMs: 5 * MINUTE,
+  /** How often the engine looks at the builds on GitHub; an engine that does not know the operation is asked again later. */
+  buildsIntervalMs: 5 * MINUTE,
+  buildsUnknownMs: HOUR,
   pruneIntervalMs: HOUR,
   /** Ringkasan harian hanya dikirim dalam satu jam setelah jamnya (panel mati = dilewati). */
   summaryWindowMinutes: 60,
@@ -127,6 +131,8 @@ const deploySeenKey = (app: string) => `deploy-seen:${app}`;
 /** Deployment gagal atau rollback terakhir sudah diketahui kalau tandanya sama. */
 const deployMarker = ({ at, sha, result }: NonNullable<AgentApp["lastDeploy"]>) =>
   `${at}|${sha}|${result}`;
+/** "<ms>|<id>", see seenFailure. */
+const failureSeenKey = (app: string) => `failure-seen:${app}`;
 /** "1" = tunnel sudah pulih, tapi kanal ini belum berhasil dikabari. */
 const recoveredKey = (channel: ChannelName) => `tunnel-recovered:${channel}`;
 
@@ -135,6 +141,7 @@ const short = (sha: string) => sha.slice(0, 7);
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type OwnedApp = AgentApp & { space: string };
+type AppFailure = NonNullable<AgentApp["failure"]>;
 /** One channel; `space` = whose it is, null = the server's. */
 type Destination = { space: string | null; channel: Channel };
 
@@ -150,6 +157,11 @@ export function createMonitor(deps: MonitorDeps) {
   let tunnelFailures = 0;
   let tunnelFailedAt = 0;
   let lastHeartbeat = Number.NEGATIVE_INFINITY;
+  let buildsAskedAt = Number.NEGATIVE_INFINITY;
+  let buildsWaitMs: number = RULES.buildsIntervalMs;
+  let watchingBuilds = false;
+  /** Spaces whose problem with GitHub is in the log already. */
+  let buildProblems = new Set<string>();
   let running = false;
   let lastTickAt: number | null = null;
   /** Since when Caddy has no certificate for a domain. */
@@ -248,9 +260,13 @@ export function createMonitor(deps: MonitorDeps) {
     title: string,
     detail: string | null,
     link: string | null,
+    /** For the channels of the space itself, not for those of the server. */
+    spaceDetail = detail,
   ) => {
     store.recordEvent(key, level, title, detail, at, space);
-    notify(audienceOf({ key, space }), at, () => alertText({ level, title, detail }, link));
+    notify(audienceOf({ key, space }), at, (to) =>
+      alertText({ level, title, detail: to === null ? detail : spaceDetail }, link),
+    );
   };
 
   const watchDatabases = createDatabaseWatch({
@@ -348,7 +364,7 @@ export function createMonitor(deps: MonitorDeps) {
           null,
           "critical",
           `Tunnel panel mati sejak ${localClock(tunnelFailedAt, deps.timeZone).time}`,
-          "Periksa dengan: sudo shiplite periksa. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600",
+          "Periksa dengan: sudo shiplite check. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600",
           null, // Tautan panel bisa berupa alamat tunnel yang sedang mati.
         );
       }
@@ -425,9 +441,11 @@ export function createMonitor(deps: MonitorDeps) {
     const owners = new Map(apps.map((app) => [app.name, spaceOf(app)]));
     const moved = store.syncSampledApps(owners);
     // What happened before is not for the new owner, and after a freeze it is old news.
-    for (const { name, space, lastDeploy } of apps)
-      if (lastDeploy && (moved.has(name) || frozen.has(space ?? "")))
-        store.setValue(deploySeenKey(name), deployMarker(lastDeploy));
+    for (const { name, space, lastDeploy, failure } of apps) {
+      if (!moved.has(name) && !frozen.has(space ?? "")) continue;
+      if (lastDeploy) store.setValue(deploySeenKey(name), deployMarker(lastDeploy));
+      if (failure !== undefined) setSeenFailure(name, now);
+    }
     for (const space of frozen) store.setValue(frozenAtKey(space), String(ts));
     const domains = domainSpaces(apps);
     const shared = spaces.everShared();
@@ -775,8 +793,74 @@ export function createMonitor(deps: MonitorDeps) {
     }
   }
 
+  /** `since`: what failed after this time is news. `told`: id of the last one that a message was sent about; "" = none. */
+  const seenFailure = (app: string): { since: number; told: string } | null => {
+    const text = store.getValue(failureSeenKey(app));
+    if (text === null) return null;
+    const split = text.indexOf("|");
+    return { since: Number(text.slice(0, split)), told: text.slice(split + 1) };
+  };
+  const setSeenFailure = (app: string, since: number, told = "") =>
+    store.setValue(failureSeenKey(app), `${since}|${told}`);
+
+  const isRecordOf = (failure: AppFailure, last: AgentApp["lastDeploy"]) =>
+    last?.sha === failure.sha && Date.parse(last.at) === Date.parse(failure.at);
+
+  /**
+   * What a message says about a failure. Not `text`, and never the evidence: that is what the log says. An unknown cause
+   * comes with a `fix` that is about the evidence, which a message does not show.
+   */
+  function failureWords({ known, title, fix, step }: AppFailure, serverError: string | null) {
+    if (known) return `${sentence(title)} ${sentence(fix)}`;
+    const reason = step === null ? serverError : `Langkah yang gagal: "${step}"`;
+    return `Penyebabnya belum dikenali. ${reason === null ? "" : `${sentence(reason)} `}Buktinya dapat dibaca di halaman aplikasi di panel.`;
+  }
+
+  /**
+   * A deployment that failed, on GitHub or on the server. The id stays the same while the same cause repeats, so it is
+   * told once. The first look is the baseline: what failed before it is no news, even when it is only found later.
+   */
+  function checkFailure(now: number, app: OwnedApp, failure: AppFailure | null) {
+    const seen = seenFailure(app.name);
+    if (seen === null) {
+      setSeenFailure(app.name, now);
+      return;
+    }
+    // The clock went back: otherwise nothing is news until it is that late again.
+    const since = Math.min(seen.since, now);
+    if (since !== seen.since) setSeenFailure(app.name, since, seen.told);
+    if (failure === null || failure.id === seen.told || Date.parse(failure.at) <= since) return;
+    setSeenFailure(app.name, since, failure.id);
+    // Its record came later than the deployment, which was told by checkDeploy.
+    const { lastDeploy } = app;
+    const own = lastDeploy && isRecordOf(failure, lastDeploy) ? lastDeploy : null;
+    if (own && store.getValue(deploySeenKey(app.name)) === deployMarker(own)) return;
+    const words = failureWords(failure, own?.error ?? null);
+    const previous = app.current === null ? "" : " Versi sebelumnya tetap berjalan.";
+    // The members of a space cannot open the pages of the server. Advice that names the manager already says who.
+    const who =
+      failure.known && failure.action?.manager && !failure.fix.includes("pengelola server")
+        ? " Langkah ini hanya dapat dilakukan oleh pengelola server."
+        : "";
+    event(
+      now,
+      `deploy:${app.name}`,
+      app.space,
+      "critical",
+      `Deployment ${app.name} gagal (${short(failure.sha)})`,
+      `${words}${previous}`,
+      appLink(app.name),
+      `${words}${who}${previous}`,
+    );
+  }
+
+  /** Whether checkFailure tells this deployment. The engine may have been unable to store why it failed. */
+  const isExplained = ({ sha, at }: NonNullable<AgentApp["lastDeploy"]>, app: OwnedApp) =>
+    app.failure?.sha === sha && Date.parse(app.failure.at) >= Date.parse(at);
+
   /** Deploy gagal atau rollback (lastDeploy). Pertama kali = patokan. */
   function checkDeploy(now: number, app: OwnedApp) {
+    if (app.failure !== undefined) checkFailure(now, app, app.failure);
     const last = app.lastDeploy;
     if (!last) return;
     const key = deploySeenKey(app.name);
@@ -784,8 +868,12 @@ export function createMonitor(deps: MonitorDeps) {
     const seen = store.getValue(key);
     if (seen === marker) return;
     store.setValue(key, marker);
-    if (seen === null) return;
+    // Not the baseline when the app was looked at before its very first deployment.
+    const isNews =
+      app.failure !== undefined && Date.parse(last.at) > (seenFailure(app.name)?.since ?? now);
+    if (seen === null && !isNews) return;
     if (last.result === "failed") {
+      if (isExplained(last, app)) return;
       event(
         now,
         `deploy:${app.name}`,
@@ -1010,6 +1098,40 @@ export function createMonitor(deps: MonitorDeps) {
     }
   }
 
+  // --- Builds on GitHub -----------------------------------------------------------------
+
+  /**
+   * Let the engine look at the builds; the next round reads what it found from `list`. GitHub may be slow, so no round
+   * waits for this, and it raises no alert.
+   */
+  async function watchBuilds(now: number) {
+    // The absolute difference: a clock that goes back must not stop this.
+    if (watchingBuilds || Math.abs(now - buildsAskedAt) < buildsWaitMs - 10_000) return;
+    watchingBuilds = true;
+    buildsAskedAt = now;
+    buildsWaitMs = RULES.buildsIntervalMs;
+    try {
+      const answer = await deps.agent.call<unknown>({ op: "builds-watch", actor: "monitor" });
+      const { data } = buildsWatchSchema.safeParse(answer);
+      if (data) logBuildProblems(data);
+    } catch (error) {
+      if (error instanceof AgentError && error.message === "operasi tidak dikenal")
+        buildsWaitMs = RULES.buildsUnknownMs;
+      else logOnce("builds-watch", `[monitor] build di GitHub: ${errorText(error)}`);
+    } finally {
+      watchingBuilds = false;
+    }
+  }
+
+  /** Once per space until it is solved: the text can differ each time (minutes left of a limit). */
+  function logBuildProblems(answer: { space: string; problem: string | null }[]) {
+    const current = answer.filter(({ problem }) => problem !== null);
+    for (const { space, problem } of current)
+      if (!buildProblems.has(space))
+        deps.log(`[monitor] build di GitHub${isShared() ? `, ruang ${space}` : ""}: ${problem}`);
+    buildProblems = new Set(current.map(({ space }) => space));
+  }
+
   const logSendError = (space: string | null, name: ChannelName, error: unknown) =>
     logOnce(
       `kirim:${name}${ofSpace(space)}`,
@@ -1091,6 +1213,8 @@ export function createMonitor(deps: MonitorDeps) {
           store.prune(now);
           store.setValue("pruned-at", String(now));
         });
+        // Not awaited. After the first look at the apps, which is the baseline for what this finds.
+        if (listed !== null) void watchBuilds(now);
         await step("kirim pesan", () => deliver(now, tunnelHost));
         lastTickAt = now;
       } finally {

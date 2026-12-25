@@ -1,0 +1,25 @@
+# expect: {"rule":"folder-read-only","values":{"path":"","folder":"","kind":"database"},"shows":"Error: unable to open database file"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+file:///srv/apps/toko/releases/20261225102554-4f1c2ab/server.js:2
+const db = new DatabaseSync("toko.db"); db.exec("create table if not exists items(id integer primary key, nama text)");
+           ^
+Error: unable to open database file
+    at file:///srv/apps/toko/releases/20261225102554-4f1c2ab/server.js:2:12
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  code: 'ERR_SQLITE_ERROR',
+  errcode: 14,
+  errstr: 'unable to open database file'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

@@ -13,12 +13,15 @@
 #   7      what a PHP app knows about its visitor (https, address), sessions, uploads, SQLite
 #   8      a second deployment keeps uploads, SQLite and the sessions CodeIgniter stores in writable/; a version whose front
 #          page fails is refused, and its error is in the journal and in the log of the deployment, not in the answer
-#   9      an automatic update of PHP while the app runs: the app uses the new one, and `shiplite periksa` agrees
+#   9      an automatic update of PHP while the app runs: the app uses the new one, and `shiplite check` agrees
 #   10     Rust makes an HTTPS request; manual domains and the real DNS resolver
 #   11     a failed build keeps the running version; a rotated key goes straight into the repository's secrets
-#   12     an app is removed together with its secrets
-#   13     the callback address while the panel is down
-#   14     no secret in journald, job records, logs, audit, or process arguments
+#   12     six deployments that fail for six reasons: the panel, `shiplite explain` and one message on a fake Telegram
+#          (e2e/outside.mjs) name the right one, the version before answers, the next good deployment ends it, and no
+#          secret of the apps is in any of these
+#   13     an app is removed together with its secrets
+#   14     the callback address while the panel is down
+#   15     no secret in journald, job records, logs, audit, or process arguments
 #
 #   E2E_RUNNER_IMAGE=<image>     built from release/e2e/runner; this script starts the build machine
 #   E2E_RUNNER_EXTERNAL=<folder> instead: a build machine started elsewhere uses the control socket in this folder
@@ -40,6 +43,12 @@ CURL_MAX_TIME=60
 SERVER_IP="203.0.113.10"           # the address given to panel-deploy; RFC 5737, so it exists on this machine only
 VISITOR_IP="198.51.100.20"         # a visitor with an address of its own, also RFC 5737 and only on this machine
 DECOY_PORT=4811
+OUTSIDE_PORT=4812                  # the fake Telegram
+OUTSIDE="$WORK/outside"
+OUTSIDE_SITE="/etc/caddy/sites/_ci-outside.caddy"
+PANEL_CA="/usr/local/share/ci-caddy-root.crt"
+PANEL_DROP_IN="/etc/systemd/system/app@panel.service.d/90-ci-ca.conf"
+NO_SWAP="/etc/systemd/system/app@flask.service.d/90-ci-no-swap.conf"
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
 CADDY_ROOT="/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
 SITE_CA="$WORK/caddy-root.crt"
@@ -51,6 +60,7 @@ STARTED="@$(date +%s)"
 PIDS=()
 WATCH_PID=""
 RUNNER_PID=""
+OUTSIDE_PID=""
 ADDRESSES_ADDED=()
 
 # Order = order of the pull requests. Express first: the shortest build shows problems early.
@@ -76,6 +86,15 @@ declare -A COMMIT=(
 )
 INSTALLED=()                       # runtimes the panel had to install
 declare -A REPO_ID=() PORT=() HEALTH=() VERSION_NOW=()
+# Step 12: why the deployment of each app fails. The titles are those of engine/lib/failure-rules.js.
+BROKEN=(express astro bun php-plain go flask)
+declare -A TITLE=([express]="Versi paket tidak ada" [astro]="Secret GitHub untuk server kosong" [bun]="Server menolak kunci deployment"
+  [php-plain]="Variabel belum diisi" [go]="Aplikasi memakai port yang salah" [flask]="RAM habis saat dinyalakan")
+declare -A FOUND_BY=([express]=github [astro]=github [bun]=github [php-plain]=server [go]=server [flask]=server)
+declare -A ACTION=([express]=open-run [astro]=github-link [bun]=github-link [php-plain]=variables [go]=edit-manifest [flask]=edit-manifest)
+declare -A PUSHED=() UNDO=()
+OTHER_PORT=4899                    # where go listens instead of on the port in its deploy.json
+MONITOR_WAIT=360                   # the panel looks at GitHub every five minutes
 declare -A ACCOUNT_SECRET=() ACCOUNT_STEP=()
 
 github_cleanup() {
@@ -87,6 +106,13 @@ github_cleanup() {
     wait "$RUNNER_PID" || true
   fi
   stop_github
+  if [[ -n "$OUTSIDE_PID" ]]; then
+    kill "$OUTSIDE_PID" 2> /dev/null || true
+    # /etc/hosts stays as it is: the panel still has the bot of the test, and would now use it at the real Telegram.
+    sudo rm -f -- "$OUTSIDE_SITE" "$PANEL_DROP_IN" "$PANEL_CA" "$NO_SWAP"
+    sudo systemctl daemon-reload
+    sudo systemctl reload caddy || true
+  fi
   for address in "${ADDRESSES_ADDED[@]}"; do sudo ip address del "$address/32" dev lo || true; done
   sudo rm -f -- "$ONLY_PHP"
   if sudo test -e "$CADDY_OPTIONS"; then
@@ -102,6 +128,8 @@ diagnose() {
   collect_secrets 2> /dev/null || true
   echo "--- last answer of the panel (HTTP $CODE): $(head -c 2000 "$BODY") $(cat "$CURL_ERROR")"
   echo "--- fake GitHub: $(github state <<< '{}' | jq -c '{faults, queue}')"
+  if [[ -n "$OUTSIDE_PID" ]]; then echo "--- fake Telegram: $(outside state <<< '{}' | jq -c '[.strangers, .people.server.messages]')"; fi
+  for app in "${!PUSHED[@]}"; do echo "--- failures of $app: $(sudo cat "/srv/apps/$app/failures.json")"; done
   for log in "$GITHUB"/run-*.log; do
     if [[ -f "$log" ]]; then echo "--- $log"; tail -n 40 "$log"; fi
   done
@@ -287,6 +315,56 @@ authorized_lines() {
   sudo awk -v comment="deploy-$1" '$NF == comment { n++ } END { print n + 0 }' /home/deploy/.ssh/authorized_keys
 }
 
+# One action at the fake Telegram.
+outside() {
+  node "$HERE/e2e/outside.mjs" "$1" "$OUTSIDE"
+}
+
+# The messages that reached Telegram about failed deployments of an app, one line of JSON each. There are others: Caddy's own
+# certificates are only valid for hours, and the panel did not trust them until start_telegram.
+messages_about() {
+  outside state <<< '{}' | jq -c --arg start "Deployment $1 gagal " '.people.server.messages[] | select(contains($start))'
+}
+
+told() {
+  [[ -n "$(messages_about "$1")" ]]
+}
+
+# The panel sends its messages to a fake Telegram from now on: its real name leads to this machine, where Caddy answers.
+# Only root can do that; the package has no such setting.
+start_telegram() {
+  local bot started_at
+  mkdir -p "$OUTSIDE"
+  node "$HERE/e2e/outside.mjs" serve "$OUTSIDE_PORT" "$OUTSIDE" > "$WORK/outside.txt" 2>&1 &
+  OUTSIDE_PID=$!
+  wait_until 20 "fake Telegram" test -S "$OUTSIDE/control.sock"
+  echo '127.0.0.1 api.telegram.org' | sudo tee -a /etc/hosts > /dev/null
+  printf 'https://api.telegram.org {\n\ttls internal\n\treverse_proxy 127.0.0.1:%s\n}\n' "$OUTSIDE_PORT" | sudo tee "$OUTSIDE_SITE" > /dev/null
+  sudo install -m 644 "$CADDY_ROOT" "$PANEL_CA"
+  sudo mkdir -p "$(dirname "$PANEL_DROP_IN")"
+  printf '[Service]\nEnvironment=NODE_EXTRA_CA_CERTS=%s\n' "$PANEL_CA" | sudo tee "$PANEL_DROP_IN" > /dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl reload caddy
+  sudo systemctl restart app@panel
+  wait_panel_ok /api/health || fail "the panel does not come back"
+
+  bot="1000000001:$(random_hex 20)"
+  add_secret "Telegram bot" "${bot#*:}"
+  E2E_BOT="$bot" jq -nc '{name: "server", bot: env.E2E_BOT, chat: "9000001"}' | outside person > /dev/null
+  use_account owner
+  expect 200 GET /api/notifications
+  started_at="$(body .startedAt)"
+  expect_with_code 202 PUT /api/notifications "$(E2E_BOT="$bot" jq -nc '{values: {TELEGRAM_BOT_TOKEN: env.E2E_BOT, TELEGRAM_CHAT_ID: "9000001"}}')"
+  wait_until 90 "restart of the panel with its new channel" notifications_applied "$started_at"
+  expect 200 POST /api/alerts/test '{"channel":"telegram"}'
+}
+
+# Argument: when the panel started before.
+notifications_applied() {
+  call GET /api/notifications
+  [[ "$CODE" == "200" && "$(body .startedAt)" != "$1" && "$(body .lastSave.state)" == "applied" ]]
+}
+
 # --------------------------------------------------------------------------------------------------------------
 step "1. A new server has no connection"
 
@@ -414,8 +492,13 @@ for app in "${APPS[@]}"; do
 done
 if ((${#broken[@]} > 0)); then fail "not deployed: ${broken[*]}"; fi
 equals "requests GitHub would not accept" "$(github state <<< '{}' | jq -r '.faults | join("; ")')" ""
-equals "tokens for more than one repository, other than to list them" "$(github state <<< '{}' \
-  | jq '[.tokens[] | select(.repositoryIds == null or (.repositoryIds | length) != 1) | select(.permissions != {metadata: "read"})] | length')" "0"
+equals "tokens that open more than they may" "$(github state <<< '{}' | tokens_too_wide "${APPS[@]/#/contoh/}")" ""
+# The check itself: each of these three is too wide.
+for token in '{"contents":"read"} contoh/go' '{"actions":"read","contents":"write","metadata":"read"} contoh/go' \
+  '{"actions":"read","contents":"read","metadata":"read"} contoh/not-chosen'; do
+  made_up="$(jq -nc --argjson permissions "${token% *}" --arg repo "${token##* }" '{tokens: [{repositoryIds: [1, 2], $permissions, repos: ["contoh/bun", $repo]}]}')"
+  if [[ -z "$(tokens_too_wide "${APPS[@]/#/contoh/}" <<< "$made_up")" ]]; then fail "a token that is too wide is not noticed: $made_up"; fi
+done
 
 # --------------------------------------------------------------------------------------------------------------
 step "7. What a PHP app knows, and what it can write"
@@ -568,7 +651,7 @@ ok "the app trusts the server's certificates; the resolver answers for both doma
 step "11. A failed build, then a new key"
 
 use_account user-express
-# These markers are meant to be found: they prove that step 14 looks in every place.
+# These markers are meant to be found: they prove that step 15 looks in every place.
 marker="penanda-$(random_hex 8)"
 for place in journald proses log audit; do add_secret "penanda-$place" "$marker"; done
 expect_with_code 200 POST /api/unlock '{"app":"express"}'
@@ -599,7 +682,207 @@ equals "title of the release" "$(body .current.title)" "Lock file repaired"
 ok "the panel names the failed step; the new key arrived in the repository without passing the panel"
 
 # --------------------------------------------------------------------------------------------------------------
-step "12. Remove an app and its secrets"
+step "12. Six deployments that fail, and why"
+
+# A push to an app that is live; the files on stdin as JSON (null deletes). Arguments: app, title of the commit.
+# Results: RUNS, PUSHED (so it may not be the end of a pipe).
+change() {
+  local answer
+  answer="$(jq -c --arg repo "$1" --arg title "$2" '{repo: $repo, title: $title, files: .}' | github push)" || fail "$1: the push failed"
+  RUNS[$1]="$(jq -r .run <<< "$answer")"
+  PUSHED[$1]="$(jq -r .sha <<< "$answer")"
+}
+
+# A file of a repository as {"<path>": "<content>"}. Arguments: app, path.
+repo_file() {
+  github file <<< "{\"repo\":\"$1\",\"path\":\"$2\"}" | jq -c --arg path "$2" '{($path): .content}'
+}
+
+# deploy.json of a repository with a change. Arguments: app, filter for jq.
+with_manifest() {
+  repo_file "$1" deploy.json | jq -c '."deploy.json" |= (fromjson | '"$2"' | tojson)'
+}
+
+unlock() {
+  use_account "user-$1"
+  expect_with_code 200 POST /api/unlock "{\"app\":\"$1\"}"
+}
+
+# The panel found the failure of express by itself. Only what is stored is asked for: /build would ask GitHub.
+monitor_found() {
+  expect 200 GET /api/apps/express
+  [[ "$(body .failure.sha)" == "${PUSHED[express]}" ]]
+}
+
+# The failure in $BODY, from /api/apps/<app> or /build, is the one of the last push. Argument: app.
+right_cause() {
+  equals "$1: cause" "$(body '.failure | "\(.source) \(.known) \(.action.kind) \(.title)"')" "${FOUND_BY[$1]} true ${ACTION[$1]} ${TITLE[$1]}"
+  equals "$1: commit and build of the failure" "$(body '.failure | "\(.sha) \(.commitTitle) \(.run.id)"')" "${PUSHED[$1]} Broken $1 ${RUNS[$1]}"
+  equals "$1: build" "$(body '.build | "\(.id) \(.status)"')" "${RUNS[$1]} failed"
+}
+
+# `shiplite explain`, with the output in $WORK/seen. Arguments: app, expected code.
+explain() {
+  local code=0
+  # shellcheck disable=SC2024 # a file of this user, on purpose without sudo
+  sudo shiplite explain "$1" > "$WORK/seen/explain-$1.txt" || code=$?
+  equals "$1: code of shiplite explain" "$code" "$2"
+}
+
+start_telegram
+expect 200 POST /api/databases/services/postgres/install '{"consent":true}'
+job_ends "installation of PostgreSQL" ok 600
+
+# What an app knows and may not be repeated: a variable and the password of its database. Flask prints both when it starts,
+# so they are in its own log; the other places are searched below. Express prints its key while it is built.
+smtp_password="sandi-$(random_hex 12)"
+express_key="kunci-$(random_hex 12)"
+toko_password="lapak-$(random_hex 12)"
+github_token="ghp_$(random_hex 18)"
+unlock flask
+expect 200 POST /api/databases '{"engine":"postgres","name":"flask","app":"flask","variables":[{"name":"DATABASE_URL","part":"url"}]}'
+equals "flask with a database" "$(body '"\(.restart.ok) \(.database.links | length)"')" "true 1"
+expect 200 PUT /api/apps/flask/env "$(E2E_VALUE="$smtp_password" jq -nc '{values: {SMTP_PASSWORD: env.E2E_VALUE}}')"
+unlock express
+expect 200 PUT /api/apps/express/env "$(E2E_VALUE="$express_key" jq -nc '{values: {API_KEY: env.E2E_VALUE}}')"
+database_password="$(sudo cat /etc/shiplite/databases.json | jq -r '.databases[] | select(.name == "flask") | .connection.password')"
+if ((${#database_password} < 12)); then fail "the password of the database is not known, so nothing can be searched for"; fi
+printf '%s\n' "$smtp_password" "$database_password" "$express_key" "$toko_password" "$github_token" > "$WORK/markers.txt"
+for value in "$express_key" "$toko_password" "$github_token"; do add_secret "printed by the build of express" "$value"; done
+# Not looked for in step 15, because they are in the journal of flask, where flask itself has put them.
+for value in "$smtp_password" "$database_password"; do add_secret "printed by flask" "$value"; done
+for app in "${BROKEN[@]}"; do
+  healthy "$app"
+  expect 200 GET "/api/apps/$app"
+  equals "$app: failure before" "$(body .failure)" "null"
+  VERSION_NOW[$app]="$(body .current.sha)"
+done
+
+# Of express and flask the lines just before the cause hold secrets, so that they are among the evidence.
+UNDO[express]="$(jq -sc 'add + {"catatan.txt": null}' <(repo_file express deploy.json) <(repo_file express package.json))"
+note="API_KEY=$express_key"$'\n'"mysql://toko:$toko_password@db.example.test/toko $github_token"$'\n'
+change express "Broken express" < <(E2E_NOTE="$note" jq -sc 'add + {"catatan.txt": env.E2E_NOTE}' \
+  <(with_manifest express '.build = "cat catatan.txt && npm install"') \
+  <(repo_file express package.json | jq -c '."package.json" |= (fromjson | .dependencies["cookie-parser"] = "99.0.0" | tojson)'))
+github forget-secrets <<< '{"repo":"astro"}' > /dev/null
+change astro "Broken astro" <<< '{"CHANGES.md":"new"}'
+sudo sed -i '/ deploy-bun$/d' /home/deploy/.ssh/authorized_keys
+equals "keys of bun" "$(authorized_lines bun)" "0"
+change bun "Broken bun" <<< '{"CHANGES.md":"new"}'
+change php-plain "Broken php-plain" < <(with_manifest php-plain '.required_env = ["MAIL_FROM"]')
+UNDO[go]="$(repo_file go main.go)"
+wrong="$(jq -c --arg port "$OTHER_PORT" '."main.go" |= sub("127[.]0[.]0[.]1:\"[+]port"; "127.0.0.1:\($port)\"")' <<< "${UNDO[go]}")"
+if [[ "$wrong" == "${UNDO[go]}" ]]; then fail "the port of go was not changed"; fi
+change go "Broken go" <<< "$wrong"
+# With swap it depends on the disk how long it takes until the memory is really used up. An app that swaps first can be
+# recorded as too-slow instead of start-out-of-memory; that is accepted, and not tested here.
+sudo mkdir -p "$(dirname "$NO_SWAP")"
+printf '[Service]\nMemorySwapMax=0\n' | sudo tee "$NO_SWAP" > /dev/null
+sudo systemctl daemon-reload
+UNDO[flask]="$(jq -sc 'add' <(repo_file flask deploy.json) <(repo_file flask app.py))"
+hungry='import os
+
+print("memakai", os.environ["DATABASE_URL"], os.environ["SMTP_PASSWORD"], flush=True)
+hoard = []
+while True:
+    hoard.append(os.urandom(4 << 20))
+'
+change flask "Broken flask" < <(with_manifest flask '.memory = "128M"' | jq -c --arg text "$hungry" '. + {"app.py": $text}')
+
+for app in "${BROKEN[@]}"; do
+  wait_until "$BUILD_WAIT" "failing build of $app" run_ended "$app" "${RUNS[$app]}"
+  if [[ "$app" == "express" ]]; then express_ended="$SECONDS"; fi
+done
+ok "six builds have failed"
+
+mkdir -p "$WORK/seen"
+use_account owner
+for app in "${BROKEN[@]}"; do
+  if [[ "$app" == "express" ]]; then continue; fi
+  expect 200 GET "/api/apps/$app/build"
+  cp "$BODY" "$WORK/seen/build-$app.json"
+  right_cause "$app"
+done
+ok "the page of an app asks GitHub and shows the cause: astro, bun, php-plain, go, flask"
+wait_until "$MONITOR_WAIT" "the failure of express, which nobody asks for" monitor_found
+ok "the panel found the failure of express by itself, $((SECONDS - express_ended)) seconds after its build"
+
+for app in "${BROKEN[@]}"; do
+  expect 200 GET "/api/apps/$app"
+  cp "$BODY" "$WORK/seen/app-$app.json"
+  right_cause "$app"
+  equals "$app: the newest of its failures" "$(body '.failures[0].title')" "${TITLE[$app]}"
+  equals "$app: version after the failure" "$(body .current.sha)" "${VERSION_NOW[$app]}"
+  equals "$app: evidence outside the list of failures" "$(body '.failure | has("evidence")')" "false"
+  healthy "$app"
+  explain "$app" 1
+  if [[ "$(head -n 1 "$WORK/seen/explain-$app.txt")" != "✗ ${TITLE[$app]}" ]]; then fail "shiplite explain $app says something else: $(cat "$WORK/seen/explain-$app.txt")"; fi
+  if ! grep -qxF "Versi sebelumnya tetap berjalan." "$WORK/seen/explain-$app.txt"; then fail "shiplite explain $app does not say that the version before runs"; fi
+done
+equals "go: ports in the explanation" "$(jq -r '.failure.text' "$WORK/seen/app-go.json")" \
+  "Aplikasi mendengarkan di port $OTHER_PORT, sedangkan deploy.json menyebut port ${PORT[go]}."
+equals "php-plain: variables of the button" "$(jq -r '.failure.action.value' "$WORK/seen/app-php-plain.json")" "MAIL_FROM"
+ok "the panel and shiplite explain name the right cause, and the versions before answer"
+
+for app in "${BROKEN[@]}"; do
+  wait_until 130 "message about $app" told "$app"
+  message="$(messages_about "$app")"
+  if [[ "$message" != *"Deployment $app gagal (${PUSHED[$app]:0:7})"*"${TITLE[$app]}."* ]]; then fail "the message about $app says something else: $message"; fi
+done
+ok "Telegram has a message about each, with the cause"
+
+# Everything a person or another program gets to see. Of the journal without what flask itself wrote.
+for app in "${BROKEN[@]}"; do
+  for file in failures state; do sudo cat "/srv/apps/$app/$file.json" | cat > "$WORK/seen/$file-$app.json"; done
+done
+for path in alerts overview jobs; do
+  expect 200 GET "/api/$path"
+  cp "$BODY" "$WORK/seen/$path.json"
+done
+outside state <<< '{}' > "$WORK/seen/telegram.json"
+sudo journalctl --since="$STARTED" --all --no-pager -o json --output-fields=MESSAGE,_SYSTEMD_UNIT,_CMDLINE \
+  | jq -r 'select(._SYSTEMD_UNIT != "app@flask.service") | .MESSAGE, ._CMDLINE | if type == "array" then implode else . // "" end' > "$WORK/seen/journal.txt"
+for file in "$WORK"/seen/*; do if [[ ! -s "$file" ]]; then fail "${file##*/} is empty, so nothing was searched there"; fi; done
+# The secrets were there to be found, and lines with them are shown.
+if ! grep -qFf "$WORK/markers.txt" "$GITHUB/run-${RUNS[express]}.log"; then fail "the build of express did not print its secrets"; fi
+for value in "$smtp_password" "$database_password"; do
+  if ! sudo journalctl -u app@flask --since="$STARTED" --no-pager -o cat | grep -F -f <(printf '%s\n' "$value") > /dev/null; then fail "flask did not print its secrets"; fi
+done
+for app in express flask; do
+  equals "$app: hidden secrets in the evidence" "$(jq '.failures[0].evidence | any(contains("<rahasia>"))' "$WORK/seen/app-$app.json")" "true"
+done
+leaks="$(grep -lFf "$WORK/markers.txt" "$WORK"/seen/* | sed 's|.*/||' | paste -sd' ' || true)"
+if [[ -n "$leaks" ]]; then fail "secrets of the apps are in: $leaks"; fi
+ok "no secret of express or flask in $(find "$WORK/seen" -type f | wc -l) places: records, history, answers, messages, explanations, journal"
+
+# What the explanations ask for, and then a deployment that works.
+for app in astro bun; do
+  use_account "user-$app"
+  expect_with_code 200 POST "/api/apps/$app/key" '{}'
+done
+unlock php-plain
+expect 200 PUT /api/apps/php-plain/env '{"values":{"MAIL_FROM":"toko@example.test"}}'
+for app in astro bun php-plain; do change "$app" "Repaired $app" <<< '{"CHANGES.md":"again"}'; done
+for app in express go flask; do change "$app" "Repaired $app" <<< "${UNDO[$app]}"; done
+for app in "${BROKEN[@]}"; do wait_until "$BUILD_WAIT" "repaired build of $app" run_ended "$app" "${RUNS[$app]}"; done
+use_account owner
+for app in "${BROKEN[@]}"; do
+  expect 200 GET "/api/apps/$app/build"
+  equals "$app: after a deployment that works" "$(body '"\(.failure) \(.build.id) \(.build.status)"')" "null ${RUNS[$app]} ok"
+  expect 200 GET "/api/apps/$app"
+  equals "$app: failure, version, failures that are kept" "$(body '"\(.failure) \(.current.sha) \(.failures[0].title)"')" "null ${PUSHED[$app]} ${TITLE[$app]}"
+  explain "$app" 0
+  equals "$app: shiplite explain" "$(cat "$WORK/seen/explain-$app.txt")" "Tidak ada masalah yang tercatat untuk $app."
+  healthy "$app"
+  equals "messages about $app" "$(messages_about "$app" | wc -l)" "1"
+done
+equals "tokens that open more than they may" "$(github state <<< '{}' | tokens_too_wide "${APPS[@]/#/contoh/}")" ""
+equals "requests Telegram would not accept" "$(outside state <<< '{}' | jq -c .strangers)" "[]"
+equals "requests GitHub would not accept" "$(github state <<< '{}' | jq -r '.faults | join("; ")')" ""
+ok "after a deployment that works nothing is left to explain, and each failure was told once"
+
+# --------------------------------------------------------------------------------------------------------------
+step "13. Remove an app and its secrets"
 
 secret_names() {
   github state <<< '{}' | jq -r --arg name "contoh/$1" '.repos[] | select(.name == $name) | .secrets | sort | join(" ")'
@@ -614,19 +897,20 @@ equals "keys of go after the removal" "$(authorized_lines go)" "0"
 ok "the repository has no DEPLOY_* secrets left"
 
 # --------------------------------------------------------------------------------------------------------------
-step "13. The callback address while the panel is down"
+step "14. The callback address while the panel is down"
 
 callback_while_panel_is_down "$SERVER_IP"
 ok "answered with 502, and the log line has no code or state"
 
 # --------------------------------------------------------------------------------------------------------------
-step "14. No secret in logs, and nothing left over"
+step "15. No secret in logs, and nothing left over"
 
 collect_secrets
 sudo pkill -TERM -f 'secrets\.mjs watch' || true
 WATCH_PID=""
 wait_until 10 "list of processes" sudo test -s "$PROCESSES"
-sudo node --disable-warning=ExperimentalWarning "$HERE/e2e/secrets.mjs" scan "$SECRETS" "$STARTED" "$PROCESSES" "$WORK" \
+grep -v '^printed by flask' "$SECRETS" > "$WORK/scan.tsv"
+sudo node --disable-warning=ExperimentalWarning "$HERE/e2e/secrets.mjs" scan "$WORK/scan.tsv" "$STARTED" "$PROCESSES" "$WORK" \
   || fail "a secret was left behind in the places named above"
 equals "Shiplite units that failed" "$(systemctl list-units --all --failed --no-legend --plain 'shiplite-*' 'app@*' | awk '{ print $1 }')" ""
 if [[ -s "$WORK/decoy.txt" ]]; then fail "the engine contacted another address"; fi

@@ -1,0 +1,24 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install git+https://github.com/contoh-pribadi/inti.git
+2026-01-02T03:04:00.2600001Z npm error code 128
+2026-01-02T03:04:00.2800001Z npm error An unknown git error occurred
+2026-01-02T03:04:00.3000001Z npm error command git --no-replace-objects ls-remote ssh://git@github.com/contoh-pribadi/inti.git
+2026-01-02T03:04:00.3200001Z npm error Warning: Permanently added 'github.com' (ED25519) to the list of known hosts.
+2026-01-02T03:04:00.3400001Z npm error git@github.com: Permission denied (publickey).
+2026-01-02T03:04:00.3600001Z npm error fatal: Could not read from remote repository.
+2026-01-02T03:04:00.3800001Z npm error
+2026-01-02T03:04:00.4000001Z npm error Please make sure you have the correct access rights
+2026-01-02T03:04:00.4200001Z npm error and the repository exists.
+2026-01-02T03:04:00.4400001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:00.4600001Z ##[error]Process completed with exit code 128.

@@ -183,7 +183,7 @@ describe("help and arguments", () => {
   });
 
   it("refuses a password or an address as an argument, without repeating it", async () => {
-    for (const argv of [["connect", "luar", OUTSIDE], ["create", "toko", SECRET], ["connect", "luar", `--password=${SECRET}`], ["link", "toko", "web", "--url", OUTSIDE], ["show", "toko", `--sandi=${SECRET}`]]) {
+    for (const argv of [["connect", "luar", OUTSIDE], ["create", "toko", SECRET], ["connect", "luar", `--password=${SECRET}`], ["link", "toko", "web", "--url", OUTSIDE], ["show", "toko", `--show-password=${SECRET}`], ["show", "toko", `--sandi=${SECRET}`]]) {
       const { out } = await fails(["db", ...argv]);
       assert.match(out, /tidak boleh ditulis sebagai argumen/, argv.join(" "));
       assert.ok(!out.includes(SECRET), out);
@@ -270,13 +270,13 @@ describe("create, list, show, and test", () => {
     assert.match(out, /sudo shiplite db link toko_2 <aplikasi>/);
   });
 
-  it("shows the address without the password unless --sandi is given", async () => {
+  it("shows the address without the password unless --show-password is given", async () => {
     await succeeds(["db", "create", "toko"]);
     const password = passwordOf();
     const hidden = await succeeds(["db", "show", "toko"]);
     assert.match(hidden.out, /^Alamat\s+postgresql:\/\/u_[a-z0-9]+@127\.0\.0\.1:5432\/toko$/m);
     assert.ok(!hidden.out.includes(password));
-    const shown = await succeeds(["db", "show", "toko", "--sandi"]);
+    const shown = await succeeds(["db", "show", "toko", "--show-password"]);
     assert.ok(shown.out.includes(`:${password}@127.0.0.1:5432/toko`), shown.out);
     assert.ok(shown.calls.some((call) => /^logger .*db-reveal toko/.test(call)));
     assert.ok(!shown.calls.join("\n").includes(password));
@@ -299,12 +299,12 @@ describe("create, list, show, and test", () => {
 });
 
 describe("connect", () => {
-  it("asks for the address without showing it, and stores only what passes the test or --tetap", async () => {
+  it("asks for the address without showing it, and stores only what passes the test or --force", async () => {
     server.loginFails = true;
     const refused = await fails(["db", "connect", "luar", "--tls", "off"], { secret: OUTSIDE });
     assert.match(refused.out, /tidak ada yang disimpan/);
     assert.deepEqual(stored(), []);
-    const kept = await succeeds(["db", "connect", "luar", "--tls", "off", "--tetap"], { secret: OUTSIDE });
+    const kept = await succeeds(["db", "connect", "luar", "--tls", "off", "--force"], { secret: OUTSIDE });
     assert.equal(kept.prompts.length, 1);
     assert.match(kept.prompts[0] ?? "", /tidak tampil/);
     assert.equal(stored()[0]?.connection.password, SECRET);
@@ -332,14 +332,14 @@ describe("connect", () => {
 });
 
 describe("link and unlink", () => {
-  it("proposes the variables of the app, asks, and keeps another value unless --ganti", async () => {
+  it("proposes the variables of the app, asks, and keeps another value unless --replace", async () => {
     await succeeds(["db", "create", "toko"]);
     await addApp("LAIN=tetap\nDB_HOST=lama.example.test\nDB_PASSWORD=\n");
     assert.match((await fails(["db", "link", "toko", "toko"], { answers: [""] })).out, /dibatalkan/);
     const taken = await fails(["db", "link", "toko", "toko"], { answers: ["ya"] });
-    assert.match(taken.out, /DB_HOST.*tambahkan --ganti/s);
+    assert.match(taken.out, /DB_HOST.*tambahkan --replace/s);
     assert.doesNotMatch(taken.out, /lama\.example/);
-    const linked = await succeeds(["db", "link", "toko", "toko", "--ganti"], { answers: ["ya"] });
+    const linked = await succeeds(["db", "link", "toko", "toko", "--replace"], { answers: ["ya"] });
     assert.match(linked.out, /akan diisi: DB_HOST, DB_PASSWORD/);
     assert.match(linked.out, /✓ Database "toko" terhubung ke aplikasi toko/);
     assert.match(linked.out, /dimulai ulang dan sehat/);
@@ -352,7 +352,7 @@ describe("link and unlink", () => {
   it("takes the names that are given, and keeps the word of the address", async () => {
     await succeeds(["db", "create", "toko"]);
     await addApp("LAIN=tetap\nDATABASE_URL=postgres://lama\n");
-    await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL", "--db", "--ganti"]);
+    await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL", "--db", "--replace"]);
     assert.match(envText(), /^DATABASE_URL=postgres:\/\/u_/m);
     assert.match(envText(), /^DB_CONNECTION=pgsql$/m);
     assert.match(envText(), /^DB_DATABASE=toko$/m);
@@ -369,9 +369,9 @@ describe("link and unlink", () => {
     await addApp("LAIN=tetap\n");
     await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL"]);
     assert.match((await fails(["db", "unlink", "toko", "toko"], { answers: ["salah"] })).out, /dibatalkan/);
-    await succeeds(["db", "unlink", "toko", "toko", "--simpan-variabel"]);
+    await succeeds(["db", "unlink", "toko", "toko", "--keep-variables"]);
     assert.match(envText(), /^DATABASE_URL=/m);
-    await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL", "--ganti"]);
+    await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL", "--replace"]);
     await succeeds(["db", "unlink", "toko", "toko"], { answers: ["toko"] });
     assert.doesNotMatch(envText(), /DATABASE_URL/);
   });
@@ -381,12 +381,12 @@ describe("remove", () => {
   it("without storage needs --without-backup; asks the name, and refuses a linked database", async () => {
     await succeeds(["db", "create", "toko"]);
     assert.match((await fails(["db", "remove", "toko"])).out, /penyimpanan cadangan ruang ini belum diatur.*tambahkan --without-backup/);
-    assert.match((await fails(["db", "remove", "toko", "--tanpa-cadangan"], { answers: ["salah"] })).out, /konfirmasi tidak cocok/);
+    assert.match((await fails(["db", "remove", "toko", "--without-backup"], { answers: ["salah"] })).out, /konfirmasi tidak cocok/);
     await addApp("LAIN=tetap\n");
     await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL"]);
-    assert.match((await fails(["db", "remove", "toko", "--tanpa-cadangan"])).out, /masih dipakai aplikasi toko/);
+    assert.match((await fails(["db", "remove", "toko", "--without-backup"])).out, /masih dipakai aplikasi toko/);
     await succeeds(["db", "unlink", "toko", "toko"], { answers: ["toko"] });
-    await succeeds(["db", "remove", "toko", "--tanpa-cadangan"], { answers: ["toko"] });
+    await succeeds(["db", "remove", "toko", "--without-backup"], { answers: ["toko"] });
     assert.deepEqual(stored(), []);
     assert.equal(server.databases.size, 0);
   });
@@ -395,9 +395,9 @@ describe("remove", () => {
     await succeeds(["db", "create", "toko"]);
     await addApp(`DB_USERNAME=${stored()[0]?.connection.user}\n`);
     const warning = /! Aplikasi toko tidak tertaut, tetapi .*tidak dapat lagi memakai database ini setelah dihapus/;
-    assert.match((await fails(["db", "remove", "toko", "--tanpa-cadangan"], { answers: ["salah"] })).out, warning);
+    assert.match((await fails(["db", "remove", "toko", "--without-backup"], { answers: ["salah"] })).out, warning);
     assert.equal(stored().length, 1);
-    assert.match((await succeeds(["db", "remove", "toko", "--tanpa-cadangan"], { answers: ["toko"] })).out, warning);
+    assert.match((await succeeds(["db", "remove", "toko", "--without-backup"], { answers: ["toko"] })).out, warning);
     assert.deepEqual(stored(), []);
   });
 
@@ -697,35 +697,35 @@ describe("a database that the server refused to drop", () => {
     assert.match(listed, /^NAMA\s.*\sSTATUS$/m);
     assert.match(listed, /^toko\s.*\sgagal dihapus$/m);
     assert.ok(listed.includes(`! toko: ${REASON}`), listed);
-    assert.match(listed, /db remove toko --without-backup.*--lupakan/);
+    assert.match(listed, /db remove toko --without-backup.*--forget/);
     const shown = (await succeeds(["db", "show", "toko"])).out;
     assert.match(shown, /^Status\s+gagal dihapus: server menolak/m);
-    assert.doesNotMatch(shown, /^Alamat|--sandi/m);
-    for (const argv of [["show", "toko", "--sandi"], ["test", "toko"]]) {
+    assert.doesNotMatch(shown, /^Alamat|--show-password/m);
+    for (const argv of [["show", "toko", "--show-password"], ["test", "toko"]]) {
       assert.match((await fails(["db", ...argv])).out, /hanya dapat dihapus sekali lagi atau dilupakan/, argv.join(" "));
     }
   });
 
   it("remove tries the drop again", async () => {
     await marked();
-    await succeeds(["db", "remove", "toko", "--tanpa-cadangan"], { answers: ["toko"] });
+    await succeeds(["db", "remove", "toko", "--without-backup"], { answers: ["toko"] });
     assert.deepEqual(stored(), []);
     assert.equal(server.databases.size, 0);
   });
 
-  it("remove --lupakan takes it off the list and says what stays on the server", async () => {
+  it("remove --forget takes it off the list and says what stays on the server", async () => {
     await marked();
-    assert.match((await fails(["db", "remove", "toko", "--lupakan"], { answers: ["salah"] })).out, /konfirmasi tidak cocok/);
-    const { out } = await succeeds(["db", "remove", "toko", "--lupakan"], { answers: ["toko"] });
+    assert.match((await fails(["db", "remove", "toko", "--forget"], { answers: ["salah"] })).out, /konfirmasi tidak cocok/);
+    const { out } = await succeeds(["db", "remove", "toko", "--forget"], { answers: ["toko"] });
     assert.match(out, /Database toko dan penggunanya u_[a-z0-9]+ tetap ada di server ini/);
     assert.deepEqual(stored(), []);
     assert.equal(server.databases.size, 1);
   });
 
-  it("--lupakan is refused for a healthy database that was made here, and with --tanpa-cadangan", async () => {
+  it("--forget is refused for a healthy database that was made here, and with --without-backup", async () => {
     await succeeds(["db", "create", "toko"]);
-    assert.match((await fails(["db", "remove", "toko", "--lupakan"], { answers: ["toko"] })).out, /--lupakan hanya untuk database yang gagal dihapus/);
-    assert.match((await fails(["db", "remove", "toko", "--lupakan", "--tanpa-cadangan"], { answers: ["toko"] })).out, /pilih salah satu/);
+    assert.match((await fails(["db", "remove", "toko", "--forget"], { answers: ["toko"] })).out, /--forget hanya untuk database yang gagal dihapus/);
+    assert.match((await fails(["db", "remove", "toko", "--forget", "--without-backup"], { answers: ["toko"] })).out, /pilih salah satu/);
     assert.equal(stored().length, 1);
   });
 });
@@ -743,17 +743,17 @@ describe("suggested commands", () => {
     for (const name of ["a$(touch kena)", "a`touch kena`", "a'; touch kena; '", "dua kata", 'kutip"$HOME\\']) {
       await renamed(name);
       const command = /^Dengan kata sandi: (sudo .*)$/m.exec((await succeeds(["db", "show", stored()[0]?.id ?? ""])).out)?.[1] ?? "";
-      assert.deepEqual(argumentsOf(command), ["shiplite", "db", "show", name, "--sandi"], command);
+      assert.deepEqual(argumentsOf(command), ["shiplite", "db", "show", name, "--show-password"], command);
       assert.ok(!fs.existsSync(path.join(env.root, "kena")), command);
     }
   });
 
   it("a name that would be read as an option is replaced by the ID", async () => {
     await succeeds(["db", "create", "toko"]);
-    await renamed("--sandi");
+    await renamed("--show-password");
     const id = stored()[0]?.id ?? "";
     const { out } = await succeeds(["db", "show", id]);
-    assert.ok(out.includes(`sudo shiplite db show ${id} --sandi`), out);
+    assert.ok(out.includes(`sudo shiplite db show ${id} --show-password`), out);
   });
 
   it("name their space, so that a copied line never reaches the database of the same name in the main space", async () => {
@@ -761,7 +761,7 @@ describe("suggested commands", () => {
     await succeeds(["db", "create", "toko", "--space", "Budi"]);
     const shown = (await succeeds(["db", "show", "toko", "--space", "Budi"])).out;
     const show = /^Dengan kata sandi: (sudo .*)$/m.exec(shown)?.[1] ?? "";
-    assert.deepEqual(argumentsOf(show), ["shiplite", "db", "show", "toko", "--sandi", "--space", budi]);
+    assert.deepEqual(argumentsOf(show), ["shiplite", "db", "show", "toko", "--show-password", "--space", budi]);
     server.loginFails = true;
     const retry = /Ulangi: (sudo .*)$/m.exec((await fails(["db", "create", "gudang", "--space", "Budi"])).out)?.[1] ?? "";
     assert.deepEqual(argumentsOf(retry), ["shiplite", "db", "test", "gudang", "--space", budi]);
@@ -771,7 +771,7 @@ describe("suggested commands", () => {
     );
     const listed = (await succeeds(["db", "list", "--space", "Budi"])).out;
     const [removal = "", forgetting = ""] = [...listed.split("\n").find((line) => line.startsWith("! toko"))?.matchAll(/sudo shiplite db remove [^,]*/g) ?? []].map(([line]) => line);
-    for (const [line, flag] of [[removal, "--without-backup"], [forgetting, "--lupakan"]]) {
+    for (const [line, flag] of [[removal, "--without-backup"], [forgetting, "--forget"]]) {
       assert.deepEqual(argumentsOf(line ?? ""), ["shiplite", "db", "remove", "toko", flag, "--space", budi], line);
     }
     const inShow = (await succeeds(["db", "show", "toko", "--space", "Budi"])).out;
@@ -793,7 +793,7 @@ describe("suggested commands", () => {
     await renamed("http://toko");
     const id = stored()[0]?.id ?? "";
     const { out } = await succeeds(["db", "show", id]);
-    assert.ok(out.includes(`sudo shiplite db show ${id} --sandi`), out);
+    assert.ok(out.includes(`sudo shiplite db show ${id} --show-password`), out);
   });
 
   it("after connecting, the next command is safe to copy", async () => {
@@ -817,7 +817,7 @@ describe("spaces", () => {
     assert.match((await fails(["db", "link", "toko", "toko", "--url", "DATABASE_URL", "--space", "main"])).out, /tidak berada di ruang/);
     await succeeds(["db", "link", "toko", "toko", "--url", "DATABASE_URL"]);
     await succeeds(["db", "unlink", "toko", "toko"], { answers: ["toko"] });
-    await succeeds(["db", "remove", "toko", "--tanpa-cadangan", "--space", "Budi"], { answers: ["toko"] });
+    await succeeds(["db", "remove", "toko", "--without-backup", "--space", "Budi"], { answers: ["toko"] });
     assert.deepEqual(stored(budi), []);
     assert.deepEqual(listJobs({ paths: env.paths, sys: fakeSystem().sys }).map(({ type, space, status }) => [type, space, status]), [["db-remove", budi, "ok"]]);
   });

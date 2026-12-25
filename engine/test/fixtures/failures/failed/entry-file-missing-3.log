@@ -1,0 +1,3 @@
+# expect: {"rule":"entry-file-missing","values":{"file":"dist/index.html","reason":"missing"},"shows":"tidak ada dist/index.html di paket"}
+# facts: {"error":"tidak ada dist/index.html di paket"}
+tidak ada dist/index.html di paket

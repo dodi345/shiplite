@@ -1,0 +1,23 @@
+# expect: {"rule":"npm-lock-mismatch","values":{"file":"composer.lock","command":"composer update guzzlehttp/guzzle","missing":"no"},"shows":"- Required package \"guzzlehttp/guzzle\" is not present in the lock file."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --no-dev --optimize-autoloader
+2026-01-02T03:04:00.2600001Z Composer could not detect the root package (toko/web) version, defaulting to '1.0.0'. See https://getcomposer.org/root-version
+2026-01-02T03:04:00.2800001Z Installing dependencies from lock file
+2026-01-02T03:04:00.3000001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3200001Z Warning: The lock file is not up to date with the latest changes in composer.json. You may be getting outdated dependencies. It is recommended that you run `composer update` or `composer update <package name>`.
+2026-01-02T03:04:00.3400001Z - Required package "guzzlehttp/guzzle" is not present in the lock file.
+2026-01-02T03:04:00.3600001Z This usually happens when composer files are incorrectly merged or the composer.json file is manually edited.
+2026-01-02T03:04:00.3800001Z Read more about correctly resolving merge conflicts https://getcomposer.org/doc/articles/resolving-merge-conflicts.md
+2026-01-02T03:04:00.4000001Z and prefer using the "require" command over editing the composer.json file directly https://getcomposer.org/doc/03-cli.md#require--r
+2026-01-02T03:04:00.4200001Z ##[error]Process completed with exit code 4.

@@ -1,0 +1,27 @@
+# expect: {"rule":"migration-failed","values":{"command":"node migrate.js"},"shows":"[release] Error: duplicate column name: id"}
+# facts: {"port":4101,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225093436-a1b2c3d00000 (node, tanpa domain)
+[release] $ node migrate.js
+[release] 001_pesanan selesai
+[release] /srv/apps/toko/releases/20261225093436-a1b2c3d00000/migrate.js:5
+[release] db.exec("ALTER TABLE pesanan ADD COLUMN id INTEGER");
+[release]    ^
+[release] 
+[release] Error: duplicate column name: id
+[release]     at Object.<anonymous> (/srv/apps/toko/releases/20261225093436-a1b2c3d00000/migrate.js:5:4)
+[release]     at Module._compile (node:internal/modules/cjs/loader:1941:14)
+[release]     at Object..js (node:internal/modules/cjs/loader:2072:10)
+[release]     at Module.load (node:internal/modules/cjs/loader:1663:32)
+[release]     at Module._load (node:internal/modules/cjs/loader:1453:12)
+[release]     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+[release]     at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+[release]     at node:internal/main/run_main_module:33:47 {
+[release]   code: 'ERR_SQLITE_ERROR',
+[release]   errcode: 1,
+[release]   errstr: 'SQL logic error'
+[release] }
+[release] 
+[release] Node.js v24.24.0
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

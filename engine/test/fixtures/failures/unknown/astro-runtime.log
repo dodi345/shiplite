@@ -1,0 +1,66 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pnpm install --frozen-lockfile && pnpm build
+2026-01-02T03:04:00.2600001Z Lockfile is up to date, resolution step is skipped
+2026-01-02T03:04:00.2800001Z Progress: resolved 1, reused 0, downloaded 0, added 0
+2026-01-02T03:04:00.3000001Z Packages: +185
+2026-01-02T03:04:00.3200001Z ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+2026-01-02T03:04:00.3400001Z Progress: resolved 185, reused 185, downloaded 0, added 0
+2026-01-02T03:04:00.3600001Z Progress: resolved 185, reused 185, downloaded 0, added 185, done
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z dependencies:
+2026-01-02T03:04:00.4200001Z + astro 7.5.3
+2026-01-02T03:04:00.4400001Z 
+2026-01-02T03:04:00.4600001Z Done in 2.8s using pnpm v10.34.10
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z > astro@0.0.1 build /home/runner/work/situs/situs
+2026-01-02T03:04:00.5200001Z > astro build
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z [2m08:44:16[22m [34m[types][39m Generated [2m429ms[22m
+2026-01-02T03:04:00.5800001Z [2m08:44:16[22m [34m[build][39m output: [34m"static"[39m
+2026-01-02T03:04:00.6000001Z [2m08:44:16[22m [34m[build][39m mode: [34m"static"[39m
+2026-01-02T03:04:00.6200001Z [2m08:44:16[22m [34m[build][39m directory: [34m/home/runner/work/situs/situs/dist/[39m
+2026-01-02T03:04:00.6400001Z [2m08:44:16[22m [34m[build][39m Collecting build info...
+2026-01-02T03:04:00.6600001Z [2m08:44:16[22m [34m[build][39m [32m✓ Completed in 514ms.[39m
+2026-01-02T03:04:00.6800001Z [2m08:44:16[22m [34m[build][39m Building static entrypoints...
+2026-01-02T03:04:00.7000001Z [2m08:44:17[22m [34m[vite][39m [32m✓ built in 391ms[39m
+2026-01-02T03:04:00.7200001Z [2m08:44:17[22m [34m[vite][39m [32m✓ built in 37ms[39m
+2026-01-02T03:04:00.7400001Z [2m08:44:17[22m [34m[build][39m Rearranging server assets...
+2026-01-02T03:04:00.7600001Z 
+2026-01-02T03:04:00.7800001Z [42m[30m generating static routes [39m[49m
+2026-01-02T03:04:00.8000001Z [2m08:44:17[22m   [34m├─[39m [2m/index.html[22m[31m[1m08:44:17[22m [ERROR][39m ReferenceError: kirim is not defined
+2026-01-02T03:04:00.8200001Z     at file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_CFKsEX96.mjs:48:355
+2026-01-02T03:04:00.8400001Z     at index (file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_CFKsEX96.mjs:21:10)
+2026-01-02T03:04:00.8600001Z     at callComponentAsTemplateResultOrResponse (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:2764:30)
+2026-01-02T03:04:00.8800001Z     at renderToString (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:2754:31)
+2026-01-02T03:04:00.9000001Z     at renderPage (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:3308:16)
+2026-01-02T03:04:00.9200001Z     at handlePages (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:4336:22)
+2026-01-02T03:04:00.9400001Z     at async callMiddleware (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:5222:9)
+2026-01-02T03:04:00.9600001Z     at async handleMiddleware (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:5347:18)
+2026-01-02T03:04:00.9800001Z     at async render (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:6886:15)
+2026-01-02T03:04:01.0000001Z     at async BuildApp.render (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:7203:69)
+2026-01-02T03:04:01.0200001Z [31m[1m08:44:17[22m [ERROR] [build][39m Caught error rendering /: ReferenceError: kirim is not defined
+2026-01-02T03:04:01.0400001Z kirim is not defined
+2026-01-02T03:04:01.0600001Z   [1mStack trace:[22m
+2026-01-02T03:04:01.0800001Z [2m    at file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_CFKsEX96.mjs:48:355
+2026-01-02T03:04:01.1000001Z     at index (file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_CFKsEX96.mjs:21:10)
+2026-01-02T03:04:01.1200001Z     at callComponentAsTemplateResultOrResponse (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:2764:30)
+2026-01-02T03:04:01.1400001Z     at renderToString (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:2754:31)
+2026-01-02T03:04:01.1600001Z     at renderPage (file:///home/runner/work/situs/situs/dist/.prerender/chunks/server_DtJ-cj_I.mjs:3308:16)
+2026-01-02T03:04:01.1800001Z     at handlePages (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:4336:22)
+2026-01-02T03:04:01.2000001Z     at async callMiddleware (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:5222:9)
+2026-01-02T03:04:01.2200001Z     at async handleMiddleware (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:5347:18)
+2026-01-02T03:04:01.2400001Z     at async render (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:6886:15)
+2026-01-02T03:04:01.2600001Z     at async BuildApp.render (file:///home/runner/work/situs/situs/dist/.prerender/prerender-entry.CnZcKIfY.mjs:7203:69)[22m
+2026-01-02T03:04:01.2800001Z  ELIFECYCLE  Command failed with exit code 1.
+2026-01-02T03:04:01.3000001Z ##[error]Process completed with exit code 1.

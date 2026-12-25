@@ -1,0 +1,49 @@
+# expect: {"rule":"start-variable-missing","values":{"names":"DATABASE_URL","kind":"name"},"shows":"KeyError: 'DATABASE_URL'"}
+# facts: {"port":4102,"oom":false,"exitCode":null,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225092247-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092239-a1b2c3d00000/app.py", line 3, in <module>
+    TOKEN = os.environ["BOT_TOKEN"]
+            ~~~~~~~~~~^^^^^^^^^^^^^
+  File "<frozen os>", line 686, in __getitem__
+KeyError: 'BOT_TOKEN'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 8, in <module>
+    print(settings())
+          ^^^^^^^^^^
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 5, in settings
+    return {"database": environ["DATABASE_URL"]}
+                        ~~~~~~~^^^^^^^^^^^^^^^^
+  File "<frozen os>", line 686, in __getitem__
+KeyError: 'DATABASE_URL'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 8, in <module>
+    print(settings())
+          ^^^^^^^^^^
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 5, in settings
+    return {"database": environ["DATABASE_URL"]}
+                        ~~~~~~~^^^^^^^^^^^^^^^^
+  File "<frozen os>", line 686, in __getitem__
+KeyError: 'DATABASE_URL'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

@@ -1,0 +1,62 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx astro build && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 188 packages, and audited 189 packages in 38s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 71 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 5 vulnerabilities (3 moderate, 2 high)
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:00.4400001Z   npm audit fix --force
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z [2m10:51:29[22m [34m[types][39m Generated [2m369ms[22m
+2026-01-02T03:04:00.5200001Z [2m10:51:29[22m [34m[build][39m output: [34m"static"[39m
+2026-01-02T03:04:00.5400001Z [2m10:51:29[22m [34m[build][39m mode: [34m"static"[39m
+2026-01-02T03:04:00.5600001Z [2m10:51:29[22m [34m[build][39m directory: [34m/home/runner/work/situs/situs/dist/[39m
+2026-01-02T03:04:00.5800001Z [2m10:51:29[22m [34m[build][39m Collecting build info...
+2026-01-02T03:04:00.6000001Z [2m10:51:29[22m [34m[build][39m [32m✓ Completed in 394ms.[39m
+2026-01-02T03:04:00.6200001Z [2m10:51:29[22m [34m[build][39m Building static entrypoints...
+2026-01-02T03:04:00.6400001Z [2m10:51:29[22m [34m[vite][39m [32m✓ built in 129ms[39m
+2026-01-02T03:04:00.6600001Z [2m10:51:29[22m [34m[vite][39m [32m✓ built in 21ms[39m
+2026-01-02T03:04:00.6800001Z [2m10:51:29[22m [34m[build][39m Rearranging server assets...
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z [42m[30m generating static routes [39m[49m
+2026-01-02T03:04:00.7400001Z [2m10:51:29[22m   [34m├─[39m [2m/index.html[22mError: Cannot find module 'canvas'
+2026-01-02T03:04:00.7600001Z Require stack:
+2026-01-02T03:04:00.7800001Z - /home/runner/work/situs/situs/dist/.prerender/chunks/index_-aaU0nxT.mjs
+2026-01-02T03:04:00.8000001Z     at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-01-02T03:04:00.8200001Z     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+2026-01-02T03:04:00.8400001Z     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+2026-01-02T03:04:00.8600001Z     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+2026-01-02T03:04:00.8800001Z     at Module._load (node:internal/modules/cjs/loader:1343:5)
+2026-01-02T03:04:00.9000001Z     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-01-02T03:04:00.9200001Z     at Module.require (node:internal/modules/cjs/loader:1686:12)
+2026-01-02T03:04:00.9400001Z     at require (node:internal/modules/helpers:157:16)
+2026-01-02T03:04:00.9600001Z     at file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_-aaU0nxT.mjs:50:33
+2026-01-02T03:04:00.9800001Z     at index (file:///home/runner/work/situs/situs/dist/.prerender/chunks/index_-aaU0nxT.mjs:22:10) {
+2026-01-02T03:04:01.0000001Z   code: 'MODULE_NOT_FOUND',
+2026-01-02T03:04:01.0200001Z   requireStack: [
+2026-01-02T03:04:01.0400001Z     '/home/runner/work/situs/situs/dist/.prerender/chunks/index_-aaU0nxT.mjs'
+2026-01-02T03:04:01.0600001Z   ]
+2026-01-02T03:04:01.0800001Z }
+2026-01-02T03:04:01.1000001Z  [2m(+10ms)[22m 
+2026-01-02T03:04:01.1200001Z [2m10:51:29[22m [32m✓ Completed in 21ms.
+2026-01-02T03:04:01.1400001Z [39m
+2026-01-02T03:04:01.1600001Z [2m10:51:29[22m [34m[build][39m [32m✓ Completed in 217ms.[39m
+2026-01-02T03:04:01.1800001Z [2m10:51:29[22m [34m[build][39m 1 page(s) built in [1m614ms[22m
+2026-01-02T03:04:01.2000001Z [2m10:51:29[22m [34m[build][39m [1mComplete![22m
+2026-01-02T03:04:01.2200001Z ##[error]Process completed with exit code 3.

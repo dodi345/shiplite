@@ -1,0 +1,22 @@
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+file:///srv/apps/toko/releases/20261225103910-4f1c2ab/server.js:1
+import express from "express"; import { PrismaClient } from "@prisma/client"; const db = new PrismaClient(); express().get("/", async (q,r)=>r.json(await db.user.findMany())).listen(process.env.PORT, "127.0.0.1");
+                                        ^^^^^^^^^^^^
+SyntaxError: Named export 'PrismaClient' not found. The requested module '@prisma/client' is a CommonJS module, which may not support all module.exports as named exports.
+CommonJS modules can always be imported via the default export, for example using:
+import pkg from '@prisma/client';
+const { PrismaClient } = pkg;
+    at #asyncInstantiate (node:internal/modules/esm/module_job:455:21)
+    at async ModuleJob.run (node:internal/modules/esm/module_job:553:5)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

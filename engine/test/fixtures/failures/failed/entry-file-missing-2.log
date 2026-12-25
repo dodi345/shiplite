@@ -1,0 +1,3 @@
+# expect: {"rule":"entry-file-missing","values":{"file":"server","reason":"mode"},"shows":"file start \"server\" tidak bisa dijalankan user app-jam (izin 644): release milik"}
+# facts: {"error":"file start \"server\" tidak bisa dijalankan user app-jam (izin 644): release milik root, jadi skrip #! harus bisa dibaca dan dijalankan semua user; tambahkan \"chmod 755 server\" di build"}
+file start "server" tidak bisa dijalankan user app-jam (izin 644): release milik root, jadi skrip #! harus bisa dibaca dan dijalankan semua user; tambahkan "chmod 755 server" di build

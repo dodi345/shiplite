@@ -5,6 +5,7 @@ import {
   type Agent,
   AgentError,
   type AgentRequest,
+  appBuildSchema,
   type DomainDns,
   domainModeSchema,
   domainModes,
@@ -35,6 +36,10 @@ export const SESSION_COOKIE = "panel_session";
 const APP_NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
 /** Shorter than the 5 seconds between two questions of the page, so each of them gets a new answer. */
 const PROGRESS_MS = 4_000;
+/** The page asks for a build this often; all tabs share the answer. */
+const BUILD_MS = 10_000;
+/** After GitHub refused, it is not asked about that app for this long; what is stored is still read. */
+const REFUSED_MS = 60_000;
 /** Every question counts, also while GitHub refuses them (engine/lib/github.js). */
 const RATE_LIMITED = /batas permintaan ke GitHub tercapai/;
 const RATE_LIMIT_MS = 60_000;
@@ -513,6 +518,12 @@ export function createTools(deps: PanelDeps) {
       error instanceof AgentError && RATE_LIMITED.test(error.message) ? RATE_LIMIT_MS : 0,
     now: deps.now,
   });
+  const builds = createShare<Pick<z.infer<typeof appBuildSchema>, "build" | "failure">>({
+    keepMs: BUILD_MS,
+    now: deps.now,
+  });
+  /** When GitHub refused a question about the build of an app. */
+  let refusals = new Map<string, number>();
   /** The main space keeps the key from before 0.6; so do the channels of the server. */
   const spaceKey = (c: PanelContext, key: string) => {
     const space = c.get("space") ?? MAIN_SPACE;
@@ -653,6 +664,8 @@ export function createTools(deps: PanelDeps) {
       drop: () => {
         connections.drop();
         progress.drop();
+        builds.drop();
+        refusals = new Map();
       },
     },
 
@@ -663,6 +676,22 @@ export function createTools(deps: PanelDeps) {
         () => agentCall(c, { op: "github-runs", name }),
         { fresh },
       ),
+
+    /** The last build of one app and its open failure, shared by all tabs. */
+    appBuild: (c: PanelContext, name: string) =>
+      builds.read(JSON.stringify([name, reach(c)]), async () => {
+        const asked = refusals;
+        const at = asked.get(name);
+        const isQuiet = at !== undefined && Math.abs(deps.now() - at) < REFUSED_MS;
+        const request = { op: "app-build", name, ...(isQuiet ? { ask: false } : {}) };
+        const { build, failure, refused } = parseAnswer(
+          appBuildSchema,
+          await agentCall(c, request),
+        );
+        if (refused) asked.set(name, deps.now());
+        else if (!isQuiet) asked.delete(name);
+        return { build, failure };
+      }),
 
     /** Tes koneksi terakhir per sambungan. Hanya waktu dan hasilnya: alasan gagal dapat memuat rahasia. */
     connectionTests: testResults((c, name) => spaceKey(c, `connection-test:${name}`)),

@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { writeKeptSettings } from "../lib/backup.js";
 import { generateBackupKeys } from "../lib/backup-crypto.js";
-import { main } from "../lib/cli.js";
+import { main, USAGE } from "../lib/cli.js";
 import { CloudflareError } from "../lib/cloudflare.js";
 import { updateDatabases } from "../lib/databases.js";
 import { formatChecks, runChecks, runNamedChecks, versionInfo } from "../lib/doctor.js";
@@ -278,7 +278,7 @@ describe("periksa: tunnel panel", () => {
     assert.deepEqual(checks.filter((c) => /tunnel|cloudflared/i.test(c.label)), [{ status: "fail", label: "Tunnel panel tidak tersambung", fix: INSTALL }]);
     const fake = fakeSystem({ runHook: (cmd, args) => HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))] });
     const sys = { ...fake.sys, now: () => new Date() };
-    assert.equal(await main(["periksa"], { paths: env.paths, sys, fetch: LATEST("v0.1.0"), detectIp: async () => IP }), 1);
+    assert.equal(await main(["check"], { paths: env.paths, sys, fetch: LATEST("v0.1.0"), detectIp: async () => IP }), 1);
   });
 });
 
@@ -793,12 +793,12 @@ describe("formatChecks", () => {
   });
 });
 
-describe("shiplite periksa (CLI)", () => {
+describe("shiplite check (CLI)", () => {
   /** @param {Scenario} s */
   const cli = async (s = {}) => {
     const fake = fakeSystem({ runHook: (cmd, args) => s.cmd?.[[cmd, ...args].join(" ")] ?? HEALTHY_CMD[/** @type {keyof typeof HEALTHY_CMD} */ ([cmd, ...args].join(" "))] });
     const sys = { ...fake.sys, now: () => new Date() };
-    const code = await main(["periksa"], { paths: env.paths, sys, fetch: s.fetch ?? LATEST("v0.1.0"), detectIp: async () => IP });
+    const code = await main(["check"], { paths: env.paths, sys, fetch: s.fetch ?? LATEST("v0.1.0"), detectIp: async () => IP });
     return { code, out: fake.logs.join("\n") };
   };
   it("exit 0 kalau tidak ada ✗ (! dan – tidak menggagalkan)", async () => {
@@ -807,6 +807,14 @@ describe("shiplite periksa (CLI)", () => {
     assert.equal(code, 0);
     assert.match(out, /^Periksa server\n/);
     assert.match(out, /\n\d+ baik · 1 perlu perhatian · 0 masalah$/);
+  });
+  it("still answers to its old name, which the help no longer shows", async () => {
+    healthyFiles();
+    const { sys, logs } = fakeSystem();
+    assert.equal(await main(["periksa"], { paths: env.paths, sys: { ...sys, now: () => new Date() }, fetch: LATEST("v0.1.0"), detectIp: async () => IP }), 1);
+    assert.match(logs.join("\n"), /^Periksa server\n/);
+    assert.match(USAGE, /^ {2}check /m);
+    assert.doesNotMatch(USAGE, /^ {2}periksa/m);
   });
   it("exit 1 kalau ada ✗", async () => {
     healthyFiles();

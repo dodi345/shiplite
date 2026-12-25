@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import type { Alert, AppInfo } from "../../web/src/api";
-import { appStatus, backupResult, homeAlerts, isRunning } from "../../web/src/pages/app/status";
+import {
+  appStatus,
+  backupResult,
+  homeAlerts,
+  isRunning,
+  visitorsText,
+} from "../../web/src/pages/app/status";
 
 const ref = { release: "r1", sha: "a1b2c3d", at: "2026-12-22T10:00:00.000Z" };
 const app = (extra: Partial<AppInfo> = {}): AppInfo => ({
@@ -164,4 +170,59 @@ it("aplikasi yang tidak berjalan dan deployment-nya gagal tanpa peringatan monit
     openAlerts: [],
   });
   expect(only?.text).toBe("Aplikasi juga sedang tidak berjalan.");
+});
+
+it("a failure at GitHub counts, although the last deployment on the server was fine", () => {
+  const failure = {
+    id: "f1",
+    at: ref.at,
+    source: "github",
+    sha: "b2",
+    title: "Versi PHP tidak cocok",
+    count: 1,
+  } as AppInfo["failure"];
+  const broken = app({ failure });
+  expect(appStatus(broken)).toEqual({ status: "warn", label: "Deployment gagal" });
+  expect(isRunning(broken)).toBe(true);
+  expect(
+    appStatus(app({ failure, type: null, current: null, unit: null, lastDeploy: null })),
+  ).toEqual({ status: "bad", label: "Deployment gagal" });
+  expect(appStatus(app({ failure: null })).label).toBe("Berjalan");
+
+  // The home page names the cause, and also beside something that matters more.
+  const [only] = homeAlerts({ apps: [broken], openAlerts: [] });
+  expect(only).toMatchObject({
+    title: "Deployment toko gagal",
+    text: "Versi PHP tidak cocok. Versi sebelumnya tetap melayani pengunjung.",
+    to: "/apps/toko/deployments",
+  });
+  const [first] = homeAlerts({
+    apps: [broken],
+    openAlerts: [alert(1, "app:toko", "critical", "Tidak menjawab.")],
+  });
+  expect(first?.text).toBe("Deployment toko gagal. Versi PHP tidak cocok.");
+});
+
+it("what visitors get is said with the state of the app, not always as stopped", () => {
+  const check = { up: false, status: 502, ms: 3, at: ref.at };
+  const text = (extra: Partial<AppInfo>) => {
+    const of = app({ lastDeploy: failed, ...extra });
+    return visitorsText(of, isRunning(of));
+  };
+  expect(text({})).toBe("Versi sebelumnya tetap melayani pengunjung.");
+  expect(text({ unit: unit("activating") })).toBe("Versi sebelumnya sedang dimulai.");
+  expect(text({ unit: unit("reloading") })).toBe("Versi sebelumnya sedang dimulai.");
+  expect(text({ healthCheck: { status: 500, ms: 3 } })).toBe(
+    "Versi sebelumnya juga sedang tidak merespons.",
+  );
+  expect(text({ type: "static", unit: null, lastCheck: check })).toBe(
+    "Versi sebelumnya juga sedang tidak dapat diakses.",
+  );
+  expect(text({ unit: null })).toBe("Versi sebelumnya tidak dipantau.");
+  expect(text({ unit: unit("failed") })).toBe("Aplikasi juga sedang tidak berjalan.");
+  expect(text({ current: null })).toBe("Aplikasi belum memiliki versi yang berjalan.");
+  // Everything in a frozen space is stopped.
+  expect(visitorsText(app({ lastDeploy: failed }), false)).toBe(
+    "Aplikasi juga sedang tidak berjalan.",
+  );
 });

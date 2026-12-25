@@ -1,0 +1,3 @@
+# expect: {"rule":"disk-quota","values":{"limit":"100"},"shows":"jatah disk habis: terpakai 142 MB dari jatah 100 MB (diukur baru saja). Hapus ap"}
+# facts: {"error":"jatah disk habis: terpakai 142 MB dari jatah 100 MB (diukur baru saja). Hapus aplikasi beserta datanya atau berkas lama di folder data aplikasi, atau minta pengelola server menambah jatah, lalu coba lagi"}
+jatah disk habis: terpakai 142 MB dari jatah 100 MB (diukur baru saja). Hapus aplikasi beserta datanya atau berkas lama di folder data aplikasi, atau minta pengelola server menambah jatah, lalu coba lagi

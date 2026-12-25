@@ -1,0 +1,11 @@
+# expect: {"rule":"health-status","values":{"path":"/","status":"500"},"shows":"Error: kuota habis"}
+# facts: {"port":4101,"healthStatus":500,"oom":false,"exitCode":null,"ended":false,"ports":[4101],"error":"http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399, setelah sempat sehat"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225112207-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399, setelah sempat sehat
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+Error: kuota habis
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399, setelah sempat sehat

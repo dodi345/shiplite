@@ -1,0 +1,89 @@
+﻿2026-12-25T09:36:57.3830000Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-12-25T09:36:57.3830007Z [36;1m# shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell[0m
+2026-12-25T09:36:57.3830014Z [36;1mnode --input-type=module -e '[0m
+2026-12-25T09:36:57.3830021Z [36;1m  import fs from "node:fs";[0m
+2026-12-25T09:36:57.3830029Z [36;1m  const m = JSON.parse(fs.readFileSync("deploy.json", "utf8"));[0m
+2026-12-25T09:36:57.3830036Z [36;1m  if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw new Error("deploy.json node: versi mayor, mis. \"24\"");[0m
+2026-12-25T09:36:57.3830043Z [36;1m  if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw new Error("deploy.json python: mis. \"3.12\"");[0m
+2026-12-25T09:36:57.3830051Z [36;1m  if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw new Error("deploy.json php: mis. \"8.6\"");[0m
+2026-12-25T09:36:57.3830058Z [36;1m  if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw new Error("deploy.json go: mis. \"1.27\"");[0m
+2026-12-25T09:36:57.3830065Z [36;1m  for (const k of ["rust", "bun"]) {[0m
+2026-12-25T09:36:57.3830073Z [36;1m    const example = k === "bun" ? "1.5" : "1.90";[0m
+2026-12-25T09:36:57.3830080Z [36;1m    if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw new Error(`deploy.json ${k}: mis. "${example}"`);[0m
+2026-12-25T09:36:57.3830087Z [36;1m  }[0m
+2026-12-25T09:36:57.3840000Z [36;1m  // pnpm mengikuti packageManager di package.json. Tanpa itu dipakai seri 10: membaca lockfile 9.0 dan masih[0m
+2026-12-25T09:36:57.3840007Z [36;1m  // jalan di Node 18, sedangkan pnpm 11 meminta Node 22.13 ke atas, padahal versi Node diatur deploy.json.[0m
+2026-12-25T09:36:57.3840014Z [36;1m  let pnpm = "";[0m
+2026-12-25T09:36:57.3840021Z [36;1m  if (fs.existsSync("pnpm-lock.yaml")) {[0m
+2026-12-25T09:36:57.3840029Z [36;1m    let declared = "";[0m
+2026-12-25T09:36:57.3840036Z [36;1m    try { declared = String(JSON.parse(fs.readFileSync("package.json", "utf8")).packageManager); } catch {}[0m
+2026-12-25T09:36:57.3840043Z [36;1m    pnpm = /^pnpm@(\d+(\.\d+(\.\d+(-[0-9A-Za-z.]+)?)?)?)(\+[0-9A-Za-z.]+)?$/.exec(declared)?.[1] ?? "10";[0m
+2026-12-25T09:36:57.3840051Z [36;1m  }[0m
+2026-12-25T09:36:57.3840058Z [36;1m  const bun = m.bun ?? (fs.existsSync("bun.lock") ? "1" : "");[0m
+2026-12-25T09:36:57.3840065Z [36;1m  // bun dari deploy.json wajib tersedia; yang hanya ditebak dari bun.lock boleh gagal dipasang.[0m
+2026-12-25T09:36:57.3840073Z [36;1m  const bunRequired = m.bun != null ? "1" : "";[0m
+2026-12-25T09:36:57.3840080Z [36;1m  if (!Array.isArray(m.package) || m.package.length === 0) throw new Error("deploy.json package wajib diisi");[0m
+2026-12-25T09:36:57.3840087Z [36;1m  fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\nrust=${m.rust ?? ""}\nbun=${bun}\nbun_required=${bunRequired}\npnpm=${pnpm}\n`);[0m
+2026-12-25T09:36:57.3840095Z [36;1m  console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);[0m
+2026-12-25T09:36:57.3840102Z [36;1m'[0m
+2026-12-25T09:36:57.3840109Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:36:57.3840117Z ##[endgroup]
+2026-12-25T09:36:57.4690000Z app taman (static), domain: taman.example.test
+2026-12-25T09:36:57.5120000Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-12-25T09:36:57.5130000Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-12-25T09:36:57.5130007Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-12-25T09:36:57.5130014Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-12-25T09:36:57.5130021Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-12-25T09:36:57.5130029Z [36;1m  echo "$ $BUILD"[0m
+2026-12-25T09:36:57.5130036Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-12-25T09:36:57.5130043Z [36;1melse[0m
+2026-12-25T09:36:57.5130051Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-12-25T09:36:57.5130058Z [36;1mfi[0m
+2026-12-25T09:36:57.5130065Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:36:57.5130073Z ##[endgroup]
+2026-12-25T09:36:57.6190000Z (tanpa langkah build)
+2026-12-25T09:36:57.6190007Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-12-25T09:36:57.6190014Z [36;1mmapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')[0m
+2026-12-25T09:36:57.6190021Z [36;1mfor p in "${PATHS[@]}"; do[0m
+2026-12-25T09:36:57.6190029Z [36;1m  [ -e "$p" ] || { echo "::error::path \"$p\" di package tidak ada setelah build"; exit 1; }[0m
+2026-12-25T09:36:57.6190036Z [36;1mdone[0m
+2026-12-25T09:36:57.6190043Z [36;1m# Judul commit untuk riwayat di panel. Teks tak tepercaya: hanya lewat berkas. Server memotong lagi.[0m
+2026-12-25T09:36:57.6190051Z [36;1mmkdir -p "$RUNNER_TEMP/meta"[0m
+2026-12-25T09:36:57.6190058Z [36;1m# Situs statis atau app php yang menyajikan akar paket: berkas dikosongkan, karena server 0.3 akan menyajikannya publik.[0m
+2026-12-25T09:36:57.6190065Z [36;1mif node -e 'const m = JSON.parse(require("fs").readFileSync("deploy.json", "utf8")); const root = m.type === "static" ? m.root ?? "." : m.type === "php" ? m.root : null; process.exit(root != null && String(root).split("/").every((s) => s === "" || s === ".") ? 1 : 0)'; then[0m
+2026-12-25T09:36:57.6190073Z [36;1m  git log -1 --format=%s 2>/dev/null | cut -c1-480 > "$RUNNER_TEMP/meta/.shiplite-commit" || true[0m
+2026-12-25T09:36:57.6190080Z [36;1melse[0m
+2026-12-25T09:36:57.6190087Z [36;1m  : > "$RUNNER_TEMP/meta/.shiplite-commit"[0m
+2026-12-25T09:36:57.6190095Z [36;1mfi[0m
+2026-12-25T09:36:57.6190102Z [36;1mtar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}" -C "$RUNNER_TEMP/meta" .shiplite-commit[0m
+2026-12-25T09:36:57.6200000Z [36;1mls -lh "$RUNNER_TEMP/release.tgz"[0m
+2026-12-25T09:36:57.6200007Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:36:57.6200014Z ##[endgroup]
+2026-12-25T09:36:57.8230000Z -rw-r--r-- 1 root root 269 Dec 25 09:36 /home/runner/work/_temp/release.tgz
+2026-12-25T09:36:57.8240000Z ##[group]Run PORT="${DEPLOY_PORT:-22}"
+2026-12-25T09:36:57.8240007Z [36;1mPORT="${DEPLOY_PORT:-22}"[0m
+2026-12-25T09:36:57.8240014Z [36;1minstall -m 700 -d ~/.ssh[0m
+2026-12-25T09:36:57.8240021Z [36;1mprintf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key[0m
+2026-12-25T09:36:57.8240029Z [36;1mchmod 600 ~/.ssh/deploy_key[0m
+2026-12-25T09:36:57.8240036Z [36;1mif [ "$PORT" = "22" ]; then HOST_ENTRY="$DEPLOY_HOST"; else HOST_ENTRY="[$DEPLOY_HOST]:$PORT"; fi[0m
+2026-12-25T09:36:57.8240043Z [36;1mprintf '%s %s\n' "$HOST_ENTRY" "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts[0m
+2026-12-25T09:36:57.8240051Z [36;1mssh -i ~/.ssh/deploy_key -p "$PORT" \[0m
+2026-12-25T09:36:57.8240058Z [36;1m  -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \[0m
+2026-12-25T09:36:57.8240065Z [36;1m  -o ConnectTimeout=20 -o ServerAliveInterval=15 \[0m
+2026-12-25T09:36:57.8240073Z [36;1m  "deploy@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_REPOSITORY" < "$RUNNER_TEMP/release.tgz"[0m
+2026-12-25T09:36:57.8250000Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:36:57.8250007Z env:
+2026-12-25T09:36:57.8250014Z   DEPLOY_SSH_KEY: ***
+2026-12-25T09:36:57.8250021Z   DEPLOY_HOST: ***
+2026-12-25T09:36:57.8250029Z   DEPLOY_HOST_KEY: ***
+2026-12-25T09:36:57.8250036Z   DEPLOY_PORT: 
+2026-12-25T09:36:57.8250043Z ##[endgroup]
+2026-12-25T09:36:58.3320000Z [deploy] paket diterima: 0.0 MB
+2026-12-25T09:36:58.3540000Z [dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+2026-12-25T09:36:58.3560000Z [deploy] taman: release 20261225093658-0123456789ab (static, taman.example.test)
+2026-12-25T09:36:58.4790000Z [deploy] Sertifikat HTTPS untuk taman.example.test sedang disiapkan; situs dapat dibuka setelah selesai, biasanya kurang dari satu menit.
+2026-12-25T09:36:58.4790007Z [deploy] taman 0123456 aktif ✅
+2026-12-25T09:36:58.5130000Z ##[group]Run rm -f ~/.ssh/deploy_key
+2026-12-25T09:36:58.5130007Z [36;1mrm -f ~/.ssh/deploy_key[0m
+2026-12-25T09:36:58.5130014Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:36:58.5130021Z ##[endgroup]

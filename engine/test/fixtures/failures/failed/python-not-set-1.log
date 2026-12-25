@@ -1,0 +1,35 @@
+# expect: {"rule":"python-not-set","values":{},"shows":"error: externally-managed-environment"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pip3 install -r requirements.txt && mkdocs build -d dist
+2026-01-02T03:04:00.2600001Z error: externally-managed-environment
+2026-01-02T03:04:00.2800001Z 
+2026-01-02T03:04:00.3000001Z × This environment is externally managed
+2026-01-02T03:04:00.3200001Z ╰─> To install Python packages system-wide, try apt install
+2026-01-02T03:04:00.3400001Z     python3-xyz, where xyz is the package you are trying to
+2026-01-02T03:04:00.3600001Z     install.
+2026-01-02T03:04:00.3800001Z     
+2026-01-02T03:04:00.4000001Z     If you wish to install a non-Debian-packaged Python package,
+2026-01-02T03:04:00.4200001Z     create a virtual environment using python3 -m venv path/to/venv.
+2026-01-02T03:04:00.4400001Z     Then use path/to/venv/bin/python and path/to/venv/bin/pip. Make
+2026-01-02T03:04:00.4600001Z     sure you have python3-full installed.
+2026-01-02T03:04:00.4800001Z     
+2026-01-02T03:04:00.5000001Z     If you wish to install a non-Debian packaged Python application,
+2026-01-02T03:04:00.5200001Z     it may be easiest to use pipx install xyz, which will manage a
+2026-01-02T03:04:00.5400001Z     virtual environment for you. Make sure you have pipx installed.
+2026-01-02T03:04:00.5600001Z     
+2026-01-02T03:04:00.5800001Z     See /usr/share/doc/python3.12/README.venv for more information.
+2026-01-02T03:04:00.6000001Z 
+2026-01-02T03:04:00.6200001Z note: If you believe this is a mistake, please contact your Python installation or OS distribution provider. You can override this, at the risk of breaking your Python installation or OS, by passing --break-system-packages.
+2026-01-02T03:04:00.6400001Z hint: See PEP 668 for the detailed specification.
+2026-01-02T03:04:00.6600001Z ##[error]Process completed with exit code 1.

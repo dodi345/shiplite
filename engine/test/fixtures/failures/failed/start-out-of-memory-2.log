@@ -1,0 +1,16 @@
+# expect: {"rule":"start-out-of-memory","values":{},"shows":"app@blog.service: A process of this unit has been killed by the OOM killer."}
+# facts: {"port":4102,"oom":true,"exitCode":null,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225093900-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Memuat data
+app@blog.service: A process of this unit has been killed by the OOM killer.
+app@blog.service: Main process exited, code=killed, status=9/KILL
+app@blog.service: Failed with result 'oom-kill'.
+app@blog.service: Consumed 1.178s CPU time, 64.0M memory peak, 727.0M memory swap peak.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

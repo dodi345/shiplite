@@ -105,6 +105,54 @@ export type ReleaseRef = {
   title?: string;
 };
 export type Deployment = ReleaseRef & { result: string; error?: string };
+/** Where a failure is solved; the panel makes the button (lib/failure-action.ts). */
+export type FailureAction = {
+  kind:
+    | "edit-manifest"
+    | "open-run"
+    | "variables"
+    | "runtime"
+    | "logs"
+    | "resources"
+    | "github-link"
+    | "domains"
+    | "database"
+    | "disk";
+  value: string | null;
+  /** Only a manager of the server can do it. */
+  manager: boolean;
+};
+/** One explained failure of a deployment, at GitHub or on the server. */
+export type Failure = {
+  id: string;
+  at: string;
+  source: "github" | "server";
+  sha: string;
+  commitTitle: string | null;
+  branch: string | null;
+  /** false = the cause is not recognised. */
+  known: boolean;
+  title: string;
+  text: string;
+  fix: string;
+  action: FailureAction | null;
+  step: string | null;
+  run: { id: number; attempt: number; url: string } | null;
+  /** How many times in a row. */
+  count: number;
+  /** Lines of the log: untrusted text. */
+  evidence: string[];
+};
+/** The latest run of deploy.yml at GitHub. */
+export type Build = {
+  id: number;
+  attempt: number;
+  status: "queued" | "running" | "ok" | "failed" | "cancelled";
+  sha: string;
+  title: string | null;
+  url: string;
+  startedAt: string;
+};
 export type AppType = "node" | "python" | "php" | "binary" | "static";
 export type RepoRef = { id: number; fullName: string };
 export type AppInfo = {
@@ -129,6 +177,9 @@ export type AppInfo = {
   previous: ReleaseRef | null;
   /** Deployment atau rollback terakhir, termasuk yang gagal. */
   lastDeploy?: Deployment | null;
+  /** Why the latest deployment failed, until one succeeds. Absent in engines before 0.8, like `build`. */
+  failure?: Omit<Failure, "evidence"> | null;
+  build?: Build | null;
   /** A move into its space was interrupted; absent in older engines. */
   movePending?: boolean;
   unit: UnitInfo | null;
@@ -147,7 +198,11 @@ export type AppInfo = {
   /** Hanya di overview: hasil cek monitor terakhir. */
   lastCheck?: { up: boolean; status: number; ms: number; at: string } | null;
 };
-export type AppDetail = AppInfo & { history: Deployment[] };
+export type AppDetail = AppInfo & {
+  history: Deployment[];
+  /** Newest first; absent in engines before 0.8. */
+  failures?: Failure[];
+};
 export type ServerStats = {
   hostname: string;
   cpus: number;
@@ -298,6 +353,9 @@ export type ManifestCheck = {
 
 export const getApp = (name: string, signal?: AbortSignal) =>
   get<AppDetail>(`/api/apps/${name}`, signal);
+/** Makes the server ask GitHub now. */
+export const getBuild = (name: string) =>
+  get<{ build: Build | null; failure: Failure | null }>(`/api/apps/${name}/build`);
 export const checkManifest = (manifest: object) =>
   post<ManifestCheck>("/api/manifest/check", { manifest });
 export type AppOrigin = { language: Language; framework: Framework | null; repo?: RepoRef };

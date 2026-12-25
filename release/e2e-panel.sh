@@ -8,7 +8,7 @@
 #   6    shiplite-tunnel di-restart: panel-url dan baris login SSH menampilkan alamat baru, panel sehat di sana
 #   7    panel-deploy dengan domain + Access: layanan tunnel mati, alamatnya tidak membuka panel lagi
 #   8    panel-tunnel on: login di alamat baru + peringatan; tunnel dibiarkan hidup untuk uji RAM dan update
-#   9    shiplite periksa: kode keluar 0 atau 1, layanan Caddy ✓, tunnel ✓
+#   9    shiplite check: kode keluar 0 atau 1, layanan Caddy ✓, tunnel ✓
 #
 # DOOR=ip      Server dipasang dengan SHIPLITE_PANEL_TUNNEL=off: panel di https://<IP>, sertifikat dari CA lokal Caddy
 #              (SHIPLITE_PANEL_IP_TLS=internal), jadi request ke pintu IP memakai --connect-to ke 127.0.0.1 dan
@@ -17,7 +17,7 @@
 #   3-5  sama dengan jalur tunnel, tanpa login ulang
 #   6    panel-deploy dengan domain + Access: pintu IP hilang, request lokal tanpa header tetap diterima (401)
 #   7    panel-ip on: cookie lama berlaku lagi + peringatan; panel-ip off: pintu IP tertutup lagi
-#   9    shiplite periksa: kode keluar 0 atau 1, layanan Caddy ✓
+#   9    shiplite check: kode keluar 0 atau 1, layanan Caddy ✓
 #
 # Mengubah status panel (domain uji dan Access palsu di panel.json). Jangan dijalankan di server sungguhan.
 # Butuh sudo, curl, jq, dan node.
@@ -288,17 +288,17 @@ ok "header X-Shiplite-Entry palsu ditimpa Caddy (entry tetap \"$DOOR\")"
 if [[ "$DOOR" == "tunnel" ]]; then test_tunnel_doors; else test_ip_doors; fi
 
 # --------------------------------------------------------------------------------------------------------------
-step "9. shiplite periksa"
+step "9. shiplite check"
 
-periksa_rc=0
-PERIKSA_OUTPUT="$(sudo shiplite periksa)" || periksa_rc=$?
-printf '%s\n' "$PERIKSA_OUTPUT"
+check_rc=0
+CHECK_OUTPUT="$(sudo shiplite check)" || check_rc=$?
+printf '%s\n' "$CHECK_OUTPUT"
 # 1 = ada baris ✗ (di runner mis. sertifikat domain uji yang tidak mungkin terbit); selain 0 dan 1 = periksa rusak.
-if [[ "$periksa_rc" != "0" && "$periksa_rc" != "1" ]]; then fail "shiplite periksa keluar dengan kode $periksa_rc, seharusnya 0 atau 1"; fi
-if ! grep -qE '✓ Layanan caddy' <<< "$PERIKSA_OUTPUT"; then fail "keluaran periksa tidak memuat baris ✓ untuk layanan Caddy"; fi
-if [[ "$DOOR" == "tunnel" ]] && ! grep -qF "✓ Tunnel panel jalan: https://$PANEL_HOST" <<< "$PERIKSA_OUTPUT"; then
+if [[ "$check_rc" != "0" && "$check_rc" != "1" ]]; then fail "shiplite check keluar dengan kode $check_rc, seharusnya 0 atau 1"; fi
+if ! grep -qE '✓ Layanan caddy' <<< "$CHECK_OUTPUT"; then fail "keluaran periksa tidak memuat baris ✓ untuk layanan Caddy"; fi
+if [[ "$DOOR" == "tunnel" ]] && ! grep -qF "✓ Tunnel panel jalan: https://$PANEL_HOST" <<< "$CHECK_OUTPUT"; then
   fail "keluaran periksa tidak memuat baris ✓ untuk tunnel panel"
 fi
-ok "periksa berjalan (kode keluar $periksa_rc), Caddy aktif"
+ok "periksa berjalan (kode keluar $check_rc), Caddy aktif"
 
 printf '\n✓ e2e panel lolos (jalur %s)\n' "$DOOR"

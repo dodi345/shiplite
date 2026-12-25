@@ -1,0 +1,49 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app toko (php), domain: toko.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ composer install --no-dev --optimize-autoloader --no-interaction
+2026-01-02T03:04:00.3400001Z Installing dependencies from lock file
+2026-01-02T03:04:00.3600001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3800001Z Package operations: 0 installs, 0 updates, 24 removals
+2026-01-02T03:04:00.4000001Z   - Removing theseer/tokenizer (2.0.1)
+2026-01-02T03:04:00.4200001Z   - Removing staabm/side-effects-detector (1.0.6)
+2026-01-02T03:04:00.4400001Z   - Removing sebastian/version (6.0.2)
+2026-01-02T03:04:00.4600001Z   - Removing sebastian/type (6.0.4)
+2026-01-02T03:04:00.4800001Z   - Removing sebastian/recursion-context (7.0.1)
+2026-01-02T03:04:00.5000001Z   - Removing sebastian/object-reflector (5.0.0)
+2026-01-02T03:04:00.5200001Z   - Removing sebastian/object-enumerator (7.0.0)
+2026-01-02T03:04:00.5400001Z   - Removing sebastian/lines-of-code (4.0.1)
+2026-01-02T03:04:00.5600001Z   - Removing sebastian/global-state (8.0.4)
+2026-01-02T03:04:00.5800001Z   - Removing sebastian/exporter (7.0.3)
+2026-01-02T03:04:00.6000001Z   - Removing sebastian/environment (8.1.2)
+2026-01-02T03:04:00.6200001Z   - Removing sebastian/diff (7.0.2)
+2026-01-02T03:04:00.6400001Z   - Removing sebastian/complexity (5.0.1)
+2026-01-02T03:04:00.6600001Z   - Removing sebastian/comparator (7.1.9)
+2026-01-02T03:04:00.6800001Z   - Removing sebastian/cli-parser (4.2.1)
+2026-01-02T03:04:00.7000001Z   - Removing phpunit/phpunit (12.5.50)
+2026-01-02T03:04:00.7200001Z   - Removing phpunit/php-timer (8.0.0)
+2026-01-02T03:04:00.7400001Z   - Removing phpunit/php-text-template (5.0.1)
+2026-01-02T03:04:00.7600001Z   - Removing phpunit/php-invoker (6.0.0)
+2026-01-02T03:04:00.7800001Z   - Removing phpunit/php-file-iterator (6.0.2)
+2026-01-02T03:04:00.8000001Z   - Removing phpunit/php-code-coverage (12.5.11)
+2026-01-02T03:04:00.8200001Z   - Removing phar-io/version (3.2.1)
+2026-01-02T03:04:00.8400001Z   - Removing phar-io/manifest (2.0.4)
+2026-01-02T03:04:00.8600001Z   - Removing nikic/php-parser (v5.10.0)
+2026-01-02T03:04:00.8800001Z Generating optimized autoload files
+2026-01-02T03:04:00.9000001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.9200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.9400001Z ##[endgroup]
+2026-01-02T03:04:00.9600001Z -rw-r--r-- 1 runner runner 67K Dec 25 08:58 /home/runner/work/_temp/release.tgz

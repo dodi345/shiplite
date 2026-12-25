@@ -1,0 +1,3 @@
+# expect: {"rule":"package-too-large","values":{},"shows":"paket lebih dari 1 GB"}
+# facts: {"error":"paket lebih dari 1 GB"}
+paket lebih dari 1 GB

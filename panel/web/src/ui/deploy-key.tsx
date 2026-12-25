@@ -13,6 +13,8 @@ import { FormDialog } from "./form-dialog";
 export function RotateKeyDialog({
   app,
   bound = false,
+  title = `Buat kunci deployment baru untuk ${app}?`,
+  action = "Buat kunci baru",
   onKey,
   onBusy,
   onLost,
@@ -21,6 +23,8 @@ export function RotateKeyDialog({
   app: string;
   /** The server stores the new key at GitHub itself; nothing is shown. */
   bound?: boolean;
+  title?: string;
+  action?: string;
   onKey: (key: DeployKey) => void;
   onBusy?: (busy: boolean) => void;
   onLost?: () => void;
@@ -28,13 +32,13 @@ export function RotateKeyDialog({
 }) {
   return (
     <FormDialog
-      title={`Buat kunci deployment baru untuk ${app}?`}
+      title={title}
       text={
         bound
           ? "Kunci lama langsung tidak berlaku. Secret di GitHub diperbarui secara otomatis, jadi tidak ada yang perlu disalin."
           : "Kunci lama langsung tidak berlaku. Deployment akan gagal hingga DEPLOY_SSH_KEY di GitHub diperbarui."
       }
-      action="Buat kunci baru"
+      action={action}
       busyText={
         bound
           ? "Membuat kunci dan memperbarui secret di GitHub…"

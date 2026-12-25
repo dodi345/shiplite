@@ -116,11 +116,11 @@ describe("the active version can write to its data, whatever failed or was undon
           answer(what.endsWith("fails") ? 500 : 200);
           if (what === "restore") makeSharedParents(sys, app, shared[0] ?? "");
           else if (what === "back") await back();
-          else if (what === "back fails") await assert.rejects(back(), /tidak menjawab/, at);
+          else if (what === "back fails") await assert.rejects(back(), /menjawab HTTP 500/, at);
           else {
             const sent = go(pack(`echo '${JSON.stringify(binaryManifest("api", { shared }))}' > deploy.json`));
             if (what === "ok") await sent;
-            else await assert.rejects(sent, what === "fails" ? /tidak menjawab/ : /berada di dalam/, at);
+            else await assert.rejects(sent, what === "fails" ? /menjawab HTTP 500/ : /berada di dalam/, at);
           }
           if (what === "ok" || what === "back" || what === "back fails") active = shared;
           assert.deepEqual(JSON.parse(fs.readFileSync(path.join(app.current, "deploy.json"), "utf8")).shared, active, at);

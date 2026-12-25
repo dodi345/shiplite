@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { handleRequest, OPERATIONS } from "../lib/agent.js";
 import { ADMIN_OPERATIONS } from "../lib/agent-admin.js";
+import { callerWorkflow } from "../lib/app-admin.js";
 import { generateBackupKeys, HEADER_LENGTH } from "../lib/backup-crypto.js";
 import { objectKey, readBackupConfig, writeBackupConfig } from "../lib/backup.js";
 import { main } from "../lib/cli.js";
@@ -19,9 +20,11 @@ import { updateDatabases } from "../lib/databases.js";
 import { appComment, writeDnsConfig } from "../lib/dns.js";
 import { readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { PANEL_ENV_KEYS } from "../lib/envfile.js";
+import { updateFailures } from "../lib/failures.js";
 import { appPaths, createAppAccount, writeAppOrigin } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
+import { fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
 import { createTestEnv, fakeApt, fakeCloudflare, fakeSystem, holdLock, nodeManifest, withStreams } from "./helpers.js";
 
 const IP = "203.0.113.10";
@@ -104,7 +107,7 @@ function writeJob(id, over = {}) {
 describe("batas kedua socket", () => {
   it("socket lama menolak setiap operasi admin dengan 'operasi tidak dikenal'", async () => {
     addApp("words");
-    assert.equal(ADMIN_OPERATIONS.length, 57);
+    assert.equal(ADMIN_OPERATIONS.length, 59);
     assert.deepEqual(ADMIN_OPERATIONS.filter((op) => OPERATIONS.includes(op)), []);
     for (const op of ADMIN_OPERATIONS) {
       const request = { op, name: "words", values: { A: "1" }, type: "app-exec", args: { command: "ls" }, token: TOKEN };
@@ -1150,5 +1153,146 @@ describe("bin/shiplite-agent", () => {
     });
     assert.equal(read(marker), "uji");
     assert.deepEqual([result.code, result.signal, result.err], [0, null, ""]);
+  });
+});
+
+describe("explained failures and builds", () => {
+  /** The clock of fakeSystem: GitHub refuses a server whose clock is wrong. */
+  const NOW = fakeSystem().sys.now().getTime();
+  /** ISO, minutes after NOW. @param {number} minutes */
+  const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
+  const sys = () => ({ ...fakeSystem().sys, now: () => new Date(NOW) });
+  /** @param {string} id @param {number} minutes @param {object} [over] */
+  const failure = (id, minutes, over = {}) => ({
+    id, at: at(minutes), source: /** @type {const} */ ("server"), sha: "abcdef1234", title: "Ubah harga", branch: null, run: null, step: null,
+    rule: "ssh-key-refused", values: {}, evidence: [`baris ${id}`], count: 1, ...over,
+  });
+  const run = { id: 7, attempt: 1, url: "https://github.com/contoh/words/actions/runs/7" };
+  const build = { ...run, status: /** @type {const} */ ("failed"), sha: "abcdef1234", title: null, startedAt: at(1) };
+
+  /** App "words", registered at NOW, with these records. @param {ReturnType<typeof failure>[]} entries */
+  async function withFailures(entries) {
+    addApp("words");
+    const { registration } = appPaths(env.paths, "words");
+    fs.writeFileSync(registration, JSON.stringify({ ...JSON.parse(read(registration)), registered_at: at(0) }));
+    await updateFailures({ paths: env.paths, sys: sys() }, "words", () => ({ build, entries }));
+  }
+  /** Link "words" to a repository of a connected GitHub. */
+  async function linked() {
+    const github = fakeGithub({ now: () => new Date(NOW), installations: [fakeInstallation([fakeRepo(7, "contoh/words")])] });
+    const extra = { fetch: github.fetch };
+    const { state } = (await call({ op: "github-start", owner: null, returnUrl: "https://panel.example.com/github/callback" }, undefined, extra)).response.data;
+    assert.equal((await call({ op: "github-finish", code: github.newCode(), state }, undefined, extra)).response.ok, true);
+    writeAppOrigin(env.paths, "words", { repo: { id: 7, fullName: "contoh/words" } });
+    return github;
+  }
+
+  it("status has all of them, newest first; list and status have the open one without evidence", async () => {
+    await withFailures([failure("lama", 1), failure("baru", 2, { source: "github", run, step: "Build", branch: "main", count: 3 })]);
+    const status = (await call({ op: "status", name: "words" })).response.data;
+    assert.deepEqual(status.failures.map((/** @type {any} */ { id, evidence }) => [id, evidence]), [["baru", ["baris baru"]], ["lama", ["baris lama"]]]);
+    const { evidence: _, ...open } = status.failures[0];
+    assert.deepEqual(status.failure, open);
+    assert.deepEqual([open.known, open.count, open.commitTitle, open.run, open.action], [true, 3, "Ubah harga", run, { kind: "github-link", value: null, manager: false }]);
+    assert.deepEqual(status.build, build);
+    const [listed] = (await call({ op: "list" })).response.data;
+    assert.deepEqual([listed.failure, listed.build, "failures" in listed], [open, build, false]);
+  });
+
+  it("a version that works closes it: failure is null and the list of failures stays", async () => {
+    await withFailures([failure("lama", 1)]);
+    const { state } = appPaths(env.paths, "words");
+    const ok = { release: "r2", sha: "abcdef9", at: at(5), result: "ok" };
+    fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(read(state)), history: [ok] }));
+    const status = (await call({ op: "status", name: "words" })).response.data;
+    assert.deepEqual([status.failure, status.failures.length], [null, 1]);
+    assert.equal((await call({ op: "app-build", name: "words" })).response.data.failure, null);
+  });
+
+  it("an app without records: null, null and an empty list; also with a broken file", async () => {
+    addApp("words");
+    for (const text of [null, "{broken", "null"]) {
+      if (text !== null) fs.writeFileSync(appPaths(env.paths, "words").failures, text);
+      const status = (await call({ op: "status", name: "words" })).response.data;
+      assert.deepEqual([status.failure, status.build, status.failures], [null, null, []]);
+      assert.deepEqual((await call({ op: "app-build", name: "words" })).response, { ok: true, data: { build: null, failure: null, refused: false } });
+    }
+  });
+
+  it("app-build asks GitHub now, and answers with what is stored when that does not work", async () => {
+    await withFailures([failure("lama", 1)]);
+    const github = await linked();
+    github.requests.length = 0;
+    const known = { build, failure: (await call({ op: "status", name: "words" })).response.data.failures[0] };
+    const refuse = (/** @type {number} */ status) => /** @type {typeof fetch} */ (async () => Response.json({ message: "Bad credentials" }, { status }));
+    // refused: GitHub said no, so asking again soon makes no sense. Not when it could not be reached.
+    for (const [fetch, refused] of /** @type {const} */ ([[offline, false], [refuse(500), false], [refuse(401), true], [refuse(403), true], [refuse(429), true]])) {
+      const { response } = await call({ op: "app-build", name: "words" }, undefined, { fetch });
+      assert.deepEqual(response, { ok: true, data: { ...known, refused } });
+    }
+    // The run that is stored is not there any more, and has ended: nothing new.
+    assert.deepEqual((await call({ op: "app-build", name: "words" }, undefined, { fetch: github.fetch })).response, { ok: true, data: { ...known, refused: false } });
+    assert.ok(github.requests.some(({ path }) => path === "/repositories/7/actions/workflows/deploy.yml/runs"));
+  });
+
+  it("app-build with ask: false does not go to GitHub", async () => {
+    await withFailures([failure("lama", 1)]);
+    const github = await linked();
+    github.requests.length = 0;
+    const { data } = (await call({ op: "app-build", name: "words", ask: false }, undefined, { fetch: github.fetch })).response;
+    assert.deepEqual([data.build, data.failure.id, data.refused], [build, "lama", false]);
+    assert.deepEqual(github.requests, []);
+  });
+
+  it("app-build: a log that is not there yet is no refusal, so the explanation is not late", async () => {
+    await withFailures([]);
+    const github = await linked();
+    const contents = github.contents(7);
+    contents.push({ ".github/workflows/deploy.yml": callerWorkflow("main") });
+    const time = at(2);
+    contents.runs.push({ id: 9, html_url: "https://github.com/contoh/words/actions/runs/9", status: "completed", conclusion: "failure", event: "push", head_branch: "main", head_sha: contents.refs.get("main"), head_repository: { id: 7 }, run_started_at: time, updated_at: time });
+    contents.jobs[9] = [{ id: 90, name: "deploy", conclusion: "failure", steps: [] }];
+    const { data } = (await call({ op: "app-build", name: "words" }, undefined, { fetch: github.fetch })).response;
+    assert.ok(github.requests.some(({ path }) => path === "/repositories/7/actions/jobs/90/logs"));
+    assert.deepEqual([data.failure, data.refused], [null, false]);
+  });
+
+  it("app-build: the reason of an unexpected error is in the journal only", async () => {
+    await withFailures([]);
+    const github = await linked();
+    const contents = github.contents(7);
+    contents.push({ ".github/workflows/deploy.yml": callerWorkflow("main") });
+    const time = at(2);
+    contents.runs.push({ id: 9, html_url: "https://github.com/contoh/words/actions/runs/9", status: "in_progress", conclusion: null, event: "push", head_branch: "main", head_sha: contents.refs.get("main"), head_repository: { id: 7 }, run_started_at: time, updated_at: time });
+    // It cannot be written.
+    const { failures } = appPaths(env.paths, "words");
+    fs.rmSync(failures);
+    fs.mkdirSync(failures);
+    const { response, log } = await call({ op: "app-build", name: "words" }, undefined, { fetch: github.fetch });
+    assert.deepEqual(response, { ok: true, data: { build: null, failure: null, refused: false } });
+    assert.match(log, /^\[agent\] error app-build words: E/m);
+  });
+
+  it("app-build: an app that goes to another space meanwhile does not exist for the caller any more", async () => {
+    await withFailures([failure("lama", 1)]);
+    const github = await linked();
+    const { registration } = appPaths(env.paths, "words");
+    const moving = /** @type {typeof fetch} */ (async (input, init) => {
+      fs.writeFileSync(registration, JSON.stringify({ ...JSON.parse(read(registration)), space: "slain1" }));
+      return github.fetch(input, init);
+    });
+    const { response } = await call({ op: "app-build", name: "words", spaces: ["main"] }, undefined, { fetch: moving });
+    assert.deepEqual(response, { ok: false, code: "not-found", error: "aplikasi tidak ditemukan" });
+  });
+
+  it("builds-watch looks at all spaces with GitHub, and says what went wrong per space", async () => {
+    await withFailures([]);
+    assert.deepEqual((await call({ op: "builds-watch", spaces: "*" })).response, { ok: true, data: [] });
+    const github = await linked();
+    assert.deepEqual((await call({ op: "builds-watch", spaces: "*" }, undefined, { fetch: github.fetch })).response.data, [{ space: "main", problem: null }]);
+    const [{ space, problem }] = (await call({ op: "builds-watch", spaces: "*" })).response.data;
+    assert.equal(space, "main");
+    assert.equal(typeof problem, "string");
+    assert.deepEqual((await call({ op: "builds-watch", spaces: ["main"] })).response, { ok: false, error: "operasi ini hanya untuk pengelola server" });
   });
 });

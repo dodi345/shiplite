@@ -10,9 +10,9 @@ import { handleRequest } from "../lib/agent.js";
 import { maskSecrets } from "../lib/agent-admin.js";
 import { runNamedChecks } from "../lib/doctor.js";
 import { createGithub, GithubError } from "../lib/github.js";
-import { appName, disconnectGithub, finishGithub, githubStatus, listRepos, startGithub, withRepoToken } from "../lib/github-admin.js";
+import { appName, disconnectGithub, finishGithub, githubStatus, listRepos, startGithub, withInstallationToken, withRepoToken } from "../lib/github-admin.js";
 import { createAppAccount, writeAppOrigin } from "../lib/registry.js";
-import { answer, APP_PEM, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
+import { answer, APP_PEM, fakeGithub, fakeInstallation, fakeRepo, SIGNATURE } from "./fixtures/github.js";
 import { createTestEnv, fakeSystem, holdLock } from "./helpers.js";
 
 const RETURN_URL = "https://panel.example.com/github/callback";
@@ -545,7 +545,7 @@ describe("connection state", () => {
     }
   });
 
-  it("shiplite periksa shows the GitHub connection", async () => {
+  it("shiplite check shows the GitHub connection", async () => {
     const check = async () => (await runNamedChecks(ctx)).filter(({ name }) => name === "GitHub").map((c) => c.check);
     assert.deepEqual(await check(), [{ status: "skip", label: "GitHub tidak dihubungkan" }]);
     await connect();
@@ -621,6 +621,22 @@ describe("repositories and tokens", () => {
     for (const bad of [{}, null, { secrets: "admin" }]) await assert.rejects(withRepoToken(ctx, 7, /** @type {any} */ (bad), () => null), /izin token/);
   });
 
+  it("one token for all allowed repositories, with only the permissions asked for", async () => {
+    await connect();
+    const permissions = /** @type {const} */ ({ actions: "read", contents: "read", metadata: "read" });
+    await assert.rejects(withInstallationToken(ctx, permissions, () => assert.fail("tidak boleh dijalankan")), /belum dipasang/);
+    github.installations = [fakeInstallation([fakeRepo(7), fakeRepo(8)])];
+    github.requests.length = 0;
+    const names = await withInstallationToken(ctx, permissions, async (client) => {
+      const repos = [await client.request("GET", "/repositories/7"), await client.request("GET", "/repositories/8")];
+      return repos.map((repo) => repo.full_name);
+    });
+    assert.deepEqual(names, ["contoh/repo-7", "contoh/repo-8"]);
+    assert.deepEqual(github.requests.map((r) => r.path), ["/app/installations", "/app/installations/501/access_tokens", "/repositories/7", "/repositories/8"]);
+    assert.deepEqual(github.requests[1]?.body, { permissions });
+    for (const bad of [{}, null, { secrets: "admin" }]) await assert.rejects(withInstallationToken(ctx, /** @type {any} */ (bad), () => null), /izin token/);
+  });
+
   it("a token for another repository, or without a repository list, is not used", async () => {
     await connect();
     github.installations = [fakeInstallation([fakeRepo(7)])];
@@ -687,6 +703,227 @@ describe("API client", () => {
       assert.match(error.message, /<rahasia>$/);
       assert.ok(!inspect(error, { depth: 9, showHidden: true }).includes(code));
     }
+  });
+});
+
+describe("log of a job", () => {
+  const LIMIT = 512 * 1024;
+  const LOG = "/repositories/7/actions/jobs/70/logs";
+  /** A client with a token of the watcher. */
+  async function open() {
+    await connect();
+    github.installations = [fakeInstallation([fakeRepo(7)])];
+    return withInstallationToken(ctx, { actions: "read", contents: "read", metadata: "read" }, (client) => client);
+  }
+  /** GitHub sends the log request to this address. @param {string | null} location @param {number} [status] */
+  const redirectTo = (location, status = 302) => {
+    github.hook = (request) => (request.path.endsWith("/logs") ? new Response(null, { status, headers: location === null ? {} : { location } }) : undefined);
+  };
+  const GOOD = `https://productionresultssa7.blob.core.windows.net/x?sig=${SIGNATURE}`;
+
+  it("the redirect is followed with HEAD and then a range of the last 512 KB, without the token", async () => {
+    const client = await open();
+    const line = "2026-12-22T10:00:00.0000000Z baris log\n";
+    const long = line.repeat(Math.ceil((LIMIT * 1.5) / line.length));
+    for (const [text, start] of /** @type {[string, number][]} */ ([[long, long.length - LIMIT], [line, 0]])) {
+      github.contents(7).logs.set(70, Buffer.from(text));
+      github.downloads.length = 0;
+      assert.equal(await client.jobLog(LOG), text.slice(start));
+      assert.deepEqual(github.downloads.map((d) => [d.method, d.headers.get("range")]), [["HEAD", null], ["GET", `bytes=${start}-`]]);
+      for (const { headers } of github.downloads) {
+        assert.equal(headers.get("authorization"), null);
+        assert.equal(headers.get("accept-encoding"), "identity", "the size is that of the text itself");
+      }
+    }
+    github.contents(7).logs.set(70, Buffer.alloc(0));
+    github.downloads.length = 0;
+    assert.equal(await client.jobLog(LOG), "");
+    assert.equal(github.downloads.length, 1);
+  });
+
+  it("a redirect to any other address opens nothing", async () => {
+    const client = await open();
+    for (const location of [
+      "https://example.com/x",
+      "https://productionresultssa7.blob.core.windows.net.example.com/x",
+      "https://example.com/productionresultssa7.blob.core.windows.net",
+      "https://example.com#productionresultssa7.blob.core.windows.net",
+      "https://xproductionresultssa7.blob.core.windows.net/x",
+      "https://x.productionresultssa7.blob.core.windows.net/x",
+      "https://productionresultssa.blob.core.windows.net/x",
+      "https://productionresultssa7x.blob.core.windows.net/x",
+      "https://lain7.blob.core.windows.net/x",
+      "http://productionresultssa7.blob.core.windows.net/x",
+      "https://productionresultssa7.blob.core.windows.net:8443/x",
+      "https://a@productionresultssa7.blob.core.windows.net/x",
+      "https://a:b@productionresultssa7.blob.core.windows.net/x",
+      "https://:b@productionresultssa7.blob.core.windows.net/x",
+      "https://productionresultssa7.blob.core.windows.net@example.com/x",
+      "https://api.github.com/x",
+      "https://127.0.0.1/x",
+      "http://192.0.2.1/latest/meta-data",
+      "file:///etc/shadow",
+      "//productionresultssa7.blob.core.windows.net/x",
+      "/x",
+      "",
+      `https://productionresultssa7.blob.core.windows.net/${"a".repeat(9000)}`,
+      null,
+    ]) {
+      redirectTo(location);
+      assert.equal(await client.jobLog(LOG), null, String(location));
+      assert.deepEqual(github.downloads, [], String(location));
+    }
+    for (const status of [200, 301, 303, 307, 410, 451]) {
+      redirectTo(GOOD, status);
+      assert.equal(await client.jobLog(LOG), null, String(status));
+    }
+    github.hook = (request) => (request.path.endsWith("/logs") ? answer(200, GOOD) : undefined);
+    assert.equal(await client.jobLog(LOG), null, "an address in the body is no redirect");
+    assert.deepEqual(github.downloads, []);
+  });
+
+  it("a second redirect, a log that is gone, a strange size, or an answer above the limit gives no log", async () => {
+    const client = await open();
+    redirectTo(GOOD);
+    const size = (/** @type {string | null} */ length) => () => new Response(null, { status: 200, headers: length === null ? {} : { "content-length": length } });
+    const again = () => new Response(null, { status: 302, headers: { location: GOOD, "content-length": "5" } });
+    /** @type {[string, () => Response, (() => Response) | null][]} GET null = never sent */
+    const cases = [
+      ["HEAD redirected", again, null],
+      ["HEAD 410", () => new Response(null, { status: 410, headers: { "content-length": "5" } }), null],
+      ["no size", size(null), null],
+      ["size is no number", size("1e3"), null],
+      ["negative size", size("-1"), null],
+      ["GET redirected", size("5"), again],
+      ["GET 410", size("5"), () => new Response("x", { status: 410 })],
+      ["GET 403, the address has expired", size("5"), () => new Response("x", { status: 403 })],
+      ["the range is ignored and all is sent", size("5"), () => new Response("x".repeat(LIMIT + 1), { status: 200 })],
+      ["more than was asked for", size("5"), () => new Response("x".repeat(LIMIT + 1), { status: 206 })],
+    ];
+    for (const [label, head, get] of cases) {
+      github.downloads.length = 0;
+      github.storageHook = (method) => (method === "HEAD" ? head() : (get ?? assert.fail)());
+      assert.equal(await client.jobLog(LOG), null, label);
+      assert.deepEqual(github.downloads.map((d) => d.method), get === null ? ["HEAD"] : ["HEAD", "GET"], label);
+    }
+  });
+
+  it("an answer that never ends is cut off at the limit", async () => {
+    const client = await open();
+    redirectTo(GOOD);
+    let sent = 0;
+    let closed = false;
+    const endless = () => new ReadableStream({
+      pull: (controller) => { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); },
+      cancel: () => { closed = true; },
+    });
+    github.storageHook = (method) => (method === "HEAD" ? new Response(null, { status: 200, headers: { "content-length": "5" } }) : new Response(endless(), { status: 206 }));
+    assert.equal(await client.jobLog(LOG), null);
+    assert.ok(closed && sent < LIMIT * 2, String(sent));
+  });
+
+  it("trouble with the storage is an error that says so, without the address: the log can be there later", async () => {
+    const client = await open();
+    redirectTo(GOOD);
+    const head = () => new Response(null, { status: 200, headers: { "content-length": "5" } });
+    const cut = () => new Response(new ReadableStream({ pull: (controller) => controller.error(new TypeError(`terminated ${GOOD}`)) }), { status: 206 });
+    /** @type {[string, () => Response, string, number][]} */
+    const cases = [
+      ["500", () => new Response(null, { status: 500 }), "other", 500],
+      ["503", () => new Response(`sibuk ${GOOD}`, { status: 503 }), "other", 503],
+      ["429", () => new Response(null, { status: 429 }), "other", 429],
+      ["404", () => new Response(null, { status: 404 }), "not_found", 404],
+      ["unreachable", () => { throw new TypeError(`fetch failed ${GOOD}`); }, "network", 0],
+      ["timeout", () => { throw new DOMException(`timeout ${GOOD}`, "TimeoutError"); }, "network", 0],
+    ];
+    for (const [label, reply, code, status] of cases) {
+      for (const part of ["HEAD", "GET"]) {
+        github.storageHook = (method) => (method === part ? reply() : head());
+        const error = await failure(() => client.jobLog(LOG));
+        assert.ok(error instanceof GithubError, `${part} ${label}`);
+        assert.deepEqual([error.code, error.status], [code, status], `${part} ${label}`);
+        assert.match(error.message, /^(?:penyimpanan log|log build)/);
+        assert.ok(!inspect(error, { depth: 9, showHidden: true }).includes(SIGNATURE), `${part} ${label}`);
+      }
+    }
+    github.storageHook = (method) => (method === "HEAD" ? head() : cut());
+    const broken = await failure(() => client.jobLog(LOG));
+    assert.equal(broken.code, "network");
+    assert.ok(!inspect(broken, { depth: 9, showHidden: true }).includes(SIGNATURE));
+  });
+
+  it("the storage gets no more time than the API", async (t) => {
+    const client = await open();
+    github.contents(7).logs.set(70, Buffer.from("log"));
+    const timeouts = t.mock.method(AbortSignal, "timeout");
+    assert.equal(await client.jobLog(LOG), "log");
+    assert.deepEqual(timeouts.mock.calls.map((made) => made.arguments), [[15_000], [15_000]], "one for the API, one for the storage");
+  });
+
+  it("the API itself refusing, limiting or not answering is an error, not a missing log", async () => {
+    const client = await open();
+    for (const [reply, code] of /** @type {[() => Response, string][]} */ ([
+      [() => answer(401, { message: "Bad credentials" }), "unauthorized"],
+      [() => answer(429, { message: "x" }), "rate_limited"],
+      [() => { throw new TypeError("fetch failed"); }, "network"],
+      [() => answer(502, {}), "other"],
+      [() => answer(404, { message: "Not Found" }), "not_found"],
+      [() => answer(401, { message: "x" }, { date: new Date(clock - 20 * 60_000).toUTCString() }), "other"],
+    ])) {
+      github.hook = (request) => (request.path.endsWith("/logs") ? reply() : undefined);
+      assert.equal((await failure(() => client.jobLog(LOG))).code, code);
+    }
+  });
+
+  it("the API host itself may hold the log only when SHIPLITE_GITHUB_API replaces it", async () => {
+    const now = () => new Date(clock);
+    /** @type {{ url: string, auth: string | null }[]} */
+    let seen = [];
+    /** @param {string} location */
+    const read = (location, /** @type {string | undefined} */ apiUrl) => {
+      seen = [];
+      const spy = /** @type {any} */ (async (/** @type {string} */ url, /** @type {RequestInit} */ init) => {
+        seen.push({ url, auth: new Headers(init.headers).get("authorization") });
+        if (url.endsWith("/logs")) return new Response(null, { status: 302, headers: { location } });
+        return init.method === "HEAD" ? new Response(null, { status: 200, headers: { "content-length": "3" } }) : new Response("log", { status: 206 });
+      });
+      return createGithub({ fetch: spy, now, ...(apiUrl === undefined ? {} : { apiUrl }) }).installation("ghs_contoh").jobLog(LOG);
+    };
+    const fakeApi = "http://127.0.0.1:8080/api";
+    assert.equal(await read("http://127.0.0.1:8080/storage/70", fakeApi), "log");
+    assert.deepEqual(seen.map((s) => s.auth), ["Bearer ghs_contoh", null, null]);
+    assert.equal(await read(GOOD, fakeApi), "log");
+    for (const [location, apiUrl] of /** @type {[string, string | undefined][]} */ ([
+      ["http://127.0.0.1:8081/storage/70", fakeApi],
+      ["http://a@127.0.0.1:8080/storage/70", fakeApi],
+      ["http://127.0.0.1:8080/storage/70", undefined],
+      ["https://api.github.com/storage/70", undefined],
+    ])) {
+      assert.equal(await read(location, apiUrl), null, location);
+      assert.equal(seen.length, 1, location);
+    }
+  });
+
+  it("the signed address is in no error, log or journal", async () => {
+    const client = await open();
+    github.contents(7).logs.set(70, Buffer.from("log"));
+    /** @type {any[]} */
+    const results = [];
+    for (const hook of [
+      (/** @type {string} */ _method, /** @type {URL} */ url) => { throw new TypeError(`fetch failed: ${url.href}`); },
+      (/** @type {string} */ _method, /** @type {URL} */ url) => new Response(null, { status: 302, headers: { location: url.href } }),
+      (/** @type {string} */ method, /** @type {URL} */ url) => { if (method === "GET") throw new Error(url.href); return undefined; },
+    ]) {
+      github.storageHook = hook;
+      results.push(await client.jobLog(LOG).catch((error) => error));
+    }
+    assert.deepEqual(results.map((result) => result?.code ?? null), ["network", null, "network"]);
+    redirectTo(`https://example.com/?sig=${SIGNATURE}`);
+    results.push(await client.jobLog(LOG));
+    // Any other request that is redirected still fails, without the address.
+    github.hook = () => new Response(null, { status: 302, headers: { location: GOOD } });
+    results.push(await failure(() => client.request("GET", "/repositories/7")));
+    assert.ok(![...results.map((r) => inspect(r, { depth: 9, showHidden: true })), ...fake.logs, ...fake.calls].join("\n").includes(SIGNATURE));
   });
 });
 

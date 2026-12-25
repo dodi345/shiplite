@@ -3,7 +3,10 @@
 //
 // The App key, JWTs, tokens and one-time codes exist only in memory and in headers (the code: in the path), and are
 // masked in every error message. GitHub's answers are not trusted: size, type and shape are checked. Redirects are
-// never followed, and addresses from GitHub's answers (e.g. the next page) are never opened.
+// never followed, and addresses from GitHub's answers (e.g. the next page) are never opened. One exception, for the log
+// of a job (jobLog): GitHub keeps it in other storage and answers with a signed address. Only a host of that storage is
+// opened, once, without the token, and with a limit on time and size. Whoever has that address can read the log, so it
+// never appears in an error or a log.
 //
 // The API address can only be replaced through the SHIPLITE_GITHUB_API environment variable, for container tests with a
 // fake GitHub. Only root can set it, in the shiplite-admin@.service unit (systemctl edit) or in a root shell; its value
@@ -22,6 +25,10 @@ const MAX_DETAIL = 200;
 const JWT_BACKDATE_S = 60;
 const JWT_LIFETIME_S = 540;
 const PAGE_SIZE = 100;
+/** Only the end of a job's log is read: that is where a failure is. */
+export const MAX_LOG_BYTES = 512 * 1024;
+/** Where GitHub keeps logs (44 of 44 measured on 2026-12-25). The names of these accounts have at most 24 characters. */
+const LOG_HOST_RE = /^productionresultssa\d{1,5}\.blob\.core\.windows\.net$/;
 
 const UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu;
 /** PEM keys, GitHub tokens and JWTs that the caller does not know about. */
@@ -132,14 +139,14 @@ function retryText(headers, now) {
   return seconds > 0 && seconds <= 86_400 ? `coba lagi dalam ${Math.ceil(seconds / 60)} menit` : "coba lagi nanti";
 }
 
-/** @param {Response} res */
-async function readBody(res) {
+/** @param {Response} res @param {number} [max] */
+async function readBody(res, max = MAX_ANSWER_BYTES) {
   /** @type {Uint8Array[]} */
   const chunks = [];
   let size = 0;
   for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body ?? []))) {
     size += chunk.length;
-    if (size > MAX_ANSWER_BYTES) throw new GithubError("jawaban GitHub terlalu besar", "other", res.status);
+    if (size > max) throw new GithubError("jawaban GitHub terlalu besar", "other", res.status);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -155,6 +162,63 @@ function parseJson(text) {
 }
 
 /**
+ * The address of a log, if it may be opened: https on the default port of GitHub's log storage. The host of the API
+ * itself only when SHIPLITE_GITHUB_API replaced it, for the fake GitHub of the container tests.
+ * @param {string | null} location
+ * @param {string} base address of the API
+ * @returns {string | null}
+ */
+function logAddress(location, base) {
+  const url = location !== null && location.length <= 8192 ? URL.parse(location) : null;
+  if (url === null || url.username !== "" || url.password !== "") return null;
+  const storage = url.protocol === "https:" && url.port === "" && LOG_HOST_RE.test(url.hostname);
+  return storage || (base !== API_URL && url.origin === new URL(base).origin) ? url.href : null;
+}
+
+/**
+ * The last MAX_LOG_BYTES from the storage. A range counted from the end is not supported there, so the size comes first.
+ * @param {typeof fetch} fetchFn
+ * @param {string} address signed; from logAddress
+ * @returns {Promise<string | null>} null = it will not be there later either
+ * @throws {GithubError} it can be there later. Never with a message of fetch or of the storage: that could hold the address
+ */
+async function readLogEnd(fetchFn, address) {
+  /** @type {Response} */
+  let res;
+  /** Not found, or in trouble now; other answers are final. @param {number} status */
+  const checkLater = (status) => {
+    if (status === 404) throw new GithubError("log build belum tersedia di GitHub", "not_found", status);
+    if (status >= 500 || status === 429) throw new GithubError(`penyimpanan log GitHub sedang bermasalah (${status}); coba lagi nanti`, "other", status);
+  };
+  try {
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const send = (/** @type {string} */ method, /** @type {Record<string, string>} */ headers) =>
+      fetchFn(address, { method, headers: { "user-agent": "shiplite", "accept-encoding": "identity", ...headers }, redirect: "manual", signal });
+    const head = await send("HEAD", {});
+    checkLater(head.status);
+    const length = head.headers.get("content-length") ?? "";
+    if (head.status !== 200 || !/^\d{1,15}$/.test(length)) return null;
+    if (Number(length) === 0) return "";
+    res = await send("GET", { range: `bytes=${Math.max(0, Number(length) - MAX_LOG_BYTES)}-` });
+    if (res.status !== 206 && res.status !== 200) {
+      await res.body?.cancel();
+      checkLater(res.status);
+      return null;
+    }
+  } catch (error) {
+    if (error instanceof GithubError) throw error;
+    throw new GithubError("penyimpanan log GitHub tidak dapat dihubungi", "network");
+  }
+  try {
+    return await readBody(res, MAX_LOG_BYTES);
+  } catch (error) {
+    if (!(error instanceof GithubError)) throw new GithubError("penyimpanan log GitHub berhenti menjawab", "network");
+    if (error.code === "other") return null; // above the limit
+    throw error;
+  }
+}
+
+/**
  * @param {{ fetch?: typeof fetch, now: () => Date, apiUrl?: string }} deps
  */
 export function createGithub({ fetch: fetchFn = fetch, now, apiUrl = process.env[API_ENV] ?? API_URL }) {
@@ -163,12 +227,12 @@ export function createGithub({ fetch: fetchFn = fetch, now, apiUrl = process.env
   /**
    * @param {string} method
    * @param {string} path starts with "/", already encoded, no query
-   * @param {{ query?: Record<string, string>, body?: unknown, auth?: string, secrets?: string[] }} [opts]
-   *   auth: JWT or token; secrets: other secrets to mask in error messages
-   * @returns {Promise<any>} answer body; null = no body
+   * @param {{ query?: Record<string, string>, body?: unknown, auth?: string, secrets?: string[], redirect?: boolean }} [opts]
+   *   auth: JWT or token; secrets: other secrets to mask in error messages; redirect: the answer must be a redirect
+   * @returns {Promise<any>} answer body; null = no body. With `redirect`: the address GitHub names, null = none
    * @throws {GithubError}
    */
-  async function request(method, path, { query = {}, body, auth, secrets = [] } = {}) {
+  async function request(method, path, { query = {}, body, auth, secrets = [], redirect = false } = {}) {
     const url = URL.parse(`${base}${path}`);
     if (url === null || !/^\/(?!\/)[^?#]*$/.test(path) || url.href !== `${base}${path}`) throw new GithubError("path API GitHub tidak valid", "other");
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -199,6 +263,8 @@ export function createGithub({ fetch: fetchFn = fetch, now, apiUrl = process.env
       throw new GithubError(`GitHub tidak bisa dihubungi: ${safeText(reason, hidden)}`, "network");
     }
     const { status, headers } = res;
+    if (redirect && status === 302) return headers.get("location");
+    if (redirect && res.ok) throw unknownAnswer("pengalihan");
     const data = text === "" ? null : parseJson(text);
     if (res.ok) {
       if (data === undefined) throw new GithubError("jawaban GitHub tidak dapat dibaca", "other", status);
@@ -319,6 +385,26 @@ export function createGithub({ fetch: fetchFn = fetch, now, apiUrl = process.env
          * @param {{ query?: Record<string, string>, body?: unknown, secrets?: string[] }} [opts]
          */
         request: (method, path, opts = {}) => request(method, path, { ...opts, auth: token }),
+
+        /**
+         * The end of the log of one job.
+         * @param {string} path of the log, like the path of request
+         * @returns {Promise<string | null>} null = the log cannot be opened: deleted, or GitHub sends it from an unknown address
+         * @throws {GithubError} GitHub or its storage refuses, limits or cannot be reached now, or does not have the log
+         *   ("not_found"), which is also so just after the job ended
+         */
+        async jobLog(path) {
+          let location;
+          try {
+            location = await request("GET", path, { auth: token, redirect: true });
+          } catch (error) {
+            const isFinal = error instanceof GithubError && (error.code === "forbidden" || (error.code === "other" && error.status < 500 && error.status !== 401));
+            if (isFinal) return null; // 401 with this code: the clock of this server is wrong
+            throw error;
+          }
+          const address = logAddress(location, base);
+          return address === null ? null : readLogEnd(fetchFn, address);
+        },
 
         /** Number of allowed repositories. @returns {Promise<number>} */
         async countRepos() {

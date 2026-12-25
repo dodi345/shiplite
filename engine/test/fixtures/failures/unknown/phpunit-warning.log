@@ -1,0 +1,87 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --optimize-autoloader --no-interaction && vendor/bin/phpunit
+2026-01-02T03:04:00.2600001Z Installing dependencies from lock file (including require-dev)
+2026-01-02T03:04:00.2800001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3000001Z Package operations: 30 installs, 0 updates, 0 removals
+2026-01-02T03:04:00.3200001Z   - Downloading mikey179/vfsstream (v1.6.13)
+2026-01-02T03:04:00.3400001Z   - Downloading sebastian/version (4.0.1)
+2026-01-02T03:04:00.3600001Z   - Downloading sebastian/type (4.0.0)
+2026-01-02T03:04:00.3800001Z   - Downloading sebastian/recursion-context (5.0.2)
+2026-01-02T03:04:00.4000001Z   - Downloading sebastian/object-reflector (3.0.0)
+2026-01-02T03:04:00.4200001Z   - Downloading sebastian/object-enumerator (5.0.0)
+2026-01-02T03:04:00.4400001Z   - Downloading sebastian/global-state (6.0.2)
+2026-01-02T03:04:00.4600001Z   - Downloading sebastian/exporter (5.1.4)
+2026-01-02T03:04:00.4800001Z   - Downloading sebastian/environment (6.1.0)
+2026-01-02T03:04:00.5000001Z   - Downloading sebastian/diff (5.1.1)
+2026-01-02T03:04:00.5200001Z   - Downloading sebastian/comparator (5.0.5)
+2026-01-02T03:04:00.5400001Z   - Downloading sebastian/code-unit (2.0.0)
+2026-01-02T03:04:00.5600001Z   - Downloading sebastian/cli-parser (2.0.1)
+2026-01-02T03:04:00.5800001Z   - Downloading phpunit/php-timer (6.0.0)
+2026-01-02T03:04:00.6000001Z   - Downloading phpunit/php-text-template (3.0.1)
+2026-01-02T03:04:00.6200001Z   - Downloading phpunit/php-invoker (4.0.0)
+2026-01-02T03:04:00.6400001Z   - Downloading phpunit/php-file-iterator (4.1.0)
+2026-01-02T03:04:00.6600001Z   - Downloading sebastian/lines-of-code (2.0.2)
+2026-01-02T03:04:00.6800001Z   - Downloading sebastian/complexity (3.2.0)
+2026-01-02T03:04:00.7000001Z   - Downloading sebastian/code-unit-reverse-lookup (3.0.0)
+2026-01-02T03:04:00.7200001Z   - Downloading phpunit/php-code-coverage (10.1.16)
+2026-01-02T03:04:00.7400001Z   - Downloading phpunit/phpunit (10.5.67)
+2026-01-02T03:04:00.7600001Z   - Installing symfony/deprecation-contracts (v3.8.1): Extracting archive
+2026-01-02T03:04:00.7800001Z   - Installing psr/container (2.0.2): Extracting archive
+2026-01-02T03:04:00.8000001Z   - Installing fakerphp/faker (v1.24.1): Extracting archive
+2026-01-02T03:04:00.8200001Z   - Installing mikey179/vfsstream (v1.6.13): Extracting archive
+2026-01-02T03:04:00.8400001Z   - Installing sebastian/version (4.0.1): Extracting archive
+2026-01-02T03:04:00.8600001Z   - Installing sebastian/type (4.0.0): Extracting archive
+2026-01-02T03:04:00.8800001Z   - Installing sebastian/recursion-context (5.0.2): Extracting archive
+2026-01-02T03:04:00.9000001Z   - Installing sebastian/object-reflector (3.0.0): Extracting archive
+2026-01-02T03:04:00.9200001Z   - Installing sebastian/object-enumerator (5.0.0): Extracting archive
+2026-01-02T03:04:00.9400001Z   - Installing sebastian/global-state (6.0.2): Extracting archive
+2026-01-02T03:04:00.9600001Z   - Installing sebastian/exporter (5.1.4): Extracting archive
+2026-01-02T03:04:00.9800001Z   - Installing sebastian/environment (6.1.0): Extracting archive
+2026-01-02T03:04:01.0000001Z   - Installing sebastian/diff (5.1.1): Extracting archive
+2026-01-02T03:04:01.0200001Z   - Installing sebastian/comparator (5.0.5): Extracting archive
+2026-01-02T03:04:01.0400001Z   - Installing sebastian/code-unit (2.0.0): Extracting archive
+2026-01-02T03:04:01.0600001Z   - Installing sebastian/cli-parser (2.0.1): Extracting archive
+2026-01-02T03:04:01.0800001Z   - Installing phpunit/php-timer (6.0.0): Extracting archive
+2026-01-02T03:04:01.1000001Z   - Installing phpunit/php-text-template (3.0.1): Extracting archive
+2026-01-02T03:04:01.1200001Z   - Installing phpunit/php-invoker (4.0.0): Extracting archive
+2026-01-02T03:04:01.1400001Z   - Installing phpunit/php-file-iterator (4.1.0): Extracting archive
+2026-01-02T03:04:01.1600001Z   - Installing theseer/tokenizer (1.3.1): Extracting archive
+2026-01-02T03:04:01.1800001Z   - Installing nikic/php-parser (v5.10.0): Extracting archive
+2026-01-02T03:04:01.2000001Z   - Installing sebastian/lines-of-code (2.0.2): Extracting archive
+2026-01-02T03:04:01.2200001Z   - Installing sebastian/complexity (3.2.0): Extracting archive
+2026-01-02T03:04:01.2400001Z   - Installing sebastian/code-unit-reverse-lookup (3.0.0): Extracting archive
+2026-01-02T03:04:01.2600001Z   - Installing phpunit/php-code-coverage (10.1.16): Extracting archive
+2026-01-02T03:04:01.2800001Z   - Installing phar-io/version (3.2.1): Extracting archive
+2026-01-02T03:04:01.3000001Z   - Installing phar-io/manifest (2.0.4): Extracting archive
+2026-01-02T03:04:01.3200001Z   - Installing myclabs/deep-copy (1.14.0): Extracting archive
+2026-01-02T03:04:01.3400001Z   - Installing phpunit/phpunit (10.5.67): Extracting archive
+2026-01-02T03:04:01.3600001Z Generating optimized autoload files
+2026-01-02T03:04:01.3800001Z 26 packages you are using are looking for funding.
+2026-01-02T03:04:01.4000001Z Use the `composer fund` command to find out more!
+2026-01-02T03:04:01.4200001Z PHPUnit 10.5.67 by Sebastian Bergmann and contributors.
+2026-01-02T03:04:01.4400001Z 
+2026-01-02T03:04:01.4600001Z Runtime:       PHP 8.5.14
+2026-01-02T03:04:01.4800001Z Configuration: /home/runner/work/ci/ci/phpunit.dist.xml
+2026-01-02T03:04:01.5000001Z 
+2026-01-02T03:04:01.5200001Z .....                                                               5 / 5 (100%)
+2026-01-02T03:04:01.5400001Z 
+2026-01-02T03:04:01.5600001Z Time: 00:00.127, Memory: 14.00 MB
+2026-01-02T03:04:01.5800001Z 
+2026-01-02T03:04:01.6000001Z There was 1 PHPUnit test runner warning:
+2026-01-02T03:04:01.6200001Z 
+2026-01-02T03:04:01.6400001Z 1) No code coverage driver available
+2026-01-02T03:04:01.6600001Z 
+2026-01-02T03:04:01.6800001Z OK, but there were issues!
+2026-01-02T03:04:01.7000001Z Tests: 5, Assertions: 6, PHPUnit Warnings: 1.
+2026-01-02T03:04:01.7200001Z ##[error]Process completed with exit code 1.

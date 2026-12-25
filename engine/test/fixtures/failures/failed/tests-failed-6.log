@@ -1,0 +1,118 @@
+# expect: {"rule":"tests-failed","values":{"count":"1"},"shows":"1) HargaTest::testHarga"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --optimize-autoloader --no-interaction && vendor/bin/phpunit tests
+2026-01-02T03:04:00.2600001Z No composer.lock file present. Updating dependencies to latest instead of installing from lock file. See https://getcomposer.org/install for more information.
+2026-01-02T03:04:00.2800001Z Loading composer repositories with package information
+2026-01-02T03:04:00.3000001Z Updating dependencies
+2026-01-02T03:04:00.3200001Z Lock file operations: 25 installs, 0 updates, 0 removals
+2026-01-02T03:04:00.3400001Z   - Locking nette/utils (v4.1.6)
+2026-01-02T03:04:00.3600001Z   - Locking nikic/php-parser (v5.10.0)
+2026-01-02T03:04:00.3800001Z   - Locking phar-io/manifest (2.0.4)
+2026-01-02T03:04:00.4000001Z   - Locking phar-io/version (3.2.1)
+2026-01-02T03:04:00.4200001Z   - Locking phpunit/php-code-coverage (12.5.11)
+2026-01-02T03:04:00.4400001Z   - Locking phpunit/php-file-iterator (6.0.2)
+2026-01-02T03:04:00.4600001Z   - Locking phpunit/php-invoker (6.0.0)
+2026-01-02T03:04:00.4800001Z   - Locking phpunit/php-text-template (5.0.1)
+2026-01-02T03:04:00.5000001Z   - Locking phpunit/php-timer (8.0.0)
+2026-01-02T03:04:00.5200001Z   - Locking phpunit/phpunit (12.5.50)
+2026-01-02T03:04:00.5400001Z   - Locking sebastian/cli-parser (4.2.1)
+2026-01-02T03:04:00.5600001Z   - Locking sebastian/comparator (7.1.9)
+2026-01-02T03:04:00.5800001Z   - Locking sebastian/complexity (5.0.1)
+2026-01-02T03:04:00.6000001Z   - Locking sebastian/diff (7.0.2)
+2026-01-02T03:04:00.6200001Z   - Locking sebastian/environment (8.1.2)
+2026-01-02T03:04:00.6400001Z   - Locking sebastian/exporter (7.0.3)
+2026-01-02T03:04:00.6600001Z   - Locking sebastian/global-state (8.0.4)
+2026-01-02T03:04:00.6800001Z   - Locking sebastian/lines-of-code (4.0.1)
+2026-01-02T03:04:00.7000001Z   - Locking sebastian/object-enumerator (7.0.0)
+2026-01-02T03:04:00.7200001Z   - Locking sebastian/object-reflector (5.0.0)
+2026-01-02T03:04:00.7400001Z   - Locking sebastian/recursion-context (7.0.1)
+2026-01-02T03:04:00.7600001Z   - Locking sebastian/type (6.0.4)
+2026-01-02T03:04:00.7800001Z   - Locking sebastian/version (6.0.2)
+2026-01-02T03:04:00.8000001Z   - Locking staabm/side-effects-detector (1.0.6)
+2026-01-02T03:04:00.8200001Z   - Locking theseer/tokenizer (2.0.1)
+2026-01-02T03:04:00.8400001Z Writing lock file
+2026-01-02T03:04:00.8600001Z Installing dependencies from lock file (including require-dev)
+2026-01-02T03:04:00.8800001Z Package operations: 25 installs, 0 updates, 0 removals
+2026-01-02T03:04:00.9000001Z   - Downloading nette/utils (v4.1.6)
+2026-01-02T03:04:00.9200001Z   - Downloading staabm/side-effects-detector (1.0.6)
+2026-01-02T03:04:00.9400001Z   - Downloading sebastian/version (6.0.2)
+2026-01-02T03:04:00.9600001Z   - Downloading sebastian/type (6.0.4)
+2026-01-02T03:04:00.9800001Z   - Downloading sebastian/recursion-context (7.0.1)
+2026-01-02T03:04:01.0000001Z   - Downloading sebastian/object-reflector (5.0.0)
+2026-01-02T03:04:01.0200001Z   - Downloading sebastian/object-enumerator (7.0.0)
+2026-01-02T03:04:01.0400001Z   - Downloading sebastian/global-state (8.0.4)
+2026-01-02T03:04:01.0600001Z   - Downloading sebastian/exporter (7.0.3)
+2026-01-02T03:04:01.0800001Z   - Downloading sebastian/environment (8.1.2)
+2026-01-02T03:04:01.1000001Z   - Downloading sebastian/diff (7.0.2)
+2026-01-02T03:04:01.1200001Z   - Downloading sebastian/comparator (7.1.9)
+2026-01-02T03:04:01.1400001Z   - Downloading sebastian/cli-parser (4.2.1)
+2026-01-02T03:04:01.1600001Z   - Downloading phpunit/php-timer (8.0.0)
+2026-01-02T03:04:01.1800001Z   - Downloading phpunit/php-text-template (5.0.1)
+2026-01-02T03:04:01.2000001Z   - Downloading phpunit/php-invoker (6.0.0)
+2026-01-02T03:04:01.2200001Z   - Downloading phpunit/php-file-iterator (6.0.2)
+2026-01-02T03:04:01.2400001Z   - Downloading theseer/tokenizer (2.0.1)
+2026-01-02T03:04:01.2600001Z   - Downloading nikic/php-parser (v5.10.0)
+2026-01-02T03:04:01.2800001Z   - Downloading sebastian/lines-of-code (4.0.1)
+2026-01-02T03:04:01.3000001Z   - Downloading sebastian/complexity (5.0.1)
+2026-01-02T03:04:01.3200001Z   - Downloading phpunit/php-code-coverage (12.5.11)
+2026-01-02T03:04:01.3400001Z   - Downloading phar-io/version (3.2.1)
+2026-01-02T03:04:01.3600001Z   - Downloading phar-io/manifest (2.0.4)
+2026-01-02T03:04:01.3800001Z   - Downloading phpunit/phpunit (12.5.50)
+2026-01-02T03:04:01.4000001Z   - Installing nette/utils (v4.1.6): Extracting archive
+2026-01-02T03:04:01.4200001Z   - Installing staabm/side-effects-detector (1.0.6): Extracting archive
+2026-01-02T03:04:01.4400001Z   - Installing sebastian/version (6.0.2): Extracting archive
+2026-01-02T03:04:01.4600001Z   - Installing sebastian/type (6.0.4): Extracting archive
+2026-01-02T03:04:01.4800001Z   - Installing sebastian/recursion-context (7.0.1): Extracting archive
+2026-01-02T03:04:01.5000001Z   - Installing sebastian/object-reflector (5.0.0): Extracting archive
+2026-01-02T03:04:01.5200001Z   - Installing sebastian/object-enumerator (7.0.0): Extracting archive
+2026-01-02T03:04:01.5400001Z   - Installing sebastian/global-state (8.0.4): Extracting archive
+2026-01-02T03:04:01.5600001Z   - Installing sebastian/exporter (7.0.3): Extracting archive
+2026-01-02T03:04:01.5800001Z   - Installing sebastian/environment (8.1.2): Extracting archive
+2026-01-02T03:04:01.6000001Z   - Installing sebastian/diff (7.0.2): Extracting archive
+2026-01-02T03:04:01.6200001Z   - Installing sebastian/comparator (7.1.9): Extracting archive
+2026-01-02T03:04:01.6400001Z   - Installing sebastian/cli-parser (4.2.1): Extracting archive
+2026-01-02T03:04:01.6600001Z   - Installing phpunit/php-timer (8.0.0): Extracting archive
+2026-01-02T03:04:01.6800001Z   - Installing phpunit/php-text-template (5.0.1): Extracting archive
+2026-01-02T03:04:01.7000001Z   - Installing phpunit/php-invoker (6.0.0): Extracting archive
+2026-01-02T03:04:01.7200001Z   - Installing phpunit/php-file-iterator (6.0.2): Extracting archive
+2026-01-02T03:04:01.7400001Z   - Installing theseer/tokenizer (2.0.1): Extracting archive
+2026-01-02T03:04:01.7600001Z   - Installing nikic/php-parser (v5.10.0): Extracting archive
+2026-01-02T03:04:01.7800001Z   - Installing sebastian/lines-of-code (4.0.1): Extracting archive
+2026-01-02T03:04:01.8000001Z   - Installing sebastian/complexity (5.0.1): Extracting archive
+2026-01-02T03:04:01.8200001Z   - Installing phpunit/php-code-coverage (12.5.11): Extracting archive
+2026-01-02T03:04:01.8400001Z   - Installing phar-io/version (3.2.1): Extracting archive
+2026-01-02T03:04:01.8600001Z   - Installing phar-io/manifest (2.0.4): Extracting archive
+2026-01-02T03:04:01.8800001Z   - Installing phpunit/phpunit (12.5.50): Extracting archive
+2026-01-02T03:04:01.9000001Z 4 package suggestions were added by new dependencies, use `composer suggest` to see details.
+2026-01-02T03:04:01.9200001Z Generating optimized autoload files
+2026-01-02T03:04:01.9400001Z 22 packages you are using are looking for funding.
+2026-01-02T03:04:01.9600001Z Use the `composer fund` command to find out more!
+2026-01-02T03:04:01.9800001Z PHPUnit 12.5.50 by Sebastian Bergmann and contributors.
+2026-01-02T03:04:02.0000001Z 
+2026-01-02T03:04:02.0200001Z Runtime:       PHP 8.6.1
+2026-01-02T03:04:02.0400001Z 
+2026-01-02T03:04:02.0600001Z F.                                                                  2 / 2 (100%)
+2026-01-02T03:04:02.0800001Z 
+2026-01-02T03:04:02.1000001Z Time: 00:00.001, Memory: 14.00 MB
+2026-01-02T03:04:02.1200001Z 
+2026-01-02T03:04:02.1400001Z There was 1 failure:
+2026-01-02T03:04:02.1600001Z 
+2026-01-02T03:04:02.1800001Z 1) HargaTest::testHarga
+2026-01-02T03:04:02.2000001Z Failed asserting that 2 is identical to 3.
+2026-01-02T03:04:02.2200001Z 
+2026-01-02T03:04:02.2400001Z /home/runner/work/toko/toko/tests/HargaTest.php:1
+2026-01-02T03:04:02.2600001Z 
+2026-01-02T03:04:02.2800001Z FAILURES!
+2026-01-02T03:04:02.3000001Z Tests: 2, Assertions: 2, Failures: 1.
+2026-01-02T03:04:02.3200001Z ##[error]Process completed with exit code 1.

@@ -1,0 +1,20 @@
+# expect: {"rule":"package-path-missing","values":{"path":"dist"},"shows":"##[error]path \"dist\" di package tidak ada setelah build"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.0200001Z [36;1mmapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')[0m
+2026-01-02T03:04:00.0400001Z [36;1mfor p in "${PATHS[@]}"; do[0m
+2026-01-02T03:04:00.0600001Z [36;1m  [ -e "$p" ] || { echo "::error::path \"$p\" di package tidak ada setelah build"; exit 1; }[0m
+2026-01-02T03:04:00.0800001Z [36;1mdone[0m
+2026-01-02T03:04:00.1000001Z [36;1m# Judul commit untuk riwayat di panel. Teks tak tepercaya: hanya lewat berkas. Server memotong lagi.[0m
+2026-01-02T03:04:00.1200001Z [36;1mmkdir -p "$RUNNER_TEMP/meta"[0m
+2026-01-02T03:04:00.1400001Z [36;1m# Situs statis atau app php yang menyajikan akar paket: berkas dikosongkan, karena server 0.3 akan menyajikannya publik.[0m
+2026-01-02T03:04:00.1600001Z [36;1mif node -e 'const m = JSON.parse(require("fs").readFileSync("deploy.json", "utf8")); const root = m.type === "static" ? m.root ?? "." : m.type === "php" ? m.root : null; process.exit(root != null && String(root).split("/").every((s) => s === "" || s === ".") ? 1 : 0)'; then[0m
+2026-01-02T03:04:00.1800001Z [36;1m  git log -1 --format=%s 2>/dev/null | cut -c1-480 > "$RUNNER_TEMP/meta/.shiplite-commit" || true[0m
+2026-01-02T03:04:00.2000001Z [36;1melse[0m
+2026-01-02T03:04:00.2200001Z [36;1m  : > "$RUNNER_TEMP/meta/.shiplite-commit"[0m
+2026-01-02T03:04:00.2400001Z [36;1mfi[0m
+2026-01-02T03:04:00.2600001Z [36;1mtar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}" -C "$RUNNER_TEMP/meta" .shiplite-commit[0m
+2026-01-02T03:04:00.2800001Z [36;1mls -lh "$RUNNER_TEMP/release.tgz"[0m
+2026-01-02T03:04:00.3000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3200001Z ##[endgroup]
+2026-01-02T03:04:00.3400001Z ##[error]path "dist" di package tidak ada setelah build
+2026-01-02T03:04:00.3600001Z ##[error]Process completed with exit code 1.

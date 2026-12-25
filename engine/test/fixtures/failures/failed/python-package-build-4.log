@@ -1,0 +1,162 @@
+# expect: {"rule":"python-package-build","values":{"package":"python-ldap"},"shows":"      Modules/common.h:9:10: fatal error: Python.h: No such file or directory"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pip install --target vendor -r requirements.txt
+2026-01-02T03:04:00.2600001Z Collecting blinker==1.9.0 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.2800001Z   Using cached blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+2026-01-02T03:04:00.3000001Z Collecting click==8.5.1 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.3200001Z   Using cached click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+2026-01-02T03:04:00.3400001Z Collecting Flask==3.1.3 (from -r requirements.txt (line 3))
+2026-01-02T03:04:00.3600001Z   Using cached flask-3.1.3-py3-none-any.whl.metadata (3.2 kB)
+2026-01-02T03:04:00.3800001Z Collecting itsdangerous==2.2.0 (from -r requirements.txt (line 4))
+2026-01-02T03:04:00.4000001Z   Using cached itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+2026-01-02T03:04:00.4200001Z Collecting Jinja2==3.1.6 (from -r requirements.txt (line 5))
+2026-01-02T03:04:00.4400001Z   Using cached jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+2026-01-02T03:04:00.4600001Z Collecting MarkupSafe==3.0.4 (from -r requirements.txt (line 6))
+2026-01-02T03:04:00.4800001Z   Using cached markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+2026-01-02T03:04:00.5000001Z Collecting Werkzeug==3.1.9 (from -r requirements.txt (line 7))
+2026-01-02T03:04:00.5200001Z   Using cached werkzeug-3.1.9-py3-none-any.whl.metadata (4.1 kB)
+2026-01-02T03:04:00.5400001Z Collecting python-ldap==3.4.4 (from -r requirements.txt (line 8))
+2026-01-02T03:04:00.5600001Z   Downloading python-ldap-3.4.4.tar.gz (377 kB)
+2026-01-02T03:04:00.5800001Z      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 377.9/377.9 kB 435.4 kB/s eta 0:00:00
+2026-01-02T03:04:00.6000001Z   Installing build dependencies: started
+2026-01-02T03:04:00.6200001Z   Installing build dependencies: finished with status 'done'
+2026-01-02T03:04:00.6400001Z   Getting requirements to build wheel: started
+2026-01-02T03:04:00.6600001Z   Getting requirements to build wheel: finished with status 'done'
+2026-01-02T03:04:00.6800001Z   Preparing metadata (pyproject.toml): started
+2026-01-02T03:04:00.7000001Z   Preparing metadata (pyproject.toml): finished with status 'done'
+2026-01-02T03:04:00.7200001Z Collecting pyasn1>=0.3.7 (from python-ldap==3.4.4->-r requirements.txt (line 8))
+2026-01-02T03:04:00.7400001Z   Downloading pyasn1-0.6.5-py3-none-any.whl.metadata (8.4 kB)
+2026-01-02T03:04:00.7600001Z Collecting pyasn1_modules>=0.1.5 (from python-ldap==3.4.4->-r requirements.txt (line 8))
+2026-01-02T03:04:00.7800001Z   Downloading pyasn1_modules-0.4.2-py3-none-any.whl.metadata (3.5 kB)
+2026-01-02T03:04:00.8000001Z Using cached blinker-1.9.0-py3-none-any.whl (8.5 kB)
+2026-01-02T03:04:00.8200001Z Using cached click-8.5.1-py3-none-any.whl (126 kB)
+2026-01-02T03:04:00.8400001Z Using cached flask-3.1.3-py3-none-any.whl (103 kB)
+2026-01-02T03:04:00.8600001Z Using cached itsdangerous-2.2.0-py3-none-any.whl (16 kB)
+2026-01-02T03:04:00.8800001Z Using cached jinja2-3.1.6-py3-none-any.whl (134 kB)
+2026-01-02T03:04:00.9000001Z Using cached markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (22 kB)
+2026-01-02T03:04:00.9200001Z Using cached werkzeug-3.1.9-py3-none-any.whl (228 kB)
+2026-01-02T03:04:00.9400001Z Downloading pyasn1-0.6.5-py3-none-any.whl (84 kB)
+2026-01-02T03:04:00.9600001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 84.8/84.8 kB 1.1 MB/s eta 0:00:00
+2026-01-02T03:04:00.9800001Z Downloading pyasn1_modules-0.4.2-py3-none-any.whl (181 kB)
+2026-01-02T03:04:01.0000001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 181.3/181.3 kB 610.2 kB/s eta 0:00:00
+2026-01-02T03:04:01.0200001Z Building wheels for collected packages: python-ldap
+2026-01-02T03:04:01.0400001Z   Building wheel for python-ldap (pyproject.toml): started
+2026-01-02T03:04:01.0600001Z   Building wheel for python-ldap (pyproject.toml): finished with status 'error'
+2026-01-02T03:04:01.0800001Z   error: subprocess-exited-with-error
+2026-01-02T03:04:01.1000001Z   
+2026-01-02T03:04:01.1200001Z   × Building wheel for python-ldap (pyproject.toml) did not run successfully.
+2026-01-02T03:04:01.1400001Z   │ exit code: 1
+2026-01-02T03:04:01.1600001Z   ╰─> [95 lines of output]
+2026-01-02T03:04:01.1800001Z       /tmp/pip-build-env-46ensbjs/overlay/local/lib/python3.12/dist-packages/setuptools/_distutils/dist.py:318: UserWarning: Unknown distribution option: 'test_suite'
+2026-01-02T03:04:01.2000001Z         warnings.warn(msg)
+2026-01-02T03:04:01.2200001Z       /tmp/pip-build-env-46ensbjs/overlay/local/lib/python3.12/dist-packages/setuptools/dist.py:765: SetuptoolsDeprecationWarning: License classifiers are deprecated.
+2026-01-02T03:04:01.2400001Z       !!
+2026-01-02T03:04:01.2600001Z       
+2026-01-02T03:04:01.2800001Z               ********************************************************************************
+2026-01-02T03:04:01.3000001Z               Please consider removing the following classifiers in favor of a SPDX license expression:
+2026-01-02T03:04:01.3200001Z       
+2026-01-02T03:04:01.3400001Z               License :: OSI Approved :: Python Software Foundation License
+2026-01-02T03:04:01.3600001Z       
+2026-01-02T03:04:01.3800001Z               See https://packaging.python.org/en/latest/guides/writing-pyproject-toml/#license for details.
+2026-01-02T03:04:01.4000001Z               ********************************************************************************
+2026-01-02T03:04:01.4200001Z       
+2026-01-02T03:04:01.4400001Z       !!
+2026-01-02T03:04:01.4600001Z         self._finalize_license_expression()
+2026-01-02T03:04:01.4800001Z       running bdist_wheel
+2026-01-02T03:04:01.5000001Z       running build
+2026-01-02T03:04:01.5200001Z       running build_py
+2026-01-02T03:04:01.5400001Z       creating build/lib.linux-x86_64-cpython-312
+2026-01-02T03:04:01.5600001Z       copying Lib/ldapurl.py -> build/lib.linux-x86_64-cpython-312
+2026-01-02T03:04:01.5800001Z       copying Lib/ldif.py -> build/lib.linux-x86_64-cpython-312
+2026-01-02T03:04:01.6000001Z       creating build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.6200001Z       copying Lib/ldap/__init__.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.6400001Z       copying Lib/ldap/pkginfo.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.6600001Z       copying Lib/ldap/compat.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.6800001Z       copying Lib/ldap/syncrepl.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.7000001Z       copying Lib/ldap/dn.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.7200001Z       copying Lib/ldap/async.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.7400001Z       copying Lib/ldap/asyncsearch.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.7600001Z       copying Lib/ldap/sasl.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.7800001Z       copying Lib/ldap/functions.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.8000001Z       copying Lib/ldap/ldapobject.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.8200001Z       copying Lib/ldap/modlist.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.8400001Z       copying Lib/ldap/resiter.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.8600001Z       copying Lib/ldap/filter.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.8800001Z       copying Lib/ldap/cidict.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.9000001Z       copying Lib/ldap/constants.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.9200001Z       copying Lib/ldap/logger.py -> build/lib.linux-x86_64-cpython-312/ldap
+2026-01-02T03:04:01.9400001Z       creating build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:01.9600001Z       copying Lib/ldap/controls/__init__.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:01.9800001Z       copying Lib/ldap/controls/openldap.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.0000001Z       copying Lib/ldap/controls/ppolicy.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.0200001Z       copying Lib/ldap/controls/deref.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.0400001Z       copying Lib/ldap/controls/sessiontrack.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.0600001Z       copying Lib/ldap/controls/pwdpolicy.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.0800001Z       copying Lib/ldap/controls/psearch.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.1000001Z       copying Lib/ldap/controls/vlv.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.1200001Z       copying Lib/ldap/controls/sss.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.1400001Z       copying Lib/ldap/controls/libldap.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.1600001Z       copying Lib/ldap/controls/readentry.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.1800001Z       copying Lib/ldap/controls/pagedresults.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.2000001Z       copying Lib/ldap/controls/simple.py -> build/lib.linux-x86_64-cpython-312/ldap/controls
+2026-01-02T03:04:02.2200001Z       creating build/lib.linux-x86_64-cpython-312/ldap/extop
+2026-01-02T03:04:02.2400001Z       copying Lib/ldap/extop/__init__.py -> build/lib.linux-x86_64-cpython-312/ldap/extop
+2026-01-02T03:04:02.2600001Z       copying Lib/ldap/extop/passwd.py -> build/lib.linux-x86_64-cpython-312/ldap/extop
+2026-01-02T03:04:02.2800001Z       copying Lib/ldap/extop/dds.py -> build/lib.linux-x86_64-cpython-312/ldap/extop
+2026-01-02T03:04:02.3000001Z       creating build/lib.linux-x86_64-cpython-312/ldap/schema
+2026-01-02T03:04:02.3200001Z       copying Lib/ldap/schema/__init__.py -> build/lib.linux-x86_64-cpython-312/ldap/schema
+2026-01-02T03:04:02.3400001Z       copying Lib/ldap/schema/subentry.py -> build/lib.linux-x86_64-cpython-312/ldap/schema
+2026-01-02T03:04:02.3600001Z       copying Lib/ldap/schema/models.py -> build/lib.linux-x86_64-cpython-312/ldap/schema
+2026-01-02T03:04:02.3800001Z       copying Lib/ldap/schema/tokenizer.py -> build/lib.linux-x86_64-cpython-312/ldap/schema
+2026-01-02T03:04:02.4000001Z       creating build/lib.linux-x86_64-cpython-312/slapdtest
+2026-01-02T03:04:02.4200001Z       copying Lib/slapdtest/__init__.py -> build/lib.linux-x86_64-cpython-312/slapdtest
+2026-01-02T03:04:02.4400001Z       copying Lib/slapdtest/_slapdtest.py -> build/lib.linux-x86_64-cpython-312/slapdtest
+2026-01-02T03:04:02.4600001Z       running egg_info
+2026-01-02T03:04:02.4800001Z       writing Lib/python_ldap.egg-info/PKG-INFO
+2026-01-02T03:04:02.5000001Z       writing dependency_links to Lib/python_ldap.egg-info/dependency_links.txt
+2026-01-02T03:04:02.5200001Z       writing requirements to Lib/python_ldap.egg-info/requires.txt
+2026-01-02T03:04:02.5400001Z       writing top-level names to Lib/python_ldap.egg-info/top_level.txt
+2026-01-02T03:04:02.5600001Z       reading manifest file 'Lib/python_ldap.egg-info/SOURCES.txt'
+2026-01-02T03:04:02.5800001Z       reading manifest template 'MANIFEST.in'
+2026-01-02T03:04:02.6000001Z       no previously-included directories found matching 'Doc/.build'
+2026-01-02T03:04:02.6200001Z       adding license file 'LICENCE'
+2026-01-02T03:04:02.6400001Z       writing manifest file 'Lib/python_ldap.egg-info/SOURCES.txt'
+2026-01-02T03:04:02.6600001Z       creating build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.6800001Z       copying Lib/slapdtest/certs/README -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.7000001Z       copying Lib/slapdtest/certs/ca.conf -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.7200001Z       copying Lib/slapdtest/certs/ca.pem -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.7400001Z       copying Lib/slapdtest/certs/client.conf -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.7600001Z       copying Lib/slapdtest/certs/client.key -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.7800001Z       copying Lib/slapdtest/certs/client.pem -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.8000001Z       copying Lib/slapdtest/certs/gencerts.sh -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.8200001Z       copying Lib/slapdtest/certs/gennssdb.sh -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.8400001Z       copying Lib/slapdtest/certs/server.conf -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.8600001Z       copying Lib/slapdtest/certs/server.key -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.8800001Z       copying Lib/slapdtest/certs/server.pem -> build/lib.linux-x86_64-cpython-312/slapdtest/certs
+2026-01-02T03:04:02.9000001Z       running build_ext
+2026-01-02T03:04:02.9200001Z       building '_ldap' extension
+2026-01-02T03:04:02.9400001Z       x86_64-linux-gnu-gcc -fno-strict-overflow -Wsign-compare -DNDEBUG -g -O2 -Wall -fPIC -DHAVE_SASL -DHAVE_TLS -DLDAPMODULE_VERSION=3.4.4 "-DLDAPMODULE_AUTHOR=python-ldap project" "-DLDAPMODULE_LICENSE=Python style" -IModules -I/usr/include/python3.12 -c Modules/LDAPObject.c -o build/temp.linux-x86_64-cpython-312/Modules/LDAPObject.o
+2026-01-02T03:04:02.9600001Z       In file included from Modules/LDAPObject.c:3:
+2026-01-02T03:04:02.9800001Z       Modules/common.h:9:10: fatal error: Python.h: No such file or directory
+2026-01-02T03:04:03.0000001Z           9 | #include "Python.h"
+2026-01-02T03:04:03.0200001Z             |          ^~~~~~~~~~
+2026-01-02T03:04:03.0400001Z       compilation terminated.
+2026-01-02T03:04:03.0600001Z       error: Command '['x86_64-linux-gnu-gcc', '-fno-strict-overflow', '-Wsign-compare', '-DNDEBUG', '-g', '-O2', '-Wall', '-fPIC', '-DHAVE_SASL', '-DHAVE_TLS', '-DLDAPMODULE_VERSION=3.4.4', '-DLDAPMODULE_AUTHOR=python-ldap project', '-DLDAPMODULE_LICENSE=Python style', '-IModules', '-I/usr/include/python3.12', '-c', 'Modules/LDAPObject.c', '-o', 'build/temp.linux-x86_64-cpython-312/Modules/LDAPObject.o']' returned non-zero exit status 1.
+2026-01-02T03:04:03.0800001Z       [end of output]
+2026-01-02T03:04:03.1000001Z   
+2026-01-02T03:04:03.1200001Z   note: This error originates from a subprocess, and is likely not a problem with pip.
+2026-01-02T03:04:03.1400001Z   ERROR: Failed building wheel for python-ldap
+2026-01-02T03:04:03.1600001Z Failed to build python-ldap
+2026-01-02T03:04:03.1800001Z ERROR: Could not build wheels for python-ldap, which is required to install pyproject.toml-based projects
+2026-01-02T03:04:03.2000001Z ##[error]Process completed with exit code 1.

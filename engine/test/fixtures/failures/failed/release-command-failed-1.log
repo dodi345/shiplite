@@ -1,0 +1,9 @@
+# expect: {"rule":"release-command-failed","values":{"command":"node siapkan.js","code":"1"},"shows":"[release] Error: berkas katalog.csv kosong"}
+# facts: {"port":4101,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092329-a1b2c3d00000 (node, tanpa domain)
+[release] $ node siapkan.js
+[release] Menyiapkan indeks pencarian
+[release] Error: berkas katalog.csv kosong
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

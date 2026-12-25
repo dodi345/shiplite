@@ -1,0 +1,26 @@
+# expect: {"rule":"database-refused","values":{"port":"5432","database":"PostgreSQL"},"shows":"Error: connect ECONNREFUSED 127.0.0.1:5432"}
+# facts: {"port":4101,"oom":false,"exitCode":1,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225093118-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:internal/process/promises:394
+    triggerUncaughtException(err, true /* fromPromise */);
+    ^
+Error: connect ECONNREFUSED 127.0.0.1:5432
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+  errno: -111,
+  code: 'ECONNREFUSED',
+  syscall: 'connect',
+  address: '127.0.0.1',
+  port: 5432
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+Started app@toko.service - App toko (Shiplite).
+[deploy] dikembalikan ke release 20261225092822-a1b2c3d00000
+app@toko.service crash saat start

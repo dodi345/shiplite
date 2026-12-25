@@ -1,0 +1,45 @@
+# expect: {"rule":"database-missing","values":{"schema":"toko-lama","kind":"missing"},"shows":"error: database \"toko-lama\" does not exist"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225112406-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+/srv/apps/toko/releases/20261225112406-a1b2c3d00000/node_modules/pg-protocol/dist/parser.js:306
+        : new messages_1.DatabaseError(messageValue, LATEINIT_LENGTH, name);
+          ^
+error: database "toko-lama" does not exist
+    at parseErrorMessage (/srv/apps/toko/releases/20261225112406-a1b2c3d00000/node_modules/pg-protocol/dist/parser.js:306:11)
+    at Parser.handlePacket (/srv/apps/toko/releases/20261225112406-a1b2c3d00000/node_modules/pg-protocol/dist/parser.js:143:27)
+    at Parser.parse (/srv/apps/toko/releases/20261225112406-a1b2c3d00000/node_modules/pg-protocol/dist/parser.js:37:38)
+    at Socket.<anonymous> (/srv/apps/toko/releases/20261225112406-a1b2c3d00000/node_modules/pg-protocol/dist/index.js:12:42)
+    at Socket.emit (node:events:514:28)
+    at addChunk (node:internal/streams/readable:575:12)
+    at readableAddChunkPushByteMode (node:internal/streams/readable:526:3)
+    at Readable.push (node:internal/streams/readable:406:5)
+    at TCP.onStreamRead (node:internal/stream_base_commons:194:23) {
+  length: 95,
+  severity: 'FATAL',
+  code: '3D000',
+  detail: undefined,
+  hint: undefined,
+  position: undefined,
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'postinit.c',
+  line: '1021',
+  routine: 'InitPostgres'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

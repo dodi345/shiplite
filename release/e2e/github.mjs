@@ -10,9 +10,15 @@
 // to one repository and to the permissions asked for, secrets that only the private key opens, and git objects with real
 // shas. Here it answers over HTTP, so the engine's own client, systemd unit and job unit are in the path.
 //
-// Control actions (see ACTIONS): create-app, install, repo, push, merge, state, secrets. The build machine
-// (runner/runner.mjs) uses next, step and done. The socket is only for the user who runs the test: it hands out secrets.
+// The log of a build is what the build machine wrote to <folder>/run-<id>.log, in GitHub's own form (githubLog). GitHub
+// keeps logs in other storage and answers with a signed address; here that is /storage on the same port, and an address
+// works for one download within a minute.
+//
+// Control actions (see ACTIONS): create-app, install, repo, file, push, merge, forget-secrets, state, secrets. The build
+// machine (runner/runner.mjs) uses next, step and done. The socket is only for the user who runs the test: it hands out
+// secrets.
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -25,6 +31,8 @@ const SHARED_WORKFLOW = "dodi345/shiplite/.github/workflows/deploy.yml@v0";
 const SHARED_FILE = path.join(import.meta.dirname, "../../.github/workflows/deploy.yml");
 /** GitHub allows 34 characters for the name of an App. */
 const MAX_APP_NAME = 34;
+/** How long the signed address of a log works. */
+const SIGNED_MS = 60_000;
 
 /** YAML as GitHub reads it. PyYAML follows YAML 1.1, where the key "on" means true. @param {string} yaml */
 export function parseYaml(yaml) {
@@ -48,6 +56,63 @@ export function checkPassedSecrets(passed, shared) {
   const known = shared.on.workflow_call.secrets;
   for (const name of names) if (!(name in known)) refuse(`secret ${name} is not defined in the called workflow`);
   for (const [name, { required }] of Object.entries(known)) if (required && !names.includes(name)) refuse(`secret ${name} is required by the called workflow`);
+}
+
+/** @typedef {{ name: string, startedAt: number, endedAt: number }} StepTime in ms */
+
+/**
+ * The log of a job as GitHub gives it: a time before every line, the script and the variables of a step in a group, errors
+ * with ##[error], and *** for the values of secrets. The build machine does not write down with which code a step ended,
+ * so that is always 1 here.
+ * @param {string} raw what runner.mjs wrote
+ * @param {{ steps: any[], times: StepTime[], secrets: Record<string, string>, github: Record<string, string> }} job steps:
+ *   of deploy.yml; times: of the steps that ran, in their order
+ */
+export function githubLog(raw, { steps, times, secrets, github }) {
+  const hidden = Object.values(secrets).flatMap((value) => value.split("\n")).filter((line) => line.trim() !== "").sort((a, b) => b.length - a.length);
+  const mask = (/** @type {string} */ line) => hidden.reduce((text, value) => text.replaceAll(value, "***"), line);
+  const fill = (/** @type {unknown} */ value) =>
+    String(value).replace(/\$\{\{\s*(\w+)\.([\w.-]+)\s*\}\}/g, (_, area, name) => (area === "secrets" ? secrets[name] : area === "github" ? github[name] : undefined) ?? "");
+  const nameOf = (/** @type {any} */ step) => fill(step.name ?? `Run ${String(step.uses).split("@")[0]}`);
+  const start = times[0]?.startedAt ?? Date.now();
+  /** @type {string[]} */
+  const log = [];
+  const write = (/** @type {string[]} */ lines, /** @type {number} */ from, /** @type {number} */ to) => {
+    for (const [i, line] of lines.entries()) {
+      const at = new Date(from + ((to - from) * i) / lines.length).toISOString();
+      log.push(`${at.replace("Z", "0001Z")} ${mask(line)}`);
+    }
+  };
+  write(["Current runner version: '2.330.0'", "##[group]Operating System", "Ubuntu", "24.04.3", "LTS", "##[endgroup]", "Complete job name: deploy / Build & deploy"], start, start);
+
+  let ran = 0;
+  // The marks of the build machine; the last line of a program can lack its line break.
+  for (const [, title = "", output = "", result] of raw.matchAll(/^### (.+)\n([^]*?)### (ok|failed), \d+ s$/gm)) {
+    const step = steps.find((one) => nameOf(one) === title) ?? refuse(`the build machine ran a step that is not in deploy.yml: ${title}`);
+    const { startedAt, endedAt } = times[ran++] ?? { startedAt: start, endedAt: start };
+    const script = step.run === undefined ? [] : String(step.run).trimEnd().split("\n");
+    const settings = (/** @type {string} */ what, /** @type {Record<string, unknown>} */ values = {}) => {
+      const lines = Object.entries(values).map(([name, value]) => `  ${name}: ${fill(value)}`);
+      return lines.length === 0 ? [] : [what, ...lines];
+    };
+    write(
+      [
+        `##[group]Run ${script[0] ?? step.uses}`,
+        ...script.map((line) => `\x1b[36;1m${line}\x1b[0m`),
+        ...settings("with:", step.with),
+        ...(script.length === 0 ? [] : ["shell: /usr/bin/bash -e {0}"]),
+        ...settings("env:", step.env),
+        "##[endgroup]",
+        ...(output === "" ? [] : output.replace(/\n$/, "").split("\n")).map((line) => line.replace(/^::(error|warning|notice)(?: [^:]*)?::/, "##[$1]")),
+        ...(result === "failed" ? ["##[error]Process completed with exit code 1."] : []),
+      ],
+      startedAt,
+      endedAt,
+    );
+  }
+  const end = times.at(-1)?.endedAt ?? start;
+  write(["Cleaning up orphan processes"], end, end);
+  return `\ufeff${log.join("\n")}\n`;
 }
 
 /** All files under a folder. @param {string} root @param {string} [dir] @returns {string[]} relative paths */
@@ -83,6 +148,10 @@ async function createAccount(folder, login, index, others) {
   /** @type {{ id: number, repo: string, status: string }[]} */
   const queue = [];
   let lastRun = 7000;
+  /** What the build machine got and did, by run. @type {Map<number, { secrets: Record<string, string>, times: StepTime[], since: number }>} */
+  const work = new Map();
+  /** Addresses of logs that were handed out, by signature. @type {Map<string, { address: string, until: number }>} */
+  const signed = new Map();
 
   const secret = (/** @type {string} */ name, /** @type {string} */ value) => {
     // Lines of a key are searched one by one, because a log would hold them that way.
@@ -115,12 +184,18 @@ async function createAccount(folder, login, index, others) {
     checkPassedSecrets(job.secrets, shared);
     lastRun += 1;
     const sha = contents.refs.get("main") ?? "";
+    const at = now();
+    const url = `https://github.com/${repo.full_name}/actions/runs/${lastRun}`;
     const run = {
-      id: lastRun, head_branch: "main", head_sha: sha, event: "push", status: "queued", conclusion: null, run_started_at: now(), created_at: now(),
-      html_url: `https://github.com/${repo.full_name}/actions/runs/${lastRun}`, head_repository: { id: repo.id }, title, passes: job.secrets,
+      id: lastRun, run_attempt: 1, head_branch: "main", head_sha: sha, head_commit: { id: sha, message: title, timestamp: at }, event: "push", path: WORKFLOW,
+      status: "queued", conclusion: null, run_started_at: at, created_at: at, updated_at: at, html_url: url, head_repository: { id: repo.id }, title, passes: job.secrets,
     };
     contents.runs.push(run);
-    contents.jobs[run.id] = [{ name: "deploy / Build & deploy", conclusion: null, steps: [] }];
+    // GitHub counts jobs apart from runs.
+    const id = 90_000 + lastRun;
+    contents.jobs[run.id] = [
+      { id, run_id: run.id, run_attempt: 1, name: "deploy / Build & deploy", html_url: `${url}/job/${id}`, status: "queued", conclusion: null, created_at: at, started_at: at, completed_at: null, steps: [] },
+    ];
     queue.push({ id: run.id, repo: repo.full_name, status: "queued" });
     return run.id;
   }
@@ -186,11 +261,20 @@ async function createAccount(folder, login, index, others) {
       }
       return { id: repo.id };
     },
+    /** A file on the default branch. */
+    file({ repo: name, path: file }) {
+      return { content: github.contents(repoOf(name).id).files("main")[file] ?? refuse(`no file ${file} in ${name}`) };
+    },
     /** A push to the default branch: file to content, null deletes. */
     push({ repo: name, files, title }) {
       const repo = repoOf(name);
-      github.contents(repo.id).push(files);
-      return { run: trigger(repo, title) };
+      const sha = github.contents(repo.id).push(files);
+      return { run: trigger(repo, title), sha };
+    },
+    /** The owner deletes the secrets of a repository. GitHub starts its workflow all the same, with empty values. */
+    "forget-secrets"({ repo: name }) {
+      github.contents(repoOf(name).id).secrets.clear();
+      return {};
     },
     /** The green button. Answers the files the pull request added. */
     merge({ repo: name }) {
@@ -211,8 +295,12 @@ async function createAccount(folder, login, index, others) {
         queue,
         /** Accounts whose repositories were asked for with the credentials of this one. */
         asked: [...new Set(github.requests.flatMap(({ path }) => /^\/repos\/([^/]+)\//.exec(path)?.[1] ?? []))].sort(),
-        // Tokens the engine asked for: never wider than one repository, except to list repositories.
-        tokens: [...github.tokens.values()].map(({ repositoryIds, permissions }) => ({ repositoryIds, permissions })),
+        // Tokens the engine asked for, and the repositories each of them opens (repositoryIds null = all of the installation).
+        tokens: [...github.tokens.values()].map(({ installation, repositoryIds, permissions }) => ({
+          repositoryIds,
+          permissions,
+          repos: (github.installations.find(({ id }) => id === installation)?.repos ?? []).filter(({ id }) => repositoryIds?.includes(id) ?? true).map((repo) => repo.full_name),
+        })),
         repos: account.map((repo) => {
           const contents = github.contents(repo.id);
           return {
@@ -234,31 +322,81 @@ async function createAccount(folder, login, index, others) {
       const waiting = queue.find((item) => item.status === "queued");
       if (waiting === undefined) return null;
       waiting.status = "taken";
-      const { repo, contents, run } = runById(waiting.id);
-      run.status = "in_progress";
+      const { repo, contents, run, job } = runById(waiting.id);
+      const at = now();
+      Object.assign(run, { status: "in_progress", updated_at: at });
+      Object.assign(job, { status: "in_progress", started_at: at });
       const passed = Object.entries(run.passes).flatMap(([name, expression]) => {
         const from = /^\$\{\{ secrets\.(\w+) \}\}$/.exec(String(expression))?.[1] ?? refuse(`secret ${name} is not passed on from the repository`);
         const value = contents.secret(from);
         return value === null ? [] : [[name, value]];
       });
       noteSecrets();
+      const secrets = Object.fromEntries(passed);
+      work.set(run.id, { secrets, times: [], since: Date.now() });
       const files = [...contents.flat(contents.commits.get(run.head_sha)?.tree ?? "")].map(([file, { mode, sha }]) => ({
         path: file, mode, content: contents.blobs.get(sha)?.toString("base64") ?? "",
       }));
-      return { id: run.id, repository: repo.full_name, sha: run.head_sha, title: run.title, files, secrets: Object.fromEntries(passed) };
+      return { id: run.id, repository: repo.full_name, sha: run.head_sha, title: run.title, files, secrets };
     },
+    /** Told when a step has ended. */
     step({ id, name, conclusion }) {
-      runById(id).job.steps.push({ name, status: "completed", conclusion });
+      const { job } = runById(id);
+      const done = work.get(id) ?? refuse(`run ${id} was not handed out`);
+      const at = now();
+      job.steps.push({ name, status: "completed", conclusion, number: job.steps.length + 1, started_at: job.steps.at(-1)?.completed_at ?? job.started_at, completed_at: at });
+      if (conclusion !== "skipped") done.times.push({ name, startedAt: done.since, endedAt: Date.now() });
+      done.since = Date.now();
       return {};
     },
     done({ id, conclusion }) {
-      const { run, job } = runById(id);
-      job.conclusion = conclusion;
-      Object.assign(run, { status: "completed", conclusion });
+      const { repo, contents, run, job } = runById(id);
+      const file = path.join(folder, `run-${id}.log`);
+      const { secrets: values, times } = work.get(id) ?? refuse(`run ${id} was not handed out`);
+      if (fs.existsSync(file)) {
+        const log = githubLog(fs.readFileSync(file, "utf8"), { steps: shared.jobs.deploy.steps, times, secrets: values, github: { sha: run.head_sha, repository: repo.full_name } });
+        contents.logs.set(job.id, Buffer.from(log));
+      }
+      const at = now();
+      Object.assign(job, { status: "completed", conclusion, completed_at: at });
+      Object.assign(run, { status: "completed", conclusion, updated_at: at });
       const item = queue.find((entry) => entry.id === id);
       if (item !== undefined) item.status = "done";
       return {};
     },
+  };
+
+  /** An address of the storage of logs → one of this server, for one download. @param {string} address @param {string} origin */
+  const sign = (address, origin) => {
+    const signature = crypto.randomBytes(24).toString("hex");
+    secret("signature for a build log", signature);
+    signed.set(signature, { address, until: Date.now() + SIGNED_MS });
+    return `${origin}/storage${new URL(address).pathname}?sp=r&sig=${signature}`;
+  };
+  const signatureOf = (/** @type {string | undefined} */ address) => new URL(address ?? "/", "http://storage").searchParams.get("sig") ?? "";
+
+  /** The storage: whoever has the address can read the log. @param {http.IncomingMessage} request @param {http.ServerResponse} response */
+  const answerStorage = async (request, response) => {
+    const signature = signatureOf(request.url);
+    const found = signed.get(signature);
+    const path = new URL(request.url ?? "/", "http://storage").pathname;
+    const problem =
+      request.headers.authorization !== undefined ? "a token was sent to the storage of logs"
+      : found === undefined ? "an address of a log was used twice, or made up"
+      : found.until < Date.now() ? "an address of a log was used after a minute"
+      : path !== `/storage${new URL(found.address).pathname}` ? "a signature was used for another log"
+      : null;
+    if (found === undefined || problem !== null) {
+      faults.push(`${request.method} /storage: ${problem}`);
+      response.writeHead(403).end();
+      return;
+    }
+    if (request.method !== "HEAD") signed.delete(signature);
+    const { range } = request.headers;
+    const answer = await github.fetch(found.address, { method: request.method, headers: range === undefined ? {} : { range }, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+    const body = Buffer.from(await answer.arrayBuffer());
+    response.writeHead(answer.status, { "content-length": String(body.length), ...Object.fromEntries(answer.headers), "content-type": "text/plain" });
+    response.end(body);
   };
 
   const answerApi = async (/** @type {http.IncomingMessage} */ request, /** @type {http.ServerResponse} */ response, /** @type {string} */ body) => {
@@ -273,7 +411,9 @@ async function createAccount(folder, login, index, others) {
         redirect: "manual",
         signal: AbortSignal.timeout(15_000),
       });
-      response.writeHead(answer.status, Object.fromEntries(answer.headers));
+      const headers = Object.fromEntries(answer.headers);
+      if (answer.status === 302) headers.location = sign(headers.location ?? "", `http://${request.headers.host}`);
+      response.writeHead(answer.status, headers);
       response.end(Buffer.from(await answer.arrayBuffer()));
     } catch (error) {
       faults.push(`${request.method} ${request.url?.split("?")[0]?.replace(/conversions.*|[\w-]{20,}/, "…")}: ${error.message.split("\n")[0]}`);
@@ -298,12 +438,17 @@ async function createAccount(folder, login, index, others) {
     const claims = bearer.split(".")[1];
     return claims !== undefined && bearer.startsWith("eyJ") && JSON.parse(Buffer.from(claims, "base64url").toString()).iss === String(github.app.id);
   };
-  return { login, github, repoOf, issued, answerApi, control, socket: path.join(folder, "control.sock") };
+  const hasSigned = (/** @type {string | undefined} */ address) => signed.has(signatureOf(address));
+  return { login, github, repoOf, issued, hasSigned, answerApi, answerStorage, control, socket: path.join(folder, "control.sock") };
 }
 
 /** The API, for everybody. @param {Awaited<ReturnType<typeof createAccount>>[]} accounts */
 const createApi = (accounts) =>
   http.createServer(async (request, response) => {
+    if (request.url?.startsWith("/storage/")) {
+      await (accounts.find((one) => one.hasSigned(request.url)) ?? accounts[0])?.answerStorage(request, response);
+      return;
+    }
     const body = await text(request);
     const bearer = /^Bearer (.+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? "";
     const code = /^\/app-manifests\/([^/]+)\//.exec(request.url ?? "")?.[1] ?? "";

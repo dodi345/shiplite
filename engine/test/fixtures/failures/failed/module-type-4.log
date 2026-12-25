@@ -1,0 +1,22 @@
+# expect: {"rule":"module-type","values":{"name":"__dirname","file":"server.js","kind":"package"},"shows":"ReferenceError: __dirname is not defined in ES module scope"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225111635-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+file:///srv/apps/toko/releases/20261225111635-a1b2c3d00000/server.js:2
+const folder = __dirname + "/public";
+               ^
+ReferenceError: __dirname is not defined in ES module scope
+This file is being treated as an ES module because it has a '.js' file extension and '/srv/apps/toko/releases/20261225111635-a1b2c3d00000/package.json' contains "type": "module". To treat it as a CommonJS script, rename it to use the '.cjs' file extension.
+    at file:///srv/apps/toko/releases/20261225111635-a1b2c3d00000/server.js:2:16
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

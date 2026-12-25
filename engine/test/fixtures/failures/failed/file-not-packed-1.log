@@ -1,0 +1,26 @@
+# expect: {"rule":"file-not-packed","values":{"file":"serviceAccountKey.json","kind":"secret"},"shows":"Error: ENOENT: no such file or directory, open './serviceAccountKey.json'"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:fs:487
+    return binding.readFileUtf8(path, stringToFlags(options.flag));
+                   ^
+Error: ENOENT: no such file or directory, open './serviceAccountKey.json'
+    at Object.readFileSync (node:fs:487:20)
+    at file:///srv/apps/toko/releases/20261225103611-4f1c2ab/server.js:2:29
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: './serviceAccountKey.json'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

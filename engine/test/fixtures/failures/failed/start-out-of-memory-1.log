@@ -1,0 +1,16 @@
+# expect: {"rule":"start-out-of-memory","values":{},"shows":"app@toko.service: A process of this unit has been killed by the OOM killer."}
+# facts: {"port":4101,"oom":true,"exitCode":null,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225093850-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+Memuat gambar
+app@toko.service: A process of this unit has been killed by the OOM killer.
+app@toko.service: Main process exited, code=killed, status=9/KILL
+app@toko.service: Failed with result 'oom-kill'.
+app@toko.service: Consumed 2.317s CPU time, 64.0M memory peak, 974.8M memory swap peak.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan ke release 20261225092822-a1b2c3d00000
+app@toko.service crash saat start

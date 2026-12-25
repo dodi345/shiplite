@@ -1,0 +1,11 @@
+# expect: {"rule":"health-status","values":{"path":"/sehat","status":"404"},"shows":"http://127.0.0.1:4101/sehat menjawab HTTP 404, bukan 200 sampai 399"}
+# facts: {"port":4101,"healthStatus":404,"oom":false,"exitCode":null,"ended":false,"ports":[4101],"error":"http://127.0.0.1:4101/sehat menjawab HTTP 404, bukan 200 sampai 399"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225112004-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/sehat menjawab HTTP 404, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+Siap
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4101/sehat menjawab HTTP 404, bukan 200 sampai 399

@@ -1,0 +1,30 @@
+# expect: {"rule":"tests-failed","values":{"count":"1"},"shows":" FAIL   web  web/src/routes/kasir.test.tsx > Kasir > menampilkan jumlah pesanan"}
+﻿2026-01-02T03:04:05.0000001Z ##[group]Run npm test
+2026-01-02T03:04:05.0200001Z [36;1mnpm test[0m
+2026-01-02T03:04:05.0400001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:05.0600001Z ##[endgroup]
+2026-01-02T03:04:05.0800001Z 
+2026-01-02T03:04:05.1000001Z > toko@0.1.0 test
+2026-01-02T03:04:05.1200001Z > vitest run
+2026-01-02T03:04:05.1400001Z 
+2026-01-02T03:04:05.1600001Z  [31m❯[39m [30m[46m web [49m[39m web/src/routes/kasir.test.tsx [2m([22m[2m8 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 1386[2mms[22m[39m
+2026-01-02T03:04:05.1800001Z [31m     [31m×[31m menampilkan jumlah pesanan[39m[33m 1092[2mms[22m[39m
+2026-01-02T03:04:05.2000001Z 
+2026-01-02T03:04:05.2200001Z [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+2026-01-02T03:04:05.2400001Z 
+2026-01-02T03:04:05.2600001Z [41m[1m FAIL [22m[49m [30m[46m web [49m[39m web/src/routes/kasir.test.tsx[2m > [22mKasir[2m > [22mmenampilkan jumlah pesanan
+2026-01-02T03:04:05.2800001Z 
+2026-01-02T03:04:05.3000001Z [31m[1mTestingLibraryElementError[22m[39m: Unable to find role="region" and name "Pesanan disimpan"
+2026-01-02T03:04:05.3200001Z [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m62 passed[39m[22m[90m (63)[39m
+2026-01-02T03:04:05.3400001Z [2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m640 passed[39m[22m[90m (641)[39m
+2026-01-02T03:04:05.3600001Z [2m   Start at [22m 15:56:09
+2026-01-02T03:04:05.3800001Z 
+2026-01-02T03:04:05.4000001Z [2m   Duration [22m 49.72s[2m (import 61%, tests 26%, environment 8%, transform 3%, setup 1%, worker 1%)[22m
+2026-01-02T03:04:05.4200001Z 
+2026-01-02T03:04:05.4400001Z ##[error]TestingLibraryElementError: Unable to find role="region" and name "Pesanan disimpan"
+2026-01-02T03:04:05.4600001Z 
+2026-01-02T03:04:05.4800001Z [36m [2m❯[22m web/src/routes/kasir.test.tsx:[2m113:31[22m[39m
+2026-01-02T03:04:05.5000001Z 
+2026-01-02T03:04:05.5200001Z ##[error]Process completed with exit code 1.
+2026-01-02T03:04:05.5400001Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+2026-01-02T03:04:05.5600001Z 

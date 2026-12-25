@@ -1,0 +1,210 @@
+# expect: {"rule":"health-status","values":{"path":"/api/health","status":"500"},"shows":"Error: kuota habis"}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[4101],"error":"http://127.0.0.1:4101/api/health menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225093546-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/api/health menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:05 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:06 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:07 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:08 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:09 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:10 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:11 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:12 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:13 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:14 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:15 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:16 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:17 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:18 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:19 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:20 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/route.js:123:3)
+    at handle (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/lib/layer.js:169:33)
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:309:15
+    at processParams (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:619:12)
+    at next (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/router/index.js:305:5)
+    at logger (/srv/apps/toko/releases/20261225093546-a1b2c3d00000/node_modules/morgan/index.js:177:5)
+::ffff:127.0.0.1 - - [25/Dec/2026:09:36:21 +0000] "GET /api/health HTTP/1.1" 500 148 "-" "node"
+Error: kuota habis
+    at /srv/apps/toko/releases/20261225093546-a1b2c3d00000/server.js:1:112
+[deploy] dikembalikan ke release 20261225092822-a1b2c3d00000
+http://127.0.0.1:4101/api/health menjawab HTTP 500, bukan 200 sampai 399

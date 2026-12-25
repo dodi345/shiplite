@@ -1,0 +1,252 @@
+# expect: {"rule":"tests-failed","values":{"count":"1"},"shows":"test harga ... FAILED"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ cargo test --locked
+2026-01-02T03:04:00.2600001Z     Updating crates.io index
+2026-01-02T03:04:00.2800001Z  Downloading crates ...
+2026-01-02T03:04:00.3000001Z   Downloaded cfg-if v1.0.5
+2026-01-02T03:04:00.3200001Z   Downloaded atomic-waker v1.1.2
+2026-01-02T03:04:00.3400001Z   Downloaded axum-core v0.5.6
+2026-01-02T03:04:00.3600001Z   Downloaded utf8_iter v1.1.0
+2026-01-02T03:04:00.3800001Z   Downloaded zerofrom v0.1.8
+2026-01-02T03:04:00.4000001Z   Downloaded bytes v1.12.2
+2026-01-02T03:04:00.4200001Z   Downloaded bitflags v2.13.2
+2026-01-02T03:04:00.4400001Z   Downloaded once_cell v1.21.4
+2026-01-02T03:04:00.4600001Z   Downloaded futures-task v0.3.34
+2026-01-02T03:04:00.4800001Z   Downloaded httpdate v1.0.4
+2026-01-02T03:04:00.5000001Z   Downloaded lru-slab v0.1.3
+2026-01-02T03:04:00.5200001Z   Downloaded itoa v1.0.19
+2026-01-02T03:04:00.5400001Z   Downloaded cfg_aliases v0.2.2
+2026-01-02T03:04:00.5600001Z   Downloaded zerofrom-derive v0.1.8
+2026-01-02T03:04:00.5800001Z   Downloaded openssl-probe v0.2.2
+2026-01-02T03:04:00.6000001Z   Downloaded potential_utf v0.1.6
+2026-01-02T03:04:00.6200001Z   Downloaded percent-encoding v2.3.2
+2026-01-02T03:04:00.6400001Z   Downloaded writeable v0.6.4
+2026-01-02T03:04:00.6600001Z   Downloaded yoke-derive v0.8.4
+2026-01-02T03:04:00.6800001Z   Downloaded zeroize v1.9.2
+2026-01-02T03:04:00.7000001Z   Downloaded http-body v1.1.0
+2026-01-02T03:04:00.7200001Z   Downloaded yoke v0.8.4
+2026-01-02T03:04:00.7400001Z   Downloaded tokio-macros v2.7.2
+2026-01-02T03:04:00.7600001Z   Downloaded zerovec-derive v0.11.7
+2026-01-02T03:04:00.7800001Z   Downloaded zmij v1.0.23
+2026-01-02T03:04:00.8000001Z   Downloaded zerotrie v0.2.5
+2026-01-02T03:04:00.8200001Z   Downloaded form_urlencoded v1.2.3
+2026-01-02T03:04:00.8400001Z   Downloaded idna_adapter v1.2.2
+2026-01-02T03:04:00.8600001Z   Downloaded rand_pcg v0.10.3
+2026-01-02T03:04:00.8800001Z   Downloaded try-lock v0.2.5
+2026-01-02T03:04:00.9000001Z   Downloaded serde_urlencoded v0.7.1
+2026-01-02T03:04:00.9200001Z   Downloaded rustc-hash v2.1.5
+2026-01-02T03:04:00.9400001Z   Downloaded tower-layer v0.3.3
+2026-01-02T03:04:00.9600001Z   Downloaded sync_wrapper v1.0.3
+2026-01-02T03:04:00.9800001Z   Downloaded stable_deref_trait v1.2.1
+2026-01-02T03:04:01.0000001Z   Downloaded zerovec v0.11.9
+2026-01-02T03:04:01.0200001Z   Downloaded untrusted v0.9.0
+2026-01-02T03:04:01.0400001Z   Downloaded tower-service v0.3.3
+2026-01-02T03:04:01.0600001Z   Downloaded subtle v2.6.1
+2026-01-02T03:04:01.0800001Z   Downloaded quote v1.0.47
+2026-01-02T03:04:01.1000001Z   Downloaded rand_core v0.10.1
+2026-01-02T03:04:01.1200001Z   Downloaded base64 v0.22.1
+2026-01-02T03:04:01.1400001Z   Downloaded want v0.3.2
+2026-01-02T03:04:01.1600001Z   Downloaded rustls-native-certs v0.8.5
+2026-01-02T03:04:01.1800001Z   Downloaded http-body-util v0.1.5
+2026-01-02T03:04:01.2000001Z   Downloaded displaydoc v0.2.7
+2026-01-02T03:04:01.2200001Z   Downloaded serde_path_to_error v0.1.20
+2026-01-02T03:04:01.2400001Z   Downloaded cpufeatures v0.3.2
+2026-01-02T03:04:01.2600001Z   Downloaded mime v0.3.18
+2026-01-02T03:04:01.2800001Z   Downloaded thiserror-impl v2.0.21
+2026-01-02T03:04:01.3000001Z   Downloaded slab v0.4.12
+2026-01-02T03:04:01.3200001Z   Downloaded tokio-rustls v0.26.6
+2026-01-02T03:04:01.3400001Z   Downloaded utf_types v1.0.0
+2026-01-02T03:04:01.3600001Z   Downloaded synstructure v0.14.0
+2026-01-02T03:04:01.3800001Z   Downloaded futures-core v0.3.34
+2026-01-02T03:04:01.4000001Z   Downloaded tinystr v0.8.5
+2026-01-02T03:04:01.4200001Z   Downloaded thiserror v2.0.21
+2026-01-02T03:04:01.4400001Z   Downloaded shlex v2.0.1
+2026-01-02T03:04:01.4600001Z   Downloaded find-msvc-tools v0.1.18
+2026-01-02T03:04:01.4800001Z   Downloaded base64 v0.23.1
+2026-01-02T03:04:01.5000001Z   Downloaded quinn-udp v0.5.16
+2026-01-02T03:04:01.5200001Z   Downloaded getrandom v0.2.17
+2026-01-02T03:04:01.5400001Z   Downloaded litemap v0.8.3
+2026-01-02T03:04:01.5600001Z   Downloaded matchit v0.8.4
+2026-01-02T03:04:01.5800001Z   Downloaded futures-channel v0.3.34
+2026-01-02T03:04:01.6000001Z   Downloaded chacha20 v0.10.2
+2026-01-02T03:04:01.6200001Z   Downloaded hyper-rustls v0.27.11
+2026-01-02T03:04:01.6400001Z   Downloaded pin-project-lite v0.2.19
+2026-01-02T03:04:01.6600001Z   Downloaded httparse v1.10.1
+2026-01-02T03:04:01.6800001Z   Downloaded unicode-ident v1.0.27
+2026-01-02T03:04:01.7000001Z   Downloaded smallvec v1.16.7
+2026-01-02T03:04:01.7200001Z   Downloaded rustls-pki-types v1.16.0
+2026-01-02T03:04:01.7400001Z   Downloaded proc-macro2 v1.0.107
+2026-01-02T03:04:01.7600001Z   Downloaded icu_provider v2.4.0
+2026-01-02T03:04:01.7800001Z   Downloaded getrandom v0.4.4
+2026-01-02T03:04:01.8000001Z   Downloaded log v0.4.35
+2026-01-02T03:04:01.8200001Z   Downloaded ipnet v2.12.3
+2026-01-02T03:04:01.8400001Z   Downloaded socket2 v0.6.7
+2026-01-02T03:04:01.8600001Z   Downloaded ryu v1.0.23
+2026-01-02T03:04:01.8800001Z   Downloaded tracing-core v0.1.37
+2026-01-02T03:04:01.9000001Z   Downloaded serde_core v1.0.230
+2026-01-02T03:04:01.9200001Z   Downloaded tinyvec v1.13.3
+2026-01-02T03:04:01.9400001Z   Downloaded icu_normalizer_data v2.4.0
+2026-01-02T03:04:01.9600001Z   Downloaded icu_locale_core v2.4.0
+2026-01-02T03:04:01.9800001Z   Downloaded tracing v0.1.45
+2026-01-02T03:04:02.0000001Z   Downloaded rustls-webpki v0.103.17
+2026-01-02T03:04:02.0200001Z   Downloaded mio v1.2.6
+2026-01-02T03:04:02.0400001Z   Downloaded url v2.5.9
+2026-01-02T03:04:02.0600001Z   Downloaded memchr v2.8.4
+2026-01-02T03:04:02.0800001Z   Downloaded serde v1.0.230
+2026-01-02T03:04:02.1000001Z   Downloaded quinn v0.11.12
+2026-01-02T03:04:02.1200001Z   Downloaded cc v1.15.0
+2026-01-02T03:04:02.1400001Z   Downloaded rand v0.10.5
+2026-01-02T03:04:02.1600001Z   Downloaded tower v0.5.3
+2026-01-02T03:04:02.1800001Z   Downloaded http v1.6.0
+2026-01-02T03:04:02.2000001Z   Downloaded idna v1.1.0
+2026-01-02T03:04:02.2200001Z   Downloaded icu_properties v2.4.0
+2026-01-02T03:04:02.2400001Z   Downloaded hyper-util v0.1.22
+2026-01-02T03:04:02.2600001Z   Downloaded axum v0.8.9
+2026-01-02T03:04:02.2800001Z   Downloaded icu_collections v2.4.0
+2026-01-02T03:04:02.3000001Z   Downloaded icu_properties_data v2.4.0
+2026-01-02T03:04:02.3200001Z   Downloaded tower-http v0.6.11
+2026-01-02T03:04:02.3400001Z   Downloaded hyper v1.13.1
+2026-01-02T03:04:02.3600001Z   Downloaded futures-util v0.3.34
+2026-01-02T03:04:02.3800001Z   Downloaded serde_json v1.0.157
+2026-01-02T03:04:02.4000001Z   Downloaded reqwest v0.12.28
+2026-01-02T03:04:02.4200001Z   Downloaded quinn-proto v0.11.19
+2026-01-02T03:04:02.4400001Z   Downloaded syn v3.0.10
+2026-01-02T03:04:02.4600001Z   Downloaded rustls v0.23.49
+2026-01-02T03:04:02.4800001Z   Downloaded icu_normalizer v2.4.0
+2026-01-02T03:04:02.5000001Z   Downloaded libc v0.2.192
+2026-01-02T03:04:02.5200001Z   Downloaded tokio v1.55.0
+2026-01-02T03:04:02.5400001Z   Downloaded ring v0.17.14
+2026-01-02T03:04:02.5600001Z    Compiling proc-macro2 v1.0.107
+2026-01-02T03:04:02.5800001Z    Compiling unicode-ident v1.0.27
+2026-01-02T03:04:02.6000001Z    Compiling quote v1.0.47
+2026-01-02T03:04:02.6200001Z    Compiling syn v3.0.10
+2026-01-02T03:04:02.6400001Z    Compiling synstructure v0.14.0
+2026-01-02T03:04:02.6600001Z    Compiling libc v0.2.192
+2026-01-02T03:04:02.6800001Z    Compiling zerofrom-derive v0.1.8
+2026-01-02T03:04:02.7000001Z    Compiling zerofrom v0.1.8
+2026-01-02T03:04:02.7200001Z    Compiling yoke-derive v0.8.4
+2026-01-02T03:04:02.7400001Z    Compiling stable_deref_trait v1.2.1
+2026-01-02T03:04:02.7600001Z    Compiling yoke v0.8.4
+2026-01-02T03:04:02.7800001Z    Compiling zerovec-derive v0.11.7
+2026-01-02T03:04:02.8000001Z    Compiling pin-project-lite v0.2.19
+2026-01-02T03:04:02.8200001Z    Compiling bytes v1.12.2
+2026-01-02T03:04:02.8400001Z    Compiling itoa v1.0.19
+2026-01-02T03:04:02.8600001Z    Compiling zerovec v0.11.9
+2026-01-02T03:04:02.8800001Z    Compiling displaydoc v0.2.7
+2026-01-02T03:04:02.9000001Z    Compiling futures-core v0.3.34
+2026-01-02T03:04:02.9200001Z    Compiling shlex v2.0.1
+2026-01-02T03:04:02.9400001Z    Compiling smallvec v1.16.7
+2026-01-02T03:04:02.9600001Z    Compiling find-msvc-tools v0.1.18
+2026-01-02T03:04:02.9800001Z    Compiling cc v1.15.0
+2026-01-02T03:04:03.0000001Z    Compiling tinystr v0.8.5
+2026-01-02T03:04:03.0200001Z    Compiling http v1.6.0
+2026-01-02T03:04:03.0400001Z    Compiling mio v1.2.6
+2026-01-02T03:04:03.0600001Z    Compiling socket2 v0.6.7
+2026-01-02T03:04:03.0800001Z    Compiling tokio-macros v2.7.2
+2026-01-02T03:04:03.1000001Z    Compiling litemap v0.8.3
+2026-01-02T03:04:03.1200001Z    Compiling writeable v0.6.4
+2026-01-02T03:04:03.1400001Z    Compiling utf_types v1.0.0
+2026-01-02T03:04:03.1600001Z    Compiling utf8_iter v1.1.0
+2026-01-02T03:04:03.1800001Z    Compiling icu_locale_core v2.4.0
+2026-01-02T03:04:03.2000001Z    Compiling tokio v1.55.0
+2026-01-02T03:04:03.2200001Z    Compiling http-body v1.1.0
+2026-01-02T03:04:03.2400001Z    Compiling ring v0.17.14
+2026-01-02T03:04:03.2600001Z    Compiling zerotrie v0.2.5
+2026-01-02T03:04:03.2800001Z    Compiling potential_utf v0.1.6
+2026-01-02T03:04:03.3000001Z    Compiling serde_core v1.0.230
+2026-01-02T03:04:03.3200001Z    Compiling log v0.4.35
+2026-01-02T03:04:03.3400001Z    Compiling percent-encoding v2.3.2
+2026-01-02T03:04:03.3600001Z    Compiling icu_properties_data v2.4.0
+2026-01-02T03:04:03.3800001Z    Compiling icu_normalizer_data v2.4.0
+2026-01-02T03:04:03.4000001Z    Compiling tracing-core v0.1.37
+2026-01-02T03:04:03.4200001Z    Compiling tracing v0.1.45
+2026-01-02T03:04:03.4400001Z    Compiling icu_collections v2.4.0
+2026-01-02T03:04:03.4600001Z    Compiling icu_provider v2.4.0
+2026-01-02T03:04:03.4800001Z    Compiling sync_wrapper v1.0.3
+2026-01-02T03:04:03.5000001Z    Compiling futures-task v0.3.34
+2026-01-02T03:04:03.5200001Z    Compiling slab v0.4.12
+2026-01-02T03:04:03.5400001Z    Compiling cfg-if v1.0.5
+2026-01-02T03:04:03.5600001Z    Compiling tower-service v0.3.3
+2026-01-02T03:04:03.5800001Z    Compiling httparse v1.10.1
+2026-01-02T03:04:03.6000001Z    Compiling zeroize v1.9.2
+2026-01-02T03:04:03.6200001Z    Compiling rustls-pki-types v1.16.0
+2026-01-02T03:04:03.6400001Z    Compiling getrandom v0.2.17
+2026-01-02T03:04:03.6600001Z    Compiling futures-util v0.3.34
+2026-01-02T03:04:03.6800001Z    Compiling try-lock v0.2.5
+2026-01-02T03:04:03.7000001Z    Compiling untrusted v0.9.0
+2026-01-02T03:04:03.7200001Z    Compiling want v0.3.2
+2026-01-02T03:04:03.7400001Z    Compiling icu_normalizer v2.4.0
+2026-01-02T03:04:03.7600001Z    Compiling icu_properties v2.4.0
+2026-01-02T03:04:03.7800001Z    Compiling form_urlencoded v1.2.3
+2026-01-02T03:04:03.8000001Z    Compiling tower-layer v0.3.3
+2026-01-02T03:04:03.8200001Z    Compiling rustls v0.23.49
+2026-01-02T03:04:03.8400001Z    Compiling serde v1.0.230
+2026-01-02T03:04:03.8600001Z    Compiling httpdate v1.0.4
+2026-01-02T03:04:03.8800001Z    Compiling atomic-waker v1.1.2
+2026-01-02T03:04:03.9000001Z    Compiling hyper v1.13.1
+2026-01-02T03:04:03.9200001Z    Compiling idna_adapter v1.2.2
+2026-01-02T03:04:03.9400001Z    Compiling rustls-webpki v0.103.17
+2026-01-02T03:04:03.9600001Z    Compiling futures-channel v0.3.34
+2026-01-02T03:04:03.9800001Z    Compiling subtle v2.6.1
+2026-01-02T03:04:04.0000001Z    Compiling once_cell v1.21.4
+2026-01-02T03:04:04.0200001Z    Compiling zmij v1.0.23
+2026-01-02T03:04:04.0400001Z    Compiling base64 v0.23.1
+2026-01-02T03:04:04.0600001Z    Compiling ipnet v2.12.3
+2026-01-02T03:04:04.0800001Z    Compiling hyper-util v0.1.22
+2026-01-02T03:04:04.1000001Z    Compiling idna v1.1.0
+2026-01-02T03:04:04.1200001Z    Compiling tower v0.5.3
+2026-01-02T03:04:04.1400001Z    Compiling http-body-util v0.1.5
+2026-01-02T03:04:04.1600001Z    Compiling ryu v1.0.23
+2026-01-02T03:04:04.1800001Z    Compiling serde_json v1.0.157
+2026-01-02T03:04:04.2000001Z    Compiling openssl-probe v0.2.2
+2026-01-02T03:04:04.2200001Z    Compiling rustls-native-certs v0.8.5
+2026-01-02T03:04:04.2400001Z    Compiling serde_urlencoded v0.7.1
+2026-01-02T03:04:04.2600001Z    Compiling url v2.5.9
+2026-01-02T03:04:04.2800001Z    Compiling tokio-rustls v0.26.6
+2026-01-02T03:04:04.3000001Z    Compiling memchr v2.8.4
+2026-01-02T03:04:04.3200001Z    Compiling bitflags v2.13.2
+2026-01-02T03:04:04.3400001Z    Compiling mime v0.3.18
+2026-01-02T03:04:04.3600001Z    Compiling axum-core v0.5.6
+2026-01-02T03:04:04.3800001Z    Compiling tower-http v0.6.11
+2026-01-02T03:04:04.4000001Z    Compiling hyper-rustls v0.27.11
+2026-01-02T03:04:04.4200001Z    Compiling serde_path_to_error v0.1.20
+2026-01-02T03:04:04.4400001Z    Compiling matchit v0.8.4
+2026-01-02T03:04:04.4600001Z    Compiling base64 v0.22.1
+2026-01-02T03:04:04.4800001Z    Compiling reqwest v0.12.28
+2026-01-02T03:04:04.5000001Z    Compiling axum v0.8.9
+2026-01-02T03:04:04.5200001Z    Compiling hello v0.1.0 (/home/runner/work/jam/jam)
+2026-01-02T03:04:04.5400001Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 11s
+2026-01-02T03:04:04.5600001Z      Running unittests src/main.rs (target/debug/deps/hello-43436c73f6b1a05a)
+2026-01-02T03:04:04.5800001Z 
+2026-01-02T03:04:04.6000001Z running 1 test
+2026-01-02T03:04:04.6200001Z test harga ... FAILED
+2026-01-02T03:04:04.6400001Z 
+2026-01-02T03:04:04.6600001Z failures:
+2026-01-02T03:04:04.6800001Z 
+2026-01-02T03:04:04.7000001Z ---- harga stdout ----
+2026-01-02T03:04:04.7200001Z 
+2026-01-02T03:04:04.7400001Z thread 'harga' panicked at src/main.rs:19:14:
+2026-01-02T03:04:04.7600001Z assertion `left == right` failed
+2026-01-02T03:04:04.7800001Z   left: 2
+2026-01-02T03:04:04.8000001Z  right: 3
+2026-01-02T03:04:04.8200001Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-01-02T03:04:04.8400001Z 
+2026-01-02T03:04:04.8600001Z 
+2026-01-02T03:04:04.8800001Z failures:
+2026-01-02T03:04:04.9000001Z     harga
+2026-01-02T03:04:04.9200001Z 
+2026-01-02T03:04:04.9400001Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-01-02T03:04:04.9600001Z 
+2026-01-02T03:04:04.9800001Z error: test failed, to rerun pass `--bin hello`
+2026-01-02T03:04:05.0000001Z ##[error]Process completed with exit code 101.

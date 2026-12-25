@@ -281,7 +281,7 @@ Proses yang membuka data aplikasi untuk backup, pemulihan, dan deployment berjal
 pandangan yang lebih sempit: root menyiapkan *mount namespace* dengan root sistem berkas sendiri (`unshare`, `pivot_root`),
 lalu melepas haknya (`setpriv`). Yang ada di dalamnya hanya program sistem, `/etc`, folder aplikasi itu, dan folder kerja
 backup-nya. Jika pandangan itu tidak dapat disiapkan, misalnya di kontainer
-tanpa hak *mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo shiplite periksa` menyebutkannya).
+tanpa hak *mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo shiplite check` menyebutkannya).
 
 **Jatah per ruang.** Service, worker, `release`, dan perintah sekali jalan milik satu ruang berada dalam satu *slice* systemd,
 `shiplite-<id ruang>.slice`. Bobot CPU setiap ruang sama, dan satu ruang paling banyak memiliki 512 proses dan *thread*
@@ -493,6 +493,10 @@ lockfile, workflow memberi peringatan dan build tetap dijalankan.
 ```
 sudo shiplite list [--json]          semua app: status, port, versi, repositori, domain (--json untuk panel monitoring)
 sudo shiplite status <nama>          detail + health check + riwayat deploy
+sudo shiplite explain <nama>         mengapa deployment terakhir gagal, di GitHub atau di server: penyebab, langkah
+                                     perbaikan, dan bukti dari log. Jika penyebabnya tidak tercatat, yang ditampilkan
+                                     adalah pesan dari riwayat. Hanya membaca yang sudah tercatat; kode keluar 0
+                                     kalau tidak ada masalah, 1 kalau ada
 sudo shiplite logs <nama> [-f]       log aplikasi
 sudo shiplite env <nama> [--keys]    ubah .env (--keys: nama variabel saja, tanpa nilai)
 sudo shiplite exec <nama> <cmd...>   jalankan perintah sebagai user app, dengan .env + folder release
@@ -516,7 +520,7 @@ sudo shiplite panel-url [--motd]     alamat panel yang terbuka + jalan cadangan 
 sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) + alamat membukanya
 sudo shiplite panel-user add <nama> [manager | member <ruang>]   kode setup untuk pengguna panel baru
 sudo shiplite panel-user reset <nama>        kode untuk mengatur ulang password + 2FA pengguna itu
-sudo shiplite periksa                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
+sudo shiplite check                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
                                      IP publik, disk, RAM, pembaruan otomatis); hanya membaca, kode keluar 1
                                      kalau ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
@@ -530,16 +534,16 @@ sudo shiplite dns-sync [nama]                terapkan DNS app yang sudah di-depl
 sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cutover saat pindah VM)
 sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
 sudo shiplite space list | add | rename | limit | freeze | unfreeze | move | remove | sync   ruang (bagian 12)
-sudo shiplite db install <postgres|mariadb> [--setuju] | uninstall <postgres|mariadb>   layanan database
+sudo shiplite db install <postgres|mariadb> [--force] | uninstall <postgres|mariadb>   layanan database
 sudo shiplite db tools 17|18|clean           alat cadangan untuk PostgreSQL 17 atau 18 di layanan lain (bagian 7)
-sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--sandi]
-sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]   alamat dari stdin
-sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti] | unlink <nama> <aplikasi> [--simpan-variabel]
+sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--show-password]
+sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--force]   alamat dari stdin
+sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--replace] | unlink <nama> <aplikasi> [--keep-variables]
 sudo shiplite db backup <nama> | backups <nama> | backups --found | password <nama> | previous <nama> [database] [--until <waktu>]
 sudo shiplite db verify <nama> [latest|berkas] [--key-file <berkas>] | auto-backup <nama> on|off
 sudo shiplite db restore <nama> [latest|berkas] [--key-file <berkas>] [--as <nama baru>] [--tls …] [--ca <berkas>]
 sudo shiplite db import <nama> <berkas> | copy <nama> [--tls …] [--ca <berkas>]   data yang sudah ada (bagian 7)
-sudo shiplite db remove <nama> [--without-backup | --lupakan]   (--lupakan: yang gagal dihapus, tetap ada di server)
+sudo shiplite db remove <nama> [--without-backup | --forget]   (--forget: yang gagal dihapus, tetap ada di server)
                                                        (--space <ruang> selain pada install, uninstall, dan tools)
 ```
 
@@ -604,6 +608,9 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
 - **Operasi admin** (`lib/agent-admin.js`): `app-register`, `app-rotate-key`, `manifest-check`, `env-set-many`, `checks`,
   `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `dns-test`, `dns-disconnect`, `domain-mode`, `domain-check`,
   `app-certificates` (apakah Caddy sudah memiliki sertifikat untuk setiap domain app),
+  `app-build` (tanyakan build terakhir satu app ke GitHub sekarang; jika GitHub tidak dapat ditanya, jawabannya yang
+  terakhir tercatat; `refused` = GitHub menolak, lalu panel mengirim `ask: false` selama 60 detik supaya GitHub tidak
+  ditanya lagi), `builds-watch` (hal yang sama untuk semua app terhubung; dipanggil monitor panel setiap 5 menit),
   `github-start`, `github-finish`, `github-status`, `github-repos`, `github-inspect`, `github-runs`,
   `github-disconnect`, `backup-status`, `backup-list`, `backup-header`, `backup-setup`, `backup-test`, `backup-disconnect`, `runtime-list`, `job-start`, `job-list`, `job-get`,
   `job-stop`. Di socket lama jawabannya "operasi tidak dikenal". `dns-disconnect` menjadikan semua domain otomatis manual
@@ -641,7 +648,9 @@ systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
   membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, skipped, reverted, error }`; app yang
   belum pernah di-deploy tidak di-restart (`ok: true, skipped: true`).
 - **`list` / `status`:** per app: tipe, versi runtime, bahasa, framework, repositori GitHub, nama worker, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
-  (`lastDeploy`, termasuk yang gagal/rollback), dan properti systemd (status, RAM, jumlah restart otomatis).
+  (`lastDeploy`, termasuk yang gagal/rollback), dan properti systemd (status, RAM, jumlah restart otomatis). Hanya di socket
+  admin: `failure` (penjelasan kegagalan yang belum teratasi, tanpa baris log) dan `build` (build terakhir di GitHub);
+  `status` juga memuat `failures`, yaitu semua kegagalan yang tercatat beserta buktinya, terbaru lebih dahulu.
 - **Siapa yang boleh:** hanya anggota grup di tabel; app lain ditolak di level socket.
 - **Audit:** setiap perubahan lewat kedua socket tercatat di journald dengan pelakunya, tanpa nilai rahasia:
   `journalctl -t shiplite-agent`. Baris GitHub menyebut App (ID, slug, pemilik) dan repositori (ID, nama). Pekerjaan mencatat
@@ -697,7 +706,7 @@ Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang pun
   sudo shiplite db backups --found --space <ruang>       # ID, jumlah, waktu terbaru, ukuran; namanya terenkripsi
   sudo shiplite db verify <id> latest --key-file <berkas> --space <ruang>      # menampilkan nama dan versinya
   sudo shiplite db restore <id> latest --as <nama baru> --key-file <berkas> --space <ruang>
-  sudo shiplite db link <nama baru> <aplikasi> --ganti   # variabelnya diisi lagi dan aplikasinya dimulai ulang
+  sudo shiplite db link <nama baru> <aplikasi> --replace   # variabelnya diisi lagi dan aplikasinya dimulai ulang
   ```
 
 - **PostgreSQL 17 dan 18 di layanan lain** dicadangkan, diperiksa, dan dipulihkan dengan alat versinya sendiri, dari
@@ -856,6 +865,14 @@ dengan rc.2, di sana database tetap dicadangkan. Yang perlu diketahui:
 - Peringatan tentang layanan, koneksi, dan database yang tidak terjangkau tetap terbuka di panel, karena rc.3 tidak
   mengenalnya.
 
+**Kembali ke 0.7.0-rc.4:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti di atas. Aplikasi,
+database, dan riwayat deployment tidak berubah. Yang perlu diketahui:
+
+- Penjelasan masalah tidak ditampilkan di sana, dan build di GitHub tidak dipantau. Catatannya (`failures.json` di folder setiap
+  aplikasi) dibiarkan, dan ditampilkan lagi sesudah kembali ke versi ini.
+- `sudo shiplite check` bernama `sudo shiplite periksa` di rc.4, dan pilihan perintah `db` memakai nama lama. Lihat
+  `sudo shiplite help` di versi itu.
+
 **Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
 tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Database tidak
 dicadangkan di 0.6. Jalur ini diuji oleh
@@ -875,7 +892,7 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.6.0-rc.1/shi
   | sudo bash -s -- --version v0.6.0-rc.1 install
 # 3. Periksa.
 sudo shiplite version
-sudo shiplite periksa
+sudo shiplite check
 ```
 
 App yang sudah memakai PHP-FPM tetap berjalan, juga sesudah dimulai ulang. Jalur 0.6.0 → 0.6.1 → 0.6.0 diuji oleh
@@ -941,7 +958,7 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.5.0-rc.3/shi
   | sudo bash -s -- --version v0.5.0-rc.3 install
 # 6. Periksa, lalu masuk ke panel.
 sudo shiplite version
-sudo shiplite periksa
+sudo shiplite check
 ```
 
 App tidak di-restart. Daftar ruang, sambungan, dan jatahnya tetap tersimpan dan berlaku lagi sesudah 0.6 terpasang. Kalau
@@ -977,7 +994,7 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.4.0-rc.1/shi
   | sudo bash -s -- --version v0.4.0-rc.1 install
 # 4. Periksa, lalu masuk ke panel.
 sudo shiplite version
-sudo shiplite periksa
+sudo shiplite check
 ```
 
 App tidak di-restart. Sambungan GitHub (`github.json`) tidak dipakai 0.4, tetapi tetap tersimpan dan berlaku lagi sesudah
@@ -999,7 +1016,7 @@ curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.3.0-rc.1/shi
 sudo rm -rf /var/lib/shiplite/jobs
 # 5. Periksa, lalu masuk ke panel.
 sudo shiplite version
-sudo shiplite periksa
+sudo shiplite check
 ```
 
 App tidak di-restart, app yang didaftarkan lewat 0.4 tetap berjalan, dan akun panel tetap berlaku. Untuk kembali ke 0.4,
@@ -1018,7 +1035,7 @@ terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan fi
 **Memantau database.** Selama ada database, panel menanyakan keadaannya setiap menit: apakah layanan berjalan, RAM yang
 dipakai, berapa kali prosesnya dihentikan karena RAM habis atau dimulai ulang sendiri (dari jurnal systemd, sejak server
 menyala), jumlah koneksi database buatan Shiplite, dan apakah port database yang dihubungkan terbuka. Port itu hanya dibuka
-lalu ditutup, tanpa masuk. `sudo shiplite periksa` juga menyebut layanan yang tidak berjalan, serta port 3306, 5432, dan 33060
+lalu ditutup, tanpa masuk. `sudo shiplite check` juga menyebut layanan yang tidak berjalan, serta port 3306, 5432, dan 33060
 yang mendengarkan di semua alamat atau di alamat publik, termasuk milik database yang Anda pasang sendiri atau dari Docker,
 beserta cara menutupnya. Firewall tidak ikut diperiksa, jadi baris itu juga muncul jika firewall sudah menutup portnya. Port di alamat jaringan pribadi disebut sebagai "perlu perhatian", karena banyak penyedia server
 meneruskan IP publik ke alamat itu; alamat jembatan Docker tidak disebut.
@@ -1033,7 +1050,9 @@ ulang setiap pembaruan Shiplite). MariaDB sudah dimulai lagi oleh paketnya. Laya
 |---|---|
 | Job deploy: `env belum diisi: X` | `sudo shiplite env <nama>`, isi `X`, lalu Re-run job |
 | Job deploy: `crash saat start` | Lihat log yang dicetak di job, atau `sudo shiplite logs <nama>`. Versi lama tetap jalan |
-| Job deploy: `tidak menjawab dalam 60 detik` | App tidak listen di port `deploy.json`, atau path `health` salah |
+| Job deploy: `tidak menjawab dalam 60 detik` | Aplikasi tidak mendengarkan di port pada `deploy.json`, atau belum siap sampai batas waktu |
+| Job deploy: `menjawab HTTP 404, bukan 200 sampai 399` (atau kode lain) | Aplikasi berjalan, tetapi path `health` pada `deploy.json` menjawab dengan kesalahan. Kode 5xx: periksa `sudo shiplite logs <nama>` |
+| Job deploy: `berhenti tanpa kesalahan sebelum sehat` | Program pada `start` selesai dan keluar dengan kode 0. Jalankan server yang terus berjalan, bukan skrip |
 | Browser: error 525 (Cloudflare) sesaat setelah deploy pertama | Sertifikat sedang disiapkan; tunggu sekitar satu menit. Jika tetap demikian, lihat baris berikut |
 | Browser: error 525 atau 526 (Cloudflare) | Sertifikat belum terbit. Cek `journalctl -u caddy` dan `sudo shiplite dns-status`. Setelah pindah VM: salin storage sertifikat Caddy dari server lama (bagian 10) |
 | Job deploy: `DNS ditolak: … SSL/TLS masih Flexible` | Ubah SSL/TLS zone itu ke **Full (strict)** di Cloudflare, lalu Re-run job |
@@ -1130,7 +1149,7 @@ yang baru dibuang dan saat app dihapus. Mode tetap tersimpan setelah app dihapus
    sudo shiplite db install <postgres|mariadb>                         # layanan yang dipakai di server lama
    sudo shiplite db verify <id> latest --key-file <berkas>             # menyebut nama, jenis, dan versinya
    sudo shiplite db restore <id> --as <nama> --key-file <berkas>       # selalu menjadi database baru
-   sudo shiplite db link <nama> <aplikasi> --ganti                     # isi ulang variabel, mulai ulang aplikasi
+   sudo shiplite db link <nama> <aplikasi> --replace                     # isi ulang variabel, mulai ulang aplikasi
    ```
 
    `--found` menampilkan cadangan database yang tidak dikenal server ini, juga milik ruang yang sudah dihapus. Nama database
@@ -1198,7 +1217,7 @@ sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release akti
   termasuk di dalamnya: pembaruan keamanan Ubuntu, yang tidak disertakan image sebagian penyedia VPS, dan paket PHP. Isinya
   ada di `/etc/apt/apt.conf.d/52shiplite-upgrades`; berkas milik Ubuntu tidak diubah. Di server itu, paket dapat mulai
   terpasang sendiri sesudah Shiplite diperbarui.
-  - **Memeriksa:** `sudo shiplite periksa`. Jika tertulis `Pembaruan keamanan otomatis mati`, atau pembaruan keamanan tidak
+  - **Memeriksa:** `sudo shiplite check`. Jika tertulis `Pembaruan keamanan otomatis mati`, atau pembaruan keamanan tidak
     termasuk, jalankan perintah di baris `perbaiki:`. Untuk `App <nama> masih memakai PHP lama`:
     `sudo shiplite restart <nama>`.
   - **Mematikan:** jalankan perintah ini. Installer tidak menyalakannya lagi. Pembaruan keamanan lalu menjadi tugas Anda.

@@ -1,0 +1,124 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z 
+2026-01-02T03:04:00.2600001Z > toko@1.0.0 build
+2026-01-02T03:04:00.2800001Z > next build
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z   ▲ Next.js 14.2.35
+2026-01-02T03:04:00.3400001Z 
+2026-01-02T03:04:00.3600001Z    Creating an optimized production build ...
+2026-01-02T03:04:00.3800001Z  ✓ Compiled successfully
+2026-01-02T03:04:00.4000001Z    Linting and checking validity of types ...
+2026-01-02T03:04:00.4200001Z    Collecting page data ...
+2026-01-02T03:04:00.4400001Z    Generating static pages (0/6) ...
+2026-01-02T03:04:00.4600001Z TypeError: Cannot read properties of undefined (reading 'nama')
+2026-01-02T03:04:00.4800001Z     at s (/home/runner/work/toko/toko/.next/server/app/lain/page.js:1:2050)
+2026-01-02T03:04:00.5000001Z     at em (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:134808)
+2026-01-02T03:04:00.5200001Z     at e (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:137693)
+2026-01-02T03:04:00.5400001Z     at e_ (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:138168)
+2026-01-02T03:04:00.5600001Z     at Array.toJSON (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135777)
+2026-01-02T03:04:00.5800001Z     at stringify (<anonymous>)
+2026-01-02T03:04:00.6000001Z     at eE (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142242)
+2026-01-02T03:04:00.6200001Z     at eT (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142721)
+2026-01-02T03:04:00.6400001Z     at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:66:14)
+2026-01-02T03:04:00.6600001Z     at Timeout._onTimeout (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:150805) {
+2026-01-02T03:04:00.6800001Z   digest: '2897158561'
+2026-01-02T03:04:00.7000001Z }
+2026-01-02T03:04:00.7200001Z TypeError: Cannot read properties of undefined (reading 'nama')
+2026-01-02T03:04:00.7400001Z     at s (/home/runner/work/toko/toko/.next/server/app/lain/page.js:1:2050)
+2026-01-02T03:04:00.7600001Z     at em (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:134808)
+2026-01-02T03:04:00.7800001Z     at e (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:137693)
+2026-01-02T03:04:00.8000001Z     at e_ (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:138168)
+2026-01-02T03:04:00.8200001Z     at Array.toJSON (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135777)
+2026-01-02T03:04:00.8400001Z     at stringify (<anonymous>)
+2026-01-02T03:04:00.8600001Z     at eE (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142242)
+2026-01-02T03:04:00.8800001Z     at eT (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142721)
+2026-01-02T03:04:00.9000001Z     at Timeout._onTimeout (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135497)
+2026-01-02T03:04:00.9200001Z     at listOnTimeout (node:internal/timers:685:17) {
+2026-01-02T03:04:00.9400001Z   digest: '1945564541'
+2026-01-02T03:04:00.9600001Z }
+2026-01-02T03:04:00.9800001Z    Generating static pages (1/6) 
+2026-01-02T03:04:01.0000001Z TypeError: Cannot read properties of undefined (reading 'nama')
+2026-01-02T03:04:01.0200001Z     at s (/home/runner/work/toko/toko/.next/server/app/lain/page.js:1:2050)
+2026-01-02T03:04:01.0400001Z     at em (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:134808)
+2026-01-02T03:04:01.0600001Z     at e (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:137693)
+2026-01-02T03:04:01.0800001Z     at e_ (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:138168)
+2026-01-02T03:04:01.1000001Z     at Array.toJSON (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135777)
+2026-01-02T03:04:01.1200001Z     at stringify (<anonymous>)
+2026-01-02T03:04:01.1400001Z     at eE (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142242)
+2026-01-02T03:04:01.1600001Z     at eT (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142721)
+2026-01-02T03:04:01.1800001Z     at Timeout._onTimeout (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135497)
+2026-01-02T03:04:01.2000001Z     at listOnTimeout (node:internal/timers:685:17) {
+2026-01-02T03:04:01.2200001Z   digest: '1945564541'
+2026-01-02T03:04:01.2400001Z }
+2026-01-02T03:04:01.2600001Z 
+2026-01-02T03:04:01.2800001Z Error occurred prerendering page "/lain". Read more: https://nextjs.org/docs/messages/prerender-error
+2026-01-02T03:04:01.3000001Z 
+2026-01-02T03:04:01.3200001Z TypeError: Cannot read properties of undefined (reading 'nama')
+2026-01-02T03:04:01.3400001Z     at s (/home/runner/work/toko/toko/.next/server/app/lain/page.js:1:2050)
+2026-01-02T03:04:01.3600001Z     at em (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:134808)
+2026-01-02T03:04:01.3800001Z     at e (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:137693)
+2026-01-02T03:04:01.4000001Z     at e_ (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:138168)
+2026-01-02T03:04:01.4200001Z     at Array.toJSON (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:135777)
+2026-01-02T03:04:01.4400001Z     at stringify (<anonymous>)
+2026-01-02T03:04:01.4600001Z     at eE (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142242)
+2026-01-02T03:04:01.4800001Z     at eT (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:142721)
+2026-01-02T03:04:01.5000001Z     at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:66:14)
+2026-01-02T03:04:01.5200001Z     at Timeout._onTimeout (/home/runner/work/toko/toko/node_modules/next/dist/compiled/next-server/app-page.runtime.prod.js:12:150805)
+2026-01-02T03:04:01.5400001Z    Generating static pages (2/6) 
+2026-01-02T03:04:01.5600001Z    Generating static pages (4/6) 
+2026-01-02T03:04:01.5800001Z Redis Client Error Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.6000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+2026-01-02T03:04:01.6200001Z   errno: -111,
+2026-01-02T03:04:01.6400001Z   code: 'ECONNREFUSED',
+2026-01-02T03:04:01.6600001Z   syscall: 'connect',
+2026-01-02T03:04:01.6800001Z   address: '127.0.0.1',
+2026-01-02T03:04:01.7000001Z   port: 6379
+2026-01-02T03:04:01.7200001Z }
+2026-01-02T03:04:01.7400001Z Redis Client Error Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.7600001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+2026-01-02T03:04:01.7800001Z   errno: -111,
+2026-01-02T03:04:01.8000001Z   code: 'ECONNREFUSED',
+2026-01-02T03:04:01.8200001Z   syscall: 'connect',
+2026-01-02T03:04:01.8400001Z   address: '127.0.0.1',
+2026-01-02T03:04:01.8600001Z   port: 6379
+2026-01-02T03:04:01.8800001Z }
+2026-01-02T03:04:01.9000001Z Redis Client Error Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.9200001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+2026-01-02T03:04:01.9400001Z   errno: -111,
+2026-01-02T03:04:01.9600001Z   code: 'ECONNREFUSED',
+2026-01-02T03:04:01.9800001Z   syscall: 'connect',
+2026-01-02T03:04:02.0000001Z   address: '127.0.0.1',
+2026-01-02T03:04:02.0200001Z   port: 6379
+2026-01-02T03:04:02.0400001Z }
+2026-01-02T03:04:02.0600001Z Redis Client Error Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:02.0800001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+2026-01-02T03:04:02.1000001Z   errno: -111,
+2026-01-02T03:04:02.1200001Z   code: 'ECONNREFUSED',
+2026-01-02T03:04:02.1400001Z   syscall: 'connect',
+2026-01-02T03:04:02.1600001Z   address: '127.0.0.1',
+2026-01-02T03:04:02.1800001Z   port: 6379
+2026-01-02T03:04:02.2000001Z }
+2026-01-02T03:04:02.2200001Z Redis Client Error Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:02.2400001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+2026-01-02T03:04:02.2600001Z   errno: -111,
+2026-01-02T03:04:02.2800001Z   code: 'ECONNREFUSED',
+2026-01-02T03:04:02.3000001Z   syscall: 'connect',
+2026-01-02T03:04:02.3200001Z   address: '127.0.0.1',
+2026-01-02T03:04:02.3400001Z   port: 6379
+2026-01-02T03:04:02.3600001Z }
+2026-01-02T03:04:02.3800001Z  ✓ Generating static pages (6/6)
+2026-01-02T03:04:02.4000001Z 
+2026-01-02T03:04:02.4200001Z > Export encountered errors on following paths:
+2026-01-02T03:04:02.4400001Z 	/lain/page: /lain
+2026-01-02T03:04:02.4600001Z ##[error]Process completed with exit code 1.

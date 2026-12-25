@@ -1,0 +1,113 @@
+# expect: {"rule":"npm-lock-mismatch","values":{"file":"package-lock.json","command":"npm install","missing":"no"},"shows":"npm error `npm ci` can only install packages when your package.json and package-"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci
+2026-01-02T03:04:00.2600001Z npm error code EUSAGE
+2026-01-02T03:04:00.2800001Z npm error
+2026-01-02T03:04:00.3000001Z npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+2026-01-02T03:04:00.3200001Z npm error
+2026-01-02T03:04:00.3400001Z npm error Missing: nanoid@5.0.9 from lock file
+2026-01-02T03:04:00.3600001Z npm error
+2026-01-02T03:04:00.3800001Z npm error Clean install a project
+2026-01-02T03:04:00.4000001Z npm error
+2026-01-02T03:04:00.4200001Z npm error Usage:
+2026-01-02T03:04:00.4400001Z npm error npm ci
+2026-01-02T03:04:00.4600001Z npm error
+2026-01-02T03:04:00.4800001Z npm error Options:
+2026-01-02T03:04:00.5000001Z npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+2026-01-02T03:04:00.5200001Z npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+2026-01-02T03:04:00.5400001Z npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+2026-01-02T03:04:00.5600001Z npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts]
+2026-01-02T03:04:00.5800001Z npm error [--allow-directory <all|none|root>] [--allow-file <all|none|root>]
+2026-01-02T03:04:00.6000001Z npm error [--allow-git <all|none|root>] [--allow-remote <all|none|root>]
+2026-01-02T03:04:00.6200001Z npm error [--allow-scripts <package-list> [--allow-scripts <package-list> ...]]
+2026-01-02T03:04:00.6400001Z npm error [--strict-allow-scripts] [--dangerously-allow-all-scripts] [--no-audit]
+2026-01-02T03:04:00.6600001Z npm error [--no-bin-links] [--no-fund] [--dry-run]
+2026-01-02T03:04:00.6800001Z npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+2026-01-02T03:04:00.7000001Z npm error [--workspaces] [--include-workspace-root] [--install-links]
+2026-01-02T03:04:00.7200001Z npm error
+2026-01-02T03:04:00.7400001Z npm error   --install-strategy
+2026-01-02T03:04:00.7600001Z npm error     Sets the strategy for installing packages in node_modules.
+2026-01-02T03:04:00.7800001Z npm error
+2026-01-02T03:04:00.8000001Z npm error   --legacy-bundling
+2026-01-02T03:04:00.8200001Z npm error     Instead of hoisting package installs in `node_modules`, install packages
+2026-01-02T03:04:00.8400001Z npm error
+2026-01-02T03:04:00.8600001Z npm error   --global-style
+2026-01-02T03:04:00.8800001Z npm error     Only install direct dependencies in the top level `node_modules`,
+2026-01-02T03:04:00.9000001Z npm error
+2026-01-02T03:04:00.9200001Z npm error   --omit
+2026-01-02T03:04:00.9400001Z npm error     Dependency types to omit from the installation tree on disk.
+2026-01-02T03:04:00.9600001Z npm error
+2026-01-02T03:04:00.9800001Z npm error   --include
+2026-01-02T03:04:01.0000001Z npm error     Option that allows for defining which types of dependencies to install.
+2026-01-02T03:04:01.0200001Z npm error
+2026-01-02T03:04:01.0400001Z npm error   --strict-peer-deps
+2026-01-02T03:04:01.0600001Z npm error     If set to `true`, and `--legacy-peer-deps` is not set, then _any_
+2026-01-02T03:04:01.0800001Z npm error
+2026-01-02T03:04:01.1000001Z npm error   --foreground-scripts
+2026-01-02T03:04:01.1200001Z npm error     Run all build scripts (ie, `preinstall`, `install`, and
+2026-01-02T03:04:01.1400001Z npm error
+2026-01-02T03:04:01.1600001Z npm error   --ignore-scripts
+2026-01-02T03:04:01.1800001Z npm error     If true, npm does not run scripts specified in package.json files.
+2026-01-02T03:04:01.2000001Z npm error
+2026-01-02T03:04:01.2200001Z npm error   --allow-directory
+2026-01-02T03:04:01.2400001Z npm error     Limits the ability for npm to install dependencies from directories.
+2026-01-02T03:04:01.2600001Z npm error
+2026-01-02T03:04:01.2800001Z npm error   --allow-file
+2026-01-02T03:04:01.3000001Z npm error     Limits the ability for npm to install dependencies from tarball files.
+2026-01-02T03:04:01.3200001Z npm error
+2026-01-02T03:04:01.3400001Z npm error   --allow-git
+2026-01-02T03:04:01.3600001Z npm error     Limits the ability for npm to fetch dependencies from git references.
+2026-01-02T03:04:01.3800001Z npm error
+2026-01-02T03:04:01.4000001Z npm error   --allow-remote
+2026-01-02T03:04:01.4200001Z npm error     Limits the ability for npm to fetch dependencies from urls.
+2026-01-02T03:04:01.4400001Z npm error
+2026-01-02T03:04:01.4600001Z npm error   --allow-scripts
+2026-01-02T03:04:01.4800001Z npm error     Comma-separated list of packages whose install-time lifecycle scripts
+2026-01-02T03:04:01.5000001Z npm error
+2026-01-02T03:04:01.5200001Z npm error   --strict-allow-scripts
+2026-01-02T03:04:01.5400001Z npm error     If `true`, turn the install-script policy from a warning into a hard
+2026-01-02T03:04:01.5600001Z npm error
+2026-01-02T03:04:01.5800001Z npm error   --dangerously-allow-all-scripts
+2026-01-02T03:04:01.6000001Z npm error     If `true`, bypass the `allowScripts` policy entirely and run every
+2026-01-02T03:04:01.6200001Z npm error
+2026-01-02T03:04:01.6400001Z npm error   --audit
+2026-01-02T03:04:01.6600001Z npm error     When "true" submit audit reports alongside the current npm command to the
+2026-01-02T03:04:01.6800001Z npm error
+2026-01-02T03:04:01.7000001Z npm error   --bin-links
+2026-01-02T03:04:01.7200001Z npm error     Tells npm to create symlinks (or `.cmd` shims on Windows) for package
+2026-01-02T03:04:01.7400001Z npm error
+2026-01-02T03:04:01.7600001Z npm error   --fund
+2026-01-02T03:04:01.7800001Z npm error     When "true" displays the message at the end of each `npm install`
+2026-01-02T03:04:01.8000001Z npm error
+2026-01-02T03:04:01.8200001Z npm error   --dry-run
+2026-01-02T03:04:01.8400001Z npm error     Indicates that you don't want npm to make any changes and that it should
+2026-01-02T03:04:01.8600001Z npm error
+2026-01-02T03:04:01.8800001Z npm error   -w|--workspace
+2026-01-02T03:04:01.9000001Z npm error     Enable running a command in the context of the configured workspaces of the
+2026-01-02T03:04:01.9200001Z npm error
+2026-01-02T03:04:01.9400001Z npm error   --workspaces
+2026-01-02T03:04:01.9600001Z npm error     Set to true to run the command in the context of **all** configured
+2026-01-02T03:04:01.9800001Z npm error
+2026-01-02T03:04:02.0000001Z npm error   --include-workspace-root
+2026-01-02T03:04:02.0200001Z npm error     Include the workspace root when workspaces are enabled for a command.
+2026-01-02T03:04:02.0400001Z npm error
+2026-01-02T03:04:02.0600001Z npm error   --install-links
+2026-01-02T03:04:02.0800001Z npm error     When set file: protocol dependencies will be packed and installed as
+2026-01-02T03:04:02.1000001Z npm error
+2026-01-02T03:04:02.1200001Z npm error
+2026-01-02T03:04:02.1400001Z npm error aliases: clean-install, ic, install-clean, isntall-clean
+2026-01-02T03:04:02.1600001Z npm error
+2026-01-02T03:04:02.1800001Z npm error Run "npm help ci" for more info
+2026-01-02T03:04:02.2000001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:02.2200001Z ##[error]Process completed with exit code 1.

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { type DeployKey, getApp, isMissingApp } from "../api";
+import { type AppInfo, type DeployKey, getApp, isMissingApp } from "../api";
 import { isService } from "../format";
 import { IconExternal, IconRestart } from "../icons";
+import type { BuildAnswer } from "../lib/deployments";
 import { findRunning } from "../lib/job-watch";
 import { moveNextSteps, readOutcome } from "../lib/move-words";
 import { useOverview } from "../overview";
@@ -21,9 +22,13 @@ import { OverviewTab } from "./app/Overview";
 import { SettingsTab } from "./app/Settings";
 import { appStatus } from "./app/status";
 import { useAppSpace } from "./app/use-app-space";
+import { useBuildWatch } from "./app/use-build-watch";
 import { useLive } from "./app/use-live";
 
 const EVERY_MS = 15_000;
+/** The same text = nothing new since. */
+const newsOf = ({ build, failure }: Pick<AppInfo, "build" | "failure"> | BuildAnswer) =>
+  [build?.id, build?.attempt, build?.status, failure?.id, failure?.count].join();
 /** Situs statis tidak memiliki proses, variabel, atau log. Kunci = bagian terakhir alamatnya. */
 const SERVICE_ONLY = ["env", "logs", "command"];
 
@@ -69,12 +74,18 @@ function Detail({ name }: { name: string }) {
       tone: "warn",
       title: `Kunci baru ${name} tidak sempat ditampilkan`,
       description:
-        "Kunci lama sudah tidak berlaku. Buat kunci baru sekali lagi di Pengaturan aplikasi, lalu salin ke GitHub.",
+        "Kunci lama sudah tidak berlaku. Pilih Perbarui sambungan GitHub sekali lagi di Pengaturan aplikasi, lalu salin kunci baru ke GitHub.",
     });
   };
 
   const { session, space } = useSession();
   const frozen = space?.frozen === true;
+  const watched = useBuildWatch(app, frozen);
+  /** GitHub knows more than the page: the server has just written it down. */
+  const isBehind = watched !== null && app !== null && newsOf(watched) !== newsOf(app);
+  useEffect(() => {
+    if (isBehind) reload();
+  }, [isBehind, reload]);
   const moved = readOutcome(useLocation().state);
   const crumb = <Crumb to="/" label="Aplikasi" current={name} />;
   const missing = error !== null && isMissingApp(error);
@@ -196,7 +207,7 @@ function Detail({ name }: { name: string }) {
               </div>
             }
           >
-            Ganti kunci deployment agar kunci lama tidak dapat dipakai.
+            Perbarui sambungan GitHub agar kunci lama tidak dapat dipakai.
           </Notice>
         </div>
       )}
@@ -212,7 +223,7 @@ function Detail({ name }: { name: string }) {
         <OverviewTab app={full} busy={locked} onRollback={() => rollback(app)} />
       )}
       {tab === "deployments" && (
-        <DeploymentsTab app={app} busy={locked} onRollback={() => rollback(app)} />
+        <DeploymentsTab app={full} busy={locked} onRollback={() => rollback(app)} />
       )}
       {tab === "env" && <EnvTab name={name} deployed={app.current !== null} onChanged={reload} />}
       {tab === "logs" && <LogsTab app={app} />}

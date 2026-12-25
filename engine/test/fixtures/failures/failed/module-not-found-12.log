@@ -1,0 +1,41 @@
+# expect: {"rule":"module-not-found","values":{"module":"sharp","kind":"package"},"shows":"Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'sharp' imported from /home/ru"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && node scripts/buat.mjs
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z node:internal/modules/package_json_reader:331
+2026-01-02T03:04:00.4200001Z   throw new ERR_MODULE_NOT_FOUND(packageName, fileURLToPath(base), null);
+2026-01-02T03:04:00.4400001Z         ^
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'sharp' imported from /home/runner/work/toko/toko/scripts/buat.mjs
+2026-01-02T03:04:00.5000001Z     at Object.getPackageJSONURL (node:internal/modules/package_json_reader:331:9)
+2026-01-02T03:04:00.5200001Z     at packageResolve (node:internal/modules/esm/resolve:784:25)
+2026-01-02T03:04:00.5400001Z     at moduleResolve (node:internal/modules/esm/resolve:873:18)
+2026-01-02T03:04:00.5600001Z     at defaultResolve (node:internal/modules/esm/resolve:1006:11)
+2026-01-02T03:04:00.5800001Z     at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)
+2026-01-02T03:04:00.6000001Z     at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)
+2026-01-02T03:04:00.6200001Z     at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)
+2026-01-02T03:04:00.6400001Z     at #resolve (node:internal/modules/esm/loader:687:17)
+2026-01-02T03:04:00.6600001Z     at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)
+2026-01-02T03:04:00.6800001Z     at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33) {
+2026-01-02T03:04:00.7000001Z   code: 'ERR_MODULE_NOT_FOUND'
+2026-01-02T03:04:00.7200001Z }
+2026-01-02T03:04:00.7400001Z 
+2026-01-02T03:04:00.7600001Z Node.js v24.24.0
+2026-01-02T03:04:00.7800001Z ##[error]Process completed with exit code 1.

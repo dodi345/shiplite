@@ -1,0 +1,12 @@
+# expect: {"rule":"start-ended","values":{},"shows":"app@toko.service: Deactivated successfully."}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":null,"error":"app@toko.service berhenti tanpa kesalahan sebelum sehat","ended":true}
+# note: "the error sentence was adapted to what the server says now"
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service berhenti tanpa kesalahan sebelum sehat
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+app siap
+app@toko.service: Deactivated successfully.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service berhenti tanpa kesalahan sebelum sehat

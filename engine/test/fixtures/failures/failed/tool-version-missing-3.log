@@ -1,0 +1,10 @@
+# expect: {"rule":"tool-version-missing","values":{"tool":"Node","version":"99"},"shows":"##[error]Unable to find Node version '99' for platform linux and architecture x6"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run actions/setup-node@v4
+2026-01-02T03:04:00.0200001Z with:
+2026-01-02T03:04:00.0400001Z   node-version: 99
+2026-01-02T03:04:00.0600001Z ##[endgroup]
+2026-01-02T03:04:00.0800001Z Attempting to download 99...
+2026-01-02T03:04:00.1000001Z (node:12703) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-01-02T03:04:00.1200001Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-01-02T03:04:00.1400001Z Not found in manifest. Falling back to download directly from Node
+2026-01-02T03:04:00.1600001Z ##[error]Unable to find Node version '99' for platform linux and architecture x64.

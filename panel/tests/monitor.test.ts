@@ -450,6 +450,369 @@ describe("monitor: peringatan app", () => {
   });
 });
 
+describe("monitor: explained failures", () => {
+  const at = (minutes: number) => new Date(START + minutes * MINUTE).toISOString();
+  const MARK = "PENANDA-BARIS-LOG";
+  const failure = (id: string, minutes: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    at: at(minutes),
+    source: "github",
+    sha: "1111111bbb",
+    commitTitle: "Ubah harga",
+    branch: "main",
+    known: true,
+    title: "Versi PHP tidak cocok",
+    text: "Paket contoh/paket hanya mendukung PHP 8.4.",
+    fix: 'Ubah "php" menjadi "8.4" di deploy.json, lalu push.',
+    action: { kind: "edit-manifest", value: null, manager: false },
+    step: "Pasang paket",
+    run: { id: 7, attempt: 1, url: "https://github.com/contoh/words/actions/runs/7" },
+    count: 1,
+    ...extra,
+  });
+  const words = (extra: Record<string, unknown>) => {
+    apps = [nodeApp("words", 4300, extra)];
+  };
+  const failedDeploy = (minutes: number) => ({
+    lastDeploy: { ...release, sha: "1111111bbb", at: at(minutes), result: "failed", error: MARK },
+  });
+
+  it("one message with the cause, what to do and the address of the panel", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ failure: failure("a", 1) });
+    await minutes(monitor, 3);
+    expect(sent).toEqual([
+      `🔴 Deployment words gagal (1111111)\nVersi PHP tidak cocok. Ubah "php" menjadi "8.4" di deploy.json, lalu push. Versi sebelumnya tetap berjalan.\n${ORIGIN}/apps/words`,
+    ]);
+    expect(allAlerts()).toMatchObject([{ key: "deploy:words", kind: "event", level: "critical" }]);
+  });
+
+  it("a first deployment that fails: no version before it runs", async () => {
+    words({ current: null, failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ current: null, failure: failure("a", 1) });
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toContain("Versi sebelumnya");
+  });
+
+  it("a failure on the server is told once, not from lastDeploy as well", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ ...failedDeploy(1), failure: failure("a", 1, { source: "server", run: null }) });
+    await minutes(monitor, 2);
+    // GitHub adds its run later.
+    words({ ...failedDeploy(1), failure: failure("a", 1, { source: "server" }) });
+    await minutes(monitor, 1);
+    expect(sent).toEqual([expect.stringContaining("Versi PHP tidak cocok.")]);
+  });
+
+  /** What was said before the engine explained failures. */
+  const PLAIN = `🔴 Deployment words gagal (1111111)\napp crash saat start. Versi sebelumnya tetap berjalan.\n${ORIGIN}/apps/words`;
+  const plainDeploy = (minutes: number) => ({
+    lastDeploy: { ...failedDeploy(minutes).lastDeploy, error: "app crash saat start" },
+  });
+
+  it.each([
+    ["there is none", () => null],
+    ["it is of another commit", () => failure("a", 3, { sha: "9999999eee" })],
+    ["it is older", () => failure("a", 1)],
+  ])("a failed deployment whose record is missing is told in the old words: %s", async (_, get) => {
+    // Known already, so that only the deployment is news.
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ failure: get() });
+    await minutes(monitor, 2);
+    sent.length = 0;
+    words({ ...plainDeploy(2), failure: get() });
+    await minutes(monitor, 3);
+    expect(sent).toEqual([PLAIN]);
+  });
+
+  it("the record that appears a round later is the same failure; the next one is told", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ ...plainDeploy(1), failure: null });
+    await minutes(monitor, 1);
+    words({ ...plainDeploy(1), failure: failure("a", 1, { source: "server", run: null }) });
+    // Also when the panel starts again in between.
+    await minutes(makeMonitor(), 2);
+    expect(sent).toEqual([PLAIN]);
+    // The same cause again.
+    words({
+      ...plainDeploy(3),
+      failure: failure("a", 3, { source: "server", run: null, count: 2 }),
+    });
+    await minutes(monitor, 1);
+    expect(sent).toEqual([PLAIN]);
+    // The same commit again, and now it does not come as far as the server.
+    words({ ...plainDeploy(1), failure: failure("b", 4, { title: "Tes gagal" }) });
+    await minutes(monitor, 2);
+    expect(sent).toEqual([PLAIN, expect.stringContaining("Tes gagal.")]);
+  });
+
+  it("the very first deployment of an app fails: told once, with and without a record", async () => {
+    const never = { current: null, lastDeploy: null, failure: null };
+    apps = [nodeApp("words", 4300, never), nodeApp("kasir", 4300, never)];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const record = failure("a", 1, { source: "server", run: null });
+    apps[0] = nodeApp("words", 4300, { ...never, ...plainDeploy(1) });
+    apps[1] = nodeApp("kasir", 4300, { ...never, ...plainDeploy(1), failure: record });
+    await minutes(monitor, 1);
+    apps[0] = nodeApp("words", 4300, { ...never, ...plainDeploy(1), failure: record });
+    await minutes(monitor, 2);
+    expect(sent).toEqual([
+      `🔴 Deployment words gagal (1111111)\napp crash saat start.\n${ORIGIN}/apps/words`,
+      expect.stringContaining("Deployment kasir gagal (1111111)\nVersi PHP tidak cocok."),
+    ]);
+  });
+
+  it("the same cause again on the server, with a higher count, is covered by its record", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    for (const count of [1, 2, 3]) {
+      words({ ...plainDeploy(count), failure: failure("a", count, { source: "server", count }) });
+      await minutes(monitor, 1);
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it("the same cause again, with a higher count, sends nothing; another cause, or the same after a version that worked, does", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    for (const count of [1, 2, 3]) {
+      words({ failure: failure("a", count, { count }) });
+      await minutes(monitor, 1);
+    }
+    expect(sent).toHaveLength(1);
+    words({ failure: failure("b", 5, { title: "Tes gagal" }) });
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(2);
+    words({ failure: null });
+    await minutes(monitor, 1);
+    words({ failure: failure("c", 7) });
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("the first look is the baseline, also for an old build that is only found after it", async () => {
+    apps = [
+      nodeApp("words", 4300, { failure: failure("a", -60) }),
+      nodeApp("kasir", 4300, { failure: null }),
+    ];
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    // Found by the first builds-watch: it failed long before the upgrade.
+    apps[1] = nodeApp("kasir", 4300, { failure: failure("b", -3 * 24 * 60) });
+    await minutes(monitor, 2);
+    // The panel starts again.
+    await minutes(makeMonitor(), 1);
+    expect(sent).toEqual([]);
+    apps[1] = nodeApp("kasir", 4300, { failure: failure("c", 3) });
+    await minutes(monitor, 1);
+    expect(sent).toEqual([expect.stringContaining("Deployment kasir gagal")]);
+  });
+
+  it.each([
+    ["the first look", -60],
+    ["the first builds-watch", null],
+  ])("the same cause again after the baseline of %s is told, once", async (_, first) => {
+    words({ failure: first === null ? null : failure("a", first) });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ failure: failure("a", -60) });
+    await minutes(monitor, 1);
+    expect(sent).toEqual([]);
+    // The engine keeps the id while the cause repeats.
+    for (const count of [2, 3, 4]) {
+      words({ failure: failure("a", count, { count }) });
+      await minutes(monitor, 1);
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  describe("of an unknown cause has words of its own", () => {
+    const unknown = (extra: Record<string, unknown>) =>
+      failure("a", 1, {
+        known: false,
+        title: "Penyebabnya belum dikenali",
+        text: "Shiplite belum mengenali penyebab kegagalan ini.",
+        fix: "Baca baris log yang ditampilkan sebagai bukti, atau buka log lengkapnya.",
+        action: null,
+        evidence: [MARK],
+        ...extra,
+      });
+    const message = (reason: string) => [
+      `🔴 Deployment words gagal (1111111)\nPenyebabnya belum dikenali.${reason} Buktinya dapat dibaca di halaman aplikasi di panel. Versi sebelumnya tetap berjalan.\n${ORIGIN}/apps/words`,
+    ];
+    it.each([
+      ["the step", { step: "Build" }, plainDeploy(1), ' Langkah yang gagal: "Build".'],
+      ["what the server said", { step: null }, plainDeploy(1), " app crash saat start."],
+      ["not of another deployment", { step: null }, plainDeploy(-5), ""],
+      ["neither", { step: null }, {}, ""],
+    ])("%s", async (_, extra, deployed, reason) => {
+      words({ failure: null });
+      const monitor = makeMonitor();
+      await minutes(monitor, 1);
+      if ("lastDeploy" in deployed && Date.parse(deployed.lastDeploy.at) < START) {
+        words({ ...deployed, failure: null });
+        await minutes(monitor, 1);
+        sent.length = 0;
+      }
+      words({ ...deployed, failure: unknown(extra) });
+      await minutes(monitor, 2);
+      expect(sent).toEqual(message(reason));
+    });
+  });
+
+  it("a clock that goes back does not make failures old news", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    now -= 24 * 60 * MINUTE;
+    await minutes(monitor, 1);
+    words({ failure: failure("a", -24 * 60 + 3) });
+    await minutes(monitor, 3);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a rollback is still told from lastDeploy", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const lastDeploy = { ...release, sha: "2222222ccc", at: at(1), result: "rollback" };
+    words({ failure: null, lastDeploy });
+    await minutes(monitor, 2);
+    expect(sent).toEqual([expect.stringContaining("words dikembalikan ke versi 2222222")]);
+  });
+
+  it("no line of the log is in a message or an alert, also if the engine sends them", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    const evidence = [MARK];
+    words({ ...failedDeploy(1), failure: failure("a", 1, { evidence, text: MARK, step: MARK }) });
+    await minutes(monitor, 1);
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify([sent, allAlerts(), logs])).not.toContain(MARK);
+  });
+
+  it("a failure that cannot be read does not hide the apps: lastDeploy is used", async () => {
+    words({ failure: null });
+    const monitor = makeMonitor();
+    await minutes(monitor, 1);
+    words({ ...failedDeploy(1), failure: { id: 5 } });
+    await minutes(monitor, 1);
+    expect(store.lastAppSamples("words", 9)).toHaveLength(2);
+    expect(sent).toHaveLength(1);
+    expect(logs).toEqual([]);
+  });
+});
+
+describe("monitor: builds on GitHub", () => {
+  /** Answers builds-watch with `watch`; everything else as usual. */
+  function watching(watch: () => unknown) {
+    const asked: number[] = [];
+    const agent: Agent = {
+      async call<T>({ op }: AgentRequest): Promise<T> {
+        if (op === "builds-watch") {
+          asked.push((now - START) / MINUTE);
+          return (await watch()) as T;
+        }
+        if (op === "db-health") return { backups: [] } as T;
+        return structuredClone(apps) as T;
+      },
+    };
+    return { asked, monitor: makeMonitor({ agent }) };
+  }
+
+  it("are looked at every 5 minutes", async () => {
+    const { asked, monitor } = watching(() => [{ space: "main", problem: null }]);
+    await minutes(monitor, 12);
+    expect(asked).toEqual([0, 5, 10]);
+    expect(logs).toEqual([]);
+  });
+
+  it("a clock that goes back does not stop it", async () => {
+    const { asked, monitor } = watching(() => []);
+    await minutes(monitor, 1);
+    now -= 24 * 60 * MINUTE;
+    await minutes(monitor, 7);
+    expect(asked).toHaveLength(3);
+  });
+
+  it("a slow answer delays no other alert, and there are never two at a time", async () => {
+    let answer = (_: unknown) => {};
+    const { asked, monitor } = watching(() => new Promise((resolve) => (answer = resolve)));
+    await minutes(monitor, 1);
+    health[4300] = 0;
+    await minutes(monitor, 11);
+    expect(sent).toEqual([expect.stringContaining("words tidak sehat")]);
+    expect(asked).toEqual([0]);
+    answer([]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await minutes(monitor, 1);
+    expect(asked).toEqual([0, 12]);
+  });
+
+  it("an engine that does not know it is asked again once an hour, without a word", async () => {
+    const { asked, monitor } = watching(() => {
+      throw new AgentError("operasi tidak dikenal");
+    });
+    await minutes(monitor, 125);
+    expect(asked).toEqual([0, 60, 120]);
+    expect([logs, sent, store.listOpenAlerts()]).toEqual([[], [], []]);
+  });
+
+  it("another error is logged, raises no alert, and is tried again after 5 minutes", async () => {
+    const { asked, monitor } = watching(() => {
+      throw new AgentError("agent tidak menjawab");
+    });
+    await minutes(monitor, 11);
+    expect(asked).toEqual([0, 5, 10]);
+    expect(logs).toEqual(["[monitor] build di GitHub: agent tidak menjawab"]);
+    expect([sent, store.listOpenAlerts()]).toEqual([[], []]);
+  });
+
+  it("the problem of a space is logged once until it is solved, whatever its words", async () => {
+    let left = 40;
+    let problem = (): string | null => `batas permintaan tercapai; coba lagi dalam ${left--} menit`;
+    const { monitor } = watching(() => [{ space: "main", problem: problem() }]);
+    await minutes(monitor, 41);
+    expect(logs).toEqual([
+      "[monitor] build di GitHub: batas permintaan tercapai; coba lagi dalam 40 menit",
+    ]);
+    problem = () => null;
+    await minutes(monitor, 5);
+    problem = () => "akses ditolak";
+    await minutes(monitor, 10);
+    expect(logs.slice(1)).toEqual(["[monitor] build di GitHub: akses ditolak"]);
+    expect([sent, store.listOpenAlerts()]).toEqual([[], []]);
+  });
+
+  it("are left alone while the agent does not answer", async () => {
+    agentDown = true;
+    const calls: string[] = [];
+    const agent: Agent = {
+      async call<T>({ op }: AgentRequest): Promise<T> {
+        calls.push(op);
+        throw new AgentError("agent tidak dapat dihubungi");
+      },
+    };
+    await minutes(makeMonitor({ agent }), 3);
+    expect(calls).toEqual(["list", "list", "list"]);
+  });
+});
+
 describe("monitor: backup off-site", () => {
   const backup = (extra: Record<string, unknown>) => ({
     enabled: true,
@@ -1017,7 +1380,7 @@ describe("monitor: alamat tunnel panel", () => {
   const changedText = (host: string) => `🔗 Alamat panel berganti: https://${host}`;
   const recoveredText = (host: string) => `✅ Tunnel panel pulih: https://${host}`;
   const downText = (time: string) =>
-    `🔴 Tunnel panel mati sejak ${time}\nPeriksa dengan: sudo shiplite periksa. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600`;
+    `🔴 Tunnel panel mati sejak ${time}\nPeriksa dengan: sudo shiplite check. Jalan lain: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu buka http://localhost:4600`;
 
   let discord: string[];
   let discordDown: boolean;
@@ -1323,6 +1686,13 @@ describe("Discord (fetch palsu)", () => {
       flags: 4,
     });
     expect(discordText("x".repeat(3000))).toHaveLength(2000);
+    // Text of somebody else must not look like a link of the panel.
+    expect(discordText("[Buka panel](https://contoh.example/login)")).toBe(
+      "\\[Buka panel\\](https://contoh.example/login)",
+    );
+    expect(discordText("https://a.example<[Buka-panel](https://contoh.example/login)")).toBe(
+      "https://a.example<\\[Buka-panel\\](https://contoh.example/login)",
+    );
   });
 
   it("URL/token webhook tidak pernah muncul di error", async () => {

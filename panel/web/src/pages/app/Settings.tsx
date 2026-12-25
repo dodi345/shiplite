@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation } from "react-router";
 import { type AppDetail, type DeployKey, getGithub } from "../../api";
 import { bytes, isService, langLabel, limitBytes } from "../../format";
 import { githubReady } from "../../lib/github-problem";
@@ -13,6 +13,9 @@ import { Outside } from "../connections/Guide";
 import { RemoveAppDialog } from "./actions";
 import { MoveApp, UnfinishedMove, useUnfinishedMove } from "./MoveApp";
 import { useLive } from "./use-live";
+
+const GITHUB = "github";
+const RENEW = "Perbarui sambungan GitHub";
 
 export function SettingsTab({
   app,
@@ -34,6 +37,13 @@ export function SettingsTab({
   /** Filled in by hand, although the server could do it. */
   const canLink = !app.repo && connected === true;
   const beingRemoved = findRunning(jobs, "app-remove", name) !== null;
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== `#${GITHUB}`) return;
+    const part = document.getElementById(GITHUB);
+    part?.scrollIntoView({ block: "start" });
+    part?.focus({ preventScroll: true });
+  }, [hash]);
 
   return (
     <>
@@ -43,20 +53,18 @@ export function SettingsTab({
       {name !== "panel" && (
         <>
           <Card
-            title="Kunci deployment"
+            id={GITHUB}
+            title="Sambungan GitHub"
             footer={
               <>
                 <span>
                   {cutOff ? (
                     <>
                       GitHub tidak terhubung.{" "}
-                      <Link to="/connections/github">Periksa sambungan</Link> sebelum membuat kunci
-                      baru.
+                      <Link to="/connections/github">Periksa sambungan</Link> terlebih dahulu.
                     </>
-                  ) : app.repo ? (
-                    "Secret di GitHub ikut diperbarui secara otomatis."
                   ) : (
-                    "Secret di GitHub perlu diperbarui setelahnya."
+                    "Memerlukan kode 2FA."
                   )}
                 </span>
                 <button
@@ -65,15 +73,19 @@ export function SettingsTab({
                   disabled={newKey !== null || beingRemoved || cutOff}
                   onClick={() => setRotating(true)}
                 >
-                  Buat kunci baru
+                  {RENEW}
                 </button>
               </>
             }
           >
             <div className="pad">
               <p>
-                Buat kunci baru jika kunci lama hilang atau bocor. Kunci lama langsung tidak
-                berlaku.
+                Perbarui jika sambungannya gagal, atau jika kuncinya hilang atau bocor: kunci baru
+                dibuat{" "}
+                {app.repo
+                  ? "dan semua secret dikirim lagi ke GitHub"
+                  : "untuk Anda salin ke GitHub"}
+                , dan kunci lama langsung tidak berlaku.
               </p>
               {canLink && <LinkHint app={name} repo={repositoryOf(app)} />}
             </div>
@@ -110,6 +122,8 @@ export function SettingsTab({
         <RotateKeyDialog
           app={name}
           bound={app.repo != null}
+          title={`Perbarui sambungan GitHub untuk ${name}?`}
+          action={RENEW}
           onKey={onNewKey}
           onClose={() => setRotating(false)}
         />

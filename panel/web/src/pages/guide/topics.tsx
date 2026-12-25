@@ -742,9 +742,13 @@ export const TOPICS: Topic[] = [
       <>
         <h2>Deployment gagal</h2>
         <p>
-          Buka tab <strong>Deployment</strong> pada halaman aplikasinya dan baca penyebabnya. Jika
-          belum ada catatan di sana, build-nya gagal di GitHub: lihat tab <strong>Actions</strong>{" "}
-          pada repositori.
+          Buka halaman aplikasinya. Kartu <strong>Deployment gagal</strong> menjelaskan penyebabnya,
+          langkah perbaikannya, dan buktinya, juga jika build-nya gagal di GitHub. Kegagalan
+          sebelumnya tersimpan di tab <strong>Deployment</strong>.
+        </p>
+        <p>
+          Aplikasi yang belum terhubung dengan repositorinya hanya menampilkan penolakan dari
+          server. Cara menghubungkannya tertulis di tab <strong>Deployment</strong>.
         </p>
         <h2>Aplikasi mati atau terus dimulai ulang</h2>
         <p>
@@ -785,12 +789,14 @@ export const TOPICS: Topic[] = [
         <p>
           Hasilnya sama dengan halaman <ManagerLink to="/server">Kondisi server</ManagerLink>.
         </p>
-        <Command>sudo shiplite periksa</Command>
+        <Command>sudo shiplite check</Command>
         <h2>Melihat semua aplikasi</h2>
         <Command>sudo shiplite list</Command>
         <h2>Melihat nilai variabel</h2>
         <p>Panel hanya menampilkan namanya. Ganti dengan nama aplikasi Anda.</p>
         <Command>{"sudo shiplite env <nama>"}</Command>
+        <h2>Mengetahui penyebab deployment gagal</h2>
+        <Command>{"sudo shiplite explain <nama>"}</Command>
         <h2>Semua perintah</h2>
         <Command>sudo shiplite help</Command>
       </>

@@ -1,0 +1,37 @@
+# expect: {"rule":"start-variable-missing","values":{"names":"APP_KEY","kind":"name"},"shows":"[2026-12-25 09:33:36] production.ERROR: No application encryption key has been s"}
+# facts: {"port":4107,"oom":false,"exitCode":null,"ports":[4107],"error":"http://127.0.0.1:4107/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] kebun: release 20261225093335-a1b2c3d00000 (php, tanpa domain)
+[deploy] restart app@kebun.service
+[deploy] GAGAL: http://127.0.0.1:4107/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@kebun.service:
+Started app@kebun.service - App kebun (Shiplite).
+[25-Dec-2026 09:33:35] NOTICE: fpm is running, pid 28155
+[25-Dec-2026 09:33:35] NOTICE: ready to handle connections
+[25-Dec-2026 09:33:35] NOTICE: systemd monitor interval set to 10000ms
+{"level":"info","ts":1798191215.8243291,"msg":"maxprocs: Leaving GOMAXPROCS=4: CPU quota undefined"}
+{"level":"info","ts":1798191215.8243582,"msg":"GOMEMLIMIT is updated","GOMEMLIMIT":283115520,"previous":9223372036854775807}
+{"level":"info","ts":1798191215.8243623,"msg":"using config from file","file":"/srv/apps/kebun/current/.shiplite/web.caddy"}
+{"level":"info","ts":1798191215.8243647,"msg":"adapted config to JSON","adapter":"caddyfile"}
+{"level":"warn","ts":1798191215.824367,"logger":"admin","msg":"admin endpoint disabled"}
+{"level":"info","ts":1798191215.8249233,"logger":"tls.cache.maintenance","msg":"started background certificate maintenance","cache":"0x38b9bda9d200"}
+{"level":"info","ts":1798191215.825316,"logger":"http.auto_https","msg":"automatic HTTPS is completely disabled for server","server_name":"srv0"}
+{"level":"warn","ts":1798191215.8283756,"logger":"http","msg":"HTTP/2 skipped because it requires TLS","network":"tcp","addr":"127.0.0.1:4107"}
+{"level":"warn","ts":1798191215.828415,"logger":"http","msg":"HTTP/3 skipped because it requires TLS","network":"tcp","addr":"127.0.0.1:4107"}
+{"level":"info","ts":1798191215.828424,"logger":"http.log","msg":"server running","name":"srv0","protocols":["h1","h2","h3"]}
+{"level":"info","ts":1798191215.8284588,"msg":"serving initial configuration"}
+{"level":"info","ts":1798191215.8287709,"logger":"tls","msg":"storage cleaning happened too recently; skipping for now","storage":"FileStorage:/run/app-kebun/caddy","instance":"d70d6412-ed48-4d0c-af18-f466e977daf0","try_again":1798277615.828769,"try_again_in":86399.999999458}
+{"level":"info","ts":1798191215.8288188,"logger":"tls","msg":"finished cleaning storage units"}
+[2026-12-25 09:33:36] production.ERROR: No application encryption key has been specified. {"exception":"[object] (Illuminate\\Encryption\\MissingAppKeyException(code: 0): No application encryption key has been specified. at /srv/apps/kebun/releases/20261225093335-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Encryption/EncryptionServiceProvider.php:79)
+[stacktrace]
+"}
+[2026-12-25 09:33:36] production.ERROR: No application encryption key has been specified. {"exception":"[object] (Illuminate\\Encryption\\MissingAppKeyException(code: 0): No application encryption key has been specified. at /srv/apps/kebun/releases/20261225093335-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Encryption/EncryptionServiceProvider.php:79)
+[stacktrace]
+"}
+[2026-12-25 09:33:37] production.ERROR: No application encryption key has been specified. {"exception":"[object] (Illuminate\\Encryption\\MissingAppKeyException(code: 0): No application encryption key has been specified. at /srv/apps/kebun/releases/20261225093335-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Encryption/EncryptionServiceProvider.php:79)
+[stacktrace]
+"}
+[deploy] Baris jejak PHP (#0, #1, dan seterusnya) tidak ditampilkan. Log lengkapnya ada di halaman Log aplikasi ini di panel, atau: sudo shiplite logs kebun
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4107/ menjawab HTTP 500, bukan 200 sampai 399

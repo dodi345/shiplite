@@ -1,0 +1,48 @@
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092302-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+    at moduleResolve (node:internal/modules/esm/resolve:879:10)
+    at defaultResolve (node:internal/modules/esm/resolve:1006:11)
+    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)
+    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)
+    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)
+    at #resolve (node:internal/modules/esm/loader:687:17)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)
+    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)
+    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {
+  code: 'ERR_MODULE_NOT_FOUND',
+  url: 'file:///srv/apps/toko/releases/20261225092154-a1b2c3d00000/lib/database.js'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[warn] error log is not configured, failed requests are not kept
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+/srv/apps/toko/releases/20261225092302-a1b2c3d00000/server.js:1
+if (!process.env.STRIPE_KEY) throw new Error("STRIPE_KEY is required");
+                             ^
+Error: STRIPE_KEY is required
+    at Object.<anonymous> (/srv/apps/toko/releases/20261225092302-a1b2c3d00000/server.js:1:36)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+Started app@toko.service - App toko (Shiplite).
+[deploy] dikembalikan ke release 20261225091703-a1b2c3d00000
+app@toko.service crash saat start

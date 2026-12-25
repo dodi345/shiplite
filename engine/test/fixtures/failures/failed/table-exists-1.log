@@ -1,0 +1,56 @@
+# expect: {"rule":"table-exists","values":{"table":"users"},"shows":"[release]   SQLSTATE[42P07]: Duplicate table: 7 ERROR:  relation \"users\" already"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":null,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[deploy] toko: release 20261225102015-4f1c2ab (php, toko.example.com)
+[release] $ php artisan migrate --force
+[release] #5 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Schema/Builder.php(708): Illuminate\\Database\\Schema\\Blueprint->build()
+[release] #6 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Schema/Builder.php(527): Illuminate\\Database\\Schema\\Builder->build(Object(Illuminate\\Database\\Schema\\Blueprint))
+[release] #7 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Support/Facades/Facade.php(365): Illuminate\\Database\\Schema\\Builder->create('users', Object(Closure))
+[release] #8 /srv/apps/toko/releases/20261225104854-4f1c2ab/database/migrations/0001_01_01_000000_create_users_table.php(14): Illuminate\\Support\\Facades\\Facade::__callStatic('create', Array)
+[release] #9 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(535): Illuminate\\Database\\Migrations\\Migration@anonymous->up()
+[release] #10 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(452): Illuminate\\Database\\Migrations\\Migrator->runMethod(Object(Illuminate\\Database\\PostgresConnection), Object(Illuminate\\Database\\Migrations\\Migration@anonymous), 'up')
+[release] #11 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Concerns/ManagesTransactions.php(37): Illuminate\\Database\\Migrations\\Migrator->{closure:Illuminate\\Database\\Migrations\\Migrator::runMigration():446}(Object(Illuminate\\Database\\PostgresConnection))
+[release] #12 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(463): Illuminate\\Database\\Connection->transaction(Object(Closure))
+[release] #13 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(261): Illuminate\\Database\\Migrations\\Migrator->runMigration(Object(Illuminate\\Database\\Migrations\\Migration@anonymous), 'up', '0001_01_01_0000...')
+[release] #14 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Console/View/Components/Task.php(43): Illuminate\\Database\\Migrations\\Migrator->{closure:Illuminate\\Database\\Migrations\\Migrator::runUp():261}()
+[release] #15 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(879): Illuminate\\Console\\View\\Components\\Task->render('0001_01_01_0000...', Object(Closure))
+[release] #16 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(900): Illuminate\\Database\\Migrations\\Migrator->write('Illuminate\\\\Cons...', '0001_01_01_0000...', Object(Closure))
+[release] #17 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(261): Illuminate\\Database\\Migrations\\Migrator->writeMigrationTask('0001_01_01_0000...', Object(Closure))
+[release] #18 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(219): Illuminate\\Database\\Migrations\\Migrator->runUp('/srv/apps/toko/...', 1, false)
+[release] #19 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(146): Illuminate\\Database\\Migrations\\Migrator->runPending(Array, Array)
+[release] #20 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Console/Migrations/MigrateCommand.php(118): Illuminate\\Database\\Migrations\\Migrator->run(Array, Array)
+[release] #21 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Migrations/Migrator.php(699): Illuminate\\Database\\Console\\Migrations\\MigrateCommand->{closure:Illuminate\\Database\\Console\\Migrations\\MigrateCommand::runMigrations():110}()
+[release] #22 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Console/Migrations/MigrateCommand.php(110): Illuminate\\Database\\Migrations\\Migrator->usingConnection(NULL, Object(Closure))
+[release] #23 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Database/Console/Migrations/MigrateCommand.php(89): Illuminate\\Database\\Console\\Migrations\\MigrateCommand->runMigrations()
+[release] #24 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Container/BoundMethod.php(42): Illuminate\\Database\\Console\\Migrations\\MigrateCommand->handle()
+[release] #25 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Container/Util.php(46): Illuminate\\Container\\BoundMethod::{closure:Illuminate\\Container\\BoundMethod::call():41}()
+[release] #26 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Container/BoundMethod.php(101): Illuminate\\Container\\Util::unwrapIfClosure(Object(Closure))
+[release] #27 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Container/BoundMethod.php(41): Illuminate\\Container\\BoundMethod::callBoundMethod(Object(Illuminate\\Foundation\\Application), Array, Object(Closure))
+[release] #28 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Container/Container.php(834): Illuminate\\Container\\BoundMethod::call(Object(Illuminate\\Foundation\\Application), Array, Array, NULL)
+[release] #29 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Console/Command.php(288): Illuminate\\Container\\Container->call(Array)
+[release] #30 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/symfony/console/Command/Command.php(313): Illuminate\\Console\\Command->execute(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Illuminate\\Console\\OutputStyle))
+[release] #31 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Console/Command.php(260): Symfony\\Component\\Console\\Command\\Command->run(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Illuminate\\Console\\OutputStyle))
+[release] #32 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/symfony/console/Application.php(1203): Illuminate\\Console\\Command->run(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Symfony\\Component\\Console\\Output\\ConsoleOutput))
+[release] #33 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/symfony/console/Application.php(433): Symfony\\Component\\Console\\Application->doRunCommand(Object(Illuminate\\Database\\Console\\Migrations\\MigrateCommand), Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Symfony\\Component\\Console\\Output\\ConsoleOutput))
+[release] #34 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/symfony/console/Application.php(228): Symfony\\Component\\Console\\Application->doRun(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Symfony\\Component\\Console\\Output\\ConsoleOutput))
+[release] #35 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Console/Kernel.php(228): Symfony\\Component\\Console\\Application->run(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Symfony\\Component\\Console\\Output\\ConsoleOutput))
+[release] #36 /srv/apps/toko/releases/20261225104854-4f1c2ab/vendor/laravel/framework/src/Illuminate/Foundation/Application.php(1237): Illuminate\\Foundation\\Console\\Kernel->handle(Object(Symfony\\Component\\Console\\Input\\ArgvInput), Object(Symfony\\Component\\Console\\Output\\ConsoleOutput))
+[release] #37 /srv/apps/toko/releases/20261225104854-4f1c2ab/artisan(16): Illuminate\\Foundation\\Application->handleCommand(Object(Symfony\\Component\\Console\\Input\\ArgvInput))
+[release] #38 {main}
+[release] "} 
+[release] 
+[release] In Connection.php line 862:
+[release]                                                                                
+[release]   SQLSTATE[42P07]: Duplicate table: 7 ERROR:  relation "users" already exists  
+[release]   (Connection: pgsql, Host: 127.0.0.1, Port: 5432, Database: toko_ada, SQL:    
+[release]   create table "users" ("id" bigserial not null primary key, "name"            
+[release]   varchar(255) not null, "email" varchar(255) not null, "email_verified_at"    
+[release]   timestamp(0) without time zone null, "password" varchar(255) not null,       
+[release]   "remember_token" varchar(100) null, "created_at" timestamp(0) without time   
+[release]   zone null, "updated_at" timestamp(0) without time zone null))                
+[release]                                                                                
+[release] 
+[release] In Connection.php line 613:
+[release]                                                                                
+[release]   SQLSTATE[42P07]: Duplicate table: 7 ERROR:  relation "users" already exists
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

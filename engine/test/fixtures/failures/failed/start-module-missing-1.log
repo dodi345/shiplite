@@ -1,0 +1,49 @@
+# expect: {"rule":"start-module-missing","values":{"module":"express","kind":"package"},"shows":"Error: Cannot find module 'express'"}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092131-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+app@toko.service: A process of this unit has been killed by the OOM killer.
+app@toko.service: Main process exited, code=killed, status=9/KILL
+app@toko.service: Failed with result 'oom-kill'.
+app@toko.service: Consumed 3.443s CPU time, 64.0M memory peak, 1.0G memory swap peak.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+Started app@toko.service - App toko (Shiplite).
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[warn] error log is not configured, failed requests are not kept
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+node:internal/modules/cjs/loader:1580
+  throw err;
+  ^
+Error: Cannot find module 'express'
+Require stack:
+- /srv/apps/toko/releases/20261225092131-a1b2c3d00000/server.js
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+    at Module._load (node:internal/modules/cjs/loader:1343:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.require (node:internal/modules/cjs/loader:1686:12)
+    at require (node:internal/modules/helpers:157:16)
+    at Object.<anonymous> (/srv/apps/toko/releases/20261225092131-a1b2c3d00000/server.js:1:17)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ '/srv/apps/toko/releases/20261225092131-a1b2c3d00000/server.js' ]
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+Started app@toko.service - App toko (Shiplite).
+[deploy] dikembalikan ke release 20261225091703-a1b2c3d00000
+app@toko.service crash saat start

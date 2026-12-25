@@ -1,0 +1,50 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx nuxt build && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 451 packages, and audited 453 packages in 16s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 99 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 10 vulnerabilities (9 moderate, 1 high)
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues, run:
+2026-01-02T03:04:00.4400001Z   npm audit fix
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.5200001Z npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+2026-01-02T03:04:00.5400001Z npm warn install-scripts
+2026-01-02T03:04:00.5600001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.5800001Z Building Nuxt for production...
+2026-01-02T03:04:00.6000001Z ● Loading Nuxt config
+2026-01-02T03:04:00.6200001Z ● Nuxt 4.7.1 (with Nitro 2.14.0, Vite 8.4.6 and Vue 3.5.48)
+2026-01-02T03:04:00.6400001Z ● Setting up modules
+2026-01-02T03:04:00.6600001Z ● Preparing app
+2026-01-02T03:04:00.6800001Z ● Deploy target: node-server
+2026-01-02T03:04:00.7000001Z ● Generating types
+2026-01-02T03:04:00.7200001Z ● Building
+2026-01-02T03:04:00.7400001Z [warn] [33mThe `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.[39m
+2026-01-02T03:04:00.7600001Z ● Bundling client
+2026-01-02T03:04:00.7800001Z [warn] [33mThe `css.devSourcemap` option is deprecated. Please use `dev.sourcemap.css` instead.[39m
+2026-01-02T03:04:00.8000001Z ● Bundling server
+2026-01-02T03:04:00.8200001Z ● Bundling nitro
+2026-01-02T03:04:00.8400001Z "canvas-confetti" is imported by "server/api/harga.ts", but could not be resolved – treating it as an external dependency.
+2026-01-02T03:04:00.8600001Z ◆ Client (vite) built in 498ms · 153.96 kB (58.27 kB gzip)
+2026-01-02T03:04:00.8800001Z   Server (vite) built in 291ms · 72.15 kB
+2026-01-02T03:04:00.9000001Z   Nitro (rollup) built in 3.67s · 1.10 MB
+2026-01-02T03:04:00.9200001Z ◆ Build complete in 6.25s
+2026-01-02T03:04:00.9400001Z   config 306ms · modules 57ms · app 621ms · types 279ms · build 4.99s
+2026-01-02T03:04:00.9600001Z ◆ You can preview this build using npx nuxt preview
+2026-01-02T03:04:00.9800001Z ##[error]Process completed with exit code 3.

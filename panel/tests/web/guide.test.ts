@@ -323,3 +323,10 @@ it("the database topic says when SQLite is enough, how to begin, and what it can
   );
   expect(html("database")).toContain('href="/databases"');
 });
+
+it("a deployment that failed is explained in the panel, without a visit to GitHub", () => {
+  const text = words("troubleshooting");
+  expect(text).toMatch(/Deployment gagal .*penyebab.*juga jika build-nya gagal di GitHub/);
+  expect(text).not.toContain("Actions");
+  expect(words("terminal")).toContain("sudo shiplite explain");
+});

@@ -4,10 +4,34 @@ title = "Shiplite"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Fixture uji backup (kunci buangan yang sengaja dibekukan untuk uji kompatibilitas)"
 paths = [
   '''engine/test/fixtures/backup-v1/''',
   # Vectors for sealed boxes: key pairs made only for this test.
   '''engine/test/fixtures/sealed-box\.json$''',
 ]
+
+[[allowlists]]
+description = "Invented secrets with which the tests show that secrets are hidden. By value and only in these files, so that a real one beside them is still found"
+condition = "AND"
+paths = [
+  '''engine/test/(failure-log|failures)\.test\.js$''',
+  '''engine/test/fixtures/failures/''',
+]
+regexTarget = "secret"
+regexes = [
+  '''Kw7RahasiaSekali92xQ''',
+  '''sq-proj-9dK3mQx7LpZ2vRt8Wb4NcY6hJ1fG5sA0eUuT7iOoPp3''',
+  '''Zq7-unique-secret-Kw9''',
+  '''^0123456789abcdef0123456789abcdef01234567$''',
+  # Names of versions in the output of npm.
+  '''^0\.0\.0-(route-key|test-apis)-[0-9]+$''',
+]
+
+[[allowlists]]
+description = "A private key of random letters in the test for hiding one"
+condition = "AND"
+paths = ['''engine/test/failure-log\.test\.js$''']
+regexTarget = "match"
+regexes = ['''\.\.\.lines''']

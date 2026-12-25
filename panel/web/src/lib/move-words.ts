@@ -111,5 +111,5 @@ export const moveNextSteps = (
 ): { to: string; label: string }[] => [
   ...(unlinked ? [{ to: "/connections/github", label: "Hubungkan GitHub" }] : []),
   ...(manual ? [{ to: "/domains", label: "Atur DNS" }] : []),
-  { to: `/apps/${app}/settings`, label: "Ganti kunci deployment" },
+  { to: `/apps/${app}/settings#github`, label: "Perbarui sambungan GitHub" },
 ];

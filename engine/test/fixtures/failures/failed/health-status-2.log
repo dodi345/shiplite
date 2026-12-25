@@ -1,0 +1,69 @@
+# expect: {"rule":"health-status","values":{"path":"/api/health","status":"404"},"shows":"GET /api/health 404 1.441 ms - 149"}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[4101],"error":"http://127.0.0.1:4101/api/health menjawab HTTP 404, bukan 200 sampai 399","healthStatus":404}
+# note: "the error sentence was adapted to what the server says now"
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225093445-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/api/health menjawab HTTP 404, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+[0mGET /api/health [33m404[0m 1.441 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.380 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.337 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.220 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.277 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.184 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.202 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.201 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.328 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.169 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.202 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.142 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.190 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.152 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.172 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.195 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.181 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.143 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.198 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.187 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.153 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.128 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.173 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.201 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.178 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.205 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.128 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.125 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.209 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.145 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.212 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.142 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.156 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.208 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.141 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.153 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.137 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.146 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.125 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.201 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.139 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.144 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.324 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.200 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.189 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.187 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.143 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.221 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.138 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.147 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.216 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.185 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.139 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.147 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.147 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.254 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.203 ms - 149[0m
+[0mGET /api/health [33m404[0m 0.134 ms - 149[0m
+[deploy] dikembalikan ke release 20261225092822-a1b2c3d00000
+http://127.0.0.1:4101/api/health menjawab HTTP 404, bukan 200 sampai 399

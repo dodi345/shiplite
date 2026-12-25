@@ -1,0 +1,3 @@
+# expect: {"rule":"variables-missing","values":{"names":"DATABASE_URL, SESSION_SECRET"},"shows":"env belum diisi: DATABASE_URL, SESSION_SECRET (sudo shiplite env toko)"}
+# facts: {"error":"env belum diisi: DATABASE_URL, SESSION_SECRET (sudo shiplite env toko)"}
+env belum diisi: DATABASE_URL, SESSION_SECRET (sudo shiplite env toko)

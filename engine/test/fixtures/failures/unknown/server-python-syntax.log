@@ -1,0 +1,48 @@
+# facts: {"port":4102,"oom":false,"exitCode":null,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225092952-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+127.0.0.1 - - [25/Dec/2026 09:26:31] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:31] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:32] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:32] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:33] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:33] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:34] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:34] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:35] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:35] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:36] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:36] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:37] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:37] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:38] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:38] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:39] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:39] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:40] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:40] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:41] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:41] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:42] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:42] "GET /sehat HTTP/1.1" 404 -
+127.0.0.1 - - [25/Dec/2026 09:26:43] code 404, message File not found
+127.0.0.1 - - [25/Dec/2026 09:26:43] "GET /sehat HTTP/1.1" 404 -
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopping app@blog.service - App blog (Shiplite)...
+app@blog.service: Deactivated successfully.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+  File "/srv/apps/blog/releases/20261225092952-a1b2c3d00000/app.py", line 1
+    def f(:
+          ^
+SyntaxError: invalid syntax
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

@@ -75,7 +75,7 @@ const isRecord = (value) => typeof value === "object" && value !== null && !Arra
  */
 function readModeOwners({ paths, space }) {
   const broken = () =>
-    new DeployError(typeof space === "string" ? "pemilik mode DNS tidak dapat dibaca; hubungi pengelola server (sudo shiplite periksa)" : `pemilik mode DNS rusak: ${paths.dnsModeSpaces}; perbaiki isinya`);
+    new DeployError(typeof space === "string" ? "pemilik mode DNS tidak dapat dibaca; hubungi pengelola server (sudo shiplite check)" : `pemilik mode DNS rusak: ${paths.dnsModeSpaces}; perbaiki isinya`);
   /** @type {unknown} */
   let raw;
   try {

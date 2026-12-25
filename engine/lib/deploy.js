@@ -3,6 +3,8 @@
 // → restart → health check. Gagal di tengah jalan = semua dikembalikan ke kondisi sebelumnya.
 import fs from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { asAppUser } from "./app-files.js";
 import { isRootOnly } from "./backup.js";
 import { finishMove } from "./databases.js";
@@ -10,6 +12,7 @@ import { spaceModes } from "./dns-modes.js";
 import { ensureAppDns, missingCertificates, pruneAppDns } from "./dns.js";
 import { envValue, missingEnv } from "./envfile.js";
 import { DeployError } from "./errors.js";
+import { recordFailure, withoutSecrets } from "./failures.js";
 import { withLock } from "./lock.js";
 import { isService, ManifestError, parseManifest, suffixProblems } from "./manifest.js";
 import { phpFiles } from "./php.js";
@@ -33,10 +36,12 @@ import {
 } from "./registry.js";
 import { renderCaddySite, renderSystemdDropIn } from "./render.js";
 import { runtimeHome, runtimeLabel, runtimeOf, serviceArgv } from "./runtime.js";
+import { cutText } from "./safe-text.js";
 import { foreignConflicts, manifestConflicts } from "./space-domains.js";
 import { memoryWarning, measureSoon, requireDiskRoom, writeAppSpace } from "./space-units.js";
 import { inFrozenSpace, inSpaceOf, knownFrozen, ownerOf, readSpaces, requireActive, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
 import { CommandError, must } from "./system.js";
+import { journalEnd, startFacts, startLines } from "./unit-start.js";
 import {
   applyWorkers,
   installedWorkers,
@@ -139,6 +144,9 @@ export async function withAppLock(ctx, name, kind, waitMs, fn) {
     throw error;
   }
 }
+
+/** @param {unknown} error */
+const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
 /** @param {string} file */
 function readOrNull(file) {
@@ -764,8 +772,14 @@ function portHint(app, manifest) {
 }
 
 /**
+ * What the health check saw, for the record of a deployment that fails.
+ * @typedef {Partial<import("./failure-rules.js").Facts> & { healthStatus?: number | null }} SeenFacts healthStatus: the last
+ *   HTTP status, of the health path itself and not of where it redirects to; null = it did not answer, or not any more
+ */
+
+/**
  * Health check; kalau gagal, pesannya juga menyebut PORT di .env yang tidak cocok.
- * @param {DeployOptions & { app: AppPaths }} ctx
+ * @param {DeployOptions & { app: AppPaths, facts?: SeenFacts }} ctx
  * @param {import("./manifest.js").ServiceManifest} manifest
  */
 async function waitHealthy(ctx, manifest) {
@@ -780,11 +794,11 @@ async function waitHealthy(ctx, manifest) {
 /**
  * Tunggu aplikasi menjawab health check, lalu pastikan masih hidup beberapa detik kemudian
  * (menangkap error yang datang belakangan, mis. 409 dari Telegram).
- * @param {DeployOptions & { app: AppPaths }} ctx
+ * @param {DeployOptions & { app: AppPaths, facts?: SeenFacts }} ctx
  * @param {import("./manifest.js").ServiceManifest} manifest
  */
 async function waitAnswering(ctx, manifest) {
-  const { sys, app } = ctx;
+  const { sys, app, facts = {} } = ctx;
   const url = `http://127.0.0.1:${manifest.port}${manifest.health}`;
   const timeoutMs = ctx.healthTimeoutMs ?? 60_000;
   const deadline = sys.monotonic() + timeoutMs;
@@ -793,17 +807,37 @@ async function waitAnswering(ctx, manifest) {
   // Restart otomatis oleh systemd = proses crash (systemd menahan state "activating" di antaranya).
   const restarts = () => Number(sys.run("systemctl", ["show", "-p", "NRestarts", "--value", app.unit]).stdout.trim()) || 0;
 
+  facts.healthStatus = null;
+  let silent = 0;
+  const check = async () => {
+    const status = await sys.httpStatus(url, 3_000);
+    silent = status === 0 ? silent + 1 : 0;
+    // One that hangs for some time does not answer, whatever it said before.
+    if (status !== 0) facts.healthStatus = status;
+    else if (silent >= 3) facts.healthStatus = null;
+    return status;
+  };
+  const wrong = (/** @type {number} */ status) => `${url} menjawab HTTP ${status}, bukan 200 sampai 399`;
+
+  let wasInactive = false;
   while (sys.monotonic() < deadline) {
-    if (active() === "failed" || restarts() > 0) throw new DeployError(`${app.unit} crash saat start`);
-    if (ok(await sys.httpStatus(url, 3_000))) {
+    const state = active();
+    if (state === "failed" || restarts() > 0) throw new DeployError(`${app.unit} crash saat start`);
+    // The program ended without an error, so systemd does not start it again. Seen twice: a restart by somebody else also
+    // has a moment in which the service is inactive.
+    if (state === "inactive" && wasInactive) throw new DeployError(`${app.unit} berhenti tanpa kesalahan sebelum sehat`);
+    wasInactive = state === "inactive";
+    if (ok(await check())) {
       await sys.sleep(ctx.stableMs ?? 5_000);
       if (active() !== "active" || restarts() > 0) throw new DeployError(`${app.unit} berhenti setelah sempat sehat`);
-      if (!ok(await sys.httpStatus(url, 3_000))) throw new DeployError(`${url} berhenti menjawab`);
+      const again = await check();
+      if (!ok(again)) throw new DeployError(again === 0 ? `${url} berhenti menjawab` : `${wrong(again)}, setelah sempat sehat`);
       sys.log(`[deploy] sehat: ${url}`);
       return;
     }
     await sys.sleep(1_000);
   }
+  if (facts.healthStatus !== null) throw new DeployError(wrong(facts.healthStatus));
   throw new DeployError(`${url} tidak menjawab dalam ${Math.round(timeoutMs / 1000)} detik`);
 }
 
@@ -853,7 +887,7 @@ export function applyCaddy({ paths, sys, app }, site) {
 
 /**
  * Jadikan release aktif: symlink current, systemd (node/python), health check, Caddy.
- * @param {DeployOptions & { app: AppPaths, name: string }} ctx
+ * @param {DeployOptions & { app: AppPaths, name: string, facts?: SeenFacts }} ctx
  * @param {Manifest} manifest
  * @param {string} release
  */
@@ -928,24 +962,36 @@ function snapshot(paths, name, app) {
   };
 }
 
+/**
+ * The log of a deployment for its record when it fails.
+ * @typedef {object} KeptLog
+ * @property {string[]} lines the last ones
+ * @property {(more: string[]) => void} add
+ * @property {System} shown logs without keeping
+ * @property {string | null} since end of the journal before the services were started
+ */
+
 /** A step in a stack trace of PHP, not a numbered line of the app itself. */
 const TRACE_LINE_RE = /^\s*#\d+ (?:\/|\[internal function\]|\{main\}|phar:\/\/)/;
 
 /**
  * What a unit wrote last, in the log of the deployment. One error of a PHP framework has more lines of stack trace
  * ("#12 /srv/…") than are printed here, and the message is above them: those lines are left out.
- * @param {System} sys
+ * The record of a deployment gets other lines: only those since this version was started, because the lines of an attempt
+ * before would explain the wrong failure.
+ * @param {{ sys: System, kept?: KeptLog }} ctx
  * @param {string} unit
  * @param {boolean} isPhp
  * @param {string} command shows the whole log
  */
-function logLastLines(sys, unit, isPhp, command) {
+function logLastLines({ sys, kept }, unit, isPhp, command) {
   sys.log(`[deploy] log terakhir ${unit}:`);
+  kept?.add(startLines(sys, unit, kept.since, (line) => !isPhp || !TRACE_LINE_RE.test(line)));
   const { stdout } = sys.run("journalctl", ["-u", unit, "-n", "400", "--no-pager", "-o", "cat"]);
   if (stdout.trim() === "") return;
   const all = stdout.trimEnd().split("\n");
   const lines = isPhp ? all.filter((line) => !TRACE_LINE_RE.test(line)) : all;
-  if (lines.length > 0) sys.log(lines.slice(-40).join("\n"));
+  if (lines.length > 0) (kept?.shown ?? sys).log(lines.slice(-40).join("\n"));
   if (lines.length < all.length) sys.log(`[deploy] Baris jejak PHP (#0, #1, dan seterusnya) tidak ditampilkan. Log lengkapnya ada di halaman Log aplikasi ini di panel, atau: ${command}`);
 }
 
@@ -953,7 +999,7 @@ function logLastLines(sys, unit, isPhp, command) {
  * Kembalikan kondisi sebelum activate(). Error di sini hanya dicatat, supaya error aslinya
  * tetap yang dilaporkan. In a frozen space nothing is started: the units are only enabled, by which freezing knows that
  * they belong to the version that is current again (stopApp in space-freeze.js).
- * @param {DeployOptions & { app: AppPaths, name: string }} ctx
+ * @param {DeployOptions & { app: AppPaths, name: string, kept?: KeptLog }} ctx
  * @param {Snapshot} before
  * @param {Manifest} failed of the version that did not work
  */
@@ -969,7 +1015,7 @@ async function restore(ctx, before, failed) {
     }
   };
   if (isService(before.manifest) || fs.existsSync(app.dropIn)) {
-    logLastLines(sys, app.unit, isPhp, `sudo shiplite logs ${name}`);
+    logLastLines(ctx, app.unit, isPhp, `sudo shiplite logs ${name}`);
   }
   await attempt("current", () => pointCurrent(app, before.release));
   // Back to what the restored version needs: a service that was briefly a static site is closed again, and the other way.
@@ -993,7 +1039,7 @@ async function restore(ctx, before, failed) {
   for (const worker of installedWorkers(paths, name)) {
     const unit = workerUnit(name, worker);
     if (workerHealthy(sys, unit)) continue;
-    logLastLines(sys, unit, isPhp, `sudo shiplite logs ${name} --worker ${worker}`);
+    logLastLines(ctx, unit, isPhp, `sudo shiplite logs ${name} --worker ${worker}`);
   }
   await attempt("worker", async () => {
     await restoreWorkers(ctx, name, before.workers, before.release !== null && !frozen);
@@ -1024,31 +1070,125 @@ function pruneReleases(app, protect) {
   }
 }
 
+const KEPT_LOG_LINES = 400;
+
 /**
- * Deploy paket build untuk app terdaftar.
- * @param {DeployOptions & { name: string, sha: string, archive: string, repository?: string }} opts
+ * The same system, that also keeps the last lines it logged.
+ * @param {System} shown
+ * @returns {{ sys: System, kept: KeptLog }}
  */
-export async function deploy(opts) {
-  const { paths, sys, name, sha, archive } = opts;
+export function keepLog(shown) {
+  /** @type {string[]} */
+  const lines = [];
+  const add = (/** @type {string[]} */ more) => {
+    lines.push(...more.slice(-KEPT_LOG_LINES));
+    lines.splice(0, lines.length - KEPT_LOG_LINES);
+  };
+  const log = (/** @type {string} */ message) => {
+    add(message.split("\n"));
+    shown.log(message);
+  };
+  return { sys: Object.create(shown, { log: { value: log, enumerable: true } }), kept: { lines, add, shown, since: null } };
+}
+
+/** What is known of a deployment when it fails. @typedef {{ at: string | null, title: string, facts: SeenFacts }} Attempt */
+
+/**
+ * Record a deployment that failed. In a frozen space nothing changes when the work did not even begin.
+ * @param {{ paths: PlatformPaths, sys: System, name: string, sha: string }} given
+ * @param {unknown} error
+ * @param {string[]} [lines] of its log
+ * @param {Attempt} [attempt] at null = it did not begin
+ */
+async function recordAttempt({ paths, sys, name, sha }, error, lines = [], { at, title, facts } = { at: null, title: "", facts: {} }) {
+  if (at === null && knownFrozen(paths, name)) return;
+  const reason = messageOf(error);
+  await recordFailure({ paths, sys }, name, {
+    source: "server",
+    sha,
+    title: title || null,
+    branch: null,
+    run: null,
+    step: null,
+    at: at ?? sys.now().toISOString(),
+    text: [...lines, reason].join("\n"),
+    facts: { ...facts, error: reason },
+  });
+}
+
+const PACKAGE_MAX_BYTES = 1024 ** 3;
+
+/**
+ * Write the package that arrives to a file. When that fails, the file goes, and the deployment is recorded as failed: only
+ * in failures.json, because the lock of the app is not held here.
+ * @param {{ paths: PlatformPaths, sys: System, name: string, sha: string, archive: string, source: NodeJS.ReadableStream, maxBytes?: number }} given
+ */
+export async function receivePackage(given) {
+  const { sys, archive, source, maxBytes = PACKAGE_MAX_BYTES } = given;
+  let received = 0;
+  const limit = new Transform({
+    transform(chunk, _encoding, done) {
+      received += chunk.length;
+      done(received > maxBytes ? new DeployError("paket lebih dari 1 GB") : null, chunk);
+    },
+  });
+  try {
+    await pipeline(source, limit, fs.createWriteStream(archive, { mode: 0o600 }));
+  } catch (error) {
+    fs.rmSync(archive, { force: true }); // first: the disk can be full
+    await recordAttempt(given, error);
+    throw error;
+  }
+  sys.log(`[deploy] paket diterima: ${(received / 1024 / 1024).toFixed(1)} MB`);
+}
+
+/**
+ * Deploy paket build untuk app terdaftar. One that fails is recorded (failures.js), whatever the reason.
+ * @param {DeployOptions & { name: string, sha: string, archive: string, repository?: string }} given
+ */
+export async function deploy(given) {
+  const { paths, name, sha, archive } = given;
   if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar (sudo shiplite register ${name})`);
   if (!SHA_RE.test(sha)) throw new DeployError("commit sha tidak valid");
   const app = appPaths(paths, name);
+  const { sys, kept } = keepLog(given.sys);
+  const opts = { ...given, sys };
+  /** @type {Attempt} */
+  const attempt = { at: null, title: "", facts: {} };
+  let isActive = false;
 
-  const space = await withAppLock(opts, name, "deploy", DEPLOY_LOCK_WAIT_MS, async () => {
-    const ctx = { ...inSpaceOf(opts, name), app };
+  const work = async () => {
+    const ctx = { ...inSpaceOf(opts, name), app, kept, facts: attempt.facts };
     const owner = spaceOf(paths, name);
-    await requireDiskRoom(ctx, owner);
-    fs.mkdirSync(app.releases, { recursive: true });
     const release = releaseName(sys.now(), sha);
     const dir = path.join(app.releases, release);
     const tmp = `${dir}.tmp`;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    const newRef = () => ({
+      release,
+      sha,
+      at: sys.now().toISOString(),
+      ...(opts.repository ? { repository: opts.repository } : {}),
+      ...(attempt.title ? { title: attempt.title } : {}),
+    });
+    /** Put it in the history, which older panels read as well. Why it failed matters more than an error here. @param {ReturnType<typeof newRef>} ref @param {string} error */
+    const addFailed = (ref, error) => {
+      attempt.at = ref.at;
+      try {
+        const state = readState(app, name);
+        const reason = cutText(withoutSecrets(ctx, name, error), 300);
+        writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: reason }] });
+      } catch (problem) {
+        sys.run("logger", ["-t", "shiplite"], { input: `[deploy] ${name}: riwayat tidak dapat ditulis: ${messageOf(problem)}\n` });
+      }
+    };
     /** @type {Manifest} */
     let manifest;
-    let title = "";
     try {
+      await requireDiskRoom(ctx, owner);
+      fs.mkdirSync(app.releases, { recursive: true });
+      fs.rmSync(tmp, { recursive: true, force: true });
       unpack(sys, archive, tmp);
-      title = takeTitle(tmp);
+      attempt.title = takeTitle(tmp);
       manifest = prepareRelease({ ...ctx, dir: tmp });
       const warning = memoryWarning(paths, name, manifest);
       if (warning !== null) sys.log(`[deploy] peringatan: ${warning}`);
@@ -1059,18 +1199,14 @@ export async function deploy(opts) {
       fs.renameSync(tmp, dir);
     } catch (error) {
       fs.rmSync(tmp, { recursive: true, force: true });
+      addFailed(newRef(), messageOf(error));
       throw error;
     }
     sys.log(`[deploy] ${name}: release ${release} (${manifest.type}, ${manifest.domains.length > 0 ? manifest.domains.join(", ") : "tanpa domain"})`);
 
     const state = readState(app, name);
-    const ref = {
-      release,
-      sha,
-      at: sys.now().toISOString(),
-      ...(opts.repository ? { repository: opts.repository } : {}),
-      ...(title ? { title } : {}),
-    };
+    const ref = newRef();
+    if (isService(manifest)) attempt.facts.port = manifest.port;
     // Perintah release (mis. migrasi) jalan di folder release baru sebelum versi lama disentuh.
     try {
       requireActive(paths, owner); // unpacking and DNS took a while
@@ -1082,20 +1218,23 @@ export async function deploy(opts) {
       const failure = failureOf(ctx, error);
       sys.log(`[deploy] GAGAL: ${failure.message}`);
       fs.rmSync(dir, { recursive: true, force: true });
-      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: failure.message.slice(0, 300) }] });
+      addFailed(ref, failure.message);
       throw failure;
     }
     const before = snapshot(paths, name, app);
     const domainsBefore = readActiveManifest(paths, name)?.domains ?? [];
     const uncertified = missingCertificates(paths, manifest.domains);
+    if (isService(manifest)) kept.since = journalEnd(sys);
     try {
       await activate(ctx, manifest, release);
     } catch (error) {
+      // The old version is about to take its place.
+      if (isService(manifest)) Object.assign(attempt.facts, startFacts(sys, app.unit, { since: kept.since, root: paths.root }));
       const failure = failureOf(ctx, error);
       sys.log(`[deploy] GAGAL: ${failure.message}`);
       await restore(ctx, before, manifest);
       fs.rmSync(dir, { recursive: true, force: true });
-      writeState(app, { ...state, history: [...state.history, { ...ref, result: "failed", error: failure.message.slice(0, 300) }] });
+      addFailed(ref, failure.message);
       throw failure;
     }
 
@@ -1103,8 +1242,9 @@ export async function deploy(opts) {
       name,
       current: ref,
       previous: before.release === null ? state.previous : state.current,
-      history: [...state.history, { ...ref, result: "ok" }],
+      history: [...state.history, { ...ref, result: "ok", doneAt: sys.now().toISOString() }],
     });
+    isActive = true;
     // It runs, in the slice of its new space: nothing is left of a move that stopped halfway.
     if (movingFrom(paths, name) !== null) {
       await finishMove(ctx, name).catch((error) => {
@@ -1121,7 +1261,16 @@ export async function deploy(opts) {
     }
     sys.log(`[deploy] ${name} ${sha.slice(0, 7)} aktif ✅`);
     return owner;
-  });
+  };
+
+  let space;
+  try {
+    space = await withAppLock(opts, name, "deploy", DEPLOY_LOCK_WAIT_MS, work);
+  } catch (error) {
+    // Without the lock of the app, which another process can have: state.json is not written from here.
+    if (!isActive) await recordAttempt(given, error, kept.lines, attempt);
+    throw error;
+  }
   removeUnusedFranken(opts);
   measureSoon(opts, space);
 }

@@ -1,0 +1,85 @@
+# expect: {"rule":"python-package-build","values":{"package":"mysqlclient==2.2.7"},"shows":"      Exception: Can not find valid pkg-config name."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pip install --target vendor -r requirements.txt
+2026-01-02T03:04:00.2600001Z Collecting blinker==1.9.0 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.2800001Z   Using cached blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+2026-01-02T03:04:00.3000001Z Collecting click==8.5.1 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.3200001Z   Using cached click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+2026-01-02T03:04:00.3400001Z Collecting Flask==3.1.3 (from -r requirements.txt (line 3))
+2026-01-02T03:04:00.3600001Z   Using cached flask-3.1.3-py3-none-any.whl.metadata (3.2 kB)
+2026-01-02T03:04:00.3800001Z Collecting itsdangerous==2.2.0 (from -r requirements.txt (line 4))
+2026-01-02T03:04:00.4000001Z   Using cached itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+2026-01-02T03:04:00.4200001Z Collecting Jinja2==3.1.6 (from -r requirements.txt (line 5))
+2026-01-02T03:04:00.4400001Z   Using cached jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+2026-01-02T03:04:00.4600001Z Collecting MarkupSafe==3.0.4 (from -r requirements.txt (line 6))
+2026-01-02T03:04:00.4800001Z   Using cached markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+2026-01-02T03:04:00.5000001Z Collecting Werkzeug==3.1.9 (from -r requirements.txt (line 7))
+2026-01-02T03:04:00.5200001Z   Using cached werkzeug-3.1.9-py3-none-any.whl.metadata (4.1 kB)
+2026-01-02T03:04:00.5400001Z Collecting mysqlclient==2.2.7 (from -r requirements.txt (line 8))
+2026-01-02T03:04:00.5600001Z   Downloading mysqlclient-2.2.7.tar.gz (91 kB)
+2026-01-02T03:04:00.5800001Z      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 91.4/91.4 kB 1.1 MB/s eta 0:00:00
+2026-01-02T03:04:00.6000001Z   Installing build dependencies: started
+2026-01-02T03:04:00.6200001Z   Installing build dependencies: finished with status 'done'
+2026-01-02T03:04:00.6400001Z   Getting requirements to build wheel: started
+2026-01-02T03:04:00.6600001Z   Getting requirements to build wheel: finished with status 'error'
+2026-01-02T03:04:00.6800001Z   error: subprocess-exited-with-error
+2026-01-02T03:04:00.7000001Z   
+2026-01-02T03:04:00.7200001Z   × Getting requirements to build wheel did not run successfully.
+2026-01-02T03:04:00.7400001Z   │ exit code: 1
+2026-01-02T03:04:00.7600001Z   ╰─> [34 lines of output]
+2026-01-02T03:04:00.7800001Z       /bin/sh: 1: pkg-config: not found
+2026-01-02T03:04:00.8000001Z       /bin/sh: 1: pkg-config: not found
+2026-01-02T03:04:00.8200001Z       /bin/sh: 1: pkg-config: not found
+2026-01-02T03:04:00.8400001Z       /bin/sh: 1: pkg-config: not found
+2026-01-02T03:04:00.8600001Z       Trying pkg-config --exists mysqlclient
+2026-01-02T03:04:00.8800001Z       Command 'pkg-config --exists mysqlclient' returned non-zero exit status 127.
+2026-01-02T03:04:00.9000001Z       Trying pkg-config --exists mariadb
+2026-01-02T03:04:00.9200001Z       Command 'pkg-config --exists mariadb' returned non-zero exit status 127.
+2026-01-02T03:04:00.9400001Z       Trying pkg-config --exists libmariadb
+2026-01-02T03:04:00.9600001Z       Command 'pkg-config --exists libmariadb' returned non-zero exit status 127.
+2026-01-02T03:04:00.9800001Z       Trying pkg-config --exists perconaserverclient
+2026-01-02T03:04:01.0000001Z       Command 'pkg-config --exists perconaserverclient' returned non-zero exit status 127.
+2026-01-02T03:04:01.0200001Z       Traceback (most recent call last):
+2026-01-02T03:04:01.0400001Z         File "/usr/lib/python3/dist-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 353, in <module>
+2026-01-02T03:04:01.0600001Z           main()
+2026-01-02T03:04:01.0800001Z         File "/usr/lib/python3/dist-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 335, in main
+2026-01-02T03:04:01.1000001Z           json_out['return_val'] = hook(**hook_input['kwargs'])
+2026-01-02T03:04:01.1200001Z                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:01.1400001Z         File "/usr/lib/python3/dist-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 118, in get_requires_for_build_wheel
+2026-01-02T03:04:01.1600001Z           return hook(config_settings)
+2026-01-02T03:04:01.1800001Z                  ^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:01.2000001Z         File "/tmp/pip-build-env-u68xef7q/overlay/local/lib/python3.12/dist-packages/setuptools/build_meta.py", line 333, in get_requires_for_build_wheel
+2026-01-02T03:04:01.2200001Z           return self._get_build_requires(config_settings, requirements=[])
+2026-01-02T03:04:01.2400001Z                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:01.2600001Z         File "/tmp/pip-build-env-u68xef7q/overlay/local/lib/python3.12/dist-packages/setuptools/build_meta.py", line 301, in _get_build_requires
+2026-01-02T03:04:01.2800001Z           self.run_setup()
+2026-01-02T03:04:01.3000001Z         File "/tmp/pip-build-env-u68xef7q/overlay/local/lib/python3.12/dist-packages/setuptools/build_meta.py", line 317, in run_setup
+2026-01-02T03:04:01.3200001Z           exec(code, locals())  # noqa: S102 # exec is intentional here
+2026-01-02T03:04:01.3400001Z           ^^^^^^^^^^^^^^^^^^^^
+2026-01-02T03:04:01.3600001Z         File "<string>", line 156, in <module>
+2026-01-02T03:04:01.3800001Z         File "<string>", line 49, in get_config_posix
+2026-01-02T03:04:01.4000001Z         File "<string>", line 28, in find_package_name
+2026-01-02T03:04:01.4200001Z       Exception: Can not find valid pkg-config name.
+2026-01-02T03:04:01.4400001Z       Specify MYSQLCLIENT_CFLAGS and MYSQLCLIENT_LDFLAGS env vars manually
+2026-01-02T03:04:01.4600001Z       [end of output]
+2026-01-02T03:04:01.4800001Z   
+2026-01-02T03:04:01.5000001Z   note: This error originates from a subprocess, and is likely not a problem with pip.
+2026-01-02T03:04:01.5200001Z error: subprocess-exited-with-error
+2026-01-02T03:04:01.5400001Z 
+2026-01-02T03:04:01.5600001Z × Getting requirements to build wheel did not run successfully.
+2026-01-02T03:04:01.5800001Z │ exit code: 1
+2026-01-02T03:04:01.6000001Z ╰─> See above for output.
+2026-01-02T03:04:01.6200001Z 
+2026-01-02T03:04:01.6400001Z note: This error originates from a subprocess, and is likely not a problem with pip.
+2026-01-02T03:04:01.6600001Z ##[error]Process completed with exit code 1.

@@ -1,0 +1,18 @@
+# expect: {"rule":"file-not-packed","values":{"file":"harga.json","kind":"file"},"shows":"FileNotFoundError: [Errno 2] No such file or directory: 'harga.json'"}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225111659-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225111659-a1b2c3d00000/app.py", line 2, in <module>
+    harga = json.load(open("harga.json"))
+                      ^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'harga.json'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

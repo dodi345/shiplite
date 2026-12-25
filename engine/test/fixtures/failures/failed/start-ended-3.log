@@ -1,0 +1,11 @@
+# expect: {"rule":"start-ended","values":{},"shows":"app@blog.service: Deactivated successfully."}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":null,"ended":true,"ports":[],"error":"app@blog.service berhenti tanpa kesalahan sebelum sehat"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225112335-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service berhenti tanpa kesalahan sebelum sehat
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+app@blog.service: Deactivated successfully.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service berhenti tanpa kesalahan sebelum sehat

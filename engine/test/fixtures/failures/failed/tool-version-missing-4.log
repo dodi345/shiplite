@@ -1,0 +1,10 @@
+# expect: {"rule":"tool-version-missing","values":{"tool":"Python","version":"3.99"},"shows":"##[error]The version '3.99' with architecture 'x64' was not found for Ubuntu 24."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run actions/setup-python@v5
+2026-01-02T03:04:00.0200001Z with:
+2026-01-02T03:04:00.0400001Z   python-version: 3.99
+2026-01-02T03:04:00.0600001Z ##[endgroup]
+2026-01-02T03:04:00.0800001Z ##[group]Installed versions
+2026-01-02T03:04:00.1000001Z Version 3.99 was not found in the local cache
+2026-01-02T03:04:00.1200001Z (node:12740) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-01-02T03:04:00.1400001Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-01-02T03:04:00.1600001Z ##[error]The version '3.99' with architecture 'x64' was not found for Ubuntu 24.04.

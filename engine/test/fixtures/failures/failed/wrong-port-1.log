@@ -1,0 +1,22 @@
+# expect: {"rule":"wrong-port","values":{"port":"4101","ports":"3000","one":"yes","variable":"no"},"shows":"http://127.0.0.1:4101/ tidak menjawab dalam 60 detik"}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[3000],"error":"http://127.0.0.1:4101/ tidak menjawab dalam 60 detik"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225091711-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/ tidak menjawab dalam 60 detik
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[warn] error log is not configured, failed requests are not kept
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Server berjalan di http://localhost:3000
+[deploy] dikembalikan ke release 20261225091703-a1b2c3d00000
+http://127.0.0.1:4101/ tidak menjawab dalam 60 detik

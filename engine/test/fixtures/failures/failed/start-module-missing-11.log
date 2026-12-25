@@ -1,0 +1,12 @@
+# expect: {"rule":"start-module-missing","values":{"module":"gunicorn","kind":"python","package":"","vendor":"no"},"shows":"/usr/bin/python3.12: No module named gunicorn"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (python, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+/usr/bin/python3.12: No module named gunicorn
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

@@ -1,0 +1,19 @@
+# expect: {"rule":"frontend-not-built","values":{"folder":".next","kind":"next"},"shows":"Error: Could not find a production build in the '.next' directory. Try building "}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225111620-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+  ▲ Next.js 14.2.33
+  - Local:        http://localhost:4101
+ ✓ Starting...
+Error: Could not find a production build in the '.next' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id
+    at setupFsCheck (/srv/apps/toko/releases/20261225111620-a1b2c3d00000/node_modules/next/dist/server/lib/router-utils/filesystem.js:151:19)
+    at async initialize (/srv/apps/toko/releases/20261225111620-a1b2c3d00000/node_modules/next/dist/server/lib/router-server.js:64:23)
+    at async Server.<anonymous> (/srv/apps/toko/releases/20261225111620-a1b2c3d00000/node_modules/next/dist/server/lib/start-server.js:249:36)
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

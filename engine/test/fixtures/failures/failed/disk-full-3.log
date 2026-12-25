@@ -1,0 +1,5 @@
+# expect: {"rule":"disk-full","values":{"where":"server"},"shows":"tar -xzf /srv/apps/penuh/.incoming-24587.tgz -C /srv/apps/penuh/releases/2026122"}
+# facts: {"error":"tar -xzf /srv/apps/penuh/.incoming-24587.tgz -C /srv/apps/penuh/releases/20261225092958-a1b2c3d00000.tmp.unpack.tmp/paket --no-same-owner --no-same-permissions gagal (kode 2):\ntar: ./gambar.bin: Wrote only 5120 of 10240 bytes\ntar: Exiting with failure status due to previous errors"}
+tar -xzf /srv/apps/penuh/.incoming-24587.tgz -C /srv/apps/penuh/releases/20261225092958-a1b2c3d00000.tmp.unpack.tmp/paket --no-same-owner --no-same-permissions gagal (kode 2):
+tar: ./gambar.bin: Wrote only 5120 of 10240 bytes
+tar: Exiting with failure status due to previous errors

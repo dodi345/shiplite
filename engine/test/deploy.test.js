@@ -4,10 +4,13 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { main } from "../lib/cli.js";
-import { DeployError, deploy, KEEP_RELEASES, releaseName, restartApp, rollback, writePhpFiles } from "../lib/deploy.js";
+import { DeployError, deploy, KEEP_RELEASES, keepLog, receivePackage, releaseName, restartApp, rollback, writePhpFiles } from "../lib/deploy.js";
 import { writeDnsConfig } from "../lib/dns.js";
+import { RULES } from "../lib/failure-rules.js";
+import { openFailure, readFailures } from "../lib/failures.js";
 import { lockHolder } from "../lib/lock.js";
 import { PHP_INI, PHP_SERVE, phpFiles } from "../lib/php.js";
 import { appPaths, createAppAccount, readActiveManifest, readState } from "../lib/registry.js";
@@ -19,6 +22,7 @@ import {
   fakeCloudflare,
   BINARY_FILES,
   binaryManifest,
+  fakeProcesses,
   fakeSystem,
   holdLock,
   makeArchive,
@@ -305,7 +309,7 @@ describe("deploy app node", () => {
       };
       const result = run("words", jump > 0 ? SHA2 : SHA1, nodeManifest("words"), fake);
       if (jump > 0) await result;
-      else await assert.rejects(result, /tidak menjawab dalam 5 detik/);
+      else await assert.rejects(result, /menjawab HTTP 502, bukan 200 sampai 399/);
     }
   });
 
@@ -319,7 +323,7 @@ describe("deploy app node", () => {
     const fake = fakeSystem({ health: () => 502 });
     await assert.rejects(
       run("words", SHA2, nodeManifest("words", { domains: ["baru.example.com"] }), fake),
-      /tidak menjawab dalam 5 detik/,
+      /menjawab HTTP 502, bukan 200 sampai 399/,
     );
     assert.equal(fs.readlinkSync(app.current), good);
     assert.equal(fs.readFileSync(app.site, "utf8"), goodSite);
@@ -355,7 +359,7 @@ describe("deploy app node", () => {
     const unit = "app@toko.service";
     const fail = async (/** @type {string} */ sha, /** @type {string[]} */ lines) => {
       const fake = fakeSystem({ health: () => 500, runHook: journal(lines) });
-      await assert.rejects(run("toko", sha, phpManifest("toko"), fake, PHP_FILES), /tidak menjawab/);
+      await assert.rejects(run("toko", sha, phpManifest("toko"), fake, PHP_FILES), /menjawab HTTP 500/);
       return excerpt(fake.logs, unit);
     };
     const { lines, next } = await fail(SHA1, ["NOTICE: ready", ...error(1), ...error(2), "  #1 [internal function]: handle()", "#2 phar:///srv/apps/toko/current/a.phar/b.php(3): run()", "#7 pesanan diproses", "#12 {isi}", "Issue #12 is open", "#hashtag"]);
@@ -371,7 +375,7 @@ describe("deploy app node", () => {
     await register("words");
     const lines = Array.from({ length: 60 }, (_, i) => `#${i} langkah`);
     const fake = fakeSystem({ health: () => 500, runHook: journal(lines) });
-    await assert.rejects(run("words", SHA1, nodeManifest("words"), fake), /tidak menjawab/);
+    await assert.rejects(run("words", SHA1, nodeManifest("words"), fake), /menjawab HTTP 500/);
     const found = excerpt(fake.logs, "app@words.service");
     assert.deepEqual(found.lines, lines.slice(-40));
     assert.doesNotMatch(found.next, /tidak ditampilkan/);
@@ -1011,7 +1015,7 @@ describe("PHP: the files in the release", () => {
 
   it("a failed deployment goes back to the drop-in with FrankenPHP, which is still there", async () => {
     const { app, program, dropIn, next } = await onFranken();
-    await assert.rejects(next({ health: () => 500 }).done, /tidak menjawab/);
+    await assert.rejects(next({ health: () => 500 }).done, /menjawab HTTP 500/);
     assert.equal(fs.readFileSync(app.dropIn, "utf8"), dropIn);
     assert.ok(fs.existsSync(program));
   });
@@ -1899,5 +1903,623 @@ describe("deploying to a frozen space", () => {
 
     await updateSpace(c, id, { frozen: false });
     await run("toko", SHA2, nodeManifest("toko"), fakeSystem());
+  });
+});
+
+describe("every deployment that fails is recorded", () => {
+  const PAGE = { name: "toko", type: "static", domains: ["toko.example.com"], package: ["index.html"], root: "." };
+  const app = () => appPaths(env.paths, "toko");
+  const history = () => readState(app(), "toko").history;
+  const entries = () => readFailures(env.paths, "toko").entries;
+  /** What a visitor gets: the version, its service and its site. */
+  const running = () => [fs.readlinkSync(app().current), fs.readFileSync(app().dropIn, "utf8"), fs.readFileSync(app().site, "utf8"), readState(app(), "toko").current, readState(app(), "toko").previous];
+  /** The error of a deployment that must fail. @param {Promise<unknown>} result @returns {Promise<Error>} */
+  const errorOf = (result) => result.then(() => assert.fail("it did not fail"), (error) => error);
+  /** @param {Parameters<typeof fakeSystem>[0]} [options] what goes to the journal is in `journal` */
+  const system = (options = {}) => {
+    /** @type {string[]} */
+    const journal = [];
+    const fake = fakeSystem({ ...options, runHook: (cmd, args, opts) => (cmd === "logger" && journal.push(opts?.input ?? ""), options.runHook?.(cmd, args, opts)) });
+    return { ...fake, journal };
+  };
+
+  /** @type {[string, RegExp, string | null, () => Promise<unknown>][]} */
+  const refusals = [
+    ["variables that are not filled in", /^env belum diisi: LLM_API_KEY \(sudo shiplite env toko\)$/, "variables-missing", () => run("toko", SHA2, nodeManifest("toko", { required_env: ["LLM_API_KEY"] }), fakeSystem())],
+    ["a language that is not installed", /^server belum punya Node 24\. Jalankan: sudo shiplite runtime add node 24$/, "runtime-missing", () => run("toko", SHA2, nodeManifest("toko"), fakeSystem({ nodeVersion: null }))],
+    ["a domain that another app has", /^bentrok dengan app lain:/, "domain-or-port-taken", async () => {
+      await register("lain");
+      await run("lain", SHA1, nodeManifest("lain", { port: 4301 }), fakeSystem());
+      return run("toko", SHA2, nodeManifest("toko", { domains: ["lain.example.com"] }), fakeSystem());
+    }],
+    ["no index.html", /^tidak ada \.\/index\.html di paket$/, "entry-file-missing", () => run("toko", SHA2, PAGE, fakeSystem(), { "about.html": "x" })],
+    ["a DNS record that is not ours", /^DNS ditolak:/, "dns-conflict", () => {
+      writeDnsConfig(env.paths, { apiToken: "cf-token-uji", originIp: "203.0.113.10" });
+      const records = [{ zoneId: "z1", id: "own", type: "A", name: "toko.example.com", content: "198.51.100.7", proxied: false, comment: null }];
+      const archive = makeArchive(env.root, nodeManifest("toko"), NODE_FILES);
+      return deploy({ paths: env.paths, sys: fakeSystem().sys, name: "toko", sha: SHA2, archive, stableMs: 0, cloudflare: fakeCloudflare({ records }).factory });
+    }],
+    ["a full disk", /No space left on device/, "disk-full", () => {
+      const full = { status: 2, stdout: "", stderr: "tar: ./dist/server.js: Cannot write: No space left on device\ntar: Exiting with failure status due to previous errors\n" };
+      return run("toko", SHA2, nodeManifest("toko"), fakeSystem({ runHook: (cmd) => (cmd === "tar" ? full : undefined) }));
+    }],
+  ];
+  for (const [what, message, rule, fail] of refusals) {
+    it(`refused before the installation: ${what}`, async () => {
+      await register("toko");
+      await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+      const before = running();
+      const error = await errorOf(fail());
+      assert.match(error.message, message);
+      assert.deepEqual(history().map(({ result, sha }) => [result, sha]), [["ok", SHA1], ["failed", SHA2]]);
+      const last = history().at(-1);
+      assert.match(last?.release ?? "", /^\d{14}-b2c3d4e5f6a7$/);
+      assert.equal(last?.error, error.message.slice(0, 300));
+      const [entry, ...others] = entries();
+      assert.deepEqual(others, []);
+      assert.deepEqual([entry?.source, entry?.sha, entry?.at, entry?.rule, entry?.count], ["server", SHA2, last?.at, rule, 1]);
+      assert.ok(entry?.evidence.join("\n").includes(error.message.split("\n")[0] ?? "-"));
+      assert.deepEqual(running(), before);
+      assert.equal(fs.readdirSync(app().releases).length, 1);
+      assert.equal(fs.statSync(app().failures).mode & 0o777, 0o600);
+    });
+  }
+
+  it("the space has no room on the disk: recorded, though nothing was unpacked", async () => {
+    const c = { paths: env.paths, sys: fakeSystem().sys };
+    const { id } = await createSpace(c, { name: "Budi", limits: { memoryMb: 512, diskMb: 100 } });
+    createAppAccount(c, "toko", { space: id });
+    const used = { status: 0, stdout: `${200 * 1024 * 1024}\ttotal\n`, stderr: "" };
+    const fake = system({ runHook: (_cmd, args) => (args.includes("du") ? used : undefined) });
+    const error = await errorOf(run("toko", SHA1, nodeManifest("toko"), fake));
+    assert.match(error.message, /^jatah disk habis/);
+    assert.ok(!fake.calls.some((call) => call.startsWith("tar")));
+    assert.equal(history().at(-1)?.error, error.message.slice(0, 300));
+    assert.deepEqual(entries().map(({ rule }) => rule), ["disk-quota"]);
+  });
+
+  it("a refused version has the title of its commit, does no harm to going back, and a version that works ends it", async () => {
+    await register("toko");
+    const fake = fakeSystem(); // one clock for all of them
+    await run("toko", SHA1, nodeManifest("toko"), fake);
+    await run("toko", SHA2, nodeManifest("toko"), fake);
+    const [first] = history();
+    const refuse = () => errorOf(run("toko", SHA2, nodeManifest("toko", { required_env: ["A_KEY"] }), fake, { ...NODE_FILES, ".shiplite-commit": "Tambah pembayaran\n" }));
+    await refuse();
+    assert.equal(history().at(-1)?.title, "Tambah pembayaran");
+    assert.equal(openFailure(env.paths, "toko")?.title, "Tambah pembayaran");
+    for (let i = 0; i < 4; i++) await refuse();
+    assert.equal(entries()[0]?.count, 5);
+    const later = fakeSystem();
+    const { now } = later.sys;
+    later.sys.now = () => new Date(now().getTime() + 3600_000);
+    await rollback({ paths: env.paths, sys: later.sys, name: "toko", healthTimeoutMs: 5_000, stableMs: 0 });
+    assert.equal(fs.readlinkSync(app().current), `releases/${first?.release}`);
+    assert.equal(openFailure(env.paths, "toko"), null);
+    assert.equal(entries().length, 1);
+  });
+
+  it("without the lock of the app only failures.json is written: the history belongs to who has the lock", async () => {
+    await register("toko");
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+    const state = fs.readFileSync(app().state, "utf8");
+    for (const [kind, message] of [["deploy", "deploy lain untuk app ini sedang berjalan; coba lagi nanti"], ["restore", "app sedang dikerjakan (restore); coba lagi nanti"]]) {
+      const free = holdLock(app().lock, kind ?? "");
+      const error = await errorOf(run("toko", SHA2, nodeManifest("toko"), fakeSystem()));
+      assert.equal(error.message, message);
+      assert.equal(lockHolder(app().lock), kind);
+      free();
+      assert.equal(fs.readFileSync(app().state, "utf8"), state);
+      assert.equal(entries().at(-1)?.sha, SHA2);
+      assert.deepEqual(entries().at(-1)?.evidence, [message]);
+    }
+  });
+
+  it("a failure to record it does not change the error, and the old version comes back", async () => {
+    await register("toko");
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+    const before = running();
+    // Neither file can be replaced.
+    fs.mkdirSync(app().failures);
+    fs.mkdirSync(path.join(`${app().state}.tmp`, "x"), { recursive: true });
+    const refused = system();
+    assert.match((await errorOf(run("toko", SHA2, nodeManifest("toko", { required_env: ["A_KEY"] }), refused))).message, /^env belum diisi: A_KEY/);
+    const failed = system({ health: () => 502 });
+    const error = await errorOf(run("toko", SHA2, nodeManifest("toko"), failed));
+    assert.ok(error instanceof DeployError);
+    assert.match(error.message, /menjawab HTTP 502, bukan 200 sampai 399$/);
+    for (const { journal } of [refused, failed]) {
+      assert.equal(journal.length, 2);
+      assert.match(journal[0] ?? "", /^\[deploy\] toko: riwayat tidak dapat ditulis: /);
+      assert.match(journal[1] ?? "", /^\[failures\] toko: kegagalan tidak dicatat: /);
+    }
+    assert.deepEqual(running(), before);
+    assert.equal(failed.calls.filter((call) => call === "systemctl restart app@toko.service").length, 2);
+    assert.equal(lockHolder(app().lock), null);
+  });
+
+  it("the state of the service is read before the old version comes back, and its log is evidence without secrets", async () => {
+    await register("toko", "APP_SECRET=nilai-penanda-1\n");
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+    const processes = fakeProcesses(env.root);
+    processes.set("app@toko.service", [{ exe: "/opt/runtimes/node/24/bin/node" }]); // 101
+    processes.set("app@lain.service", [{ exe: "/opt/runtimes/node/24/bin/node" }]); // 102
+    const sockets = ['LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=101,fd=21))', 'LISTEN 0 511 127.0.0.1:4302 0.0.0.0:* users:(("node",pid=102,fd=21))'].join("\n");
+    const fake = system({
+      health: () => 0,
+      runHook: (cmd, args) => {
+        const ok = (/** @type {string} */ stdout) => ({ status: 0, stdout, stderr: "" });
+        if (args.includes("ss")) return ok(sockets);
+        if (args.includes("Result,ExecMainStatus,ControlGroup")) return ok("Result=success\nExecMainStatus=0\nControlGroup=/system.slice/app@toko.service\n");
+        if (cmd === "journalctl") return ok("Error: kunci nilai-penanda-1 dipakai\nListening on http://127.0.0.1:3000\n");
+        return undefined;
+      },
+    });
+    await assert.rejects(run("toko", SHA2, nodeManifest("toko"), fake), /tidak menjawab dalam 5 detik$/);
+    const asked = fake.calls.indexOf("timeout 5 ss -ltnHp");
+    const restarts = fake.calls.flatMap((call, i) => (call === "systemctl restart app@toko.service" ? [i] : []));
+    assert.equal(restarts.length, 2);
+    assert.ok(asked > (restarts[0] ?? 0) && asked < (restarts[1] ?? 0));
+    const [entry] = entries();
+    assert.equal(entry?.rule, "wrong-port");
+    assert.match(JSON.stringify(entry?.values), /3000/);
+    assert.doesNotMatch(JSON.stringify(entry?.values), /4302/);
+    assert.ok(fake.logs.some((line) => line.includes("nilai-penanda-1")), "the log of the deployment itself is as before");
+    assert.ok(!fs.readFileSync(app().failures, "utf8").includes("nilai-penanda"));
+  });
+
+  it("the release command that fails is recorded with what it wrote", async () => {
+    await register("toko");
+    const fake = fakeSystem({ runHook: (cmd) => (cmd === "systemd-run" ? { status: 1, stdout: "", stderr: "Error: kolom aneh tidak dikenal\n" } : undefined) });
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko", { release: ["node", "dist/server.js"] }), fake), /^DeployError: perintah release gagal \(kode 1\); versi lama tetap jalan$/);
+    const [entry] = entries();
+    assert.equal(entry?.at, history().at(-1)?.at);
+    assert.match(entry?.evidence.join("\n") ?? "", /kolom aneh tidak dikenal/);
+  });
+
+  it("a frozen space: recorded, but nothing of the log", async () => {
+    const c = { paths: env.paths, sys: fakeSystem().sys };
+    const { id } = await createSpace(c, { name: "Budi", limits: null });
+    createAppAccount(c, "toko", { space: id });
+    const spaces = fs.readFileSync(env.paths.spaces, "utf8");
+    // Frozen while its command runs, which writes something first.
+    const fake = fakeSystem({
+      runHook: (cmd) => {
+        if (cmd !== "systemd-run") return undefined;
+        const list = JSON.parse(spaces);
+        list.spaces.find((/** @type {{ id: string }} */ space) => space.id === id).frozen = true;
+        fs.writeFileSync(env.paths.spaces, JSON.stringify(list));
+        return { status: 0, stdout: "Error: isi log aplikasi\n", stderr: "" };
+      },
+    });
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko", { release: ["node", "dist/server.js"] }), fake), /dihentikan karena ruang dibekukan/);
+    assert.deepEqual(entries().map(({ sha, evidence }) => [sha, evidence]), [[SHA1, []]]);
+    // Refused before anything was done: as everything else in a frozen space, it leaves no trace.
+    await assert.rejects(run("toko", SHA2, nodeManifest("toko"), fake), /sedang dibekukan/);
+    assert.equal(entries().length, 1);
+    assert.ok(!fs.readFileSync(app().failures, "utf8").includes("isi log"));
+    assert.equal(history().length, 1);
+  });
+
+  /** One run of the app; ends: the result, and after one that is not "success" systemd starts it again. @typedef {{ app: string[], ends?: string }} Run */
+
+  /**
+   * The journal of a server on which toko is started: what systemd 255 writes, in its order, and the lines of the app.
+   * @param {Run[][]} starts by Shiplite, one after the other: that run, and those that systemd made after it
+   */
+  function journald(starts) {
+    /** @type {{ line: string, id: string, system?: object }[]} */
+    const entries = [];
+    let id = "";
+    let count = 0;
+    let isRunning = false;
+    let before = () => {};
+    const said = (/** @type {string} */ line, /** @type {string} */ message, /** @type {object} */ more = {}) => entries.push({ line, id, system: { MESSAGE_ID: message, INVOCATION_ID: id, ...more } });
+    const failed = (/** @type {string} */ result) => said(`app@toko.service: Failed with result '${result}'.`, "d9b373ed55a64feb8242e02dbe79a49c", { UNIT_RESULT: result });
+    const stop = () => {
+      if (!isRunning) return;
+      said("Stopping app@toko.service...", "de5b426a63be47a7b6ac3eaac82e2f6f");
+      entries.push({ line: "Error: Cannot find module 'versi-lama'", id });
+      said("app@toko.service: Main process exited, code=exited, status=143/n/a", "98e322203f7a4ed290d09fe03c09fe15", { EXIT_CODE: "exited", EXIT_STATUS: "143" });
+      failed("exit-code");
+      said("Stopped app@toko.service.", "9d1aaa27d60140bd96365438aad20286");
+      isRunning = false;
+    };
+    const go = (/** @type {Run[]} */ runs) => {
+      for (const { app: lines, ends } of runs) {
+        id = String(++count).padStart(32, "0");
+        said("Started app@toko.service.", "39f53479d3a045ac8e11786248231fbf");
+        entries.push(...lines.map((line) => ({ line, id })));
+        isRunning = ends === undefined;
+        if (ends === undefined) continue;
+        if (ends === "success") {
+          said("app@toko.service: Deactivated successfully.", "7ad2d189f7e94e70a38c781354912448");
+          continue;
+        }
+        failed(ends);
+        said("app@toko.service: Scheduled restart job, restart counter is at 1.", "5eb03494b6584870a536b337290809b3");
+      }
+    };
+    /** @param {string} cmd @param {string[]} args */
+    const runHook = (cmd, args) => {
+      const ok = (/** @type {string[]} */ lines) => ({ status: 0, stdout: lines.map((line) => `${line}\n`).join(""), stderr: "" });
+      if (cmd === "systemctl" && args.join(" ") === "restart app@toko.service") {
+        before();
+        before = () => {};
+        stop();
+        go(starts.shift() ?? [{ app: ["versi lama berjalan"] }]);
+      }
+      if (cmd === "systemctl" && args[0] === "disable" && args.includes("app@toko.service")) stop();
+      const at = args.indexOf("journalctl");
+      if (cmd !== "journalctl" && at === -1) return undefined;
+      const options = args.slice(at + 1);
+      if (options.includes("--show-cursor")) return ok(["-- No entries --", `-- cursor: c${entries.length}`]);
+      const cursor = /^--after-cursor=c(\d+)$/.exec(options.find((option) => option.startsWith("--after")) ?? "")?.[1];
+      const place = Number(cursor ?? 0);
+      const run = /^_SYSTEMD_INVOCATION_ID=(\w+) \+ _PID=1 INVOCATION_ID=\1 /.exec(options.join(" "))?.[1];
+      const found = entries.slice(place).filter((entry) => run === undefined || entry.id === run);
+      if (options.includes("json")) {
+        assert.ok(options.includes("_PID=1") && options.includes("UNIT=app@toko.service"));
+        return ok(found.flatMap((entry) => (entry.system ? [JSON.stringify({ __CURSOR: `c${entries.indexOf(entry) + 1}`, ...entry.system })] : [])));
+      }
+      // As the real one: after a cursor these are the first lines, otherwise the last.
+      const most = Number(options[options.indexOf("-n") + 1]);
+      return ok((cursor === undefined ? found.slice(-most) : found.slice(0, most)).map(({ line }) => line));
+    };
+    return {
+      runHook,
+      /** Do this just before the next restart by Shiplite. @param {() => void} act */
+      beforeRestart: (act) => (before = act),
+      /** Somebody stops the app, which ends without an error. */
+      halt: () => {
+        if (!isRunning) return;
+        said("Stopping app@toko.service...", "de5b426a63be47a7b6ac3eaac82e2f6f");
+        said("app@toko.service: Deactivated successfully.", "7ad2d189f7e94e70a38c781354912448");
+        said("Stopped app@toko.service.", "9d1aaa27d60140bd96365438aad20286");
+        isRunning = false;
+      },
+      /** The app that runs fails now, and systemd starts it again. @param {Run[]} runs */
+      crash: (...runs) => {
+        failed("exit-code");
+        said("app@toko.service: Scheduled restart job, restart counter is at 1.", "5eb03494b6584870a536b337290809b3");
+        go(runs);
+      },
+    };
+  }
+
+  it("out of memory while it started: known from what systemd wrote, also when systemd has started it again since", async () => {
+    await register("toko");
+    const words = "app@toko.service: Failed with result 'oom-kill'.";
+    const runs = { killed: { app: ["mulai", words], ends: "oom-kill" }, crashes: { app: ["mulai", words], ends: "exit-code" }, goesOn: { app: ["mulai lagi"] } };
+    for (const [starts, sha, rule] of /** @type {[Run[], string, string | null][]} */ ([
+      [[runs.killed, runs.goesOn], SHA1, "start-out-of-memory"],
+      [[runs.crashes, runs.goesOn], SHA2, null],
+      [[runs.killed, runs.crashes, runs.goesOn], "c".repeat(40), "start-out-of-memory"],
+    ])) {
+      const log = journald([starts]);
+      // The next start is under way, and has no result yet.
+      const answer = { status: 0, stdout: "Result=success\nExecMainStatus=0\nControlGroup=\n", stderr: "" };
+      const fake = fakeSystem({ restarts: () => 1, runHook: (cmd, args) => (args.includes("Result,ExecMainStatus,ControlGroup") ? answer : log.runHook(cmd, args)) });
+      await assert.rejects(run("toko", sha, nodeManifest("toko"), fake), /crash saat start/);
+      assert.equal(entries().at(-1)?.sha, sha);
+      assert.equal(entries().at(-1)?.rule, rule, "the app can write the same words");
+    }
+  });
+
+  it("the second failed first deployment gets its own cause, and no line of the one before", async () => {
+    await register("toko");
+    const log = journald([[{ app: ["Error: Cannot find module 'expresso'"] }], [{ app: ["Error: Konfigurasi tidak valid: harga"] }]]);
+    const failing = () => fakeSystem({ restarts: () => 1, runHook: log.runHook });
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko"), failing()), /crash saat start/);
+    const second = failing();
+    await assert.rejects(run("toko", SHA2, nodeManifest("toko"), second), /crash saat start/);
+    assert.deepEqual(entries().map(({ rule, sha, count }) => [rule, sha, count]), [["start-module-missing", SHA1, 1], [null, SHA2, 1]]);
+    const evidence = entries()[1]?.evidence.join("\n") ?? "";
+    assert.match(evidence, /Konfigurasi tidak valid: harga/);
+    assert.doesNotMatch(evidence, /expresso|versi-lama/);
+    assert.ok(second.logs.some((line) => line.includes("expresso")), "the log for GitHub is as it was");
+  });
+
+  it("what the version before wrote while it stopped, and the code with which it ended, are not of this start", async () => {
+    await register("toko");
+    const log = journald([[{ app: ["versi satu"] }], [{ app: ["Error: harga aneh"] }]]);
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem({ runHook: log.runHook }));
+    let isFailing = true;
+    /** @type {unknown} */
+    let seen = null;
+    // A rule that never applies sees the facts.
+    RULES.push({ ...(RULES[0] ?? assert.fail()), id: "spy", source: "server", needs: (facts) => ((seen = facts), false) });
+    try {
+      await assert.rejects(run("toko", SHA2, nodeManifest("toko"), fakeSystem({ restarts: () => (isFailing ? 1 : 0), runHook: log.runHook })), /crash saat start/);
+    } finally {
+      isFailing = false;
+      RULES.pop();
+    }
+    const { port, exitCode, oom } = /** @type {any} */ (seen);
+    assert.deepEqual({ port, exitCode, oom }, { port: 4300, exitCode: null, oom: false });
+    assert.equal(entries()[0]?.rule, null);
+    assert.match(entries()[0]?.evidence.join("\n") ?? "", /harga aneh/);
+    assert.doesNotMatch(entries()[0]?.evidence.join("\n") ?? "", /versi-lama|versi satu/);
+  });
+
+  it("an app that writes 1000 lines before it stops: its last lines are read, not those of the start that systemd made after it", async () => {
+    await register("toko");
+    const info = Array.from({ length: 1000 }, (_, i) => `info baris ${i}`);
+    const log = journald([[{ app: [...info, "Error: Cannot find module 'expresso'"], ends: "exit-code" }, { app: info }]]);
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko"), fakeSystem({ restarts: () => 1, runHook: log.runHook })), /crash saat start/);
+    assert.equal(entries()[0]?.rule, "start-module-missing");
+    assert.deepEqual(entries()[0]?.values.module, "expresso");
+  });
+
+  it("an app that goes on without an answer: the last of its many lines are read", async () => {
+    await register("toko");
+    const log = journald([[{ app: [...Array.from({ length: 1000 }, (_, i) => `info baris ${i}`), "Error: harga aneh"] }]]);
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko"), fakeSystem({ restarts: () => 1, runHook: log.runHook })), /crash saat start/);
+    assert.match(entries()[0]?.evidence.join("\n") ?? "", /harga aneh/);
+  });
+
+  it("the old version that systemd starts again just before the new one gives no line and no fact", async () => {
+    await register("toko");
+    const log = journald([[{ app: ["versi satu"] }], [{ app: ["Error: harga aneh"], ends: "exit-code" }]]);
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem({ runHook: log.runHook }));
+    log.beforeRestart(() => log.crash({ app: ["Error: Cannot find module 'versi-lama'"], ends: "oom-kill" }, { app: ["Error: Cannot find module 'versi-lama'"] }));
+    let isNew = true;
+    await assert.rejects(run("toko", SHA2, nodeManifest("toko"), fakeSystem({ restarts: () => (isNew ? 1 : 0), runHook: log.runHook, health: () => ((isNew = false), 200) })), /crash saat start/);
+    assert.equal(entries()[0]?.rule, null);
+    assert.match(entries()[0]?.evidence.join("\n") ?? "", /harga aneh/);
+    assert.doesNotMatch(entries()[0]?.evidence.join("\n") ?? "", /versi-lama|versi satu/);
+  });
+
+  it("the same commit sent twice, and refused while the first is under way: solved once that one runs; a later failure of it is not", async () => {
+    await register("toko");
+    const fake = fakeSystem();
+    const again = () => errorOf(run("toko", SHA1, nodeManifest("toko"), fake));
+    /** @type {Error | null} */
+    let refused = null;
+    const { httpStatus } = fake.sys;
+    fake.sys.httpStatus = async (...args) => {
+      if (refused === null) {
+        refused = new Error("not yet");
+        refused = await again();
+        assert.ok(openFailure(env.paths, "toko"), "the first can still fail");
+      }
+      return httpStatus(...args);
+    };
+    await run("toko", SHA1, nodeManifest("toko"), fake);
+    assert.match(String(refused), /deploy lain untuk app ini sedang berjalan/);
+    assert.equal(entries().length, 1);
+    assert.equal(openFailure(env.paths, "toko"), null);
+    const free = holdLock(app().lock, "deploy");
+    await again();
+    free();
+    assert.equal(entries().length, 2, "not one that repeats: a version worked in between");
+    assert.equal(openFailure(env.paths, "toko")?.sha, SHA1);
+  });
+
+  /** What the rules get when a deployment of toko fails, and its error. @param {Parameters<typeof fakeSystem>[0]} options @param {string} [sha] */
+  async function factsOf(options, sha = SHA1) {
+    /** @type {any} */
+    let facts = null;
+    // A rule that never applies sees them.
+    RULES.push({ ...(RULES[0] ?? assert.fail()), id: "spy", source: "server", needs: (given) => ((facts = given), false) });
+    try {
+      const fake = fakeSystem(options);
+      const { sleep } = fake.sys;
+      let slept = 0;
+      fake.sys.sleep = (ms) => ((slept += ms), sleep(ms));
+      const { message } = await errorOf(run("toko", sha, nodeManifest("toko"), fake));
+      return { message, slept, facts };
+    } finally {
+      RULES.pop();
+    }
+  }
+  const URL_4300 = "http://127.0.0.1:4300/api/health";
+
+  it("an app that answers with an error is not one that does not answer: the last status is in the message and in the facts", async () => {
+    await register("toko");
+    /** @type {[number[], number | null, string][]} */
+    const cases = [
+      [[400], 400, `${URL_4300} menjawab HTTP 400, bukan 200 sampai 399`],
+      [[503, 500], 500, `${URL_4300} menjawab HTTP 500, bukan 200 sampai 399`],
+      [[0, 404, 404, 404, 0], 404, `${URL_4300} menjawab HTTP 404, bukan 200 sampai 399`],
+      // It answered once, and hangs since then.
+      [[503, 0], null, `${URL_4300} tidak menjawab dalam 5 detik`],
+      [[0], null, `${URL_4300} tidak menjawab dalam 5 detik`],
+      [[200, 500], 500, `${URL_4300} menjawab HTTP 500, bukan 200 sampai 399, setelah sempat sehat`],
+      [[302, 0], 302, `${URL_4300} berhenti menjawab`],
+    ];
+    for (const [answers, status, message] of cases) {
+      const left = [...answers];
+      const found = await factsOf({ health: () => (left.length > 1 ? left.shift() : left[0]) ?? 0 });
+      assert.deepEqual([found.message, found.facts.healthStatus, found.facts.ended], [message, status, false], String(answers));
+      assert.equal(history().at(-1)?.error, message);
+    }
+  });
+
+  it("a program that ends without an error is not waited for, and the facts say so; one that somebody stopped did not end by itself", async () => {
+    await register("toko");
+    const ended = { app: ["selesai"], ends: "success" };
+    const log = journald([[ended]]);
+    const found = await factsOf({ health: () => 0, activeState: () => "inactive", runHook: log.runHook });
+    assert.equal(found.message, "app@toko.service berhenti tanpa kesalahan sebelum sehat");
+    assert.deepEqual([found.facts.ended, found.facts.healthStatus, found.facts.exitCode], [true, null, null]);
+    assert.ok(found.slept <= 2_000, `${found.slept} ms`);
+
+    const other = journald([[{ app: ["berjalan"] }]]);
+    const stopped = await factsOf({ health: () => 0, activeState: () => (other.halt(), "inactive"), runHook: other.runHook }, SHA2);
+    assert.equal(stopped.message, "app@toko.service berhenti tanpa kesalahan sebelum sehat");
+    assert.equal(stopped.facts.ended, false);
+
+    // After it was healthy.
+    let checks = 0;
+    const later = await factsOf({ activeState: () => (checks++ < 1 ? "active" : "inactive"), runHook: journald([[ended]]).runHook }, SHA2);
+    assert.deepEqual([later.message, later.facts.ended, later.facts.healthStatus], ["app@toko.service berhenti setelah sempat sehat", true, 200]);
+  });
+
+  it("a service that is inactive for a moment, between a stop and a start by somebody else, is waited for", async () => {
+    await register("toko");
+    let checks = 0;
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem({ health: () => (checks < 3 ? 0 : 200), activeState: () => (++checks === 1 ? "inactive" : "active") }));
+    assert.equal(history().at(-1)?.result, "ok");
+  });
+
+  it("a restart and a rollback say the same about the health check", async () => {
+    await register("toko");
+    for (const sha of [SHA1, SHA2]) await run("toko", sha, nodeManifest("toko"), fakeSystem());
+    const given = (/** @type {Parameters<typeof fakeSystem>[0]} */ options) => ({ paths: env.paths, sys: fakeSystem(options).sys, name: "toko", healthTimeoutMs: 5_000, stableMs: 0 });
+    /** @type {[Parameters<typeof fakeSystem>[0], string][]} */
+    const cases = [
+      [{ health: () => 500 }, `${URL_4300} menjawab HTTP 500, bukan 200 sampai 399`],
+      [{ health: () => 0 }, `${URL_4300} tidak menjawab dalam 5 detik`],
+      [{ health: () => 0, activeState: () => "inactive" }, "app@toko.service berhenti tanpa kesalahan sebelum sehat"],
+    ];
+    for (const [options, message] of cases) {
+      assert.equal((await errorOf(restartApp(given(options)))).message, message);
+      assert.equal((await errorOf(rollback(given(options)))).message, message);
+    }
+    assert.equal(readState(app(), "toko").current?.sha, SHA2);
+    assert.equal(fs.existsSync(app().failures), false);
+  });
+
+  it("the last 400 lines of the log are kept for the record", () => {
+    const fake = fakeSystem();
+    const { sys, kept } = keepLog(fake.sys);
+    for (let i = 0; i < 300; i++) sys.log(`baris ${i}`);
+    sys.log(Array.from({ length: 200 }, (_, i) => `baris ${300 + i}`).join("\n"));
+    assert.deepEqual(kept.lines, Array.from({ length: 400 }, (_, i) => `baris ${100 + i}`));
+    assert.equal(fake.logs.length, 301);
+  });
+
+  it("an error after the version runs is no failed deployment", async () => {
+    await register("toko");
+    const fake = fakeSystem();
+    const { log } = fake.sys;
+    fake.sys.log = (message) => {
+      if (message.includes("aktif ✅")) throw new Error("EPIPE");
+      log(message);
+    };
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko"), fake), /EPIPE/);
+    assert.deepEqual(history().map(({ result }) => result), ["ok"]);
+    assert.equal(fs.existsSync(app().failures), false);
+  });
+
+  it("a secret in the message of the error is hidden in both files; when the secrets are not known the history stays as it was", async () => {
+    await register("toko", "APP_SECRET=nilai-penanda-1\n");
+    const manifest = nodeManifest("toko", { start: ["node", "dist/nilai-penanda-1.js"] });
+    const refuse = () => errorOf(run("toko", SHA1, manifest, fakeSystem()));
+    assert.match((await refuse()).message, /nilai-penanda-1/);
+    assert.equal(entries()[0]?.rule, "entry-file-missing");
+    for (const file of [app().state, app().failures]) {
+      assert.ok(fs.readFileSync(file, "utf8").includes("<rahasia>"), file);
+      assert.ok(!fs.readFileSync(file, "utf8").includes("nilai-penanda"), file);
+    }
+    fs.rmSync(app().env);
+    fs.mkdirSync(app().env);
+    const error = await refuse();
+    assert.equal(history().at(-1)?.error, error.message.slice(0, 300));
+    assert.ok(!fs.readFileSync(app().failures, "utf8").includes("nilai-penanda"));
+  });
+
+  it("a message with commands for a terminal is stored without them, also when the secrets cannot be hidden", async () => {
+    const evil = "\x1b]0;judul palsu\x07\x1b[2J\x9b2J\u202e";
+    const manifest = { ...PAGE, headers: { [`X ${evil}baik`]: "1" } };
+    /** @type {[string, () => void][]} */
+    const cases = [
+      ["hidden", () => fs.writeFileSync(app().env, "A=nilai-penanda-1\n")],
+      ["too many secrets", () => fs.writeFileSync(app().env, Array.from({ length: 12_000 }, (_, i) => `V${i}=nilai-yang-panjang-sekali-${i}-${"x".repeat(20)}\n`).join(""))],
+      ["not known", () => (fs.rmSync(app().env), fs.mkdirSync(app().env))],
+    ];
+    await register("toko");
+    for (const [what, prepare] of cases) {
+      prepare();
+      await errorOf(run("toko", SHA1, manifest, fakeSystem(), { "index.html": "x" }));
+      const { error = "" } = history().at(-1) ?? {};
+      assert.match(error, /baik/, what);
+      assert.doesNotMatch(error, /(?!\n)[\p{Cc}\p{Cf}]/u, what);
+      assert.doesNotMatch(JSON.stringify(entries()), /\\u001b|[\x7f-\x9f\u202e]/, what);
+    }
+    // 300 characters, and no half one at the end.
+    const long = { ...PAGE, headers: { [`X ${"😀".repeat(400)}`]: "1" } };
+    for (const pad of ["", "x"]) {
+      await errorOf(run("toko", SHA2, { ...long, headers: { [`X ${pad}${"😀".repeat(400)}`]: "1" } }, fakeSystem(), { "index.html": "x" }));
+      assert.ok((history().at(-1)?.error ?? "\ud83d").isWellFormed());
+    }
+  });
+
+  it("many refused versions do not push the running one and the one before it out of the history", async () => {
+    await register("toko");
+    const later = fakeSystem();
+    for (const sha of [SHA1, SHA2]) await run("toko", sha, nodeManifest("toko"), later);
+    for (let i = 0; i < 25; i++) await assert.rejects(run("toko", "c".repeat(40), nodeManifest("toko", { required_env: ["A_KEY"] }), later), /env belum diisi/);
+    assert.equal(history().length, 20);
+    assert.deepEqual(history().slice(0, 3).map(({ result, sha }) => [result, sha]), [["ok", SHA1], ["ok", SHA2], ["failed", "c".repeat(40)]]);
+    assert.deepEqual([readState(app(), "toko").previous?.sha, readState(app(), "toko").current?.sha], [SHA1, SHA2]);
+  });
+
+  describe("a package that does not arrive", () => {
+    const archive = () => path.join(app().dir, ".incoming-1.tgz");
+    const receive = (/** @type {Readable} */ source, /** @type {object} */ more = {}) => receivePackage({ paths: env.paths, sys: fakeSystem().sys, name: "toko", sha: SHA1, archive: archive(), source, ...more });
+    const broken = async function* () {
+      yield Buffer.from("awal");
+      throw new Error("sambungan terputus");
+    };
+    /** @type {[string, RegExp, string | null, () => Promise<void>][]} */
+    const cases = [
+      ["too large", /^paket lebih dari 1 GB$/, "package-too-large", () => receive(Readable.from([Buffer.alloc(6), Buffer.alloc(6)]), { maxBytes: 10 })],
+      ["the disk is full", /^ENOSPC: no space left on device/, "disk-full", () => {
+        fs.symlinkSync("/dev/full", archive());
+        return receive(Readable.from([Buffer.alloc(100)]));
+      }],
+      ["the connection breaks", /^sambungan terputus$/, null, () => receive(Readable.from(broken()))],
+    ];
+    it("a package that is too large is refused in one sentence, without a stack trace in the log of GitHub", async () => {
+      await assert.rejects(cases[0][3](), DeployError);
+    });
+    for (const [what, message, rule, go] of cases) {
+      it(`${what}: recorded, the package is removed first, and the history is left to who has the lock`, async () => {
+        await register("toko");
+        const free = holdLock(app().lock, "restore");
+        const files = fs.readdirSync(app().dir);
+        const error = await errorOf(go());
+        free();
+        assert.match(error.message, message);
+        assert.deepEqual(entries().map((entry) => [entry.sha, entry.rule, entry.evidence]), [[SHA1, rule, [error.message]]]);
+        assert.deepEqual(fs.readdirSync(app().dir).filter((file) => !files.includes(file)), ["failures.json"]);
+      });
+    }
+
+    it("one that arrives is written with mode 600; for an app that is gone nothing stays", async () => {
+      await register("toko");
+      await receive(Readable.from([Buffer.from("isi")]));
+      assert.equal(fs.readFileSync(archive(), "utf8"), "isi");
+      assert.equal(fs.statSync(archive()).mode & 0o777, 0o600);
+      fs.rmSync(archive());
+      assert.equal(fs.existsSync(app().failures), false);
+      fs.rmSync(app().registration);
+      await assert.rejects(receive(Readable.from(broken())), /terputus/);
+      assert.deepEqual(fs.readdirSync(app().dir).filter((file) => /failures|incoming/.test(file)), []);
+      fs.rmSync(app().dir, { recursive: true });
+      await assert.rejects(receive(Readable.from([Buffer.from("isi")])), /ENOENT/);
+      assert.equal(fs.existsSync(app().dir), false);
+    });
+
+    it("in a space that is frozen it leaves no record, like every refusal there", async () => {
+      const c = { paths: env.paths, sys: fakeSystem().sys };
+      const { id } = await createSpace(c, { name: "Budi", limits: null });
+      createAppAccount(c, "toko", { space: id });
+      await updateSpace(c, id, { frozen: true });
+      await assert.rejects(receive(Readable.from(broken())), /terputus/);
+      assert.equal(fs.existsSync(app().failures), false);
+    });
+  });
+
+  it("a deployment that worked, or an app that is not registered, leaves no record", async () => {
+    await register("toko");
+    await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
+    assert.equal(fs.existsSync(app().failures), false);
+    await assert.rejects(run("lain", SHA1, nodeManifest("lain"), fakeSystem()), /belum terdaftar/);
+    await assert.rejects(run("toko", "bukan-sha", nodeManifest("toko"), fakeSystem()), /sha tidak valid/);
+    assert.equal(fs.existsSync(appPaths(env.paths, "lain").dir), false);
+    assert.equal(fs.existsSync(app().failures), false);
   });
 });

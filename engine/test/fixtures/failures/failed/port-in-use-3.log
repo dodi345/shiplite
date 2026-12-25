@@ -1,0 +1,34 @@
+# expect: {"rule":"port-in-use","values":{"port":"8000","own":"no"},"shows":"Error: listen EADDRINUSE: address already in use :::8000"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:events:505
+    throw er; // Unhandled 'error' event
+    ^
+Error: listen EADDRINUSE: address already in use :::8000
+    at Server.setupListenHandle [as _listen2] (node:net:2390:16)
+    at listenInCluster (node:net:2504:12)
+    at Server.listen (node:net:2629:7)
+    at app.listen (/srv/apps/toko/releases/20261225102259-4f1c2ab/node_modules/express/lib/application.js:635:24)
+    at file:///srv/apps/toko/releases/20261225102259-4f1c2ab/server.js:2:66
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+Emitted 'error' event on Server instance at:
+    at emitErrorNT (node:net:2483:8)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+  code: 'EADDRINUSE',
+  errno: -98,
+  syscall: 'listen',
+  address: '::',
+  port: 8000
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

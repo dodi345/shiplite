@@ -1,0 +1,52 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && (npm run generate || true) && npx vite build
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 13 packages, and audited 14 packages in 2s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 5 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.4200001Z npm warn install-scripts   esbuild@0.25.12 (postinstall: node install.js)
+2026-01-02T03:04:00.4400001Z npm warn install-scripts
+2026-01-02T03:04:00.4600001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.4800001Z npm error Missing script: "generate"
+2026-01-02T03:04:00.5000001Z npm error
+2026-01-02T03:04:00.5200001Z npm error To see a list of scripts, run:
+2026-01-02T03:04:00.5400001Z npm error   npm run
+2026-01-02T03:04:00.5600001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:00.5800001Z [36mvite v6.4.6 [32mbuilding for production...[36m[39m
+2026-01-02T03:04:00.6000001Z transforming...
+2026-01-02T03:04:00.6200001Z [32m✓[39m 4 modules transformed.
+2026-01-02T03:04:00.6400001Z [31m✗[39m Build failed in 53ms
+2026-01-02T03:04:00.6600001Z [31merror during build:
+2026-01-02T03:04:00.6800001Z [31msrc/main.js (1:9): "harga" is not exported by "src/harga.js", imported by "src/main.js".[31m
+2026-01-02T03:04:00.7000001Z file: [36m/home/runner/work/toko/toko/src/main.js:1:9[31m
+2026-01-02T03:04:00.7200001Z [33m
+2026-01-02T03:04:00.7400001Z 1: import { harga } from "./harga.js";
+2026-01-02T03:04:00.7600001Z             ^
+2026-01-02T03:04:00.7800001Z 2: document.title = harga;
+2026-01-02T03:04:00.8000001Z [31m
+2026-01-02T03:04:00.8200001Z     at getRollupError (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/parseAst.js:356:41)
+2026-01-02T03:04:00.8400001Z     at error (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/parseAst.js:352:42)
+2026-01-02T03:04:00.8600001Z     at Module.error (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:18877:16)
+2026-01-02T03:04:00.8800001Z     at Module.traceVariable (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:19360:29)
+2026-01-02T03:04:00.9000001Z     at ModuleScope.findVariable (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:15492:39)
+2026-01-02T03:04:00.9200001Z     at Identifier.bind (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:6085:40)
+2026-01-02T03:04:00.9400001Z     at AssignmentExpression.bind (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:3278:23)
+2026-01-02T03:04:00.9600001Z     at ExpressionStatement.bind (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:3278:23)
+2026-01-02T03:04:00.9800001Z     at Program.bind (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:3274:28)
+2026-01-02T03:04:01.0000001Z     at Module.bindReferences (file:///home/runner/work/toko/toko/node_modules/rollup/dist/es/shared/node-entry.js:18856:18)[39m
+2026-01-02T03:04:01.0200001Z ##[error]Process completed with exit code 1.

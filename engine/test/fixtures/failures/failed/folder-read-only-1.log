@@ -1,0 +1,32 @@
+# expect: {"rule":"folder-read-only","values":{"path":"uploads","folder":"uploads","kind":"folder"},"shows":"Error: EROFS: read-only file system, mkdir '/srv/apps/toko/releases/202612251025"}
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":1,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (node, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:fs:1414
+  const result = binding.mkdir(
+                         ^
+Error: EROFS: read-only file system, mkdir '/srv/apps/toko/releases/20261225102519-4f1c2ab/uploads'
+    at Object.mkdirSync (node:fs:1414:26)
+    at mkdirP.sync (/srv/apps/toko/releases/20261225102519-4f1c2ab/node_modules/mkdirp/index.js:74:13)
+    at new DiskStorage (/srv/apps/toko/releases/20261225102519-4f1c2ab/node_modules/multer/storage/disk.js:21:12)
+    at module.exports (/srv/apps/toko/releases/20261225102519-4f1c2ab/node_modules/multer/storage/disk.js:65:10)
+    at new Multer (/srv/apps/toko/releases/20261225102519-4f1c2ab/node_modules/multer/index.js:15:20)
+    at multer (/srv/apps/toko/releases/20261225102519-4f1c2ab/node_modules/multer/index.js:95:12)
+    at file:///srv/apps/toko/releases/20261225102519-4f1c2ab/server.js:2:16
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  errno: -30,
+  code: 'EROFS',
+  syscall: 'mkdir',
+  path: '/srv/apps/toko/releases/20261225102519-4f1c2ab/uploads'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

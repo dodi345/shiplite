@@ -69,6 +69,8 @@ export class FakeContents {
   runs = [];
   /** Jobs by run id. @type {Record<number, any[]>} */
   jobs = {};
+  /** Logs by job id; none = deleted by GitHub. @type {Map<number, Buffer>} */
+  logs = new Map();
   /** The recursive listing is truncated after this many entries. */
   treeLimit = Number.POSITIVE_INFINITY;
   box = nacl.box.keyPair();
@@ -298,13 +300,21 @@ export class FakeContents {
       if (rest[0] === "workflows" && last === "runs") {
         if (this.files(repo.default_branch)[`.github/workflows/${rest[1]}`] === undefined) return missing();
         const runs = this.runs.filter((run) => query.branch === undefined || run.head_branch === query.branch);
-        return answer(200, { total_count: runs.length, workflow_runs: runs.toReversed() });
+        return answer(200, { total_count: runs.length, workflow_runs: runs.toReversed().slice(0, Number(query.per_page ?? 30)) });
+      }
+      if (rest[0] === "jobs" && last === "logs") {
+        return this.logs.has(Number(rest[1])) ? new Response(null, { status: 302, headers: { location: signedLog(repo.id, Number(rest[1])) } }) : missing();
       }
       if (rest[0] === "runs" && last === "jobs") return answer(200, { jobs: this.jobs[Number(rest[1])] ?? [] });
     }
     return missing();
   }
 }
+
+/** The storage behind the log request; its address is signed: whoever has it can read the log. */
+const STORAGE = "https://productionresultssa7.blob.core.windows.net";
+export const SIGNATURE = "tanda-tangan-contoh";
+const signedLog = (/** @type {number} */ repo, /** @type {number} */ job) => `${STORAGE}/actions-results/${repo}/${job}/logs.txt?sp=r&sig=${SIGNATURE}`;
 
 /** @param {FakeRepo[]} repos @param {Partial<FakeInstallation>} [over] @returns {FakeInstallation} */
 export const fakeInstallation = (repos, over = {}) => ({ id: 501, account: { id: 9001, login: "contoh" }, suspended_at: null, repos, ...over });
@@ -339,6 +349,10 @@ export function fakeGithub(options = {}) {
     clock: now,
     /** @type {FakeRequest[]} */
     requests: [],
+    /** Requests to any other host than the API. @type {{ method: string, url: string, headers: Headers }[]} */
+    downloads: [],
+    /** Force an answer of the log storage; undefined = normal. @type {(method: string, url: URL) => Response | undefined} */
+    storageHook: () => undefined,
     /** Force an answer (or network error) for certain requests; undefined = normal. @type {(request: FakeRequest) => Response | undefined} */
     hook: () => undefined,
     fetch: /** @type {typeof fetch} */ (/** @type {unknown} */ (handle)),
@@ -419,6 +433,8 @@ export function fakeGithub(options = {}) {
       const owner = { login: byId.full_name.split("/")[0], type: contents(byId.id).organizationSecrets === null ? "User" : "Organization" };
       return answer(200, { default_branch: "main", archived: false, disabled: false, owner, ...byId });
     }
+    const inside = repos.find((r) => path.startsWith(`/repositories/${r.id}/`));
+    if (inside !== undefined) return contents(inside.id).route({ default_branch: "main", ...inside }, token.permissions, { ...request, path: path.slice(`/repositories/${inside.id}`.length) });
     const [, owner = "", name = ""] = /^\/repos\/([^/]+)\/([^/]+)/.exec(path) ?? [];
     if (github.oldNames.has(`${owner}/${name}`)) return answer(301, { message: "Moved Permanently" });
     const repo = repos.find((r) => r.full_name === `${owner}/${name}`);
@@ -426,10 +442,29 @@ export function fakeGithub(options = {}) {
     return contents(repo.id).route({ default_branch: "main", ...repo }, token.permissions, { ...request, path: path.slice(`/repos/${owner}/${name}`.length) });
   }
 
+  /** Like the real storage: HEAD tells the size, "bytes=<start>-" works, a suffix range is ignored. @param {URL} url @param {string} method @param {Headers} headers */
+  function download(url, method, headers) {
+    github.downloads.push({ method, url: url.href, headers });
+    const forced = github.storageHook(method, url);
+    if (forced !== undefined) return forced;
+    const [, repo, job] = /^\/actions-results\/(\d+)\/(\d+)\/logs\.txt$/.exec(url.pathname) ?? [];
+    const log = github.repos.get(Number(repo))?.logs.get(Number(job));
+    if (url.origin !== STORAGE || url.searchParams.get("sig") !== SIGNATURE || log === undefined) return new Response(null, { status: 403 });
+    if (method === "HEAD") return new Response(null, { status: 200, headers: { "content-length": String(log.length) } });
+    const start = /^bytes=(\d+)-$/.exec(headers.get("range") ?? "")?.[1];
+    if (start === undefined) return new Response(new Uint8Array(log), { status: 200 });
+    if (Number(start) >= log.length) return new Response(null, { status: 416 });
+    return new Response(new Uint8Array(log.subarray(Number(start))), { status: 206, headers: { "content-range": `bytes ${start}-${log.length - 1}/${log.length}` } });
+  }
+
   /** @param {string} input @param {RequestInit} init */
   async function handle(input, init) {
     const url = new URL(input);
-    assert.equal(url.origin, "https://api.github.com");
+    if (url.origin !== "https://api.github.com") {
+      assert.equal(init.redirect, "manual", "pengalihan tidak boleh diikuti");
+      assert.ok(init.signal instanceof AbortSignal, "tanpa batas waktu");
+      return download(url, init.method ?? "GET", new Headers(init.headers));
+    }
     assert.equal(init.redirect, "manual", "pengalihan tidak boleh diikuti");
     assert.ok(init.signal instanceof AbortSignal, "tanpa batas waktu");
     const headers = new Headers(init.headers);

@@ -1,0 +1,39 @@
+# expect: {"rule":"lint-failed","values":{"count":"","kind":"warnings"},"shows":"  1:7  warning  'harga' is assigned a value but never used  no-unused-vars"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npm run lint && npm run build
+2026-01-02T03:04:00.2600001Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-01-02T03:04:00.2800001Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting support@example.com
+2026-01-02T03:04:00.3000001Z npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+2026-01-02T03:04:00.3200001Z npm warn deprecated @humanwhocodes/object-schema@2.0.3: Use @eslint/object-schema instead
+2026-01-02T03:04:00.3400001Z npm warn deprecated @humanwhocodes/config-array@0.13.0: Use @eslint/config-array instead
+2026-01-02T03:04:00.3600001Z npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z added 99 packages, and audited 100 packages in 21s
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z 25 packages are looking for funding
+2026-01-02T03:04:00.4600001Z   run `npm fund` for details
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z found 0 vulnerabilities
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z > toko@1.0.0 lint
+2026-01-02T03:04:00.5600001Z > eslint --max-warnings 0 src
+2026-01-02T03:04:00.5800001Z 
+2026-01-02T03:04:00.6000001Z 
+2026-01-02T03:04:00.6200001Z /home/runner/work/toko/toko/src/harga.js
+2026-01-02T03:04:00.6400001Z   1:7  warning  'harga' is assigned a value but never used  no-unused-vars
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z ✖ 1 problem (0 errors, 1 warning)
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z ESLint found too many warnings (maximum: 0).
+2026-01-02T03:04:00.7400001Z ##[error]Process completed with exit code 1.

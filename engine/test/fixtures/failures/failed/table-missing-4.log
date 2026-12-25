@@ -1,0 +1,18 @@
+# expect: {"rule":"table-missing","values":{"table":"tulisan"},"shows":"sqlite3.OperationalError: no such table: tulisan"}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225111249-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225111249-a1b2c3d00000/app.py", line 3, in <module>
+    print(db.execute("select count(*) from tulisan").fetchone())
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.OperationalError: no such table: tulisan
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

@@ -1,0 +1,26 @@
+# expect: {"rule":"health-status","values":{"path":"/","status":"500"},"shows":"http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399"}
+# facts: {"ports":[4500],"port":4500,"oom":false,"exitCode":null,"error":"http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[deploy] toko: release 20261225102015-4f1c2ab (php, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+[25-Dec-2026 10:40:53] NOTICE: fpm is running, pid 6564
+[25-Dec-2026 10:40:53] NOTICE: ready to handle connections
+[25-Dec-2026 10:40:53] NOTICE: systemd monitor interval set to 10000ms
+{"level":"info","ts":1798195253.4921975,"msg":"maxprocs: Leaving GOMAXPROCS=4: CPU quota undefined"}
+{"level":"info","ts":1798195253.4922352,"msg":"GOMEMLIMIT is updated","GOMEMLIMIT":241591910,"previous":9223372036854775807}
+{"level":"info","ts":1798195253.492241,"msg":"using config from file","file":"/srv/apps/toko/current/.shiplite/web.caddy"}
+{"level":"info","ts":1798195253.4922438,"msg":"adapted config to JSON","adapter":"caddyfile"}
+{"level":"warn","ts":1798195253.4922483,"logger":"admin","msg":"admin endpoint disabled"}
+{"level":"info","ts":1798195253.4925134,"logger":"tls.cache.maintenance","msg":"started background certificate maintenance","cache":"0x1b5a9b625000"}
+{"level":"info","ts":1798195253.4927604,"logger":"http.auto_https","msg":"automatic HTTPS is completely disabled for server","server_name":"srv0"}
+{"level":"warn","ts":1798195253.4956467,"logger":"http","msg":"HTTP/2 skipped because it requires TLS","network":"tcp","addr":"127.0.0.1:4500"}
+{"level":"warn","ts":1798195253.4956644,"logger":"http","msg":"HTTP/3 skipped because it requires TLS","network":"tcp","addr":"127.0.0.1:4500"}
+{"level":"info","ts":1798195253.4956667,"logger":"http.log","msg":"server running","name":"srv0","protocols":["h1","h2","h3"]}
+{"level":"info","ts":1798195253.4957705,"msg":"serving initial configuration"}
+{"level":"info","ts":1798195253.4960055,"logger":"tls","msg":"cleaning storage unit","storage":"FileStorage:/run/app-toko/caddy"}
+{"level":"info","ts":1798195253.4960968,"logger":"tls","msg":"finished cleaning storage units"}
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399

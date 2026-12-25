@@ -1,0 +1,49 @@
+# expect: {"rule":"port-in-use","values":{"port":"4110","own":"yes"},"shows":"Error: listen EADDRINUSE: address already in use 127.0.0.1:4110"}
+# facts: {"port":4110,"oom":false,"exitCode":1,"ports":[],"error":"app@jam.service berhenti setelah sempat sehat"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] jam: release 20261225092320-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@jam.service
+[deploy] GAGAL: app@jam.service berhenti setelah sempat sehat
+[deploy] log terakhir app@jam.service:
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: No such file or directory
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@jam.service - App jam (Shiplite).
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: Exec format error
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Scheduled restart job, restart counter is at 1.
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: Exec format error
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@jam.service - App jam (Shiplite).
+Started app@jam.service - App jam (Shiplite).
+node:events:505
+    throw er; // Unhandled 'error' event
+    ^
+Error: listen EADDRINUSE: address already in use 127.0.0.1:4110
+    at Server.setupListenHandle [as _listen2] (node:net:2390:16)
+    at listenInCluster (node:net:2504:12)
+    at node:net:2733:7
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Emitted 'error' event on Server instance at:
+    at emitErrorNT (node:net:2483:8)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+  code: 'EADDRINUSE',
+  errno: -98,
+  syscall: 'listen',
+  address: '127.0.0.1',
+  port: 4110
+}
+Node.js v24.24.0
+app@jam.service: Main process exited, code=exited, status=1/FAILURE
+app@jam.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@jam.service berhenti setelah sempat sehat

@@ -206,6 +206,7 @@ ${front}${all.length > 0 ? storedRules + php("@code ", "") : php("", "")}	file_s
  * user_ini.filename: otherwise an uploaded .user.ini can make PHP run an uploaded image.
  * output_buffering: the value of php.ini-production too. Without it the first echo sends status 200, and a page that
  * fails after that is no longer a 500.
+ * zend.exception_ignore_args: without it, a stack trace in the log has the values of the arguments, such as a password.
  * session.*: Debian's defaults point to a folder that the app cannot write to and that a cron job cleans.
  */
 export const PHP_INI = `; Shiplite: pengaturan PHP bawaan. Untuk mengubahnya, isi php_ini di deploy.json.
@@ -221,6 +222,7 @@ upload_max_filesize=20M
 post_max_size=25M
 session.save_path=/tmp
 session.gc_probability=1
+zend.exception_ignore_args=1
 `;
 
 /**

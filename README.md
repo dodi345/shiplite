@@ -73,7 +73,7 @@ yang hanya mengurus aplikasinya sendiri: [Berbagi server](#berbagi-server).
 ### Periksa server
 
 ```bash
-sudo shiplite periksa
+sudo shiplite check
 ```
 
 Hanya membaca, tidak mengubah apa pun: layanan (Caddy, agent, panel), tunnel panel, sertifikat panel (sehat kalau
@@ -109,7 +109,7 @@ Di semua server:
 
 - **Pengaturan pembaruan otomatis berubah.** Jika pembaruan otomatis menyala, pembaruan keamanan Ubuntu dan paket PHP
   mulai sekarang selalu termasuk. Image sebagian penyedia VPS tidak menyertakan pembaruan keamanan; di sana, paket kini mulai
-  terpasang sendiri. Jika pembaruan otomatis mati, Shiplite membiarkannya mati, dan `sudo shiplite periksa` menampilkan
+  terpasang sendiri. Jika pembaruan otomatis mati, Shiplite membiarkannya mati, dan `sudo shiplite check` menampilkan
   perintah untuk menyalakannya. Cara mematikannya: [engine/README.md](engine/README.md) bagian 11.
 - **Halaman Cadangan menyebut folder data yang tidak ikut dicadangkan**, yaitu yang belum tercantum di `backup` pada
   `deploy.json`. Isi `backup` aplikasi yang sudah ada tidak diubah.
@@ -169,8 +169,8 @@ Langkahnya ada di [engine/README.md](engine/README.md) bagian 8.
 
 - **Aplikasi yang sudah ada tetap di-deploy seperti biasa**, tanpa mengubah repositori atau secret-nya. Jika ingin, hubungkan
   dengan repositorinya: hubungkan GitHub di **Sambungan › GitHub**, lalu jalankan
-  `sudo shiplite github-link <nama> <pemilik/repo>`. Setelah itu, **Buat kunci baru** di panel langsung memperbarui secret
-  di GitHub, jadi tidak ada yang perlu disalin.
+  `sudo shiplite github-link <nama> <pemilik/repo>`. Setelah itu, **Perbarui sambungan GitHub** di **Pengaturan** aplikasi
+  langsung memperbarui secret di GitHub, jadi tidak ada yang perlu disalin.
 - **Variabel `PORT` diisi otomatis** mulai deployment berikutnya, sesuai `port` di `deploy.json`. Nilai `PORT` yang Anda isi
   sendiri tetap didahulukan, termasuk yang kosong.
 - **Semua sambungan ada di halaman Sambungan**: GitHub, Cloudflare, penyimpanan cadangan, dan notifikasi. Menu
@@ -240,7 +240,7 @@ Padanannya di terminal: `sudo shiplite panel-deploy --domain <domain> --access-t
 - **Access salah diatur atau Cloudflare bermasalah:** `sudo shiplite panel-ip on` membuka pintu IP walau Access aktif.
   Request lewat IP tidak dicek Access, tetapi tetap wajib password dan 2FA, dan dashboard menampilkan peringatan selama
   pintu itu terbuka. `sudo shiplite panel-ip off` menutupnya kembali.
-- **Sertifikat IP belum terbit** (port 80 diblokir, atau IP bukan milik server): cek `sudo shiplite periksa`. Sementara
+- **Sertifikat IP belum terbit** (port 80 diblokir, atau IP bukan milik server): cek `sudo shiplite check`. Sementara
   itu pakai terowongan SSH.
 
 ## Aplikasi pertama dari panel
@@ -292,17 +292,20 @@ daftar berkas dan beberapa berkas kecil lewat API GitHub.
 | Halaman | Isi |
 |---|---|
 | Aplikasi | Status, versi, dan RAM setiap aplikasi; mulai ulang, kembali ke versi sebelumnya, hapus (dengan atau tanpa datanya) |
-| Aplikasi › satu aplikasi | Riwayat deployment dengan judul commit, variabel lingkungan, log, perintah sekali jalan, kunci deployment baru |
+| Aplikasi › satu aplikasi | Riwayat deployment dengan judul commit, penyebab dan langkah perbaikan deployment yang gagal, variabel lingkungan, log, perintah sekali jalan, memperbarui sambungan GitHub |
 | Domain | Status DNS dan sertifikat, sinkronkan DNS, pemeriksaan domain manual, pindahkan domain ke server ini |
 | Database | Buat atau hubungkan PostgreSQL dan MariaDB/MySQL, hubungkan ke aplikasi, tes koneksi, cadangkan dan pulihkan, impor data |
 | Cadangan | Cadangkan sekarang, periksa, pulihkan |
 | Aktivitas | Peringatan, proses yang berjalan beserta log-nya, dan riwayat tindakan semua pengguna |
-| Kondisi server | CPU, RAM (per aplikasi dan layanan database), disk, grafik tujuh hari, dan hasil `shiplite periksa`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
+| Kondisi server | CPU, RAM (per aplikasi dan layanan database), disk, grafik tujuh hari, dan hasil `shiplite check`: yang bermasalah langsung tampil, sisanya di **Lihat rincian** |
 | Runtime | Pasang dan hapus versi Node, PHP, dan Python; perbarui Node dan PHP. Program Go, Rust, dan Bun tidak memerlukan runtime di server |
 | Sambungan | Satu tab untuk setiap jenis: repositori (GitHub), domain (Cloudflare), cadangan, dan notifikasi. Hubungkan, tes, putuskan |
 | Pengaturan | Akun, akses panel, ringkasan harian, pengguna, versi |
 | Ruang, Pemakaian | Hanya di server yang dibagi: anggota dan jatah setiap ruang, serta RAM, CPU, dan disk yang dipakainya |
 | Panduan | Cara menggunakan panel, per topik (`/guide`) |
+
+Deployment yang gagal, di GitHub maupun di server, dijelaskan di halaman aplikasinya beserta buktinya. Padanannya di
+terminal: `sudo shiplite explain <nama>`.
 
 Tindakan berisiko meminta kode 2FA lagi. Untuk Variabel dan Perintah, satu kode berlaku 10 menit untuk satu aplikasi.
 Pekerjaan panjang tetap berjalan walaupun tab ditutup atau panel dimulai ulang, dan hanya satu pekerjaan berjalan pada
@@ -508,7 +511,7 @@ sudo shiplite db create <nama>                buat database di server ini, lalu 
 sudo shiplite db connect <nama>               pakai database yang sudah ada (alamat diketik tanpa tampil)
 sudo shiplite db link <nama> <aplikasi>       isi variabel aplikasi; db unlink untuk melepasnya
 sudo shiplite db test <nama>                  tes koneksi
-sudo shiplite db show <nama> [--sandi]        rincian dan alamat
+sudo shiplite db show <nama> [--show-password]   rincian dan alamat
 sudo shiplite db backup <nama>                cadangkan sekarang; db backups <nama> untuk daftarnya
 sudo shiplite db verify <nama> [latest|berkas] --key-file <berkas>    periksa cadangan
 sudo shiplite db auto-backup <nama> on|off    cadangan harian
@@ -580,8 +583,8 @@ sendiri.
   4. Jalankan `sudo shiplite list` dan periksa kolom **REPOSITORI** untuk setiap aplikasi. Kunci baru dikirim ke repositori
      itu, dan penyerang dapat mengarahkannya ke repositori lain. Jika tidak sesuai, perbaiki dahulu dengan
      `sudo shiplite github-link <nama> <pemilik/repo>`.
-  5. Setelah semuanya benar, pilih **Buat kunci baru** di tab **Pengaturan** halaman setiap aplikasi; `DEPLOY_SSH_KEY` di
-     GitHub ikut diperbarui.
+  5. Setelah semuanya benar, pilih **Perbarui sambungan GitHub** di tab **Pengaturan** halaman setiap aplikasi;
+     `DEPLOY_SSH_KEY` di GitHub ikut diperbarui.
 - `sudo ls -l /var/spool/cron/crontabs`: Shiplite tidak pernah membuat crontab. Berkas bernama `app-<nama>` berarti
   sebuah aplikasi memasang jadwalnya sendiri, yang tetap berjalan setelah aplikasi itu di-deploy ulang. Lihat isinya, lalu
   hapus dengan `sudo crontab -r -u app-<nama>`.

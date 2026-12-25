@@ -1,0 +1,39 @@
+# expect: {"rule":"npm-lock-mismatch","values":{"file":"package-lock.json","command":"npm install","missing":"no"},"shows":"npm error `npm ci` can only install packages when your package.json and package-"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npx -y npm@10 ci
+2026-01-02T03:04:00.2600001Z npm error code EUSAGE
+2026-01-02T03:04:00.2800001Z npm error
+2026-01-02T03:04:00.3000001Z npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+2026-01-02T03:04:00.3200001Z npm error
+2026-01-02T03:04:00.3400001Z npm error Missing: nanoid@5.0.9 from lock file
+2026-01-02T03:04:00.3600001Z npm error
+2026-01-02T03:04:00.3800001Z npm error Clean install a project
+2026-01-02T03:04:00.4000001Z npm error
+2026-01-02T03:04:00.4200001Z npm error Usage:
+2026-01-02T03:04:00.4400001Z npm error npm ci
+2026-01-02T03:04:00.4600001Z npm error
+2026-01-02T03:04:00.4800001Z npm error Options:
+2026-01-02T03:04:00.5000001Z npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+2026-01-02T03:04:00.5200001Z npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+2026-01-02T03:04:00.5400001Z npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+2026-01-02T03:04:00.5600001Z npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts] [--no-audit]
+2026-01-02T03:04:00.5800001Z npm error [--no-bin-links] [--no-fund] [--dry-run]
+2026-01-02T03:04:00.6000001Z npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+2026-01-02T03:04:00.6200001Z npm error [-ws|--workspaces] [--include-workspace-root] [--install-links]
+2026-01-02T03:04:00.6400001Z npm error
+2026-01-02T03:04:00.6600001Z npm error aliases: clean-install, ic, install-clean, isntall-clean
+2026-01-02T03:04:00.6800001Z npm error
+2026-01-02T03:04:00.7000001Z npm error Run "npm help ci" for more info
+2026-01-02T03:04:00.7200001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:00.7400001Z ##[error]Process completed with exit code 1.

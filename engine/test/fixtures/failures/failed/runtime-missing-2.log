@@ -1,0 +1,3 @@
+# expect: {"rule":"runtime-missing","values":{"runtime":"PHP 8.6"},"shows":"server belum punya PHP 8.6. Jalankan: sudo shiplite runtime add php 8.6"}
+# facts: {"error":"server belum punya PHP 8.6. Jalankan: sudo shiplite runtime add php 8.6"}
+server belum punya PHP 8.6. Jalankan: sudo shiplite runtime add php 8.6

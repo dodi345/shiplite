@@ -530,6 +530,7 @@ main:focus {
 .card > header p {
   color: var(--ink2);
   font-size: 13.5px;
+  overflow-wrap: anywhere;
 }
 .card > header + .pad {
   padding-top: 0;
@@ -537,6 +538,13 @@ main:focus {
 .card > header + :not(.pad),
 .card > .pad + .list {
   border-top: 1px solid var(--line);
+}
+/* The part of the page that an address leads to. */
+.card[id] {
+  scroll-margin: 76px 0;
+}
+.card[id]:focus {
+  outline: none;
 }
 .pad {
   padding: 22px;
@@ -1995,6 +2003,66 @@ dialog[open]::backdrop,
 .app-failure > .alert,
 .app-stale > .alert {
   margin: 20px 0 0;
+}
+/* Why a deployment failed (ui/explanation): in its own card, and inside the row of the deployment. */
+.why {
+  display: grid;
+  gap: 8px;
+  max-width: 78ch;
+  overflow-wrap: anywhere;
+}
+.why h3 {
+  font-size: 16.5px;
+}
+.why h4 {
+  margin: 8px 0 -6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.why > .acts {
+  margin: 6px 0 4px;
+}
+.why > details {
+  margin: 4px 0 0;
+  border: 0;
+}
+.why > details > pre {
+  max-height: 320px;
+  margin: 10px 0;
+}
+.why summary,
+.app-why summary {
+  width: fit-content;
+  padding: 0;
+}
+.why-report {
+  max-height: 45vh;
+  margin-top: 14px;
+}
+.app-deployments > li {
+  flex-wrap: wrap;
+}
+.app-deployments > li > div.app-why {
+  flex: 1 0 100%;
+  padding-left: 40px;
+}
+.card > footer > .link-hint {
+  flex: 1;
+}
+.card > footer .command {
+  color: var(--ink);
+}
+.app-why > details {
+  margin: 0;
+  border: 0;
+}
+.app-why > details > .why {
+  padding-top: 10px;
+}
+@media (width < 860px) {
+  .app-deployments > li > div.app-why {
+    padding-left: 0;
+  }
 }
 .app-env code {
   color: var(--ink);

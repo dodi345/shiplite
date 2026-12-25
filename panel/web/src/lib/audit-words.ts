@@ -8,7 +8,7 @@ const ACTIONS = new Map([
   ["setup", "Siapkan akun"],
   ["unlock", "Buka akses variabel dan perintah"],
   ["app-register", "Tambah aplikasi"],
-  ["app-rotate-key", "Buat kunci deployment baru"],
+  ["app-rotate-key", "Perbarui kunci deployment"],
   ["app-remove", "Hapus aplikasi"],
   ["app-exec", "Jalankan perintah"],
   ["restart", "Mulai ulang"],

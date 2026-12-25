@@ -3,12 +3,15 @@ import { Link } from "react-router";
 import type { AppDetail, AppMetrics, RangeKey } from "../../api";
 import { LineChart, niceMax, RangePicker, useRemote } from "../../chart";
 import { ago, bytes, isService, langLabel, limitBytes, sentence, uptimeText } from "../../format";
+import { openFailure, runningBuild } from "../../lib/deployments";
 import { useSession } from "../../session";
 import { Card, Empty, Notice, Pill } from "../../ui/controls";
+import { Explanation } from "../../ui/explanation";
 import { AppDatabases } from "../databases/AppDatabases";
 import { readDraft, recentFailure, setupPath } from "../new-app/draft";
 import { versionTitle } from "./actions";
-import { CommitCode } from "./Deployments";
+import { Building } from "./Building";
+import { CommitCode } from "./Commit";
 import { appStatus, backupResult, isRunning } from "./status";
 
 export function OverviewTab({
@@ -27,7 +30,11 @@ export function OverviewTab({
       ? app.lastDeploy
       : null
     : recentFailure(readDraft(name), app.lastDeploy ?? null);
-  const failure = failed && (
+  const explained = openFailure(app);
+  const build = runningBuild(app, Date.now());
+  const failure = explained ? (
+    <Explanation failure={explained} app={app} served={isRunning(app, frozen)} />
+  ) : failed ? (
     <div className="app-failure">
       <Notice
         status="bad"
@@ -42,12 +49,38 @@ export function OverviewTab({
         {current && " Versi di bawah ini tetap digunakan."}
       </Notice>
     </div>
+  ) : null;
+  const latest = (
+    <>
+      {build && <Building build={build} />}
+      {failure}
+    </>
   );
   const bound = app.repo != null;
+  // The card says what is wrong and what to do: only the way back to the setup is left.
+  if (!current && explained)
+    return (
+      <>
+        {latest}
+        <Card
+          title="Menuju deployment pertama"
+          text={
+            bound
+              ? "Kemajuannya dapat diikuti langkah demi langkah."
+              : "Penyiapannya dapat dilanjutkan kapan saja."
+          }
+          actions={
+            <Link className="btn sm" to={setupPath(name)}>
+              {bound ? "Lihat kemajuan" : "Lanjutkan penyiapan"}
+            </Link>
+          }
+        />
+      </>
+    );
   if (!current)
     return (
       <>
-        {failure}
+        {latest}
         <Card>
           <Empty
             title={failed ? "Belum ada versi yang berjalan" : "Siap menerima deployment pertama"}
@@ -81,7 +114,7 @@ export function OverviewTab({
   return (
     <div className="grid2">
       <div>
-        {failure}
+        {latest}
         <Card
           title={running ? "Versi yang sedang berjalan" : "Versi yang digunakan"}
           actions={<Pill status={status}>{label}</Pill>}

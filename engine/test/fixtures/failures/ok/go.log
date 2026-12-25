@@ -1,0 +1,21 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app jam (binary), domain: jam.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ go build -o server .
+2026-01-02T03:04:00.3400001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.3600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3800001Z ##[endgroup]
+2026-01-02T03:04:00.4000001Z -rw-r--r-- 1 runner runner 4.7M Dec 25 08:45 /home/runner/work/_temp/release.tgz

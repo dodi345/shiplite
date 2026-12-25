@@ -1,0 +1,209 @@
+# expect: {"rule":"database-missing","values":{"schema":"toko_baru","kind":"missing"},"shows":"django.db.utils.OperationalError: connection failed: connection to server at \"12"}
+# facts: {"ports":[4500],"port":4500,"oom":false,"exitCode":null,"error":"http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[deploy] toko: release 20261225102015-4f1c2ab (python, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/query.py", line 620, in count
+    return self.query.get_count(using=self.db)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 630, in get_count
+    return obj.get_aggregation(using, {"__count": Count("*")})["__count"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 616, in get_aggregation
+    result = compiler.execute_sql(SINGLE)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/compiler.py", line 1572, in execute_sql
+    cursor = self.connection.cursor()
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 320, in cursor
+    return self._cursor()
+           ^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 296, in _cursor
+    self.ensure_connection()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 278, in ensure_connection
+    with self.wrap_database_errors:
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/utils.py", line 91, in __exit__
+    raise dj_exc_value.with_traceback(traceback) from exc_value
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 279, in ensure_connection
+    self.connect()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 256, in connect
+    self.connection = self.get_new_connection(conn_params)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/postgresql/base.py", line 332, in get_new_connection
+    connection = self.Database.connect(**conn_params)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/psycopg/connection.py", line 119, in connect
+    raise last_ex.with_traceback(None)
+django.db.utils.OperationalError: connection failed: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "toko_baru" does not exist
+Internal Server Error: /
+Traceback (most recent call last):
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 279, in ensure_connection
+    self.connect()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 256, in connect
+    self.connection = self.get_new_connection(conn_params)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/postgresql/base.py", line 332, in get_new_connection
+    connection = self.Database.connect(**conn_params)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/psycopg/connection.py", line 119, in connect
+    raise last_ex.with_traceback(None)
+psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "toko_baru" does not exist
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/toko/urls.py", line 4, in <lambda>
+    urlpatterns = [path("", lambda r: HttpResponse(User.objects.count()))]
+                                                   ^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/manager.py", line 87, in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/query.py", line 620, in count
+    return self.query.get_count(using=self.db)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 630, in get_count
+    return obj.get_aggregation(using, {"__count": Count("*")})["__count"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 616, in get_aggregation
+    result = compiler.execute_sql(SINGLE)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/compiler.py", line 1572, in execute_sql
+    cursor = self.connection.cursor()
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 320, in cursor
+    return self._cursor()
+           ^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 296, in _cursor
+    self.ensure_connection()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 278, in ensure_connection
+    with self.wrap_database_errors:
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/utils.py", line 91, in __exit__
+    raise dj_exc_value.with_traceback(traceback) from exc_value
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 279, in ensure_connection
+    self.connect()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 256, in connect
+    self.connection = self.get_new_connection(conn_params)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/postgresql/base.py", line 332, in get_new_connection
+    connection = self.Database.connect(**conn_params)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/psycopg/connection.py", line 119, in connect
+    raise last_ex.with_traceback(None)
+django.db.utils.OperationalError: connection failed: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "toko_baru" does not exist
+Internal Server Error: /
+Traceback (most recent call last):
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 279, in ensure_connection
+    self.connect()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 256, in connect
+    self.connection = self.get_new_connection(conn_params)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/postgresql/base.py", line 332, in get_new_connection
+    connection = self.Database.connect(**conn_params)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/psycopg/connection.py", line 119, in connect
+    raise last_ex.with_traceback(None)
+psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "toko_baru" does not exist
+The above exception was the direct cause of the following exception:
+Traceback (most recent call last):
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/core/handlers/exception.py", line 55, in inner
+    response = get_response(request)
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/core/handlers/base.py", line 197, in _get_response
+    response = wrapped_callback(request, *callback_args, **callback_kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/toko/urls.py", line 4, in <lambda>
+    urlpatterns = [path("", lambda r: HttpResponse(User.objects.count()))]
+                                                   ^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/manager.py", line 87, in manager_method
+    return getattr(self.get_queryset(), name)(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/query.py", line 620, in count
+    return self.query.get_count(using=self.db)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 630, in get_count
+    return obj.get_aggregation(using, {"__count": Count("*")})["__count"]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/query.py", line 616, in get_aggregation
+    result = compiler.execute_sql(SINGLE)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/models/sql/compiler.py", line 1572, in execute_sql
+    cursor = self.connection.cursor()
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 320, in cursor
+    return self._cursor()
+           ^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 296, in _cursor
+    self.ensure_connection()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 278, in ensure_connection
+    with self.wrap_database_errors:
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/utils.py", line 91, in __exit__
+    raise dj_exc_value.with_traceback(traceback) from exc_value
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 279, in ensure_connection
+    self.connect()
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/base/base.py", line 256, in connect
+    self.connection = self.get_new_connection(conn_params)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/utils/asyncio.py", line 26, in inner
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/django/db/backends/postgresql/base.py", line 332, in get_new_connection
+    connection = self.Database.connect(**conn_params)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225104629-4f1c2ab/vendor/psycopg/connection.py", line 119, in connect
+    raise last_ex.with_traceback(None)
+django.db.utils.OperationalError: connection failed: connection to server at "127.0.0.1", port 5432 failed: FATAL:  database "toko_baru" does not exist
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4500/ menjawab HTTP 500, bukan 200 sampai 399

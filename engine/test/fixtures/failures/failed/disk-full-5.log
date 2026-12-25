@@ -1,0 +1,17 @@
+# expect: {"rule":"disk-full","values":{"where":"server"},"shows":"tar -xzf /srv/apps/penuh/.incoming-18205.tgz -C /srv/apps/penuh/releases/2026122"}
+# facts: {"error":"tar -xzf /srv/apps/penuh/.incoming-18205.tgz -C /srv/apps/penuh/releases/20261225103154-a1b2c3d00000.tmp.unpack.tmp/paket --no-same-owner --no-same-permissions gagal (kode 2):\ntar: ./aset/44.txt: Cannot open: No space left on device\ntar: ./aset/93.txt: Cannot open: No space left on device\ntar: ./aset/48.txt: Cannot open: No space left on device\ntar: ./aset/125.txt: Cannot open: No space left on device\ntar: ./aset/17.txt: Cannot open: No space left on device\ntar: ./aset/43.txt: Cannot open: No space left on device\ntar: ./aset/83.txt: Cannot open: No space left on device\ntar: ./aset/96.txt: Cannot open: No space left on device\ntar: ./aset/142.txt: Cannot open: No space left on device\ntar: ./aset/9.txt: Cannot open: No space left on device\ntar: ./aset/151.txt: Cannot open: No space left on device\ntar: ./aset/163.txt: Cannot open: No space left on device\ntar: ./aset/104.txt: Cannot open: No space left on device\ntar: Exiting with failure status due to previous errors"}
+tar -xzf /srv/apps/penuh/.incoming-18205.tgz -C /srv/apps/penuh/releases/20261225103154-a1b2c3d00000.tmp.unpack.tmp/paket --no-same-owner --no-same-permissions gagal (kode 2):
+tar: ./aset/44.txt: Cannot open: No space left on device
+tar: ./aset/93.txt: Cannot open: No space left on device
+tar: ./aset/48.txt: Cannot open: No space left on device
+tar: ./aset/125.txt: Cannot open: No space left on device
+tar: ./aset/17.txt: Cannot open: No space left on device
+tar: ./aset/43.txt: Cannot open: No space left on device
+tar: ./aset/83.txt: Cannot open: No space left on device
+tar: ./aset/96.txt: Cannot open: No space left on device
+tar: ./aset/142.txt: Cannot open: No space left on device
+tar: ./aset/9.txt: Cannot open: No space left on device
+tar: ./aset/151.txt: Cannot open: No space left on device
+tar: ./aset/163.txt: Cannot open: No space left on device
+tar: ./aset/104.txt: Cannot open: No space left on device
+tar: Exiting with failure status due to previous errors

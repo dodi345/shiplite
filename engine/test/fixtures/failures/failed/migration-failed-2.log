@@ -1,0 +1,12 @@
+# expect: {"rule":"migration-failed","values":{"command":"python manage.py migrate"},"shows":"[release] sqlite3.OperationalError: no such table: penulis"}
+# facts: {"port":4102,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225093437-a1b2c3d00000 (python, tanpa domain)
+[release] $ python manage.py migrate
+[release] Applying blog.0001_initial... OK
+[release] Traceback (most recent call last):
+[release]   File "/srv/apps/blog/releases/20261225093437-a1b2c3d00000/manage.py", line 5, in <module>
+[release]     db.execute("INSERT INTO penulis VALUES (1)")
+[release] sqlite3.OperationalError: no such table: penulis
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

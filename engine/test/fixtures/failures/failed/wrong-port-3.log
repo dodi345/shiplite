@@ -1,0 +1,16 @@
+# expect: {"rule":"wrong-port","values":{"port":"4103","ports":"5000","one":"yes","variable":"yes"},"shows":"http://127.0.0.1:4103/ tidak menjawab dalam 60 detik; PORT=5000 di shared/.env b"}
+# facts: {"port":4103,"oom":false,"exitCode":null,"ports":[5000],"error":"http://127.0.0.1:4103/ tidak menjawab dalam 60 detik; PORT=5000 di shared/.env berbeda dari port 4103 di deploy.json (hapus baris PORT: sudo shiplite env kasir)"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] kasir: release 20261225091915-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@kasir.service
+[deploy] GAGAL: http://127.0.0.1:4103/ tidak menjawab dalam 60 detik; PORT=5000 di shared/.env berbeda dari port 4103 di deploy.json (hapus baris PORT: sudo shiplite env kasir)
+[deploy] log terakhir app@kasir.service:
+Started app@kasir.service - App kasir (Shiplite).
+Siap di port 4103
+Stopping app@kasir.service - App kasir (Shiplite)...
+app@kasir.service: Deactivated successfully.
+Stopped app@kasir.service - App kasir (Shiplite).
+Started app@kasir.service - App kasir (Shiplite).
+Siap di port 5000
+[deploy] dikembalikan ke release 20261225091416-a1b2c3d00000
+http://127.0.0.1:4103/ tidak menjawab dalam 60 detik; PORT=5000 di shared/.env berbeda dari port 4103 di deploy.json (hapus baris PORT: sudo shiplite env kasir)

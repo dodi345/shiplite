@@ -55,7 +55,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 // ---- Reading a repository --------------------------------------------------------------------
 
 /** @param {unknown} value @returns {string} */
-function shaOf(value) {
+export function shaOf(value) {
   if (typeof value !== "string" || !SHA_RE.test(value)) throw unknownAnswer("commit");
   return value;
 }
@@ -803,18 +803,57 @@ export async function setupRepo({ ctx: outer, opened }, app, args) {
  */
 /** @typedef {{ url: string, state: "open" | "merged" | "closed", mergedAt: string | null }} PullView */
 
-/** Name of the first failed step; the job's name when it has no failed step. @param {RepoClient} client @param {Repo} repo @param {number} runId */
-async function failedStep(client, repo, runId) {
-  const raw = await client.request("GET", `${repo.path}/actions/runs/${runId}/jobs`, { query: { filter: "latest", per_page: "100" } });
+/** `timeout-minutes` of .github/workflows/deploy.yml; the times of a job are whole seconds, and a few are lost at its end. */
+export const JOB_LIMIT_MS = 30 * 60_000 - 15_000;
+
+/** Whether a job or a step failed. @param {any} item */
+const hasFailed = (item) => item?.conclusion === "failure" || item?.conclusion === "timed_out";
+
+/**
+ * Whether GitHub stopped a job at its time limit. It calls that "cancelled", like one that somebody stopped. A job that
+ * was only waiting has no steps.
+ * @param {any} job
+ */
+function ranOutOfTime(job) {
+  if (job?.conclusion === "timed_out") return true;
+  const lasted = Date.parse(job?.completed_at) - Date.parse(job?.started_at);
+  return job?.conclusion === "cancelled" && Array.isArray(job.steps) && job.steps.length > 0 && lasted >= JOB_LIMIT_MS;
+}
+
+/** The jobs of the last attempt. @param {RepoClient} client @param {string} repoPath @param {number} runId @returns {Promise<any[]>} */
+async function readJobs(client, repoPath, runId) {
+  const raw = await client.request("GET", `${repoPath}/actions/runs/${runId}/jobs`, { query: { filter: "latest", per_page: "100" } });
   if (!Array.isArray(raw?.jobs)) throw unknownAnswer("pekerjaan workflow");
-  const failed = (/** @type {any} */ item) => item?.conclusion === "failure" || item?.conclusion === "timed_out";
-  const job = raw.jobs.find(failed);
-  const name = (Array.isArray(job?.steps) ? job.steps.find(failed)?.name : undefined) ?? job?.name;
+  return raw.jobs;
+}
+
+/** Name of the step where a job stopped; the job's name when no step did. @param {any} job */
+function stoppedStep(job) {
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  // A job that GitHub stops by force leaves the step that hung in progress.
+  const hung = (/** @type {any} */ item) => item?.conclusion === "cancelled" || item?.status === "in_progress";
+  const step = steps.find(hasFailed) ?? (job?.conclusion === "cancelled" ? steps.find(hung) : undefined);
+  const name = step?.name ?? job?.name;
   return typeof name === "string" ? oneLine(name).slice(0, MAX_STEP).toWellFormed() || null : null;
 }
 
-/** Whether deploy.yml at this commit is Shiplite's. @param {RepoClient} client @param {Repo} repo @param {string} sha */
-async function deploysAt(client, repo, sha) {
+/**
+ * The first job of the last attempt that failed, or else that ran out of time.
+ * @param {RepoClient} client
+ * @param {string} repoPath
+ * @param {number} runId
+ * @returns {Promise<{ id: number, step: string | null, timedOut: boolean } | null>} null = none, so the run did not get that far
+ */
+export async function failedJob(client, repoPath, runId) {
+  const jobs = await readJobs(client, repoPath, runId);
+  const job = jobs.find(hasFailed) ?? jobs.find(ranOutOfTime);
+  if (job === undefined) return null;
+  if (!isId(job.id)) throw unknownAnswer("pekerjaan workflow");
+  return { id: job.id, step: stoppedStep(job), timedOut: ranOutOfTime(job) };
+}
+
+/** Whether deploy.yml at this commit is Shiplite's. @param {RepoClient} client @param {Pick<Repo, "path">} repo @param {string} sha */
+export async function deploysAt(client, repo, sha) {
   try {
     const raw = await client.request("GET", `${repo.path}/contents/${WORKFLOW_FILE}`, { query: { ref: sha } });
     // Files above 1 MB come without content.
@@ -852,7 +891,7 @@ async function latestRun(client, repo, since, mergeSha) {
   if (!(await deploysAt(client, repo, view.commit))) return null;
   if (run.status !== "completed") return { ...view, status: run.status === "in_progress" ? "running" : "queued", step: null };
   if (run.conclusion === "success") return { ...view, status: "ok", step: null };
-  return { ...view, status: "failed", step: await failedStep(client, repo, run.id) };
+  return { ...view, status: "failed", step: stoppedStep((await readJobs(client, repo.path, run.id)).find(hasFailed)) };
 }
 
 /**

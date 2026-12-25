@@ -1,0 +1,15 @@
+# facts: {"ports":[],"port":4500,"oom":false,"exitCode":2,"error":"app@toko.service crash saat start"}
+[deploy] toko: release 20261225102015-4f1c2ab (binary, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+2026/12/25 10:29:20 config: open config.json: no such file or directory
+panic: assignment to entry in nil map
+goroutine 1 [running]:
+main.main()
+	/home/runner/work/toko/toko/main.go:4 +0x15b
+app@toko.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+app@toko.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

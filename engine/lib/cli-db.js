@@ -35,8 +35,8 @@ import { connectionSpace, inSpace, inSpaceOf, MAIN_SPACE, readSpaces, requireAct
  */
 
 export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berlaku kecuali pada install, uninstall, dan tools):
-  db install <postgres|mariadb> [--setuju]
-                                  pasang layanan di server ini (--setuju: tetap pasang walau RAM sisa sedikit)
+  db install <postgres|mariadb> [--force]
+                                  pasang layanan di server ini (--force: tetap pasang walau RAM sisa sedikit)
   db uninstall <postgres|mariadb> lepas layanan yang dipasang Shiplite dan tidak berisi database
   db tools 17|18                  pasang atau perbarui alat cadangan untuk PostgreSQL 17 atau 18 di server lain,
                                   dari apt.postgresql.org (tidak memasang layanan)
@@ -44,15 +44,16 @@ export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berla
   db list                         database di satu ruang, beserta cadangan terakhirnya
   db create <nama> [--engine postgres|mariadb]
                                   buat database di server ini, lalu tes koneksinya
-  db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]
+  db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--force]
                                   pakai database yang sudah ada; alamatnya diketik tanpa tampil, atau dari stdin
-                                  (--tetap: simpan walaupun tes koneksi gagal)
-  db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti]
+                                  (--force: simpan walaupun tes koneksi gagal)
+  db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--replace]
                                   isi variabel aplikasi dari database (--db: DB_HOST, DB_PASSWORD, dan lainnya)
-  db unlink <nama> <aplikasi> [--simpan-variabel]
+  db unlink <nama> <aplikasi> [--keep-variables]
                                   lepaskan database dari aplikasi
   db test <nama>                  tes koneksi
-  db show <nama> [--sandi]        rincian dan alamat (--sandi: sertakan kata sandi)
+  db show <nama> [--show-password]
+                                  rincian dan alamat (--show-password: sertakan kata sandi)
   db backup <nama>                cadangkan sekarang
   db backups <nama>               daftar cadangan, juga milik database yang sudah dihapus
   db backups --found              cadangan di penyimpanan ruang ini milik server lama atau ruang yang sudah dihapus;
@@ -77,7 +78,7 @@ export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berla
   db remove <nama> [--without-backup]
                                   buat cadangan terakhir, lalu hapus database beserta isinya
                                   (yang dihubungkan hanya dikeluarkan dari daftar)
-  db remove <nama> --lupakan      hanya untuk yang gagal dihapus: keluarkan dari daftar, database-nya tetap di server
+  db remove <nama> --forget       hanya untuk yang gagal dihapus: keluarkan dari daftar, database-nya tetap di server
 `;
 
 const ENGINES = { postgres: "PostgreSQL", mariadb: "MariaDB", mysql: "MySQL" };
@@ -85,16 +86,16 @@ const NO_SECRETS = "kata sandi dan alamat database tidak boleh ditulis sebagai a
 
 /** Options of every subcommand: flags without a value, and with one. Names: how many words it takes; optional: more. */
 const COMMANDS = /** @type {const} */ ({
-  install: { names: 1, flags: ["--setuju"], values: [], form: " <postgres|mariadb> [--setuju]" },
+  install: { names: 1, flags: ["--force"], values: [], form: " <postgres|mariadb> [--force]" },
   uninstall: { names: 1, flags: [], values: [], form: " <postgres|mariadb>" },
   tools: { names: 1, flags: [], values: [], form: " 17|18|clean" },
   list: { names: 0, flags: [], values: ["--space"], form: "" },
   create: { names: 1, flags: [], values: ["--space", "--engine"], form: " <nama> [--engine postgres|mariadb]" },
-  connect: { names: 1, flags: ["--tetap"], values: ["--space", "--tls", "--ca"], form: " <nama> [--tls off|verify|unverified] [--ca <berkas>] [--tetap]" },
-  link: { names: 2, flags: ["--db", "--ganti"], values: ["--space", "--url"], form: " <nama> <aplikasi> [--url <VARIABEL>] [--db] [--ganti]" },
-  unlink: { names: 2, flags: ["--simpan-variabel"], values: ["--space"], form: " <nama> <aplikasi> [--simpan-variabel]" },
+  connect: { names: 1, flags: ["--force"], values: ["--space", "--tls", "--ca"], form: " <nama> [--tls off|verify|unverified] [--ca <berkas>] [--force]" },
+  link: { names: 2, flags: ["--db", "--replace"], values: ["--space", "--url"], form: " <nama> <aplikasi> [--url <VARIABEL>] [--db] [--replace]" },
+  unlink: { names: 2, flags: ["--keep-variables"], values: ["--space"], form: " <nama> <aplikasi> [--keep-variables]" },
   test: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
-  show: { names: 1, flags: ["--sandi"], values: ["--space"], form: " <nama> [--sandi]" },
+  show: { names: 1, flags: ["--show-password"], values: ["--space"], form: " <nama> [--show-password]" },
   backup: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
   backups: { names: 0, optional: 1, flags: ["--found"], values: ["--space"], form: " <nama> | --found" },
   verify: { names: 1, optional: 1, flags: [], values: ["--space", "--key-file"], form: " <nama> [latest|berkas] [--key-file <berkas>]" },
@@ -104,8 +105,7 @@ const COMMANDS = /** @type {const} */ ({
   copy: { names: 1, flags: [], values: ["--space", "--tls", "--ca"], form: " <nama> [--tls off|verify|unverified] [--ca <berkas>]" },
   previous: { names: 1, optional: 1, flags: [], values: ["--space", "--until"], form: " <nama> [database] [--until <waktu>]" },
   password: { names: 1, flags: [], values: ["--space"], form: " <nama>" },
-  // --tanpa-cadangan: the name of --without-backup in 0.7.0-rc.2.
-  remove: { names: 1, flags: ["--without-backup", "--tanpa-cadangan", "--lupakan"], values: ["--space"], form: " <nama> [--without-backup | --lupakan]" },
+  remove: { names: 1, flags: ["--without-backup", "--forget"], values: ["--space"], form: " <nama> [--without-backup | --forget]" },
 });
 
 /** @param {string} message @returns {never} */
@@ -122,7 +122,7 @@ function parse(args) {
   if (!Object.hasOwn(COMMANDS, sub)) fail(`pemakaian: sudo shiplite db ${Object.keys(COMMANDS).join(" | ")}`);
   const command = COMMANDS[/** @type {keyof typeof COMMANDS} */ (sub)];
   const usage = `pemakaian: sudo shiplite db ${sub}${command.form}`;
-  if (rest.some((arg) => arg.includes("://") || /^--(sandi=|password|kata-sandi)/.test(arg))) fail(NO_SECRETS);
+  if (rest.some((arg) => arg.includes("://") || /^--(show-password=|sandi|password|kata-sandi)/.test(arg))) fail(NO_SECRETS);
   /** @type {string[]} */
   const names = [];
   /** @type {Set<string>} */
@@ -288,7 +288,7 @@ function listCommand(ctx, tools, size) {
   if (readBackupConfig(ctx.paths) === null) ctx.sys.log(`! ${NO_STORAGE} ${setupCommand(ctx.paths)}`);
   for (const database of broken) {
     const { name, removalProblem } = database;
-    ctx.sys.log(`! ${name}: ${removalProblem}. Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)}, atau keluarkan dari daftar: sudo shiplite db remove ${inCommand(database)} --lupakan${spaceOption(ctx.paths)}`);
+    ctx.sys.log(`! ${name}: ${removalProblem}. Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)}, atau keluarkan dari daftar: sudo shiplite db remove ${inCommand(database)} --forget${spaceOption(ctx.paths)}`);
   }
   listRemoved();
 }
@@ -348,8 +348,8 @@ async function connect(ctx, tools, name, { tls, ca, keep }) {
   if (list(ctx).some((database) => database.name === name.trim())) fail(`nama "${name.trim()}" sudah dipakai database lain di ruang ini; pilih nama lain`);
   const input = await askConnection(tools, tls, ca);
   if (!(await runTest(ctx, tools, readConnection(input)))) {
-    if (!keep) fail("tes koneksi gagal, jadi tidak ada yang disimpan. Perbaiki, atau tambahkan --tetap untuk menyimpannya juga");
-    ctx.sys.log("! Tes koneksi gagal; disimpan karena --tetap.");
+    if (!keep) fail("tes koneksi gagal, jadi tidak ada yang disimpan. Perbaiki, atau tambahkan --force untuk menyimpannya juga");
+    ctx.sys.log("! Tes koneksi gagal; disimpan karena --force.");
   }
   const { database } = await connectExisting(ctx, { name, connection: input, backup: false, actor: "terminal" });
   // On this server it is backed up with the rest, elsewhere not; the answer says which of the two it is.
@@ -423,7 +423,7 @@ async function linkApp(ctx, tools, wanted, app, opts) {
   try {
     changed = await link(ctx, database.id, app, variables, { replace: opts.replace, actor: "terminal" });
   } catch (error) {
-    if (error instanceof DeployError && error.message.includes("sudah berisi nilai lain")) fail(`${error.message}. Di terminal: tambahkan --ganti`);
+    if (error instanceof DeployError && error.message.includes("sudah berisi nilai lain")) fail(`${error.message}. Di terminal: tambahkan --replace`);
     throw error;
   }
   const names = variables.map(({ name }) => name).join(", ");
@@ -436,7 +436,7 @@ async function unlinkApp(ctx, tools, wanted, app, keepValues) {
   const database = find(ctx, wanted);
   if (!database.links.some((item) => item.app === app)) fail("aplikasi ini tidak tertaut ke database tersebut");
   if (!keepValues) {
-    ctx.sys.log(`Variabel database dihapus dari aplikasi "${app}", lalu aplikasi dimulai ulang tanpa database ini. Untuk menyimpannya, pakai --simpan-variabel.`);
+    ctx.sys.log(`Variabel database dihapus dari aplikasi "${app}", lalu aplikasi dimulai ulang tanpa database ini. Untuk menyimpannya, pakai --keep-variables.`);
     ctx.sys.log(`Ketik nama app (${app}) untuk lanjut:`);
     if ((await tools.ask()).trim() !== app) fail("dibatalkan; tidak ada yang diubah");
   }
@@ -449,7 +449,7 @@ async function unlinkApp(ctx, tools, wanted, app, keepValues) {
 function show(ctx, tools, wanted, withPassword, size) {
   const database = find(ctx, wanted);
   const problem = database.removalProblem;
-  // Its login may be locked already, so there is no address to give; with --sandi the engine says why.
+  // Its login may be locked already, so there is no address to give; with --show-password the engine says why.
   const { password, url } = problem === undefined || withPassword ? reveal(ctx, database.id) : { password: "", url: "" };
   if (withPassword) tools.audit(`db-reveal ${database.name} (${database.id})`);
   /** @type {[string, string][]} */
@@ -467,8 +467,8 @@ function show(ctx, tools, wanted, withPassword, size) {
     ...(problem === undefined ? [/** @type {[string, string]} */ (["Alamat", withPassword ? url : url.replace(`:${encodeURIComponent(password)}@`, "@")])] : []),
   ];
   for (const [label, value] of rows) ctx.sys.log(`${label.padEnd(10)}${value}`);
-  if (problem !== undefined) ctx.sys.log(`Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)} (atau --lupakan untuk mengeluarkannya dari daftar saja).`);
-  else if (!withPassword) ctx.sys.log(`Dengan kata sandi: sudo shiplite db show ${inCommand(database)} --sandi${spaceOption(ctx.paths)}`);
+  if (problem !== undefined) ctx.sys.log(`Hapus sekali lagi: sudo shiplite db remove ${inCommand(database)} --without-backup${spaceOption(ctx.paths)} (atau --forget untuk mengeluarkannya dari daftar saja).`);
+  else if (!withPassword) ctx.sys.log(`Dengan kata sandi: sudo shiplite db show ${inCommand(database)} --show-password${spaceOption(ctx.paths)}`);
 }
 
 /**
@@ -721,16 +721,16 @@ async function password(ctx, tools, wanted) {
   ctx.sys.log(`Kata sandi database "${name}"${spaceOfDatabase(ctx)} diganti${apps === "" ? "" : `, variabel aplikasi ${apps} diisi ulang, lalu aplikasinya dimulai ulang`}. Program di luar Shiplite yang memakai kata sandi lama perlu diberi yang baru.`);
   await confirmName(tools, ctx, name);
   await tools.job("db-password", { id }, connectionSpace(ctx.paths), `${name} (${id})`);
-  ctx.sys.log(`✓ Kata sandi diganti. Lihat: sudo shiplite db show ${inCommand(database)} --sandi${spaceOption(ctx.paths)}`);
+  ctx.sys.log(`✓ Kata sandi diganti. Lihat: sudo shiplite db show ${inCommand(database)} --show-password${spaceOption(ctx.paths)}`);
 }
 
 /** @param {CliContext} ctx @param {Tools} tools @param {string} wanted @param {{ withoutBackup: boolean, leave: boolean }} opts */
 async function remove(ctx, tools, wanted, { withoutBackup, leave }) {
-  if (withoutBackup && leave) fail("pilih salah satu: --without-backup (hapus database) atau --lupakan (keluarkan dari daftar)");
+  if (withoutBackup && leave) fail("pilih salah satu: --without-backup (hapus database) atau --forget (keluarkan dari daftar)");
   const database = find(ctx, wanted);
   const { id, name } = database;
-  // With --lupakan the database stays on the server, so it only leaves the list, like a connected one.
-  if (leave && database.origin === "created" && database.removalProblem === undefined) fail("--lupakan hanya untuk database yang gagal dihapus");
+  // With --forget the database stays on the server, so it only leaves the list, like a connected one.
+  if (leave && database.origin === "created" && database.removalProblem === undefined) fail("--forget hanya untuk database yang gagal dihapus");
   const made = database.origin === "created" && !leave;
   if (database.links.length > 0) {
     fail(`database "${name}" masih dipakai aplikasi ${database.links.map(({ app }) => app).join(", ")}; lepas dahulu: sudo shiplite db unlink ${inCommand(database)} <aplikasi>${spaceOption(ctx.paths)}`);
@@ -782,7 +782,7 @@ export async function dbCommand(ctx, args, space, tools) {
     const version = requireNewerVersion(/^\d+$/.test(name) ? Number(name) : null);
     return tools.job("db-tools", { version }, null, `PostgreSQL ${version}`);
   }
-  if (sub === "install") return install(ctx, tools, name, flags.has("--setuju"));
+  if (sub === "install") return install(ctx, tools, name, flags.has("--force"));
   if (sub === "uninstall") return uninstall(ctx, tools, name);
 
   // With an app, its space counts when none is named, as for the other commands.
@@ -800,20 +800,20 @@ export async function dbCommand(ctx, args, space, tools) {
     case "create":
       return create(own, tools, name, values.get("--engine"));
     case "connect":
-      return connect(own, tools, name, { tls: values.get("--tls"), ca: values.get("--ca"), keep: flags.has("--tetap") });
+      return connect(own, tools, name, { tls: values.get("--tls"), ca: values.get("--ca"), keep: flags.has("--force") });
     case "link":
-      return linkApp(own, tools, name, app, { url: values.get("--url"), db: flags.has("--db"), replace: flags.has("--ganti") });
+      return linkApp(own, tools, name, app, { url: values.get("--url"), db: flags.has("--db"), replace: flags.has("--replace") });
     case "unlink":
-      return unlinkApp(own, tools, name, app, flags.has("--simpan-variabel"));
+      return unlinkApp(own, tools, name, app, flags.has("--keep-variables"));
     case "test": {
       const database = find(own, name);
       if (!(await runTest(own, tools, requireReady(own, database.id).connection))) fail("tes koneksi gagal");
       return;
     }
     case "show":
-      return show(own, tools, name, flags.has("--sandi"), tools.size);
+      return show(own, tools, name, flags.has("--show-password"), tools.size);
     case "remove":
-      return remove(own, tools, name, { withoutBackup: flags.has("--without-backup") || flags.has("--tanpa-cadangan"), leave: flags.has("--lupakan") });
+      return remove(own, tools, name, { withoutBackup: flags.has("--without-backup"), leave: flags.has("--forget") });
     case "backup":
       return backupNow(own, tools, name);
     case "backups":

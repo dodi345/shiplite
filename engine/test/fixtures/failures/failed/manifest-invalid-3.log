@@ -1,0 +1,44 @@
+# expect: {"rule":"manifest-invalid","values":{"problem":"node: versi mayor, mis. \"24\""},"shows":"Error: deploy.json node: versi mayor, mis. \"24\""}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z [36;1m# shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell[0m
+2026-01-02T03:04:00.0400001Z [36;1mnode --input-type=module -e '[0m
+2026-01-02T03:04:00.0600001Z [36;1m  import fs from "node:fs";[0m
+2026-01-02T03:04:00.0800001Z [36;1m  const m = JSON.parse(fs.readFileSync("deploy.json", "utf8"));[0m
+2026-01-02T03:04:00.1000001Z [36;1m  if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw new Error("deploy.json node: versi mayor, mis. \"24\"");[0m
+2026-01-02T03:04:00.1200001Z [36;1m  if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw new Error("deploy.json python: mis. \"3.12\"");[0m
+2026-01-02T03:04:00.1400001Z [36;1m  if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw new Error("deploy.json php: mis. \"8.6\"");[0m
+2026-01-02T03:04:00.1600001Z [36;1m  if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw new Error("deploy.json go: mis. \"1.27\"");[0m
+2026-01-02T03:04:00.1800001Z [36;1m  for (const k of ["rust", "bun"]) {[0m
+2026-01-02T03:04:00.2000001Z [36;1m    const example = k === "bun" ? "1.5" : "1.90";[0m
+2026-01-02T03:04:00.2200001Z [36;1m    if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw new Error(`deploy.json ${k}: mis. "${example}"`);[0m
+2026-01-02T03:04:00.2400001Z [36;1m  }[0m
+2026-01-02T03:04:00.2600001Z [36;1m  // pnpm mengikuti packageManager di package.json. Tanpa itu dipakai seri 10: membaca lockfile 9.0 dan masih[0m
+2026-01-02T03:04:00.2800001Z [36;1m  // jalan di Node 18, sedangkan pnpm 11 meminta Node 22.13 ke atas, padahal versi Node diatur deploy.json.[0m
+2026-01-02T03:04:00.3000001Z [36;1m  let pnpm = "";[0m
+2026-01-02T03:04:00.3200001Z [36;1m  if (fs.existsSync("pnpm-lock.yaml")) {[0m
+2026-01-02T03:04:00.3400001Z [36;1m    let declared = "";[0m
+2026-01-02T03:04:00.3600001Z [36;1m    try { declared = String(JSON.parse(fs.readFileSync("package.json", "utf8")).packageManager); } catch {}[0m
+2026-01-02T03:04:00.3800001Z [36;1m    pnpm = /^pnpm@(\d+(\.\d+(\.\d+(-[0-9A-Za-z.]+)?)?)?)(\+[0-9A-Za-z.]+)?$/.exec(declared)?.[1] ?? "10";[0m
+2026-01-02T03:04:00.4000001Z [36;1m  }[0m
+2026-01-02T03:04:00.4200001Z [36;1m  const bun = m.bun ?? (fs.existsSync("bun.lock") ? "1" : "");[0m
+2026-01-02T03:04:00.4400001Z [36;1m  // bun dari deploy.json wajib tersedia; yang hanya ditebak dari bun.lock boleh gagal dipasang.[0m
+2026-01-02T03:04:00.4600001Z [36;1m  const bunRequired = m.bun != null ? "1" : "";[0m
+2026-01-02T03:04:00.4800001Z [36;1m  if (!Array.isArray(m.package) || m.package.length === 0) throw new Error("deploy.json package wajib diisi");[0m
+2026-01-02T03:04:00.5000001Z [36;1m  fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\nrust=${m.rust ?? ""}\nbun=${bun}\nbun_required=${bunRequired}\npnpm=${pnpm}\n`);[0m
+2026-01-02T03:04:00.5200001Z [36;1m  console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);[0m
+2026-01-02T03:04:00.5400001Z [36;1m'[0m
+2026-01-02T03:04:00.5600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.5800001Z ##[endgroup]
+2026-01-02T03:04:00.6000001Z file:///home/runner/work/toko/toko/[eval1]:4
+2026-01-02T03:04:00.6200001Z   if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw new Error("deploy.json node: versi mayor, mis. \"24\"");
+2026-01-02T03:04:00.6400001Z                                                              ^
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z Error: deploy.json node: versi mayor, mis. "24"
+2026-01-02T03:04:00.7000001Z     at file:///home/runner/work/toko/toko/[eval1]:4:62
+2026-01-02T03:04:00.7200001Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+2026-01-02T03:04:00.7400001Z     at async node:internal/modules/esm/loader:223:26
+2026-01-02T03:04:00.7600001Z     at async ModuleLoader.executeModuleJob (node:internal/modules/esm/loader:220:20)
+2026-01-02T03:04:00.7800001Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+2026-01-02T03:04:00.8000001Z 
+2026-01-02T03:04:00.8200001Z Node.js v24.24.0
+2026-01-02T03:04:00.8400001Z ##[error]Process completed with exit code 1.

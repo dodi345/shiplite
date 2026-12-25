@@ -1,0 +1,98 @@
+# expect: {"rule":"composer-extension-missing","values":{"package":"phpoffice/phpspreadsheet","extension":"gd","server":"yes"},"shows":"    - phpoffice/phpspreadsheet[5.10.0, ..., 5.13.0] require ext-gd * -> it is mi"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --no-interaction
+2026-01-02T03:04:00.2600001Z No composer.lock file present. Updating dependencies to latest instead of installing from lock file. See https://getcomposer.org/install for more information.
+2026-01-02T03:04:00.2800001Z Loading composer repositories with package information
+2026-01-02T03:04:00.3000001Z Updating dependencies
+2026-01-02T03:04:00.3200001Z Your requirements could not be resolved to an installable set of packages.
+2026-01-02T03:04:00.3400001Z 
+2026-01-02T03:04:00.3600001Z   Problem 1
+2026-01-02T03:04:00.3800001Z     - Root composer.json requires phpoffice/phpspreadsheet ^5.0 -> satisfiable by phpoffice/phpspreadsheet[5.10.0, 5.11.0, 5.12.0, 5.13.0].
+2026-01-02T03:04:00.4000001Z     - phpoffice/phpspreadsheet[5.10.0, ..., 5.13.0] require ext-gd * -> it is missing from your system. Install or enable PHP's gd extension.
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z To enable extensions, verify that they are enabled in your .ini files:
+2026-01-02T03:04:00.4600001Z     - /etc/php/8.6/cli/php.ini
+2026-01-02T03:04:00.4800001Z     - /etc/php/8.6/cli/conf.d/10-pdo.ini
+2026-01-02T03:04:00.5000001Z     - /etc/php/8.6/cli/conf.d/15-xml.ini
+2026-01-02T03:04:00.5200001Z     - /etc/php/8.6/cli/conf.d/20-calendar.ini
+2026-01-02T03:04:00.5400001Z     - /etc/php/8.6/cli/conf.d/20-ctype.ini
+2026-01-02T03:04:00.5600001Z     - /etc/php/8.6/cli/conf.d/20-curl.ini
+2026-01-02T03:04:00.5800001Z     - /etc/php/8.6/cli/conf.d/20-dom.ini
+2026-01-02T03:04:00.6000001Z     - /etc/php/8.6/cli/conf.d/20-exif.ini
+2026-01-02T03:04:00.6200001Z     - /etc/php/8.6/cli/conf.d/20-ffi.ini
+2026-01-02T03:04:00.6400001Z     - /etc/php/8.6/cli/conf.d/20-fileinfo.ini
+2026-01-02T03:04:00.6600001Z     - /etc/php/8.6/cli/conf.d/20-ftp.ini
+2026-01-02T03:04:00.6800001Z     - /etc/php/8.6/cli/conf.d/20-gettext.ini
+2026-01-02T03:04:00.7000001Z     - /etc/php/8.6/cli/conf.d/20-iconv.ini
+2026-01-02T03:04:00.7200001Z     - /etc/php/8.6/cli/conf.d/20-intl.ini
+2026-01-02T03:04:00.7400001Z     - /etc/php/8.6/cli/conf.d/20-mbstring.ini
+2026-01-02T03:04:00.7600001Z     - /etc/php/8.6/cli/conf.d/20-pdo_sqlite.ini
+2026-01-02T03:04:00.7800001Z     - /etc/php/8.6/cli/conf.d/20-phar.ini
+2026-01-02T03:04:00.8000001Z     - /etc/php/8.6/cli/conf.d/20-posix.ini
+2026-01-02T03:04:00.8200001Z     - /etc/php/8.6/cli/conf.d/20-readline.ini
+2026-01-02T03:04:00.8400001Z     - /etc/php/8.6/cli/conf.d/20-shmop.ini
+2026-01-02T03:04:00.8600001Z     - /etc/php/8.6/cli/conf.d/20-simplexml.ini
+2026-01-02T03:04:00.8800001Z     - /etc/php/8.6/cli/conf.d/20-sockets.ini
+2026-01-02T03:04:00.9000001Z     - /etc/php/8.6/cli/conf.d/20-sqlite3.ini
+2026-01-02T03:04:00.9200001Z     - /etc/php/8.6/cli/conf.d/20-sysvmsg.ini
+2026-01-02T03:04:00.9400001Z     - /etc/php/8.6/cli/conf.d/20-sysvsem.ini
+2026-01-02T03:04:00.9600001Z     - /etc/php/8.6/cli/conf.d/20-sysvshm.ini
+2026-01-02T03:04:00.9800001Z     - /etc/php/8.6/cli/conf.d/20-tokenizer.ini
+2026-01-02T03:04:01.0000001Z     - /etc/php/8.6/cli/conf.d/20-xmlreader.ini
+2026-01-02T03:04:01.0200001Z     - /etc/php/8.6/cli/conf.d/20-xmlwriter.ini
+2026-01-02T03:04:01.0400001Z     - /etc/php/8.6/cli/conf.d/20-xsl.ini
+2026-01-02T03:04:01.0600001Z     - /etc/php/8.6/cli/conf.d/20-zip.ini
+2026-01-02T03:04:01.0800001Z You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
+2026-01-02T03:04:01.1000001Z Alternatively, you can run Composer with `--ignore-platform-req=ext-gd` to temporarily ignore these required extensions.
+2026-01-02T03:04:01.1200001Z ##[error]Your requirements could not be resolved to an installable set of packages.
+2026-01-02T03:04:01.1400001Z 
+2026-01-02T03:04:01.1600001Z   Problem 1
+2026-01-02T03:04:01.1800001Z     - Root composer.json requires phpoffice/phpspreadsheet ^5.0 -> satisfiable by phpoffice/phpspreadsheet[5.10.0, 5.11.0, 5.12.0, 5.13.0].
+2026-01-02T03:04:01.2000001Z     - phpoffice/phpspreadsheet[5.10.0, ..., 5.13.0] require ext-gd * -> it is missing from your system. Install or enable PHP's gd extension.
+2026-01-02T03:04:01.2200001Z 
+2026-01-02T03:04:01.2400001Z To enable extensions, verify that they are enabled in your .ini files:
+2026-01-02T03:04:01.2600001Z     - /etc/php/8.6/cli/php.ini
+2026-01-02T03:04:01.2800001Z     - /etc/php/8.6/cli/conf.d/10-pdo.ini
+2026-01-02T03:04:01.3000001Z     - /etc/php/8.6/cli/conf.d/15-xml.ini
+2026-01-02T03:04:01.3200001Z     - /etc/php/8.6/cli/conf.d/20-calendar.ini
+2026-01-02T03:04:01.3400001Z     - /etc/php/8.6/cli/conf.d/20-ctype.ini
+2026-01-02T03:04:01.3600001Z     - /etc/php/8.6/cli/conf.d/20-curl.ini
+2026-01-02T03:04:01.3800001Z     - /etc/php/8.6/cli/conf.d/20-dom.ini
+2026-01-02T03:04:01.4000001Z     - /etc/php/8.6/cli/conf.d/20-exif.ini
+2026-01-02T03:04:01.4200001Z     - /etc/php/8.6/cli/conf.d/20-ffi.ini
+2026-01-02T03:04:01.4400001Z     - /etc/php/8.6/cli/conf.d/20-fileinfo.ini
+2026-01-02T03:04:01.4600001Z     - /etc/php/8.6/cli/conf.d/20-ftp.ini
+2026-01-02T03:04:01.4800001Z     - /etc/php/8.6/cli/conf.d/20-gettext.ini
+2026-01-02T03:04:01.5000001Z     - /etc/php/8.6/cli/conf.d/20-iconv.ini
+2026-01-02T03:04:01.5200001Z     - /etc/php/8.6/cli/conf.d/20-intl.ini
+2026-01-02T03:04:01.5400001Z     - /etc/php/8.6/cli/conf.d/20-mbstring.ini
+2026-01-02T03:04:01.5600001Z     - /etc/php/8.6/cli/conf.d/20-pdo_sqlite.ini
+2026-01-02T03:04:01.5800001Z     - /etc/php/8.6/cli/conf.d/20-phar.ini
+2026-01-02T03:04:01.6000001Z     - /etc/php/8.6/cli/conf.d/20-posix.ini
+2026-01-02T03:04:01.6200001Z     - /etc/php/8.6/cli/conf.d/20-readline.ini
+2026-01-02T03:04:01.6400001Z     - /etc/php/8.6/cli/conf.d/20-shmop.ini
+2026-01-02T03:04:01.6600001Z     - /etc/php/8.6/cli/conf.d/20-simplexml.ini
+2026-01-02T03:04:01.6800001Z     - /etc/php/8.6/cli/conf.d/20-sockets.ini
+2026-01-02T03:04:01.7000001Z     - /etc/php/8.6/cli/conf.d/20-sqlite3.ini
+2026-01-02T03:04:01.7200001Z     - /etc/php/8.6/cli/conf.d/20-sysvmsg.ini
+2026-01-02T03:04:01.7400001Z     - /etc/php/8.6/cli/conf.d/20-sysvsem.ini
+2026-01-02T03:04:01.7600001Z     - /etc/php/8.6/cli/conf.d/20-sysvshm.ini
+2026-01-02T03:04:01.7800001Z     - /etc/php/8.6/cli/conf.d/20-tokenizer.ini
+2026-01-02T03:04:01.8000001Z     - /etc/php/8.6/cli/conf.d/20-xmlreader.ini
+2026-01-02T03:04:01.8200001Z     - /etc/php/8.6/cli/conf.d/20-xmlwriter.ini
+2026-01-02T03:04:01.8400001Z     - /etc/php/8.6/cli/conf.d/20-xsl.ini
+2026-01-02T03:04:01.8600001Z     - /etc/php/8.6/cli/conf.d/20-zip.ini
+2026-01-02T03:04:01.8800001Z You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
+2026-01-02T03:04:01.9000001Z Alternatively, you can run Composer with `--ignore-platform-req=ext-gd` to temporarily ignore these required extensions.
+2026-01-02T03:04:01.9200001Z ##[error]Process completed with exit code 2.

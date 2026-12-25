@@ -119,6 +119,7 @@ const MATRIX: Record<string, Row> = {
   "GET /api/apps/:name": { scope: "app" },
   "GET /api/apps/:name/logs": { scope: "app" },
   "GET /api/apps/:name/certificates": { scope: "app" },
+  "GET /api/apps/:name/build": { scope: "app" },
   "POST /api/apps/:name/restart": { scope: "app" },
   "POST /api/apps/:name/rollback": { scope: "app", body: { confirm: "kedai" } },
   "POST /api/apps/:name/remove": { scope: "app", body: { confirm: "kedai", purge: false } },
@@ -406,6 +407,7 @@ describe("scopes", () => {
     for (const [method, path, body] of [
       ["GET", "/api/apps/NAME"],
       ["GET", "/api/apps/NAME/logs"],
+      ["GET", "/api/apps/NAME/build"],
       ["GET", "/api/apps/NAME/env"],
       ["GET", "/api/backup/NAME"],
       ["GET", "/api/metrics/apps/NAME?range=24h"],

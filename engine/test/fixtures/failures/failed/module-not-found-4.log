@@ -1,0 +1,54 @@
+# expect: {"rule":"module-not-found","values":{"module":"./tidak-ada.js","kind":"file"},"shows":"[UNRESOLVED_IMPORT] Error: Could not resolve './tidak-ada.js' in src/app.js"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx vite build
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z up to date, audited 90 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 40 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 1 critical severity vulnerability
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues, run:
+2026-01-02T03:04:00.4400001Z   npm audit fix --force
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z [36mvite v8.0.0 [32mbuilding client environment for production...[36m[39m
+2026-01-02T03:04:00.5200001Z [2Ktransforming...✓ 4 modules transformed.
+2026-01-02T03:04:00.5400001Z [31m✗[39m Build failed in 110ms
+2026-01-02T03:04:00.5600001Z [31merror during build:
+2026-01-02T03:04:00.5800001Z [31mBuild failed with 1 error:
+2026-01-02T03:04:00.6000001Z 
+2026-01-02T03:04:00.6200001Z [31m[UNRESOLVED_IMPORT] Error:[0m Could not resolve './tidak-ada.js' in src/app.js
+2026-01-02T03:04:00.6400001Z    [38;5;246m╭[0m[38;5;246m─[0m[38;5;246m[[0m src/app.js:1:19 [38;5;246m][0m
+2026-01-02T03:04:00.6600001Z    [38;5;246m│[0m
+2026-01-02T03:04:00.6800001Z  [38;5;246m1 │[0m [38;5;249mi[0m[38;5;249mm[0m[38;5;249mp[0m[38;5;249mo[0m[38;5;249mr[0m[38;5;249mt[0m[38;5;249m [0m[38;5;249m{[0m[38;5;249m [0m[38;5;249mx[0m[38;5;249m [0m[38;5;249m}[0m[38;5;249m [0m[38;5;249mf[0m[38;5;249mr[0m[38;5;249mo[0m[38;5;249mm[0m[38;5;249m [0m"./tidak-ada.js"[38;5;249m;[0m[38;5;249m [0m[38;5;249mc[0m[38;5;249mo[0m[38;5;249mn[0m[38;5;249ms[0m[38;5;249mo[0m[38;5;249ml[0m[38;5;249me[0m[38;5;249m.[0m[38;5;249ml[0m[38;5;249mo[0m[38;5;249mg[0m[38;5;249m([0m[38;5;249mx[0m[38;5;249m)[0m[38;5;249m;[0m
+2026-01-02T03:04:00.7000001Z  [38;5;240m  │[0m                   ────────┬───────  
+2026-01-02T03:04:00.7200001Z  [38;5;240m  │[0m                           ╰───────── Module not found.
+2026-01-02T03:04:00.7400001Z  [38;5;240m  │[0m 
+2026-01-02T03:04:00.7600001Z  [38;5;240m  │[0m [38;5;115mHelp[0m: 'src/app.js' is imported by the following path:
+2026-01-02T03:04:00.7800001Z  [38;5;240m  │[0m         - src/app.js
+2026-01-02T03:04:00.8000001Z  [38;5;240m  │[0m         - index.html
+2026-01-02T03:04:00.8200001Z [38;5;246m───╯[0m
+2026-01-02T03:04:00.8400001Z [31m
+2026-01-02T03:04:00.8600001Z     at aggregateBindingErrorsIntoJsError (file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/error-CP8smW_P.mjs:48:18)
+2026-01-02T03:04:00.8800001Z     at unwrapBindingResult (file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/error-CP8smW_P.mjs:18:128)
+2026-01-02T03:04:00.9000001Z     at #build (file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/rolldown-build-4YnQkA76.mjs:3311:34)
+2026-01-02T03:04:00.9200001Z     at async buildEnvironment (file:///home/runner/work/toko/toko/node_modules/vite/dist/node/chunks/node.js:32794:64)
+2026-01-02T03:04:00.9400001Z     at async Object.build (file:///home/runner/work/toko/toko/node_modules/vite/dist/node/chunks/node.js:33216:19)
+2026-01-02T03:04:00.9600001Z     at async Object.buildApp (file:///home/runner/work/toko/toko/node_modules/vite/dist/node/chunks/node.js:33213:153)
+2026-01-02T03:04:00.9800001Z     at async CAC.<anonymous> (file:///home/runner/work/toko/toko/node_modules/vite/dist/node/cli.js:778:3) {
+2026-01-02T03:04:01.0000001Z   errors: [Getter/Setter]
+2026-01-02T03:04:01.0200001Z }[39m
+2026-01-02T03:04:01.0400001Z ##[error]Process completed with exit code 1.

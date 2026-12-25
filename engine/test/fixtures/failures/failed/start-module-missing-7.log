@@ -1,0 +1,134 @@
+# expect: {"rule":"start-module-missing","values":{"module":"pg","kind":"package"},"shows":"Error: Cannot find module 'pg'"}
+﻿2026-12-25T09:37:06.7500000Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-12-25T09:37:06.7520000Z [36;1m# shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell[0m
+2026-12-25T09:37:06.7530000Z [36;1mnode --input-type=module -e '[0m
+2026-12-25T09:37:06.7530007Z [36;1m  import fs from "node:fs";[0m
+2026-12-25T09:37:06.7530014Z [36;1m  const m = JSON.parse(fs.readFileSync("deploy.json", "utf8"));[0m
+2026-12-25T09:37:06.7530021Z [36;1m  if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw new Error("deploy.json node: versi mayor, mis. \"24\"");[0m
+2026-12-25T09:37:06.7530029Z [36;1m  if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw new Error("deploy.json python: mis. \"3.12\"");[0m
+2026-12-25T09:37:06.7530036Z [36;1m  if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw new Error("deploy.json php: mis. \"8.6\"");[0m
+2026-12-25T09:37:06.7530043Z [36;1m  if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw new Error("deploy.json go: mis. \"1.27\"");[0m
+2026-12-25T09:37:06.7530051Z [36;1m  for (const k of ["rust", "bun"]) {[0m
+2026-12-25T09:37:06.7530058Z [36;1m    const example = k === "bun" ? "1.5" : "1.90";[0m
+2026-12-25T09:37:06.7530065Z [36;1m    if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw new Error(`deploy.json ${k}: mis. "${example}"`);[0m
+2026-12-25T09:37:06.7530073Z [36;1m  }[0m
+2026-12-25T09:37:06.7530080Z [36;1m  // pnpm mengikuti packageManager di package.json. Tanpa itu dipakai seri 10: membaca lockfile 9.0 dan masih[0m
+2026-12-25T09:37:06.7530087Z [36;1m  // jalan di Node 18, sedangkan pnpm 11 meminta Node 22.13 ke atas, padahal versi Node diatur deploy.json.[0m
+2026-12-25T09:37:06.7530095Z [36;1m  let pnpm = "";[0m
+2026-12-25T09:37:06.7530102Z [36;1m  if (fs.existsSync("pnpm-lock.yaml")) {[0m
+2026-12-25T09:37:06.7530109Z [36;1m    let declared = "";[0m
+2026-12-25T09:37:06.7530117Z [36;1m    try { declared = String(JSON.parse(fs.readFileSync("package.json", "utf8")).packageManager); } catch {}[0m
+2026-12-25T09:37:06.7530124Z [36;1m    pnpm = /^pnpm@(\d+(\.\d+(\.\d+(-[0-9A-Za-z.]+)?)?)?)(\+[0-9A-Za-z.]+)?$/.exec(declared)?.[1] ?? "10";[0m
+2026-12-25T09:37:06.7530131Z [36;1m  }[0m
+2026-12-25T09:37:06.7530139Z [36;1m  const bun = m.bun ?? (fs.existsSync("bun.lock") ? "1" : "");[0m
+2026-12-25T09:37:06.7530146Z [36;1m  // bun dari deploy.json wajib tersedia; yang hanya ditebak dari bun.lock boleh gagal dipasang.[0m
+2026-12-25T09:37:06.7530153Z [36;1m  const bunRequired = m.bun != null ? "1" : "";[0m
+2026-12-25T09:37:06.7530161Z [36;1m  if (!Array.isArray(m.package) || m.package.length === 0) throw new Error("deploy.json package wajib diisi");[0m
+2026-12-25T09:37:06.7530168Z [36;1m  fs.appendFileSync(process.env.GITHUB_OUTPUT, `node=${m.node ?? ""}\npython=${m.python ?? ""}\nphp=${m.php ?? ""}\ngo=${m.go ?? ""}\nrust=${m.rust ?? ""}\nbun=${bun}\nbun_required=${bunRequired}\npnpm=${pnpm}\n`);[0m
+2026-12-25T09:37:06.7530175Z [36;1m  console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);[0m
+2026-12-25T09:37:06.7530183Z [36;1m'[0m
+2026-12-25T09:37:06.7530190Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:37:06.7530197Z ##[endgroup]
+2026-12-25T09:37:06.8430000Z app pasar (node), domain: 
+2026-12-25T09:37:06.8690000Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-12-25T09:37:06.8690007Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-12-25T09:37:06.8690014Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-12-25T09:37:06.8690021Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-12-25T09:37:06.8690029Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-12-25T09:37:06.8690036Z [36;1m  echo "$ $BUILD"[0m
+2026-12-25T09:37:06.8690043Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-12-25T09:37:06.8690051Z [36;1melse[0m
+2026-12-25T09:37:06.8690058Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-12-25T09:37:06.8690065Z [36;1mfi[0m
+2026-12-25T09:37:06.8690073Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:37:06.8690080Z ##[endgroup]
+2026-12-25T09:37:06.9360000Z (tanpa langkah build)
+2026-12-25T09:37:06.9370000Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-12-25T09:37:06.9370007Z [36;1mmapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')[0m
+2026-12-25T09:37:06.9370014Z [36;1mfor p in "${PATHS[@]}"; do[0m
+2026-12-25T09:37:06.9370021Z [36;1m  [ -e "$p" ] || { echo "::error::path \"$p\" di package tidak ada setelah build"; exit 1; }[0m
+2026-12-25T09:37:06.9370029Z [36;1mdone[0m
+2026-12-25T09:37:06.9370036Z [36;1m# Judul commit untuk riwayat di panel. Teks tak tepercaya: hanya lewat berkas. Server memotong lagi.[0m
+2026-12-25T09:37:06.9370043Z [36;1mmkdir -p "$RUNNER_TEMP/meta"[0m
+2026-12-25T09:37:06.9370051Z [36;1m# Situs statis atau app php yang menyajikan akar paket: berkas dikosongkan, karena server 0.3 akan menyajikannya publik.[0m
+2026-12-25T09:37:06.9370058Z [36;1mif node -e 'const m = JSON.parse(require("fs").readFileSync("deploy.json", "utf8")); const root = m.type === "static" ? m.root ?? "." : m.type === "php" ? m.root : null; process.exit(root != null && String(root).split("/").every((s) => s === "" || s === ".") ? 1 : 0)'; then[0m
+2026-12-25T09:37:06.9370065Z [36;1m  git log -1 --format=%s 2>/dev/null | cut -c1-480 > "$RUNNER_TEMP/meta/.shiplite-commit" || true[0m
+2026-12-25T09:37:06.9370073Z [36;1melse[0m
+2026-12-25T09:37:06.9370080Z [36;1m  : > "$RUNNER_TEMP/meta/.shiplite-commit"[0m
+2026-12-25T09:37:06.9370087Z [36;1mfi[0m
+2026-12-25T09:37:06.9370095Z [36;1mtar --owner=0 --group=0 -czf "$RUNNER_TEMP/release.tgz" deploy.json "${PATHS[@]}" -C "$RUNNER_TEMP/meta" .shiplite-commit[0m
+2026-12-25T09:37:06.9370102Z [36;1mls -lh "$RUNNER_TEMP/release.tgz"[0m
+2026-12-25T09:37:06.9370109Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:37:06.9370117Z ##[endgroup]
+2026-12-25T09:37:07.0810000Z -rw-r--r-- 1 root root 308 Dec 25 09:37 /home/runner/work/_temp/release.tgz
+2026-12-25T09:37:07.0830000Z ##[group]Run PORT="${DEPLOY_PORT:-22}"
+2026-12-25T09:37:07.0830007Z [36;1mPORT="${DEPLOY_PORT:-22}"[0m
+2026-12-25T09:37:07.0830014Z [36;1minstall -m 700 -d ~/.ssh[0m
+2026-12-25T09:37:07.0830021Z [36;1mprintf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key[0m
+2026-12-25T09:37:07.0830029Z [36;1mchmod 600 ~/.ssh/deploy_key[0m
+2026-12-25T09:37:07.0830036Z [36;1mif [ "$PORT" = "22" ]; then HOST_ENTRY="$DEPLOY_HOST"; else HOST_ENTRY="[$DEPLOY_HOST]:$PORT"; fi[0m
+2026-12-25T09:37:07.0830043Z [36;1mprintf '%s %s\n' "$HOST_ENTRY" "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts[0m
+2026-12-25T09:37:07.0830051Z [36;1mssh -i ~/.ssh/deploy_key -p "$PORT" \[0m
+2026-12-25T09:37:07.0830058Z [36;1m  -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \[0m
+2026-12-25T09:37:07.0830065Z [36;1m  -o ConnectTimeout=20 -o ServerAliveInterval=15 \[0m
+2026-12-25T09:37:07.0830073Z [36;1m  "deploy@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_REPOSITORY" < "$RUNNER_TEMP/release.tgz"[0m
+2026-12-25T09:37:07.0830080Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:37:07.0830087Z env:
+2026-12-25T09:37:07.0830095Z   DEPLOY_SSH_KEY: ***
+2026-12-25T09:37:07.0830102Z   DEPLOY_HOST: ***
+2026-12-25T09:37:07.0830109Z   DEPLOY_HOST_KEY: ***
+2026-12-25T09:37:07.0830117Z   DEPLOY_PORT: 
+2026-12-25T09:37:07.0830124Z ##[endgroup]
+2026-12-25T09:37:07.4720000Z [deploy] paket diterima: 0.0 MB
+2026-12-25T09:37:07.5070000Z [dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+2026-12-25T09:37:07.5120000Z [deploy] pasar: release 20261225093707-0123456789ab (node, tanpa domain)
+2026-12-25T09:37:07.8600000Z [deploy] restart app@pasar.service
+2026-12-25T09:37:13.0460000Z [deploy] GAGAL: app@pasar.service crash saat start
+2026-12-25T09:37:13.0460007Z [deploy] log terakhir app@pasar.service:
+2026-12-25T09:37:13.0660000Z Require stack:
+2026-12-25T09:37:13.0660007Z - /srv/apps/pasar/releases/20261225093707-0123456789ab/server.js
+2026-12-25T09:37:13.0660014Z     at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-12-25T09:37:13.0660021Z     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+2026-12-25T09:37:13.0660029Z     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+2026-12-25T09:37:13.0660036Z     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+2026-12-25T09:37:13.0660043Z     at Module._load (node:internal/modules/cjs/loader:1343:5)
+2026-12-25T09:37:13.0660051Z     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-12-25T09:37:13.0660058Z     at Module.require (node:internal/modules/cjs/loader:1686:12)
+2026-12-25T09:37:13.0660065Z     at require (node:internal/modules/helpers:157:16)
+2026-12-25T09:37:13.0660073Z     at Object.<anonymous> (/srv/apps/pasar/releases/20261225093707-0123456789ab/server.js:1:12)
+2026-12-25T09:37:13.0660080Z     at Module._compile (node:internal/modules/cjs/loader:1941:14) {
+2026-12-25T09:37:13.0660087Z   code: 'MODULE_NOT_FOUND',
+2026-12-25T09:37:13.0660095Z   requireStack: [ '/srv/apps/pasar/releases/20261225093707-0123456789ab/server.js' ]
+2026-12-25T09:37:13.0660102Z }
+2026-12-25T09:37:13.0660109Z Node.js v24.24.0
+2026-12-25T09:37:13.0660117Z app@pasar.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-25T09:37:13.0660124Z app@pasar.service: Failed with result 'exit-code'.
+2026-12-25T09:37:13.0660131Z app@pasar.service: Scheduled restart job, restart counter is at 1.
+2026-12-25T09:37:13.0660139Z Started app@pasar.service - App pasar (Shiplite).
+2026-12-25T09:37:13.0660146Z node:internal/modules/cjs/loader:1580
+2026-12-25T09:37:13.0660153Z   throw err;
+2026-12-25T09:37:13.0660161Z   ^
+2026-12-25T09:37:13.0660168Z Error: Cannot find module 'pg'
+2026-12-25T09:37:13.0660175Z Require stack:
+2026-12-25T09:37:13.0660183Z - /srv/apps/pasar/releases/20261225093707-0123456789ab/server.js
+2026-12-25T09:37:13.0660190Z     at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-12-25T09:37:13.0660197Z     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+2026-12-25T09:37:13.0660205Z     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+2026-12-25T09:37:13.0660212Z     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+2026-12-25T09:37:13.0660219Z     at Module._load (node:internal/modules/cjs/loader:1343:5)
+2026-12-25T09:37:13.0660227Z     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-12-25T09:37:13.0660234Z     at Module.require (node:internal/modules/cjs/loader:1686:12)
+2026-12-25T09:37:13.0660241Z     at require (node:internal/modules/helpers:157:16)
+2026-12-25T09:37:13.0660249Z     at Object.<anonymous> (/srv/apps/pasar/releases/20261225093707-0123456789ab/server.js:1:12)
+2026-12-25T09:37:13.0660256Z     at Module._compile (node:internal/modules/cjs/loader:1941:14) {
+2026-12-25T09:37:13.0660263Z   code: 'MODULE_NOT_FOUND',
+2026-12-25T09:37:13.0660270Z   requireStack: [ '/srv/apps/pasar/releases/20261225093707-0123456789ab/server.js' ]
+2026-12-25T09:37:13.0660278Z }
+2026-12-25T09:37:13.0660285Z Node.js v24.24.0
+2026-12-25T09:37:13.4570000Z [deploy] dikembalikan ke release 20261225093659-0123456789ab
+2026-12-25T09:37:13.4650000Z [deploy] ✗ app@pasar.service crash saat start
+2026-12-25T09:37:13.4760000Z ##[error]Process completed with exit code 1.
+2026-12-25T09:37:13.4760007Z ##[group]Run rm -f ~/.ssh/deploy_key
+2026-12-25T09:37:13.4760014Z [36;1mrm -f ~/.ssh/deploy_key[0m
+2026-12-25T09:37:13.4760021Z shell: /usr/bin/bash -e {0}
+2026-12-25T09:37:13.4760029Z ##[endgroup]

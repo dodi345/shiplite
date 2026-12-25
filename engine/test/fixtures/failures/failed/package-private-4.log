@@ -1,0 +1,43 @@
+# expect: {"rule":"package-private","values":{"package":"contoh-pribadi/inti","source":"registry"},"shows":"    - Root composer.json requires contoh-pribadi/inti, it could not be found in "}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --no-dev --optimize-autoloader --no-interaction
+2026-01-02T03:04:00.2600001Z No composer.lock file present. Updating dependencies to latest instead of installing from lock file. See https://getcomposer.org/install for more information.
+2026-01-02T03:04:00.2800001Z Loading composer repositories with package information
+2026-01-02T03:04:00.3000001Z Updating dependencies
+2026-01-02T03:04:00.3200001Z Your requirements could not be resolved to an installable set of packages.
+2026-01-02T03:04:00.3400001Z 
+2026-01-02T03:04:00.3600001Z   Problem 1
+2026-01-02T03:04:00.3800001Z     - Root composer.json requires contoh-pribadi/inti, it could not be found in any version, there may be a typo in the package name.
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z Potential causes:
+2026-01-02T03:04:00.4400001Z  - A typo in the package name
+2026-01-02T03:04:00.4600001Z  - The package is not available in a stable-enough version according to your minimum-stability setting
+2026-01-02T03:04:00.4800001Z    see <https://getcomposer.org/doc/04-schema.md#minimum-stability-root-only> for more details.
+2026-01-02T03:04:00.5000001Z  - It's a private package and you forgot to add a custom repository to find it
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z Read <https://getcomposer.org/doc/articles/troubleshooting.md> for further common problems.
+2026-01-02T03:04:00.5600001Z Running update with --no-dev does not mean require-dev is ignored, it just means the packages will not be installed. If dev requirements are blocking the update you have to resolve those problems.
+2026-01-02T03:04:00.5800001Z ##[error]Your requirements could not be resolved to an installable set of packages.
+2026-01-02T03:04:00.6000001Z 
+2026-01-02T03:04:00.6200001Z   Problem 1
+2026-01-02T03:04:00.6400001Z     - Root composer.json requires contoh-pribadi/inti, it could not be found in any version, there may be a typo in the package name.
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z Potential causes:
+2026-01-02T03:04:00.7000001Z  - A typo in the package name
+2026-01-02T03:04:00.7200001Z  - The package is not available in a stable-enough version according to your minimum-stability setting
+2026-01-02T03:04:00.7400001Z    see <https://getcomposer.org/doc/04-schema.md#minimum-stability-root-only> for more details.
+2026-01-02T03:04:00.7600001Z  - It's a private package and you forgot to add a custom repository to find it
+2026-01-02T03:04:00.7800001Z 
+2026-01-02T03:04:00.8000001Z Read <https://getcomposer.org/doc/articles/troubleshooting.md> for further common problems.
+2026-01-02T03:04:00.8200001Z ##[error]Process completed with exit code 2.

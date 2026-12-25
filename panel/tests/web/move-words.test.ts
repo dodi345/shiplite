@@ -107,12 +107,12 @@ describe("after the move", () => {
   const steps = (extra: Partial<MovePlan>) =>
     moveNextSteps(moveOutcome(plan(extra)), "kasir").map(({ to }) => to);
   it("always advises a new deployment key", () => {
-    expect(steps({})).toEqual(["/apps/kasir/settings"]);
+    expect(steps({})).toEqual(["/apps/kasir/settings#github"]);
   });
   it("leads to what came loose", () => {
     expect(
       steps({ repo: "unlinked", domains: [{ domain: "a.example.com", mode: "manual" }] }),
-    ).toEqual(["/connections/github", "/domains", "/apps/kasir/settings"]);
+    ).toEqual(["/connections/github", "/domains", "/apps/kasir/settings#github"]);
   });
   it("shows nothing for a visit that is not the end of a move", () => {
     for (const state of [null, undefined, {}, "x", { moved: true }, { moved: { repo: 1 } }])

@@ -1,0 +1,47 @@
+# expect: {"rule":"build-variable-missing","values":{"name":"DATABASE_URL","kind":"migration"},"shows":"error: Environment variable not found: DATABASE_URL."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx prisma migrate deploy
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 36 packages, and audited 37 packages in 8m
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 5 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 4 high severity vulnerabilities
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues, run:
+2026-01-02T03:04:00.4400001Z   npm audit fix
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z npm warn install-scripts 3 packages have install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.5200001Z npm warn install-scripts   @prisma/client@6.19.3 (postinstall: node scripts/postinstall.js)
+2026-01-02T03:04:00.5400001Z npm warn install-scripts   prisma@6.19.3 (preinstall: node scripts/preinstall-entry.js)
+2026-01-02T03:04:00.5600001Z npm warn install-scripts   @prisma/engines@6.19.3 (postinstall: node scripts/postinstall.js)
+2026-01-02T03:04:00.5800001Z npm warn install-scripts
+2026-01-02T03:04:00.6000001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.6200001Z Prisma schema loaded from prisma/schema.prisma
+2026-01-02T03:04:00.6400001Z Error: Prisma schema validation - (get-config wasm)
+2026-01-02T03:04:00.6600001Z Error code: P1012
+2026-01-02T03:04:00.6800001Z error: Environment variable not found: DATABASE_URL.
+2026-01-02T03:04:00.7000001Z   -->  prisma/schema.prisma:3
+2026-01-02T03:04:00.7200001Z    | 
+2026-01-02T03:04:00.7400001Z  2 |   provider = "postgresql"
+2026-01-02T03:04:00.7600001Z  3 |   url      = env("DATABASE_URL")
+2026-01-02T03:04:00.7800001Z    | 
+2026-01-02T03:04:00.8000001Z 
+2026-01-02T03:04:00.8200001Z Validation Error Count: 1
+2026-01-02T03:04:00.8400001Z [Context: getConfig]
+2026-01-02T03:04:00.8600001Z 
+2026-01-02T03:04:00.8800001Z Prisma CLI Version : 6.19.3
+2026-01-02T03:04:00.9000001Z ##[error]Process completed with exit code 1.

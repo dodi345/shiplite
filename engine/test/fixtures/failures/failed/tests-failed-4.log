@@ -1,0 +1,53 @@
+# expect: {"rule":"tests-failed","values":{"count":"1"},"shows":"FAIL src/harga.test.js"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx jest
+2026-01-02T03:04:00.2600001Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-01-02T03:04:00.2800001Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting support@example.com
+2026-01-02T03:04:00.3000001Z npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting support@example.com
+2026-01-02T03:04:00.3200001Z 
+2026-01-02T03:04:00.3400001Z added 366 packages, and audited 367 packages in 47s
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 76 packages are looking for funding
+2026-01-02T03:04:00.4000001Z   run `npm fund` for details
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z 10 moderate severity vulnerabilities
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z To address all issues, run:
+2026-01-02T03:04:00.5000001Z   npm audit fix --force
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5600001Z FAIL src/harga.test.js
+2026-01-02T03:04:00.5800001Z   ✕ menjumlah harga (6 ms)
+2026-01-02T03:04:00.6000001Z   ✓ ok (1 ms)
+2026-01-02T03:04:00.6200001Z 
+2026-01-02T03:04:00.6400001Z   ● menjumlah harga
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z     expect(received).toBe(expected) // Object.is equality
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z     Expected: 3
+2026-01-02T03:04:00.7400001Z     Received: 2
+2026-01-02T03:04:00.7600001Z 
+2026-01-02T03:04:00.7800001Z     [0m[31m[1m>[22m[39m[90m 1 |[39m test([32m"menjumlah harga"[39m[33m,[39m () [33m=>[39m { expect([35m1[39m [33m+[39m [35m1[39m)[33m.[39mtoBe([35m3[39m)[33m;[39m })[33m;[39m
+2026-01-02T03:04:00.8000001Z      [90m   |[39m                                               [31m[1m^[22m[39m
+2026-01-02T03:04:00.8200001Z      [90m 2 |[39m test([32m"ok"[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+2026-01-02T03:04:00.8400001Z      [90m 3 |[39m[0m
+2026-01-02T03:04:00.8600001Z 
+2026-01-02T03:04:00.8800001Z       at Object.toBe (src/harga.test.js:1:47)
+2026-01-02T03:04:00.9000001Z 
+2026-01-02T03:04:00.9200001Z Test Suites: 1 failed, 1 total
+2026-01-02T03:04:00.9400001Z Tests:       1 failed, 1 passed, 2 total
+2026-01-02T03:04:00.9600001Z Snapshots:   0 total
+2026-01-02T03:04:00.9800001Z Time:        0.57 s
+2026-01-02T03:04:01.0000001Z Ran all test suites.
+2026-01-02T03:04:01.0200001Z ##[error]Process completed with exit code 1.

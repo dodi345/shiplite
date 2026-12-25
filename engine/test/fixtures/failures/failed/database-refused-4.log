@@ -1,0 +1,12 @@
+# expect: {"rule":"database-refused","values":{"port":"","database":""},"shows":"[release] PHP Fatal error:  Uncaught PDOException: SQLSTATE[HY000] [2002] Connec"}
+# facts: {"port":4105,"error":"perintah release gagal (kode 255); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] resep: release 20261225093143-a1b2c3d00000 (php, tanpa domain)
+[release] $ php siapkan.php
+[release] PHP Fatal error:  Uncaught PDOException: SQLSTATE[HY000] [2002] Connection refused in /srv/apps/resep/releases/20261225093143-a1b2c3d00000/siapkan.php:1
+[release] Stack trace:
+[release] #0 /srv/apps/resep/releases/20261225093143-a1b2c3d00000/siapkan.php(1): PDO->__construct('mysql:host=127....', 'toko', Object(SensitiveParameterValue))
+[release] #1 {main}
+[release]   thrown in /srv/apps/resep/releases/20261225093143-a1b2c3d00000/siapkan.php on line 1
+[deploy] GAGAL: perintah release gagal (kode 255); versi lama tetap jalan
+perintah release gagal (kode 255); versi lama tetap jalan

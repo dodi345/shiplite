@@ -54,7 +54,7 @@ const HINT_INSTALL = "sudo shiplite panel-deploy";
 export const INSTALL = "curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash";
 const LOCKED =
   "! Semua pintu panel tertutup. Yang tersisa terowongan SSH: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
-const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite periksa, atau buka pintu IP: sudo shiplite panel-ip on";
+const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite check, atau buka pintu IP: sudo shiplite panel-ip on";
 const SSH_ONLY =
   "! IP publik tidak diketahui: panel hanya bisa dibuka lewat terowongan SSH (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
 /** Variabel .env panel dari Shiplite 0.1 (pintu sekarang dari doors.json). */

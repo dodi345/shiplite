@@ -1,0 +1,31 @@
+# expect: {"rule":"module-type","values":{"name":"require","file":"rakit.js","kind":"package"},"shows":"ReferenceError: require is not defined in ES module scope, you can use import in"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && node rakit.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z up to date, audited 1 package in 243ms
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z found 0 vulnerabilities
+2026-01-02T03:04:00.3400001Z file:///home/runner/work/toko/toko/rakit.js:1
+2026-01-02T03:04:00.3600001Z const fs = require("fs");
+2026-01-02T03:04:00.3800001Z            ^
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z ReferenceError: require is not defined in ES module scope, you can use import instead
+2026-01-02T03:04:00.4400001Z This file is being treated as an ES module because it has a '.js' file extension and '/home/runner/work/toko/toko/package.json' contains "type": "module". To treat it as a CommonJS script, rename it to use the '.cjs' file extension.
+2026-01-02T03:04:00.4600001Z     at file:///home/runner/work/toko/toko/rakit.js:1:12
+2026-01-02T03:04:00.4800001Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+2026-01-02T03:04:00.5000001Z     at async node:internal/modules/esm/loader:647:26
+2026-01-02T03:04:00.5200001Z     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z Node.js v24.24.0
+2026-01-02T03:04:00.5800001Z ##[error]Process completed with exit code 1.

@@ -35,6 +35,14 @@ wait_until() {
   done
 }
 
+# The tokens in the state of the fake GitHub (stdin) that open more than they may, one line of JSON each. A token is for one
+# repository. Only listing the repositories, and looking at the last builds (READ_BUILDS in engine/lib/build-watch.js), may
+# be for several, with exactly these permissions, and only for repositories of one space. Arguments: those repositories.
+tokens_too_wide() {
+  jq -c --args '.tokens[] | select(.repositoryIds == null or (.repositoryIds | length) != 1)
+    | select((.permissions | IN({metadata: "read"}, {actions: "read", contents: "read", metadata: "read"}) | not) or .repos - $ARGS.positional != [])' "$@"
+}
+
 # The address of the API is changed for the agent's unit, which only root can do. The package has no such setting.
 # With GITHUB_PEOPLE, GITHUB has to be $GITHUB_ROOT/<person> of the one who acts.
 start_github() {

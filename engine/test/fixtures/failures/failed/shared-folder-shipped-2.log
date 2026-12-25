@@ -1,0 +1,3 @@
+# expect: {"rule":"shared-folder-shipped","values":{"folder":"data","file":"data"},"shows":"\"data\" di paket bukan folder biasa, padahal itu folder shared (data)"}
+# facts: {"error":"\"data\" di paket bukan folder biasa, padahal itu folder shared (data)"}
+"data" di paket bukan folder biasa, padahal itu folder shared (data)

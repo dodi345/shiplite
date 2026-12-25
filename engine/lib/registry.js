@@ -24,7 +24,8 @@ import { must } from "./system.js";
  * @property {string} name
  * @property {ReleaseRef | null} current
  * @property {ReleaseRef | null} previous
- * @property {(ReleaseRef & { result: "ok" | "failed" | "rollback", error?: string })[]} history
+ * @property {(ReleaseRef & { result: "ok" | "failed" | "rollback", error?: string, doneAt?: string })[]} history at: when the
+ *   deployment began; doneAt: when it had worked
  * @property {unknown} [space] owner of the folder once the app is removed without its data (lib/spaces.js); readState
  *   leaves it out: app.json decides while the app is registered, and a copy here could be older than a move
  */
@@ -56,6 +57,9 @@ export function appPaths(paths, name) {
     env: path.join(dir, "shared", ".env"),
     state: path.join(dir, "state.json"),
     lock: path.join(dir, ".deploy.lock"),
+    /** Failed deployments and the last build on GitHub (lib/failures.js). A file of its own: older versions ignore it. */
+    failures: path.join(dir, "failures.json"),
+    failuresLock: path.join(dir, ".failures.lock"),
     site: path.join(paths.caddySites, `${name}.caddy`),
     dropInDir,
     dropIn: path.join(dropInDir, "10-deploy.conf"),
@@ -305,7 +309,7 @@ const RESULTS = new Set(["ok", "failed", "rollback"]);
 function releaseRef(raw) {
   if (["release", "sha", "at"].some((field) => typeof raw?.[field] !== "string")) return null;
   const ref = { ...raw };
-  for (const field of ["repository", "title", "error"]) if (typeof ref[field] !== "string") delete ref[field];
+  for (const field of ["repository", "title", "error", "doneAt"]) if (typeof ref[field] !== "string") delete ref[field];
   return ref;
 }
 
@@ -332,6 +336,20 @@ export function readState(app, name) {
   };
 }
 
+const HISTORY_KEEP = 20;
+
+/**
+ * The newest 20, and always the last time that the current and the previous release worked: many that failed must not push
+ * the version that runs out of the list.
+ * @param {AppState} state
+ */
+function keptHistory({ current, previous, history }) {
+  const worked = [current, previous].flatMap((ref) => history.findLast((entry) => entry.release === ref?.release && entry.result !== "failed") ?? []);
+  const kept = new Set(worked);
+  for (const entry of history.toReversed()) if (kept.size < HISTORY_KEEP) kept.add(entry);
+  return history.filter((entry) => kept.has(entry));
+}
+
 /**
  * Hanya root yang boleh membaca (600): riwayat dan judul commit satu app bukan urusan app lain.
  * @param {AppPaths} app
@@ -340,7 +358,7 @@ export function readState(app, name) {
 export function writeState(app, state) {
   const tmp = `${app.state}.tmp`;
   fs.rmSync(tmp, { force: true });
-  fs.writeFileSync(tmp, `${JSON.stringify({ ...state, history: state.history.slice(-20) }, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(tmp, `${JSON.stringify({ ...state, history: keptHistory(state) }, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, app.state);
 }
 

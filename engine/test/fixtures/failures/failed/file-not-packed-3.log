@@ -1,0 +1,33 @@
+# expect: {"rule":"file-not-packed","values":{"file":"kunci/firebase-adminsdk.json","kind":"secret"},"shows":"Error: ENOENT: no such file or directory, open '/srv/apps/toko/releases/20261225"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225111653-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+node:fs:625
+  return binding.open(
+                 ^
+Error: ENOENT: no such file or directory, open '/srv/apps/toko/releases/20261225111653-a1b2c3d00000/kunci/firebase-adminsdk.json'
+    at Object.openSync (node:fs:625:18)
+    at Object.readFileSync (node:fs:491:35)
+    at Object.<anonymous> (/srv/apps/toko/releases/20261225111653-a1b2c3d00000/server.js:3:18)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47 {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: '/srv/apps/toko/releases/20261225111653-a1b2c3d00000/kunci/firebase-adminsdk.json'
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

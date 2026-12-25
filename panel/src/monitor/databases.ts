@@ -75,7 +75,7 @@ type Message = {
 const down = (product: string): Message => ({
   title: `Layanan ${product} mati`,
   level: "critical",
-  server: `Database ${product} yang dibuat Shiplite tidak dapat dibuka. Periksa dengan: sudo shiplite periksa`,
+  server: `Database ${product} yang dibuat Shiplite tidak dapat dibuka. Periksa dengan: sudo shiplite check`,
   own: (what) => `Aplikasi tidak dapat membuka ${what}. Pengelola server juga diberi tahu.`,
 });
 const outOfMemory = (product: string): Message => ({

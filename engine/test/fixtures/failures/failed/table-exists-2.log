@@ -1,0 +1,35 @@
+# expect: {"rule":"table-exists","values":{"table":"pelanggan"},"shows":"[release] error: relation \"pelanggan\" already exists"}
+# facts: {"port":4101,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225112459-a1b2c3d00000 (node, tanpa domain)
+[release] $ node migrate.js
+[release] /srv/apps/toko/releases/20261225112459-a1b2c3d00000/node_modules/pg/lib/client.js:694
+[release]           Error.captureStackTrace(err)
+[release]                 ^
+[release] 
+[release] error: relation "pelanggan" already exists
+[release]     at /srv/apps/toko/releases/20261225112459-a1b2c3d00000/node_modules/pg/lib/client.js:694:17
+[release]     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[release]     at async /srv/apps/toko/releases/20261225112459-a1b2c3d00000/migrate.js:6:3 {
+[release]   length: 103,
+[release]   severity: 'ERROR',
+[release]   code: '42P07',
+[release]   detail: undefined,
+[release]   hint: undefined,
+[release]   position: undefined,
+[release]   internalPosition: undefined,
+[release]   internalQuery: undefined,
+[release]   where: undefined,
+[release]   schema: undefined,
+[release]   table: undefined,
+[release]   column: undefined,
+[release]   dataType: undefined,
+[release]   constraint: undefined,
+[release]   file: 'heap.c',
+[release]   line: '1454',
+[release]   routine: 'heap_create_with_catalog'
+[release] }
+[release] 
+[release] Node.js v24.24.0
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

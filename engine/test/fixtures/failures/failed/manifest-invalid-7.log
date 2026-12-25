@@ -1,0 +1,5 @@
+# expect: {"rule":"manifest-invalid","values":{"problem":"node: versi mayor Node, mis. \"24\""},"shows":"deploy.json tidak valid:"}
+# facts: {"error":"deploy.json tidak valid:\n  - node: versi mayor Node, mis. \"24\"\n  - start: [\"node\", \"<file>\", ...argumen]"}
+deploy.json tidak valid:
+  - node: versi mayor Node, mis. "24"
+  - start: ["node", "<file>", ...argumen]

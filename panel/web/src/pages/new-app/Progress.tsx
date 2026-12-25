@@ -3,16 +3,21 @@ import { Link } from "react-router";
 import {
   type AppDetail,
   type Deployment,
+  type Failure,
   getJobs,
   getProgress,
   type RepoRef,
   type SetupProgress,
 } from "../../api";
 import { followed } from "../../format";
+import { openFailure } from "../../lib/deployments";
 import type { DomainDns } from "../../lib/dns-words";
 import { githubBlocked, rateLimited } from "../../lib/github-problem";
 import { latestSetup, type Stage, stagesOf, waitedMs } from "../../lib/repo-setup";
 import { Card, Empty, Notice } from "../../ui/controls";
+import { Explanation } from "../../ui/explanation";
+import { isRunning } from "../app/status";
+import { useBuildWatch } from "../app/use-build-watch";
 import { useLive } from "../app/use-live";
 import { Outside } from "../connections/Guide";
 import { NewDomain, Success } from "./DeployStep";
@@ -66,6 +71,8 @@ export function Progress({
   const limited = rateLimited(progress.error);
   useEffect(() => setEvery(stopped ? null : limited ? LIMITED_MS : EVERY_MS), [stopped, limited]);
   const { data: jobs } = useLive(getJobs, null);
+  // The server looks at the log of a failed build when it is asked, so ask when the build ends.
+  const watched = useBuildWatch(running ? null : detail, false, progress.data?.run?.status);
 
   const { data } = progress;
   const { inspection, forget } = repository;
@@ -138,6 +145,14 @@ export function Progress({
   const mine =
     failed && (data?.run || !setup || Date.parse(failed.at) > Date.parse(setup.startedAt));
   const problem = progress.error ?? error;
+  // Of this build only: an older one may still be known.
+  const isLatest = ({ sha }: Failure) =>
+    data?.run
+      ? data.run.status === "failed" && !data.run.cancelled && data.run.commit === sha
+      : Boolean(mine);
+  const failure =
+    [watched?.failure, detail && openFailure(detail)].find((known) => known && isLatest(known)) ??
+    null;
   return (
     <>
       <Card
@@ -156,13 +171,15 @@ export function Progress({
               failure: mine ? failed : null,
               foreign: inspection?.warnings.some(({ code }) => code === "workflow-other") === true,
               late,
-            }).map((stage) => (
-              <StepRow key={stage.id} {...stage}>
-                {stage.next && (
-                  <Next stage={stage} app={app} repo={repo} progress={data} onSetup={forget} />
-                )}
-              </StepRow>
-            ))}
+            })
+              .map((stage) => (failure ? explainedBelow(stage) : stage))
+              .map((stage) => (
+                <StepRow key={stage.id} {...stage}>
+                  {stage.next && (
+                    <Next stage={stage} app={app} repo={repo} progress={data} onSetup={forget} />
+                  )}
+                </StepRow>
+              ))}
           </ul>
         ) : (
           problem === null && <p className="page-state">Memuat…</p>
@@ -175,11 +192,20 @@ export function Progress({
           </div>
         )}
       </Card>
+      {failure && detail && (
+        <Explanation failure={failure} app={detail} served={isRunning(detail)} />
+      )}
       {manual}
       <Leave app={app} />
     </>
   );
 }
+
+/** The card says why and what to do, so the step only says where it stopped. */
+const explainedBelow = (stage: Stage): Stage =>
+  stage.state === "failed" && stage.id !== "pull"
+    ? { ...stage, text: "Penyebab dan langkah perbaikannya ada di bawah ini.", next: undefined }
+    : stage;
 
 const Leave = ({ app }: { app: string }) => (
   <div className="acts new-end">

@@ -1,0 +1,34 @@
+# expect: {"rule":"npm-peer-conflict","values":{"package":"react-dom@18.3.1","peer":"react","version":"^18.3.1"},"shows":"npm error ERESOLVE unable to resolve dependency tree"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install react@19.0.0 react-dom@18.3.1
+2026-01-02T03:04:00.2600001Z npm error code ERESOLVE
+2026-01-02T03:04:00.2800001Z npm error ERESOLVE unable to resolve dependency tree
+2026-01-02T03:04:00.3000001Z npm error
+2026-01-02T03:04:00.3200001Z npm error While resolving: express@0.0.0
+2026-01-02T03:04:00.3400001Z npm error Found: react@19.0.0
+2026-01-02T03:04:00.3600001Z npm error node_modules/react
+2026-01-02T03:04:00.3800001Z npm error   react@"19.0.0" from the root project
+2026-01-02T03:04:00.4000001Z npm error
+2026-01-02T03:04:00.4200001Z npm error Could not resolve dependency:
+2026-01-02T03:04:00.4400001Z npm error peer react@"^18.3.1" from react-dom@18.3.1
+2026-01-02T03:04:00.4600001Z npm error node_modules/react-dom
+2026-01-02T03:04:00.4800001Z npm error   react-dom@"18.3.1" from the root project
+2026-01-02T03:04:00.5000001Z npm error
+2026-01-02T03:04:00.5200001Z npm error Fix the upstream dependency conflict, or retry this command with --force or --legacy-peer-deps to accept an incorrect (and potentially broken) dependency resolution.
+2026-01-02T03:04:00.5400001Z npm error
+2026-01-02T03:04:00.5600001Z npm error
+2026-01-02T03:04:00.5800001Z npm error For a full report see:
+2026-01-02T03:04:00.6000001Z npm error /home/runner/.npm/_logs/2026-12-25T08_41_37_839Z-eresolve-report.txt
+2026-01-02T03:04:00.6200001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:00.6400001Z ##[error]Process completed with exit code 1.

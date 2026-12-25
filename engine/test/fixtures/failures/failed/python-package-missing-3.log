@@ -1,0 +1,21 @@
+# expect: {"rule":"python-package-missing","values":{"package":"pywin32==306","versions":"no"},"shows":"ERROR: No matching distribution found for pywin32==306"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ python -m pip install --no-cache-dir --target vendor -r requirements.txt
+2026-01-02T03:04:00.2600001Z Collecting Flask==3.0.3 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.2800001Z   Downloading flask-3.0.3-py3-none-any.whl.metadata (3.2 kB)
+2026-01-02T03:04:00.3000001Z Collecting colorama==0.4.6 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.3200001Z   Downloading colorama-0.4.6-py2.py3-none-any.whl.metadata (17 kB)
+2026-01-02T03:04:00.3400001Z ERROR: Could not find a version that satisfies the requirement pywin32==306 (from versions: none)
+2026-01-02T03:04:00.3600001Z ERROR: No matching distribution found for pywin32==306
+2026-01-02T03:04:00.3800001Z ##[error]Process completed with exit code 1.

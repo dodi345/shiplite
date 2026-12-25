@@ -555,6 +555,129 @@ describe("an app or domain changes hands", () => {
     expect(texts.join()).not.toContain("rahasia toko");
   });
 
+  describe("explained failures", () => {
+    const failure = (id: string, minute: number, title: string, manager = false) => ({
+      failure: {
+        id,
+        at: new Date(START + minute * MINUTE).toISOString(),
+        sha: "abcdef1234",
+        title,
+        fix: "Jalankan ulang build-nya.",
+        known: true,
+        step: null,
+        action: { kind: "runtime", value: null, manager },
+      },
+    });
+    const kedai = (space: string, extra: object) => {
+      apps[2] = app("kedai", space, 4302, extra);
+    };
+
+    it("go to the channels of the app's space only", async () => {
+      apps = apps.map((each) => ({ ...each, failure: null }));
+      const monitor = makeMonitor();
+      await minutes(monitor, 1);
+      kedai(TOKO, failure("a", 1, "Tes gagal"));
+      await minutes(monitor, 2);
+      expect(sent).toEqual([["1", "🔴 Deployment kedai gagal (abcdef1)"]]);
+    });
+
+    it("from before a move are not told to the new owner, also when they are found later", async () => {
+      kedai(TOKO, { failure: null });
+      const monitor = makeMonitor();
+      await minutes(monitor, 5);
+      kedai(BLOG, failure("a", 3, "rahasia toko"));
+      await minutes(monitor, 1);
+      kedai(BLOG, failure("b", 4, "rahasia toko"));
+      await minutes(monitor, 1);
+      expect(sent).toEqual([]);
+      kedai(BLOG, failure("c", 7, "Tes gagal"));
+      await minutes(monitor, 1);
+      expect(sent).toEqual([["2", "🔴 Deployment kedai gagal (abcdef1)"]]);
+      expect(texts.join()).not.toContain("rahasia toko");
+    });
+
+    it("the same cause again after a move is told to the new owner, who does not know it yet", async () => {
+      kedai(TOKO, { failure: null });
+      const monitor = makeMonitor();
+      await minutes(monitor, 1);
+      kedai(TOKO, failure("a", 1, "Tes gagal"));
+      await minutes(monitor, 2);
+      kedai(BLOG, failure("a", 1, "Tes gagal"));
+      await minutes(monitor, 2);
+      expect(sent.splice(0)).toEqual([["1", "🔴 Deployment kedai gagal (abcdef1)"]]);
+      for (const minute of [6, 7]) {
+        kedai(BLOG, failure("a", minute, "Tes gagal"));
+        await minutes(monitor, 1);
+      }
+      expect(sent).toEqual([["2", "🔴 Deployment kedai gagal (abcdef1)"]]);
+    });
+
+    it("what only the manager of the server can do is said in the channel of a space", async () => {
+      apps = apps.map((each) => ({ ...each, failure: null }));
+      const monitor = makeMonitor();
+      await minutes(monitor, 1);
+      const told = async (extra: object, name = "kedai", space = TOKO) => {
+        texts = [];
+        apps = [app(name, space, 4302, { failure: null, ...extra })];
+        await minutes(monitor, 1);
+        return texts;
+      };
+      const only = "Langkah ini hanya dapat dilakukan oleh pengelola server.";
+      const [text] = await told(failure("a", 1, "Runtime belum ada", true));
+      expect(text).toContain(`belum ada. Jalankan ulang build-nya. ${only} Versi sebelumnya`);
+      const [other] = await told(failure("b", 2, "Tes gagal"));
+      expect(other).toContain("Tes gagal. Jalankan ulang build-nya. Versi sebelumnya");
+      // The members can do a part of it themselves, and the advice already names the manager.
+      const full = failure("d", 3, "Jatah disk penuh", true);
+      const fix = "Hapus data yang tidak dipakai lagi, atau minta pengelola server menambah jatah.";
+      const [quota] = await told({ failure: { ...full.failure, fix } });
+      expect(quota).toContain(`${fix} Versi sebelumnya`);
+      expect(quota).not.toContain(only);
+      // The channel of the server is the manager's.
+      const [own] = await told(failure("c", 3, "Runtime belum ada", true), "portal", "main");
+      expect(own).toContain("belum ada. Jalankan ulang build-nya. Versi sebelumnya");
+    });
+
+    it("from a time in which the space was frozen are old news", async () => {
+      kedai(TOKO, { failure: null });
+      const monitor = makeMonitor();
+      await minutes(monitor, 1);
+      const freeze = (frozen: boolean) => {
+        spaces = spaces.map((space) => (space.id === TOKO ? { ...space, frozen } : space));
+        store.syncSpaces(spaces.map((space) => ({ frozen: false, ...space })));
+      };
+      freeze(true);
+      await minutes(monitor, 5);
+      kedai(TOKO, failure("a", 5, "Tes gagal"));
+      await minutes(monitor, 4);
+      freeze(false);
+      kedai(TOKO, failure("a", 5, "Tes gagal"));
+      await minutes(monitor, 2);
+      expect(sent).toEqual([]);
+      // Also with the same cause as in that time.
+      kedai(TOKO, failure("a", 12, "Tes gagal"));
+      await minutes(monitor, 1);
+      expect(sentTo("1")).toEqual(["🔴 Deployment kedai gagal (abcdef1)"]);
+    });
+  });
+
+  it("the problems of builds on GitHub are logged with their space", async () => {
+    const problems = [
+      { space: TOKO, problem: "akses ditolak" },
+      { space: BLOG, problem: null },
+    ];
+    const agent = {
+      async call<T>({ op }: AgentRequest): Promise<T> {
+        if (op === "builds-watch") return problems as T;
+        if (op === "db-health") return { backups: [] } as T;
+        return (op === "list" ? structuredClone(apps) : []) as T;
+      },
+    };
+    await minutes(makeMonitor({ agent }), 7);
+    expect(logs).toEqual([`[monitor] build di GitHub, ruang ${TOKO}: akses ditolak`]);
+    expect(sent).toEqual([]);
+  });
+
   it("when the owners cannot be followed, nothing about apps is done in that round; the rest goes on", async () => {
     const heartbeat = vi.fn(async () => {});
     const monitor = makeMonitor({ heartbeat });

@@ -1,0 +1,45 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app api (binary), domain: api.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run if ! npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=bun "bun@$BUN_VERSION"; then
+2026-01-02T03:04:00.1000001Z [36;1mif ! npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=bun "bun@$BUN_VERSION"; then[0m
+2026-01-02T03:04:00.1200001Z [36;1m  if [ -n "$BUN_REQUIRED" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m    echo "::error::Bun $BUN_VERSION dari deploy.json tidak dapat disiapkan"[0m
+2026-01-02T03:04:00.1600001Z [36;1m    exit 1[0m
+2026-01-02T03:04:00.1800001Z [36;1m  fi[0m
+2026-01-02T03:04:00.2000001Z [36;1m  echo "::warning::Bun $BUN_VERSION tidak dapat disiapkan; build berjalan tanpanya"[0m
+2026-01-02T03:04:00.2200001Z [36;1mfi[0m
+2026-01-02T03:04:00.2400001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2600001Z env:
+2026-01-02T03:04:00.2800001Z   BUN_VERSION: 1.5
+2026-01-02T03:04:00.3000001Z   BUN_REQUIRED: 1
+2026-01-02T03:04:00.3200001Z ##[endgroup]
+2026-01-02T03:04:00.3400001Z 
+2026-01-02T03:04:00.3600001Z added 2 packages in 6s
+2026-01-02T03:04:00.3800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.4000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.4200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.4400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.4600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.4800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.5000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.5200001Z [36;1melse[0m
+2026-01-02T03:04:00.5400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.5600001Z [36;1mfi[0m
+2026-01-02T03:04:00.5800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.6000001Z ##[endgroup]
+2026-01-02T03:04:00.6200001Z $ bun install && bun build --compile src/index.ts --outfile server
+2026-01-02T03:04:00.6400001Z bun install v1.5.0 (9749a871a)
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z + @hono/cli@1.0.1
+2026-01-02T03:04:00.7000001Z + @types/bun@1.5.0
+2026-01-02T03:04:00.7200001Z + hono@5.0.5
+2026-01-02T03:04:00.7400001Z 
+2026-01-02T03:04:00.7600001Z 22 packages installed [124.00ms]
+2026-01-02T03:04:00.7800001Z   [27ms]  bundle  25 modules
+2026-01-02T03:04:00.8000001Z   [96ms] compile  server
+2026-01-02T03:04:00.8200001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.8400001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.8600001Z ##[endgroup]
+2026-01-02T03:04:00.8800001Z -rw-r--r-- 1 runner runner 77M Dec 25 09:03 /home/runner/work/_temp/release.tgz

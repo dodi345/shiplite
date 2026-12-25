@@ -1,0 +1,49 @@
+# expect: {"rule":"too-slow","values":{"port":"4102","seconds":"60"},"shows":"http://127.0.0.1:4102/ tidak menjawab dalam 60 detik"}
+# facts: {"port":4102,"oom":false,"exitCode":null,"ports":[],"error":"http://127.0.0.1:4102/ tidak menjawab dalam 60 detik"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225092440-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: http://127.0.0.1:4102/ tidak menjawab dalam 60 detik
+[deploy] log terakhir app@blog.service:
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 8, in <module>
+    print(settings())
+          ^^^^^^^^^^
+  File "/srv/apps/blog/releases/20261225092247-a1b2c3d00000/app.py", line 5, in settings
+    return {"database": environ["DATABASE_URL"]}
+                        ~~~~~~~^^^^^^^^^^^^^^^^
+  File "<frozen os>", line 686, in __getitem__
+KeyError: 'DATABASE_URL'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092254-a1b2c3d00000/app.py", line 2, in <module>
+    print(harga["B1"])
+          ~~~~~^^^^^^
+KeyError: 'B1'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092254-a1b2c3d00000/app.py", line 2, in <module>
+    print(harga["B1"])
+          ~~~~~^^^^^^
+KeyError: 'B1'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+Menghitung indeks pencarian
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4102/ tidak menjawab dalam 60 detik

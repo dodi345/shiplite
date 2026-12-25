@@ -1,0 +1,77 @@
+# expect: {"rule":"health-status","values":{"path":"/","status":"400"},"shows":"[25/Dec/2026 04:30:34] \"GET / HTTP/1.1\" 400 143"}
+# facts: {"port":4102,"oom":false,"exitCode":null,"ports":[4102],"error":"http://127.0.0.1:4102/ menjawab HTTP 400, bukan 200 sampai 399","healthStatus":400}
+# note: "the error sentence was adapted to what the server says now"
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225103031-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: http://127.0.0.1:4102/ menjawab HTTP 400, bukan 200 sampai 399
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Performing system checks...
+System check identified no issues (0 silenced).
+December 25, 2026 - 04:30:33
+Django version 6.1.4, using settings 'situs.settings'
+Starting WSGI development server at http://127.0.0.1:4102/
+Quit the server with CONTROL-C.
+WARNING: This is a development server. Do not use it in a production setting. Use a production WSGI or ASGI server instead.
+For more information on production servers see: https://docs.djangoproject.com/en/6.1/howto/deployment/
+[25/Dec/2026 04:30:34] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:35] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:36] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:37] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:38] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:39] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:40] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:41] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:42] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:43] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:44] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:45] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:46] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:47] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:48] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:49] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:50] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:51] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:52] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:53] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:54] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:55] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:56] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:57] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:58] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:30:59] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:00] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:01] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:02] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:03] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:04] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:05] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:06] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:07] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:08] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:09] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:10] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:11] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:12] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:13] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:14] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:15] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:16] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:17] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:18] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:19] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:20] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:21] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:22] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:24] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:25] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:26] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:27] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:28] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:29] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:30] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:31] "GET / HTTP/1.1" 400 143
+[25/Dec/2026 04:31:32] "GET / HTTP/1.1" 400 143
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4102/ menjawab HTTP 400, bukan 200 sampai 399

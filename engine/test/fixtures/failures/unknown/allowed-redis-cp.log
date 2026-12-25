@@ -1,0 +1,92 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npm run build && cp -r public .next/standalone/
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 30 packages, and audited 31 packages in 54s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 4 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 2 vulnerabilities (1 high, 1 critical)
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:00.4400001Z   npm audit fix --force
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z 
+2026-01-02T03:04:00.5200001Z > toko@1.0.0 build
+2026-01-02T03:04:00.5400001Z > next build
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z ⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+2026-01-02T03:04:00.6000001Z Attention: Next.js now collects completely anonymous telemetry regarding usage.
+2026-01-02T03:04:00.6200001Z This information is used to shape Next.js' roadmap and prioritize features.
+2026-01-02T03:04:00.6400001Z You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+2026-01-02T03:04:00.6600001Z https://nextjs.org/telemetry
+2026-01-02T03:04:00.6800001Z 
+2026-01-02T03:04:00.7000001Z   ▲ Next.js 14.2.35
+2026-01-02T03:04:00.7200001Z 
+2026-01-02T03:04:00.7400001Z    Creating an optimized production build ...
+2026-01-02T03:04:00.7600001Z  ✓ Compiled successfully
+2026-01-02T03:04:00.7800001Z    Linting and checking validity of types ...
+2026-01-02T03:04:00.8000001Z    Collecting page data ...
+2026-01-02T03:04:00.8200001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:00.8400001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:00.8600001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:00.8800001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:00.9000001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:00.9200001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:00.9400001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:00.9600001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:00.9800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.0000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.0200001Z    Generating static pages (0/4) ...
+2026-01-02T03:04:01.0400001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.0600001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.0800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.1000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.1200001Z    Generating static pages (1/4) 
+2026-01-02T03:04:01.1400001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.1600001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.1800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.2000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.2200001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.2400001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.2600001Z    Generating static pages (2/4) 
+2026-01-02T03:04:01.2800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.3000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.3200001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.3400001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.3600001Z    Generating static pages (3/4) 
+2026-01-02T03:04:01.3800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.4000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.4200001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.4400001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.4600001Z  ✓ Generating static pages (4/4)
+2026-01-02T03:04:01.4800001Z [ioredis] Unhandled error event: Error: connect ECONNREFUSED 127.0.0.1:6379
+2026-01-02T03:04:01.5000001Z     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16)
+2026-01-02T03:04:01.5200001Z    Finalizing page optimization ...
+2026-01-02T03:04:01.5400001Z    Collecting build traces ...
+2026-01-02T03:04:01.5600001Z 
+2026-01-02T03:04:01.5800001Z Route (app)                              Size     First Load JS
+2026-01-02T03:04:01.6000001Z ┌ ○ /                                    142 B          87.4 kB
+2026-01-02T03:04:01.6200001Z └ ○ /_not-found                          873 B          88.1 kB
+2026-01-02T03:04:01.6400001Z + First Load JS shared by all            87.2 kB
+2026-01-02T03:04:01.6600001Z   ├ chunks/117-e5476d4bdcce692a.js       31.7 kB
+2026-01-02T03:04:01.6800001Z   ├ chunks/fd9d1056-749e5812300142af.js  53.6 kB
+2026-01-02T03:04:01.7000001Z   └ other shared chunks (total)          1.84 kB
+2026-01-02T03:04:01.7200001Z 
+2026-01-02T03:04:01.7400001Z 
+2026-01-02T03:04:01.7600001Z ○  (Static)  prerendered as static content
+2026-01-02T03:04:01.7800001Z 
+2026-01-02T03:04:01.8000001Z cp: cannot stat 'public': No such file or directory
+2026-01-02T03:04:01.8200001Z ##[error]Process completed with exit code 1.

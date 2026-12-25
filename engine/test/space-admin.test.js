@@ -502,7 +502,7 @@ describe("moving an app", () => {
     const { job, fake } = await run(response.data.id, ill);
     assert.equal(job.status, "failed");
     assert.equal(job.error, HALFWAY);
-    assert.match(fake.logs.join("\n"), /\[job\] \S+ app-move toko: .*tidak menjawab/);
+    assert.match(fake.logs.join("\n"), /\[job\] \S+ app-move toko: .*menjawab HTTP 500/);
     assert.equal(ownerOf(env.paths, "toko"), sari);
     for (const id of [budi, sari]) assert.ok(fs.existsSync(path.join(env.paths.spacesState, id, "disk.json")), "both measured");
     // By the same people: the source still counts.

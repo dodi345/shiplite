@@ -1,0 +1,43 @@
+# expect: {"rule":"disk-full","values":{"where":"build"},"shows":"Error: ENOSPC: no space left on device, write"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && node aset.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z node:internal/fs/utils:349
+2026-01-02T03:04:00.4200001Z     throw err;
+2026-01-02T03:04:00.4400001Z     ^
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Error: ENOSPC: no space left on device, write
+2026-01-02T03:04:00.5000001Z     at Object.writeSync (node:fs:981:3)
+2026-01-02T03:04:00.5200001Z     at Object.writeFileSync (node:fs:2510:26)
+2026-01-02T03:04:00.5400001Z     at Object.<anonymous> (/dev/shm/toko/toko/aset.js:1:80)
+2026-01-02T03:04:00.5600001Z     at Module._compile (node:internal/modules/cjs/loader:1941:14)
+2026-01-02T03:04:00.5800001Z     at Object..js (node:internal/modules/cjs/loader:2072:10)
+2026-01-02T03:04:00.6000001Z     at Module.load (node:internal/modules/cjs/loader:1663:32)
+2026-01-02T03:04:00.6200001Z     at Module._load (node:internal/modules/cjs/loader:1453:12)
+2026-01-02T03:04:00.6400001Z     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-01-02T03:04:00.6600001Z     at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+2026-01-02T03:04:00.6800001Z     at node:internal/main/run_main_module:33:47 {
+2026-01-02T03:04:00.7000001Z   errno: -28,
+2026-01-02T03:04:00.7200001Z   syscall: 'write',
+2026-01-02T03:04:00.7400001Z   code: 'ENOSPC'
+2026-01-02T03:04:00.7600001Z }
+2026-01-02T03:04:00.7800001Z 
+2026-01-02T03:04:00.8000001Z Node.js v24.24.0
+2026-01-02T03:04:00.8200001Z ##[error]Process completed with exit code 1.

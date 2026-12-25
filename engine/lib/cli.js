@@ -18,6 +18,7 @@ import { modeSpaces, setDnsMode, storeDnsMode } from "./dns-modes.js";
 import { dnsStatusLines, isIpv4, originMoveLines, readDnsConfig, setupHint } from "./dns.js";
 import { checkEnvFile, envValue, envValueProblem, missingEnv, setEnvValue, unsetEnvValue } from "./envfile.js";
 import { RuntimeError } from "./errors.js";
+import { explain, openFailure } from "./failures.js";
 import { linkRepo } from "./github-setup.js";
 import { requireNotRemoving, runHere } from "./jobs.js";
 import { isService } from "./manifest.js";
@@ -27,6 +28,7 @@ import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel 
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { S3Error } from "./s3.js";
 import { planMove } from "./space-admin.js";
+import { withSafeLog } from "./safe-text.js";
 import { allowDomain, disallowDomain } from "./space-domains.js";
 import { checkSpaceWork } from "./space-freeze.js";
 import { measureDisk, readSpaceUsage, syncSpaceUnits, trySyncSpaceUnits } from "./space-units.js";
@@ -64,6 +66,8 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
   env <nama> [--keys]             ubah .env app di editor (--keys: tampilkan nama variabel saja)
   list [--json]                   semua app: status, domain, port, versi
   status <nama>                   detail satu app + health check
+  explain <nama>                  jelaskan mengapa deployment terakhir gagal dan apa yang perlu dilakukan
+                                  (hanya membaca; keluar 1 kalau ada masalah)
   logs <nama> [-f] [-n 100] [--worker <w>]
                                   log aplikasi (journald); --worker: log proses pendamping
   exec <nama> <perintah...>       jalankan perintah sebagai user app, dengan .env dan folder release-nya
@@ -141,7 +145,7 @@ Runtime app (Node di /opt/runtimes, PHP dan Python dari apt; versi yang didukung
   runtime ensure [--runtime <daftar>]
                                   pasang runtime di setup.json (+ daftar); dipakai install.sh
 
-  periksa                         periksa kesehatan server (hanya membaca; keluar 1 kalau ada masalah ✗)
+  check                           periksa kesehatan server (hanya membaca; keluar 1 kalau ada masalah ✗)
   version                         versi Shiplite yang terpasang
 `;
 
@@ -385,7 +389,7 @@ async function env(ctx, name, opts) {
  * @throws {DeployError} it changes a variable that a database sets
  */
 function refuseDatabaseVariables(paths, app, changes) {
-  // Without a space there is nothing to look in; `shiplite periksa` reports such an app.
+  // Without a space there is nothing to look in; `shiplite check` reports such an app.
   if (ownerOf(paths, app) === null) return;
   const own = inSpaceOf({ paths }, app).paths;
   refuseLocked(own, app, [...lockedVariables(own, app).keys()].filter(changes));
@@ -511,6 +515,61 @@ async function status(ctx, name) {
   }
 }
 
+/** Text of a log or of GitHub, which must not reach the terminal as commands. @param {string} text */
+const printable = (text) => text.replaceAll("\t", "  ").replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "");
+
+/**
+ * Why the last deployment failed.
+ * @param {CliContext} ctx
+ * @param {string | undefined} name
+ * @returns {number} exit code: 0 = there is nothing to explain
+ */
+function explainCommand({ paths, sys }, name) {
+  const appName = requireApp({ paths, sys }, name);
+  const failure = openFailure(paths, appName);
+  const { current, history } = readState(appPaths(paths, appName), appName);
+  const last = history.at(-1);
+  const time = (/** @type {string} */ at) => `${at.slice(0, 16).replace("T", " ")} UTC`;
+  const version = (/** @type {string} */ sha, /** @type {string | null | undefined} */ title) => `${sha.slice(0, 7)}${title ? ` (${title})` : ""}`;
+  /** @param {string[]} lines */
+  const print = (lines) => {
+    for (const line of [...lines, ...(current === null ? [] : ["Versi sebelumnya tetap berjalan."])]) sys.log(printable(line));
+    return 1;
+  };
+  // Older than 0.8, or it could not be written.
+  if (last?.result === "failed" && (failure === null || Date.parse(failure.at) < Date.parse(last.at)))
+    return print([
+      `✗ Deployment terakhir ${appName} gagal`,
+      `Versi ${version(last.sha, last.title)}, ${time(last.at)}`,
+      "",
+      "Yang terjadi:",
+      ...(last.error ?? "Tidak ada keterangan.").split("\n").map((line) => `  ${line}`),
+      "",
+      "Penyebabnya tidak tercatat, sehingga tidak ada langkah perbaikan atau bukti dari log.",
+    ]);
+  if (failure === null) {
+    sys.log(`Tidak ada masalah yang tercatat untuk ${appName}.`);
+    return 0;
+  }
+  const { title, text, fix, source, step, at, count, sha, commitTitle, evidence, run } = explain(failure);
+  const where = `di ${source === "github" ? "GitHub" : "server"}${step === null ? "" : ` pada langkah "${step}"`}`;
+  const times = count > 1 ? ` (sudah ${count} kali)` : "";
+  return print([
+    `✗ ${title}`,
+    `Deployment ${appName} gagal ${where}, ${time(at)}${times}`,
+    `Commit ${version(sha, commitTitle)}`,
+    "",
+    "Yang terjadi:",
+    `  ${text}`,
+    "",
+    "Yang perlu dilakukan:",
+    `  ${fix}`,
+    ...(evidence.length === 0 ? [] : ["", "Bukti dari log:", ...evidence.map((line) => `  ${line}`)]),
+    ...(run === null && current === null ? [] : [""]),
+    ...(run === null ? [] : [`Log lengkap: ${run.url}`]),
+  ]);
+}
+
 /**
  * @param {CliContext} ctx
  * @param {string | undefined} name
@@ -622,7 +681,7 @@ async function panelUrlCommand(ctx) {
   if (state.domain !== null) rows.push(["Domain", `https://${state.domain}`]);
   if (state.tunnel) {
     const host = await liveTunnelHost(ctx);
-    rows.push(["Tunnel", host === null ? "mati (cek: sudo shiplite periksa)" : `https://${host}`]);
+    rows.push(["Tunnel", host === null ? "mati (cek: sudo shiplite check)" : `https://${host}`]);
   }
   if (state.ipOpen) rows.push(["IP", `https://${state.ip ?? "<ip-server>"}`]);
   if (rows.length === 0) ctx.sys.log("Tidak ada pintu panel yang terbuka.");
@@ -640,13 +699,13 @@ async function panelMotd(ctx) {
     if (state === null) return;
     if (state.tunnel) {
       const host = await liveTunnelHost(ctx);
-      ctx.sys.log(host === null ? "! Tunnel panel mati. Cek: sudo shiplite periksa" : `Panel: https://${host}`);
+      ctx.sys.log(host === null ? "! Tunnel panel mati. Cek: sudo shiplite check" : `Panel: https://${host}`);
       return;
     }
     const address = state.domain ?? (state.ipOpen ? state.ip : null);
     if (address !== null) ctx.sys.log(`Panel: https://${address}`);
   } catch {
-    // Pesan error di setiap login SSH tidak berguna; `shiplite periksa` yang menjelaskannya.
+    // Pesan error di setiap login SSH tidak berguna; `shiplite check` yang menjelaskannya.
   }
 }
 
@@ -666,7 +725,7 @@ async function panelTunnelCommand(ctx, open) {
   }
   const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
   if (host === null) {
-    ctx.sys.log("! Tunnel belum tersambung. Cek: sudo shiplite periksa");
+    ctx.sys.log("! Tunnel belum tersambung. Cek: sudo shiplite check");
   } else {
     ctx.sys.log(`Pintu tunnel panel terbuka: https://${host}`);
     ctx.sys.log(NEW_ADDRESS_HINT);
@@ -687,7 +746,7 @@ async function panelSetupCodeCommand(ctx) {
   if (state.tunnel) {
     const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
     const code = panelSetupCode(ctx, ["first"]);
-    ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Cek: sudo shiplite periksa" : `Panel      https://${host}`);
+    ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Cek: sudo shiplite check" : `Panel      https://${host}`);
     ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
     if (host !== null) ctx.sys.log(NEW_ADDRESS_HINT);
     ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
@@ -713,7 +772,7 @@ async function panelSetupCodeCommand(ctx) {
   } else {
     ctx.sys.log(`Kode setup: ${code} (berlaku 60 menit)`);
     if (state.ipOpen) {
-      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip} (sertifikat belum terbit). Cek: sudo shiplite periksa`);
+      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip} (sertifikat belum terbit). Cek: sudo shiplite check`);
       ctx.sys.log("  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600");
     }
   }
@@ -1356,10 +1415,12 @@ async function askLine() {
 
 /**
  * @param {string[]} argv tanpa "node app"
- * @param {CliContext} ctx
+ * @param {CliContext} given
  * @returns {Promise<number>} kode keluar
  */
-export async function main(argv, ctx) {
+export async function main(argv, given) {
+  // Errors, titles, names and logs of an app come from its package: none of them is a command for this terminal.
+  const ctx = { ...given, sys: withSafeLog(given.sys) };
   const [command, ...rest] = argv;
   const flags = new Set(rest.filter((a) => a.startsWith("-")));
   const valueFlags = ["-n", "--key-file", "--public-key", "--ip", "--worker", "--runtime", "--domain", "--access-team", "--access-aud", "--space", "--ram", "--disk", "--region"];
@@ -1386,6 +1447,8 @@ export async function main(argv, ctx) {
       case "status":
         await status(ctx, name);
         return 0;
+      case "explain":
+        return explainCommand(ctx, name);
       case "logs": {
         const appName = requireApp(ctx, name);
         const lines = rest[rest.indexOf("-n") + 1];
@@ -1554,7 +1617,8 @@ export async function main(argv, ctx) {
         await restoreAndStart({ paths: ctx.paths, sys: ctx.sys, s3: ctx.s3 }, appName, which, key, { withEnv: flags.has("--with-env") });
         return 0;
       }
-      case "periksa": {
+      case "periksa": // its name until 0.7
+      case "check": {
         const checks = await runChecks(ctx);
         ctx.sys.log(formatChecks(checks));
         return checks.some((c) => c.status === "fail") ? 1 : 0;

@@ -1,0 +1,50 @@
+# expect: {"rule":"health-status","values":{"path":"/","status":"500"},"shows":"http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399"}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[4101],"error":"http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399","healthStatus":500}
+# note: "the error sentence was adapted to what the server says now"
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092645-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@toko.service:
+app@toko.service: Scheduled restart job, restart counter is at 1.
+Started app@toko.service - App toko (Shiplite).
+/srv/apps/toko/releases/20261225092302-a1b2c3d00000/server.js:1
+if (!process.env.STRIPE_KEY) throw new Error("STRIPE_KEY is required");
+                             ^
+Error: STRIPE_KEY is required
+    at Object.<anonymous> (/srv/apps/toko/releases/20261225092302-a1b2c3d00000/server.js:1:36)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[warn] error log is not configured, failed requests are not kept
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Menunggu antrean pesan
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[deploy] dikembalikan ke release 20261225092330-a1b2c3d00000
+http://127.0.0.1:4101/ menjawab HTTP 500, bukan 200 sampai 399

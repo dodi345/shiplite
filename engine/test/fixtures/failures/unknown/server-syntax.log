@@ -1,0 +1,48 @@
+# facts: {"port":4104,"oom":false,"exitCode":null,"ports":[],"error":"app@jam.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] jam: release 20261225092945-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@jam.service
+[deploy] GAGAL: app@jam.service crash saat start
+[deploy] log terakhir app@jam.service:
+const harga = {}; console.log(harga.a.b);
+                                      ^
+TypeError: Cannot read properties of undefined (reading 'b')
+    at Object.<anonymous> (/srv/apps/jam/releases/20261225092839-a1b2c3d00000/server.js:1:39)
+    at Module._compile (node:internal/modules/cjs/loader:1941:14)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+Node.js v24.24.0
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Main process exited, code=exited, status=1/FAILURE
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@jam.service - App jam (Shiplite).
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Deactivated successfully.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Started app@jam.service - App jam (Shiplite).
+/srv/apps/jam/releases/20261225092945-a1b2c3d00000/server.js:1
+let a = ;
+        ^
+SyntaxError: Unexpected token ';'
+    at wrapSafe (node:internal/modules/cjs/loader:1873:18)
+    at Module._compile (node:internal/modules/cjs/loader:1915:20)
+    at Object..js (node:internal/modules/cjs/loader:2072:10)
+    at Module.load (node:internal/modules/cjs/loader:1663:32)
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+Node.js v24.24.0
+app@jam.service: Main process exited, code=exited, status=1/FAILURE
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Scheduled restart job, restart counter is at 1.
+Started app@jam.service - App jam (Shiplite).
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@jam.service crash saat start

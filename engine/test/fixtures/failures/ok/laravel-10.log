@@ -1,0 +1,158 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app toko (php), domain: toko.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ composer install --no-dev --optimize-autoloader --no-interaction && npm ci && npm run build
+2026-01-02T03:04:00.3400001Z Installing dependencies from lock file
+2026-01-02T03:04:00.3600001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3800001Z Package operations: 72 installs, 0 updates, 0 removals
+2026-01-02T03:04:00.4000001Z   - Downloading symfony/http-foundation (v6.4.53)
+2026-01-02T03:04:00.4200001Z   - Downloading symfony/console (v6.4.51)
+2026-01-02T03:04:00.4400001Z   - Downloading symfony/var-dumper (v6.4.51)
+2026-01-02T03:04:00.4600001Z   - Downloading symfony/uid (v6.4.48)
+2026-01-02T03:04:00.4800001Z   - Downloading symfony/routing (v6.4.53)
+2026-01-02T03:04:00.5000001Z   - Downloading symfony/process (v6.4.49)
+2026-01-02T03:04:00.5200001Z   - Downloading symfony/mime (v6.4.53)
+2026-01-02T03:04:00.5400001Z   - Downloading symfony/mailer (v6.4.53)
+2026-01-02T03:04:00.5600001Z   - Downloading symfony/error-handler (v6.4.53)
+2026-01-02T03:04:00.5800001Z   - Downloading symfony/http-kernel (v6.4.53)
+2026-01-02T03:04:00.6000001Z   - Downloading symfony/finder (v6.4.51)
+2026-01-02T03:04:00.6200001Z   - Downloading brick/math (0.12.3)
+2026-01-02T03:04:00.6400001Z   - Downloading nunomaduro/termwind (v1.17.0)
+2026-01-02T03:04:00.6600001Z   - Downloading symfony/translation (v6.4.51)
+2026-01-02T03:04:00.6800001Z   - Downloading carbonphp/carbon-doctrine-types (2.1.1)
+2026-01-02T03:04:00.7000001Z   - Downloading nesbot/carbon (2.73.0)
+2026-01-02T03:04:00.7200001Z   - Downloading laravel/serializable-closure (v1.3.7)
+2026-01-02T03:04:00.7400001Z   - Downloading laravel/prompts (v0.1.25)
+2026-01-02T03:04:00.7600001Z   - Downloading laravel/framework (v10.50.5)
+2026-01-02T03:04:00.7800001Z   - Downloading laravel/sanctum (v3.3.3)
+2026-01-02T03:04:00.8000001Z   - Installing doctrine/inflector (2.1.1): Extracting archive
+2026-01-02T03:04:00.8200001Z   - Installing doctrine/lexer (3.0.3): Extracting archive
+2026-01-02T03:04:00.8400001Z   - Installing dragonmantank/cron-expression (v3.6.1): Extracting archive
+2026-01-02T03:04:00.8600001Z   - Installing symfony/polyfill-php83 (v1.44.1): Extracting archive
+2026-01-02T03:04:00.8800001Z   - Installing symfony/polyfill-mbstring (v1.44.1): Extracting archive
+2026-01-02T03:04:00.9000001Z   - Installing symfony/deprecation-contracts (v3.8.1): Extracting archive
+2026-01-02T03:04:00.9200001Z   - Installing symfony/http-foundation (v6.4.53): Extracting archive
+2026-01-02T03:04:00.9400001Z   - Installing fruitcake/php-cors (v1.4.0): Extracting archive
+2026-01-02T03:04:00.9600001Z   - Installing symfony/polyfill-php80 (v1.43.0): Extracting archive
+2026-01-02T03:04:00.9800001Z   - Installing psr/http-message (2.0): Extracting archive
+2026-01-02T03:04:01.0000001Z   - Installing psr/http-client (1.0.3): Extracting archive
+2026-01-02T03:04:01.0200001Z   - Installing ralouphie/getallheaders (3.0.3): Extracting archive
+2026-01-02T03:04:01.0400001Z   - Installing psr/http-factory (1.1.0): Extracting archive
+2026-01-02T03:04:01.0600001Z   - Installing guzzlehttp/psr7 (2.13.8): Extracting archive
+2026-01-02T03:04:01.0800001Z   - Installing guzzlehttp/promises (2.6.2): Extracting archive
+2026-01-02T03:04:01.1000001Z   - Installing guzzlehttp/guzzle (7.19.1): Extracting archive
+2026-01-02T03:04:01.1200001Z   - Installing guzzlehttp/uri-template (v1.0.11): Extracting archive
+2026-01-02T03:04:01.1400001Z   - Installing symfony/polyfill-intl-normalizer (v1.43.0): Extracting archive
+2026-01-02T03:04:01.1600001Z   - Installing symfony/polyfill-intl-grapheme (v1.44.1): Extracting archive
+2026-01-02T03:04:01.1800001Z   - Installing symfony/polyfill-ctype (v1.37.0): Extracting archive
+2026-01-02T03:04:01.2000001Z   - Installing symfony/string (v7.4.27): Extracting archive
+2026-01-02T03:04:01.2200001Z   - Installing psr/container (2.0.2): Extracting archive
+2026-01-02T03:04:01.2400001Z   - Installing symfony/service-contracts (v3.8.1): Extracting archive
+2026-01-02T03:04:01.2600001Z   - Installing symfony/console (v6.4.51): Extracting archive
+2026-01-02T03:04:01.2800001Z   - Installing voku/portable-ascii (2.1.1): Extracting archive
+2026-01-02T03:04:01.3000001Z   - Installing phpoption/phpoption (1.10.0): Extracting archive
+2026-01-02T03:04:01.3200001Z   - Installing graham-campbell/result-type (v1.2.0): Extracting archive
+2026-01-02T03:04:01.3400001Z   - Installing vlucas/phpdotenv (v5.8.1): Extracting archive
+2026-01-02T03:04:01.3600001Z   - Installing symfony/css-selector (v7.4.26): Extracting archive
+2026-01-02T03:04:01.3800001Z   - Installing tijsverkoyen/css-to-inline-styles (v2.4.0): Extracting archive
+2026-01-02T03:04:01.4000001Z   - Installing symfony/var-dumper (v6.4.51): Extracting archive
+2026-01-02T03:04:01.4200001Z   - Installing symfony/polyfill-uuid (v1.43.0): Extracting archive
+2026-01-02T03:04:01.4400001Z   - Installing symfony/uid (v6.4.48): Extracting archive
+2026-01-02T03:04:01.4600001Z   - Installing symfony/routing (v6.4.53): Extracting archive
+2026-01-02T03:04:01.4800001Z   - Installing symfony/process (v6.4.49): Extracting archive
+2026-01-02T03:04:01.5000001Z   - Installing symfony/polyfill-intl-idn (v1.43.0): Extracting archive
+2026-01-02T03:04:01.5200001Z   - Installing symfony/mime (v6.4.53): Extracting archive
+2026-01-02T03:04:01.5400001Z   - Installing psr/event-dispatcher (1.0.0): Extracting archive
+2026-01-02T03:04:01.5600001Z   - Installing symfony/event-dispatcher-contracts (v3.8.1): Extracting archive
+2026-01-02T03:04:01.5800001Z   - Installing symfony/event-dispatcher (v7.4.17): Extracting archive
+2026-01-02T03:04:01.6000001Z   - Installing psr/log (3.0.2): Extracting archive
+2026-01-02T03:04:01.6200001Z   - Installing egulias/email-validator (4.0.5): Extracting archive
+2026-01-02T03:04:01.6400001Z   - Installing symfony/mailer (v6.4.53): Extracting archive
+2026-01-02T03:04:01.6600001Z   - Installing symfony/error-handler (v6.4.53): Extracting archive
+2026-01-02T03:04:01.6800001Z   - Installing symfony/http-kernel (v6.4.53): Extracting archive
+2026-01-02T03:04:01.7000001Z   - Installing symfony/finder (v6.4.51): Extracting archive
+2026-01-02T03:04:01.7200001Z   - Installing ramsey/collection (2.1.1): Extracting archive
+2026-01-02T03:04:01.7400001Z   - Installing brick/math (0.12.3): Extracting archive
+2026-01-02T03:04:01.7600001Z   - Installing ramsey/uuid (4.10.0): Extracting archive
+2026-01-02T03:04:01.7800001Z   - Installing psr/simple-cache (3.0.0): Extracting archive
+2026-01-02T03:04:01.8000001Z   - Installing nunomaduro/termwind (v1.17.0): Extracting archive
+2026-01-02T03:04:01.8200001Z   - Installing symfony/translation-contracts (v3.8.1): Extracting archive
+2026-01-02T03:04:01.8400001Z   - Installing symfony/translation (v6.4.51): Extracting archive
+2026-01-02T03:04:01.8600001Z   - Installing psr/clock (1.0.0): Extracting archive
+2026-01-02T03:04:01.8800001Z   - Installing carbonphp/carbon-doctrine-types (2.1.1): Extracting archive
+2026-01-02T03:04:01.9000001Z   - Installing nesbot/carbon (2.73.0): Extracting archive
+2026-01-02T03:04:01.9200001Z   - Installing monolog/monolog (3.14.0): Extracting archive
+2026-01-02T03:04:01.9400001Z   - Installing league/mime-type-detection (1.17.0): Extracting archive
+2026-01-02T03:04:01.9600001Z   - Installing league/flysystem (3.36.0): Extracting archive
+2026-01-02T03:04:01.9800001Z   - Installing league/flysystem-local (3.35.3): Extracting archive
+2026-01-02T03:04:02.0000001Z   - Installing nette/utils (v4.1.6): Extracting archive
+2026-01-02T03:04:02.0200001Z   - Installing nette/schema (v1.4.0): Extracting archive
+2026-01-02T03:04:02.0400001Z   - Installing dflydev/dot-access-data (v3.0.3): Extracting archive
+2026-01-02T03:04:02.0600001Z   - Installing league/config (v1.2.0): Extracting archive
+2026-01-02T03:04:02.0800001Z   - Installing league/commonmark (2.11.1): Extracting archive
+2026-01-02T03:04:02.1000001Z   - Installing laravel/serializable-closure (v1.3.7): Extracting archive
+2026-01-02T03:04:02.1200001Z   - Installing laravel/prompts (v0.1.25): Extracting archive
+2026-01-02T03:04:02.1400001Z   - Installing laravel/framework (v10.50.5): Extracting archive
+2026-01-02T03:04:02.1600001Z   - Installing laravel/sanctum (v3.3.3): Extracting archive
+2026-01-02T03:04:02.1800001Z   - Installing nikic/php-parser (v5.10.0): Extracting archive
+2026-01-02T03:04:02.2000001Z   - Installing psy/psysh (v0.12.24): Extracting archive
+2026-01-02T03:04:02.2200001Z   - Installing laravel/tinker (v2.11.1): Extracting archive
+2026-01-02T03:04:02.2400001Z Generating optimized autoload files
+2026-01-02T03:04:02.2600001Z > Illuminate\Foundation\ComposerScripts::postAutoloadDump
+2026-01-02T03:04:02.2800001Z > @php artisan package:discover --ansi
+2026-01-02T03:04:02.3000001Z 
+2026-01-02T03:04:02.3200001Z   [37;44m INFO [39;49m Discovering packages.  
+2026-01-02T03:04:02.3400001Z 
+2026-01-02T03:04:02.3600001Z   laravel/sanctum [90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m [32;1mDONE[39;22m
+2026-01-02T03:04:02.3800001Z   laravel/tinker [90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m [32;1mDONE[39;22m
+2026-01-02T03:04:02.4000001Z   nesbot/carbon [90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m [32;1mDONE[39;22m
+2026-01-02T03:04:02.4200001Z   nunomaduro/termwind [90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m[90m.[39m [32;1mDONE[39;22m
+2026-01-02T03:04:02.4400001Z 
+2026-01-02T03:04:02.4600001Z 48 packages you are using are looking for funding.
+2026-01-02T03:04:02.4800001Z Use the `composer fund` command to find out more!
+2026-01-02T03:04:02.5000001Z 
+2026-01-02T03:04:02.5200001Z added 39 packages, and audited 40 packages in 3s
+2026-01-02T03:04:02.5400001Z 
+2026-01-02T03:04:02.5600001Z 10 packages are looking for funding
+2026-01-02T03:04:02.5800001Z   run `npm fund` for details
+2026-01-02T03:04:02.6000001Z 
+2026-01-02T03:04:02.6200001Z 2 vulnerabilities (1 moderate, 1 critical)
+2026-01-02T03:04:02.6400001Z 
+2026-01-02T03:04:02.6600001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:02.6800001Z   npm audit fix --force
+2026-01-02T03:04:02.7000001Z 
+2026-01-02T03:04:02.7200001Z Run `npm audit` for details.
+2026-01-02T03:04:02.7400001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:02.7600001Z npm warn install-scripts   esbuild@0.21.5 (postinstall: node install.js)
+2026-01-02T03:04:02.7800001Z npm warn install-scripts
+2026-01-02T03:04:02.8000001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:02.8200001Z 
+2026-01-02T03:04:02.8400001Z > build
+2026-01-02T03:04:02.8600001Z > vite build
+2026-01-02T03:04:02.8800001Z 
+2026-01-02T03:04:02.9000001Z [36mvite v5.4.21 [32mbuilding for production...[36m[39m
+2026-01-02T03:04:02.9200001Z transforming...
+2026-01-02T03:04:02.9400001Z [32m✓[39m 62 modules transformed.
+2026-01-02T03:04:02.9600001Z rendering chunks...
+2026-01-02T03:04:02.9800001Z computing gzip size...
+2026-01-02T03:04:03.0000001Z [2mpublic/build/[22m[32mmanifest.json           [39m[1m[2m 0.29 kB[22m[1m[22m[2m │ gzip:  0.15 kB[22m
+2026-01-02T03:04:03.0200001Z [2mpublic/build/[22m[2massets/[22m[36mapp-l0sNRNKZ.js  [39m[1m[2m 0.00 kB[22m[1m[22m[2m │ gzip:  0.02 kB[22m
+2026-01-02T03:04:03.0400001Z [2mpublic/build/[22m[2massets/[22m[36mapp-B9IIbDAe.js  [39m[1m[2m64.62 kB[22m[1m[22m[2m │ gzip: 23.90 kB[22m
+2026-01-02T03:04:03.0600001Z [32m✓ built in 1.68s[39m
+2026-01-02T03:04:03.0800001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:03.1000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:03.1200001Z ##[endgroup]
+2026-01-02T03:04:03.1400001Z -rw-r--r-- 1 runner runner 4.2M Dec 25 09:01 /home/runner/work/_temp/release.tgz

@@ -11,7 +11,7 @@ Panel untuk app di Shiplite (engine: [../engine/README.md](../engine/README.md))
 - **Domain, Cadangan, dan Runtime:** padanan `dns-*`, `backup-*`, dan `runtime` di terminal.
 - **Aktivitas:** peringatan, proses beserta log-nya, dan audit semua login dan aksi.
 - **Kondisi server dan riwayat 7 hari** (dicatat tiap menit): grafik CPU, RAM, swap, disk, RAM tiap app, waktu respons
-  health check, dan uptime per app, serta hasil `shiplite periksa`.
+  health check, dan uptime per app, serta hasil `shiplite check`.
 - **Peringatan** ke Discord (opsional; Telegram juga bisa) + halaman Peringatan: app mati, crash, deploy gagal/rollback, RAM/disk
   hampir habis, sertifikat HTTPS hampir habis atau bermasalah, agent tidak bisa dihubungi. Ringkasan harian.
 - **Heartbeat** ke Healthchecks.io (opsional): kalau seluruh VM mati, Healthchecks.io yang memberi tahu.
@@ -95,7 +95,8 @@ Monitor jalan di proses panel yang sama, tiap menit:
 |---|---|---|
 | App tidak sehat | health check gagal / systemd bukan `active` 3 menit berturut-turut (statis: lewat Caddy) | kritis |
 | App crash | jumlah restart otomatis systemd bertambah | peringatan |
-| Deploy gagal / rollback | hasil deploy terakhir | kritis / peringatan |
+| Deploy gagal | kegagalan baru yang dicatat engine, di server atau di GitHub (dilihat tiap 5 menit), dengan penyebab dan langkah perbaikannya; penyebab yang sama berulang dikirim sekali. Tanpa catatan itu: hasil deploy terakhir | kritis |
+| Rollback | hasil deploy terakhir | peringatan |
 | RAM hampir habis | tersedia < 10% selama 5 menit (pulih ≥ 15%) | peringatan |
 | Disk hampir penuh | terpakai ≥ 85% (≥ 95% kritis; pulih < 80%) | peringatan |
 | Sertifikat | dicek tiap 12 jam di Caddy lokal: < 14 hari (< 7 kritis) atau error (belum ada sertifikat: setelah 10 menit); yang bermasalah dicek lagi tiap 5 menit | peringatan / kritis |

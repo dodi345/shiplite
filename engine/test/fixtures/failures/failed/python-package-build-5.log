@@ -1,0 +1,85 @@
+# expect: {"rule":"python-package-build","values":{"package":"pyodbc"},"shows":"      src/pyodbc.h:45:10: fatal error: Python.h: No such file or directory"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pip install --target vendor -r requirements.txt
+2026-01-02T03:04:00.2600001Z Collecting blinker==1.9.0 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.2800001Z   Using cached blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+2026-01-02T03:04:00.3000001Z Collecting click==8.5.1 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.3200001Z   Using cached click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+2026-01-02T03:04:00.3400001Z Collecting Flask==3.1.3 (from -r requirements.txt (line 3))
+2026-01-02T03:04:00.3600001Z   Using cached flask-3.1.3-py3-none-any.whl.metadata (3.2 kB)
+2026-01-02T03:04:00.3800001Z Collecting itsdangerous==2.2.0 (from -r requirements.txt (line 4))
+2026-01-02T03:04:00.4000001Z   Using cached itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+2026-01-02T03:04:00.4200001Z Collecting Jinja2==3.1.6 (from -r requirements.txt (line 5))
+2026-01-02T03:04:00.4400001Z   Using cached jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+2026-01-02T03:04:00.4600001Z Collecting MarkupSafe==3.0.4 (from -r requirements.txt (line 6))
+2026-01-02T03:04:00.4800001Z   Using cached markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+2026-01-02T03:04:00.5000001Z Collecting Werkzeug==3.1.9 (from -r requirements.txt (line 7))
+2026-01-02T03:04:00.5200001Z   Using cached werkzeug-3.1.9-py3-none-any.whl.metadata (4.1 kB)
+2026-01-02T03:04:00.5400001Z Collecting pyodbc==4.0.30 (from -r requirements.txt (line 8))
+2026-01-02T03:04:00.5600001Z   Downloading pyodbc-4.0.30.tar.gz (266 kB)
+2026-01-02T03:04:00.5800001Z      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 266.3/266.3 kB 1.0 MB/s eta 0:00:00
+2026-01-02T03:04:00.6000001Z   Preparing metadata (setup.py): started
+2026-01-02T03:04:00.6200001Z   Preparing metadata (setup.py): finished with status 'done'
+2026-01-02T03:04:00.6400001Z Using cached blinker-1.9.0-py3-none-any.whl (8.5 kB)
+2026-01-02T03:04:00.6600001Z Using cached click-8.5.1-py3-none-any.whl (126 kB)
+2026-01-02T03:04:00.6800001Z Using cached flask-3.1.3-py3-none-any.whl (103 kB)
+2026-01-02T03:04:00.7000001Z Using cached itsdangerous-2.2.0-py3-none-any.whl (16 kB)
+2026-01-02T03:04:00.7200001Z Using cached jinja2-3.1.6-py3-none-any.whl (134 kB)
+2026-01-02T03:04:00.7400001Z Using cached markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (22 kB)
+2026-01-02T03:04:00.7600001Z Using cached werkzeug-3.1.9-py3-none-any.whl (228 kB)
+2026-01-02T03:04:00.7800001Z Building wheels for collected packages: pyodbc
+2026-01-02T03:04:00.8000001Z   Building wheel for pyodbc (setup.py): started
+2026-01-02T03:04:00.8200001Z   Building wheel for pyodbc (setup.py): finished with status 'error'
+2026-01-02T03:04:00.8400001Z   error: subprocess-exited-with-error
+2026-01-02T03:04:00.8600001Z   
+2026-01-02T03:04:00.8800001Z   × python setup.py bdist_wheel did not run successfully.
+2026-01-02T03:04:00.9000001Z   │ exit code: 1
+2026-01-02T03:04:00.9200001Z   ╰─> [29 lines of output]
+2026-01-02T03:04:00.9400001Z       /usr/lib/python3/dist-packages/setuptools/dist.py:744: SetuptoolsDeprecationWarning: Invalid dash-separated options
+2026-01-02T03:04:00.9600001Z       !!
+2026-01-02T03:04:00.9800001Z       
+2026-01-02T03:04:01.0000001Z               ********************************************************************************
+2026-01-02T03:04:01.0200001Z               Usage of dash-separated 'library-dirs' will not be supported in future
+2026-01-02T03:04:01.0400001Z               versions. Please use the underscore name 'library_dirs' instead.
+2026-01-02T03:04:01.0600001Z       
+2026-01-02T03:04:01.0800001Z               This deprecation is overdue, please update your project and remove deprecated
+2026-01-02T03:04:01.1000001Z               calls to avoid build errors in the future.
+2026-01-02T03:04:01.1200001Z       
+2026-01-02T03:04:01.1400001Z               See https://setuptools.pypa.io/en/latest/userguide/declarative_config.html for details.
+2026-01-02T03:04:01.1600001Z               ********************************************************************************
+2026-01-02T03:04:01.1800001Z       
+2026-01-02T03:04:01.2000001Z       !!
+2026-01-02T03:04:01.2200001Z         opt = self.warn_dash_deprecation(opt, section)
+2026-01-02T03:04:01.2400001Z       running bdist_wheel
+2026-01-02T03:04:01.2600001Z       running build
+2026-01-02T03:04:01.2800001Z       running build_ext
+2026-01-02T03:04:01.3000001Z       building 'pyodbc' extension
+2026-01-02T03:04:01.3200001Z       creating build
+2026-01-02T03:04:01.3400001Z       creating build/temp.linux-x86_64-cpython-312
+2026-01-02T03:04:01.3600001Z       creating build/temp.linux-x86_64-cpython-312/src
+2026-01-02T03:04:01.3800001Z       x86_64-linux-gnu-gcc -fno-strict-overflow -Wsign-compare -DNDEBUG -g -O2 -Wall -fPIC -DPYODBC_VERSION=4.0.30 -I/usr/include/python3.12 -c src/buffer.cpp -o build/temp.linux-x86_64-cpython-312/src/buffer.o -Wno-write-strings
+2026-01-02T03:04:01.4000001Z       In file included from src/buffer.cpp:12:
+2026-01-02T03:04:01.4200001Z       src/pyodbc.h:45:10: fatal error: Python.h: No such file or directory
+2026-01-02T03:04:01.4400001Z          45 | #include <Python.h>
+2026-01-02T03:04:01.4600001Z             |          ^~~~~~~~~~
+2026-01-02T03:04:01.4800001Z       compilation terminated.
+2026-01-02T03:04:01.5000001Z       error: command '/usr/bin/x86_64-linux-gnu-gcc' failed with exit code 1
+2026-01-02T03:04:01.5200001Z       [end of output]
+2026-01-02T03:04:01.5400001Z   
+2026-01-02T03:04:01.5600001Z   note: This error originates from a subprocess, and is likely not a problem with pip.
+2026-01-02T03:04:01.5800001Z   ERROR: Failed building wheel for pyodbc
+2026-01-02T03:04:01.6000001Z   Running setup.py clean for pyodbc
+2026-01-02T03:04:01.6200001Z Failed to build pyodbc
+2026-01-02T03:04:01.6400001Z ERROR: Could not build wheels for pyodbc, which is required to install pyproject.toml-based projects
+2026-01-02T03:04:01.6600001Z ##[error]Process completed with exit code 1.

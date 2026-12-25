@@ -10,9 +10,10 @@
 #   3  update as usual: new panel, apps not restarted, sessions still valid, every account manages the server, connections
 #      and variables kept, from 0.6.1 also the units of the apps; the code of an app is closed to other apps, and `periksa`
 #      and `space sync` notice and repair an open folder; a restart moves an app into the slice of the main space and into
-#      its isolation
+#      its isolation. A deployment that this version refuses is explained
 #   4  go back to the old release with one space, with the steps in engine/README.md section 8: no app is restarted;
-#      login, restart and deploy work in the old release, also the first deploy of a static site that this one registered
+#      login, restart and deploy work in the old release, also the first deploy of a static site that this one registered.
+#      The old release shows the refused deployment in the history and leaves failures.json alone
 #   5  update again. From 0.7.0-rc.3 this version opens the backup of a database that the old release made, and goes back to
 #      the database that it kept after a restore. From before 0.6.1 the PHP app is still on the FrankenPHP of the old release; its next deployment moves
 #      it to PHP-FPM and FrankenPHP is deleted. A rollback to the release of the old version works. `shiplite runtime
@@ -26,9 +27,10 @@
 #   7  update once more: the list of databases is still there and in use, and the app still belongs to its space (from 0.5:
 #      and runs again after unfreezing it)
 #
-# After every update and every way back all apps and the site answer, and a nightly backup works.
+# After every update and every way back all apps and the site answer, the history of the apps is whole, and a nightly
+# backup works.
 #
-# The old version must be 0.5, 0.6, 0.7.0-rc.2 or 0.7.0-rc.3. Installs Shiplite and changes what dpkg knows about installed
+# The old version must be 0.5, 0.6, or 0.7.0 from rc.2 on. Installs Shiplite and changes what dpkg knows about installed
 # packages: only for a server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
 set -euo pipefail
 
@@ -61,7 +63,8 @@ APPS=("$APP" "$REPO_APP" "$PHP_APP") # of the main space, with a process
 CONNECTIONS=(github.json dns-modes.json backup.json)
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
 DATABASES="/etc/shiplite/databases.json"
-declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904) APP_PID=() APP_RELEASE=()
+declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904) APP_PID=() APP_RELEASE=() HISTORY=()
+REFUSED="4545454"       # the version of $APP that is refused
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
 CURL_MAX_TIME=60
@@ -144,6 +147,47 @@ in_admin_group() {
   [[ "$groups" == *" $(getent group platform-admin | cut -d: -f3) "* ]]
 }
 
+# The deployments that an app had before are still the first ones in its history. Argument: stage.
+history_kept() {
+  local app now
+  for app in "${APPS[@]}"; do
+    now="$(sudo jq -c '.history | map({at, sha, result})' "/srv/apps/$app/state.json")"
+    if [[ "$(jq --argjson before "${HISTORY[$app]:-[]}" '.[:($before | length)] == $before' <<< "$now")" != "true" ]]; then
+      fail "riwayat $app setelah $1: $now, sebelumnya ${HISTORY[$app]}"
+    fi
+    HISTORY[$app]="$now"
+  done
+}
+
+failures_sum() {
+  sudo sha256sum "/srv/apps/$APP/failures.json"
+}
+
+# This version refuses a deployment of $APP, because a variable is missing, and tells why.
+refused_deployment() {
+  local out code=0
+  mkdir -p "$WORK/refused"
+  cp "$HERE/fixtures/hello/server.js" "$WORK/refused/"
+  jq '.required_env = ["BELUM_DIISI"]' "$HERE/fixtures/hello/deploy.json" > "$WORK/refused/deploy.json"
+  tar --owner=0 --group=0 -czf "$WORK/refused.tgz" -C "$WORK/refused" deploy.json server.js
+  # shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
+  if out="$(sudo shiplite-deploy "$APP" "$REFUSED" < "$WORK/refused.tgz" 2>&1)"; then
+    fail "deploy $APP tanpa variabel yang diminta seharusnya ditolak: $out"
+  fi
+  expect 200 GET "/api/apps/$APP"
+  equals "penyebab yang ditampilkan panel" "$(body '"\(.failure.title) \(.failure.sha)"')" "Variabel belum diisi $REFUSED"
+  sudo shiplite explain "$APP" > /dev/null || code=$?
+  equals "kode shiplite explain" "$code" "1"
+  untouched "deploy yang ditolak"
+  failures="$(failures_sum)"
+}
+
+# The results of the history that the panel shows for the refused version.
+refused_in_panel() {
+  expect 200 GET "/api/apps/$APP"
+  body "[.history[] | select(.sha == \"$REFUSED\") | .result] | join(\" \")"
+}
+
 # Aplikasi biasa tidak boleh dimulai ulang oleh pembaruan, dan semuanya tetap menjawab. Argumen: tahap.
 untouched() {
   local app stage="$1"
@@ -151,6 +195,7 @@ untouched() {
     equals "proses $app setelah $stage" "$(main_pid "app@$app")" "${APP_PID[$app]}"
     equals "release $app setelah $stage" "$(release_of "$app")" "${APP_RELEASE[$app]}"
   done
+  history_kept "$stage"
   site_answers "$stage"
 }
 
@@ -491,6 +536,7 @@ if [[ -n "$OLD_HAS_DATABASES" ]]; then
 fi
 panel_pid="$(main_pid app@panel)"
 files="$(app_files)"
+history_kept "dipasang"
 expect 200 GET "/api/apps/$APP"
 ok "$APP dan $REPO_APP jalan; dua akun, GitHub, dan satu domain manual tersimpan"
 
@@ -591,13 +637,18 @@ untouched "dimulai ulang"
 nightly_backup "dimulai ulang"
 ok "setelah dimulai ulang, $APP dan $PHP_APP tidak melihat aplikasi lain; $APP berjalan di slice ruang utama"
 
+refused_deployment
+ok "deployment yang ditolak ada di riwayat, dan panel serta shiplite explain menyebut penyebabnya"
+
 # --------------------------------------------------------------------------------------------------------------
 step "4. Kembali ke $OLD_VERSION dengan satu ruang"
 
 go_back
 untouched "kembali ke $OLD_VERSION"
 if [[ -n "$OLD_HAS_DATABASES" ]]; then databases_work "kembali ke $OLD_VERSION"; fi
+equals "deployment yang ditolak di panel $OLD_VERSION" "$(refused_in_panel)" "failed"
 old_release_works 5555555
+equals "failures.json di $OLD_VERSION" "$(failures_sum)" "$failures"
 deploy_folder "$NEW_SITE" static 1313131
 SITES+=("$NEW_SITE")
 site_answers "deploy pertama di $OLD_VERSION"
@@ -611,6 +662,9 @@ sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
 new_panel_works "pembaruan kedua"
 untouched "pembaruan kedua"
 folders_closed "pembaruan kedua"
+equals "deployment yang ditolak setelah pembaruan kedua" "$(refused_in_panel)" "failed"
+# The old release deployed a version that works, so the failure is no longer open. It is still in the list.
+equals "kegagalan setelah pembaruan kedua" "$(body '"\(.failure) \(.failures | map(.title) | join(", "))"')" "null Variabel belum diisi"
 equals "sambungan setelah pembaruan kedua" "$(connections)" "$connection"
 if [[ "$(sudo stat -c '%U:%G %a' /var/lib/shiplite/jobs)" != "root:root 700" ]]; then fail "folder pekerjaan tidak dibuat lagi"; fi
 if [[ "$(systemctl is-enabled shiplite-admin.socket)" != "enabled" ]]; then fail "shiplite-admin.socket tidak diaktifkan lagi"; fi

@@ -1,0 +1,43 @@
+# expect: {"rule":"module-type","values":{"name":"require","file":"next.config.mjs","kind":"module"},"shows":"ReferenceError: require is not defined in ES module scope, you can use import in"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npm run build
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 21 packages, and audited 22 packages in 13s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 3 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 2 vulnerabilities (1 high, 1 critical)
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:00.4400001Z   npm audit fix --force
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z 
+2026-01-02T03:04:00.5200001Z > toko@1.0.0 build
+2026-01-02T03:04:00.5400001Z > next build
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z  ⨯ Failed to load next.config.mjs, see more info here https://nextjs.org/docs/messages/next-config-error
+2026-01-02T03:04:00.6000001Z 
+2026-01-02T03:04:00.6200001Z > Build error occurred
+2026-01-02T03:04:00.6400001Z ReferenceError: require is not defined in ES module scope, you can use import instead
+2026-01-02T03:04:00.6600001Z     at file:///home/runner/work/toko/toko/next.config.mjs:1:14
+2026-01-02T03:04:00.6800001Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+2026-01-02T03:04:00.7000001Z     at async node:internal/modules/esm/loader:647:26
+2026-01-02T03:04:00.7200001Z     at async loadConfig (/home/runner/work/toko/toko/node_modules/next/dist/server/config.js:711:36)
+2026-01-02T03:04:00.7400001Z     at async Span.traceAsyncFn (/home/runner/work/toko/toko/node_modules/next/dist/trace/trace.js:154:20)
+2026-01-02T03:04:00.7600001Z     at async /home/runner/work/toko/toko/node_modules/next/dist/build/index.js:374:28
+2026-01-02T03:04:00.7800001Z     at async Span.traceAsyncFn (/home/runner/work/toko/toko/node_modules/next/dist/trace/trace.js:154:20)
+2026-01-02T03:04:00.8000001Z     at async build (/home/runner/work/toko/toko/node_modules/next/dist/build/index.js:368:9)
+2026-01-02T03:04:00.8200001Z ##[error]Process completed with exit code 1.

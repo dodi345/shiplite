@@ -1,0 +1,32 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && npx --yes -p webpack@5 -p webpack-cli@6 webpack --mode production --entry ./src/app.js && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 815ms
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z asset [1m[32mmain.js[39m[22m 286 bytes [1m[32m[emitted][39m[22m [1m[32m[minimized][39m[22m (name: main)
+2026-01-02T03:04:00.4200001Z [1m./src/app.js[39m[22m 72 bytes [1m[33m[built][39m[22m [1m[33m[code generated][39m[22m
+2026-01-02T03:04:00.4400001Z 
+2026-01-02T03:04:00.4600001Z [1m[33mWARNING[39m[22m[ERR_WEBPACK_MODULE_NOT_FOUND] in [1m./src/app.js[39m[22m [1m[32m1:17-43[39m[22m
+2026-01-02T03:04:00.4800001Z [1mModule [1m[31mnot found[39m[22m[1m: [1m[31mError[39m[22m[1m: Can't resolve 'canvas-confetti' in '/home/runner/work/toko/toko/src'[39m[22m
+2026-01-02T03:04:00.5000001Z 
+2026-01-02T03:04:00.5200001Z 1 warning has detailed information that is not shown.
+2026-01-02T03:04:00.5400001Z Use 'stats.errorDetails: true' resp. '--stats-error-details' to show it.
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z webpack 5.114.4 compiled with [1m[33m1 warning[39m[22m in 380 ms
+2026-01-02T03:04:00.6000001Z jumlah halaman: 0
+2026-01-02T03:04:00.6200001Z ##[error]Process completed with exit code 3.

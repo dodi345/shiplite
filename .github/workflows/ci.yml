@@ -430,7 +430,7 @@ jobs:
           sudo journalctl -u shiplite-tunnel --no-pager -n 100 || true
           sudo shiplite panel-url || true
           sudo shiplite list || true
-          sudo shiplite periksa || true
+          sudo shiplite check || true
           sudo cat /etc/caddy/sites/_panel.caddy || true
           sudo tail -n 100 /var/log/shiplite/setup.log || true
 
@@ -770,7 +770,7 @@ jobs:
       fail-fast: false
       matrix:
         # 0.5: before spaces. 0.6.1: the last one without databases. The last one: the newest release before VERSION, with databases and their backups.
-        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.3]
+        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.4]
     steps:
       - uses: actions/checkout@v7
 

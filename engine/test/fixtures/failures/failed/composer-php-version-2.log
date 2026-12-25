@@ -1,0 +1,35 @@
+# expect: {"rule":"composer-php-version","values":{"package":"nette/schema","wants":"8.1 - 8.4","php":"8.6","suggest":"8.4"},"shows":"    - nette/schema v1.3.2 requires php 8.1 - 8.4 -> your php version (8.6.1) doe"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ composer install --no-dev --optimize-autoloader --no-interaction
+2026-01-02T03:04:00.2600001Z Installing dependencies from lock file
+2026-01-02T03:04:00.2800001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:00.3000001Z Your lock file does not contain a compatible set of packages. Please run composer update.
+2026-01-02T03:04:00.3200001Z 
+2026-01-02T03:04:00.3400001Z   Problem 1
+2026-01-02T03:04:00.3600001Z     - nette/schema is locked to version v1.3.2 and an update of this package was not requested.
+2026-01-02T03:04:00.3800001Z     - nette/schema v1.3.2 requires php 8.1 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:00.4000001Z   Problem 2
+2026-01-02T03:04:00.4200001Z     - nette/utils is locked to version v4.0.5 and an update of this package was not requested.
+2026-01-02T03:04:00.4400001Z     - nette/utils v4.0.5 requires php 8.0 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z ##[error]Your lock file does not contain a compatible set of packages. Please run composer update.
+2026-01-02T03:04:00.5000001Z 
+2026-01-02T03:04:00.5200001Z   Problem 1
+2026-01-02T03:04:00.5400001Z     - nette/schema is locked to version v1.3.2 and an update of this package was not requested.
+2026-01-02T03:04:00.5600001Z     - nette/schema v1.3.2 requires php 8.1 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:00.5800001Z   Problem 2
+2026-01-02T03:04:00.6000001Z     - nette/utils is locked to version v4.0.5 and an update of this package was not requested.
+2026-01-02T03:04:00.6200001Z     - nette/utils v4.0.5 requires php 8.0 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:00.6400001Z 
+2026-01-02T03:04:00.6600001Z ##[error]Process completed with exit code 2.

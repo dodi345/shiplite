@@ -1,0 +1,7 @@
+[deploy] paket diterima: 0.0 MB
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] kasir: release 20261225092311-a1b2c3d00000 (node, kasir.example.test)
+[deploy] restart app@kasir.service
+[deploy] sehat: http://127.0.0.1:4103/
+[deploy] Sertifikat HTTPS untuk kasir.example.test sedang disiapkan; situs dapat dibuka setelah selesai, biasanya kurang dari satu menit.
+[deploy] kasir a1b2c3d aktif ✅

@@ -112,8 +112,8 @@ export function createTelegramNotifier(
 /** Teks biasa → aman untuk Discord: karakter markdown di-escape (kecuali di dalam URL). */
 export function discordText(text: string): string {
   return text
-    .split(/(https?:\/\/\S+)/)
-    .map((part, i) => (i % 2 === 1 ? part : part.replace(/([\\*_~`|>])/g, "\\$1")))
+    .split(/(https?:\/\/[^\s<>[\]]+)/)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/([\\*_~`|>[\]])/g, "\\$1")))
     .join("")
     .slice(0, 2000);
 }

@@ -1,0 +1,3 @@
+# expect: {"rule":"variables-missing","values":{"names":"API_TOKEN"},"shows":"env belum diisi: API_TOKEN (sudo shiplite env blog)"}
+# facts: {"error":"env belum diisi: API_TOKEN (sudo shiplite env blog)"}
+env belum diisi: API_TOKEN (sudo shiplite env blog)

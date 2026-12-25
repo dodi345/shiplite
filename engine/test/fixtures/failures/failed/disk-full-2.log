@@ -1,0 +1,186 @@
+# expect: {"rule":"disk-full","values":{"where":"build"},"shows":"cp: error copying 'node_modules/qs/test/parse.js' to 'cadangan/qs/test/parse.js'"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && cp -r node_modules cadangan && cp -r node_modules cadangan2 && cp -r node_modules cadangan3
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z cp: error copying 'node_modules/qs/test/parse.js' to 'cadangan/qs/test/parse.js': No space left on device
+2026-01-02T03:04:00.4200001Z cp: error copying 'node_modules/qs/test/stringify.js' to 'cadangan/qs/test/stringify.js': No space left on device
+2026-01-02T03:04:00.4400001Z cp: error copying 'node_modules/qs/test/utils.js' to 'cadangan/qs/test/utils.js': No space left on device
+2026-01-02T03:04:00.4600001Z cp: error copying 'node_modules/qs/lib/formats.js' to 'cadangan/qs/lib/formats.js': No space left on device
+2026-01-02T03:04:00.4800001Z cp: error copying 'node_modules/qs/lib/index.js' to 'cadangan/qs/lib/index.js': No space left on device
+2026-01-02T03:04:00.5000001Z cp: error copying 'node_modules/qs/lib/parse.js' to 'cadangan/qs/lib/parse.js': No space left on device
+2026-01-02T03:04:00.5200001Z cp: error copying 'node_modules/qs/lib/stringify.js' to 'cadangan/qs/lib/stringify.js': No space left on device
+2026-01-02T03:04:00.5400001Z cp: error copying 'node_modules/qs/lib/utils.js' to 'cadangan/qs/lib/utils.js': No space left on device
+2026-01-02T03:04:00.5600001Z cp: error copying 'node_modules/qs/dist/qs.js' to 'cadangan/qs/dist/qs.js': No space left on device
+2026-01-02T03:04:00.5800001Z cp: error copying 'node_modules/qs/package.json' to 'cadangan/qs/package.json': No space left on device
+2026-01-02T03:04:00.6000001Z cp: error copying 'node_modules/qs/CHANGELOG.md' to 'cadangan/qs/CHANGELOG.md': No space left on device
+2026-01-02T03:04:00.6200001Z cp: error copying 'node_modules/qs/LICENSE.md' to 'cadangan/qs/LICENSE.md': No space left on device
+2026-01-02T03:04:00.6400001Z cp: error copying 'node_modules/qs/README.md' to 'cadangan/qs/README.md': No space left on device
+2026-01-02T03:04:00.6600001Z cp: error copying 'node_modules/qs/.github/SECURITY.md' to 'cadangan/qs/.github/SECURITY.md': No space left on device
+2026-01-02T03:04:00.6800001Z cp: error copying 'node_modules/qs/.github/THREAT_MODEL.md' to 'cadangan/qs/.github/THREAT_MODEL.md': No space left on device
+2026-01-02T03:04:00.7000001Z cp: error copying 'node_modules/qs/.github/FUNDING.yml' to 'cadangan/qs/.github/FUNDING.yml': No space left on device
+2026-01-02T03:04:00.7200001Z cp: error copying 'node_modules/range-parser/LICENSE' to 'cadangan/range-parser/LICENSE': No space left on device
+2026-01-02T03:04:00.7400001Z cp: error copying 'node_modules/range-parser/index.js' to 'cadangan/range-parser/index.js': No space left on device
+2026-01-02T03:04:00.7600001Z cp: error copying 'node_modules/range-parser/package.json' to 'cadangan/range-parser/package.json': No space left on device
+2026-01-02T03:04:00.7800001Z cp: error copying 'node_modules/range-parser/HISTORY.md' to 'cadangan/range-parser/HISTORY.md': No space left on device
+2026-01-02T03:04:00.8000001Z cp: error copying 'node_modules/range-parser/README.md' to 'cadangan/range-parser/README.md': No space left on device
+2026-01-02T03:04:00.8200001Z cp: error copying 'node_modules/raw-body/LICENSE' to 'cadangan/raw-body/LICENSE': No space left on device
+2026-01-02T03:04:00.8400001Z cp: error copying 'node_modules/raw-body/index.js' to 'cadangan/raw-body/index.js': No space left on device
+2026-01-02T03:04:00.8600001Z cp: error copying 'node_modules/raw-body/package.json' to 'cadangan/raw-body/package.json': No space left on device
+2026-01-02T03:04:00.8800001Z cp: error copying 'node_modules/raw-body/README.md' to 'cadangan/raw-body/README.md': No space left on device
+2026-01-02T03:04:00.9000001Z cp: error copying 'node_modules/raw-body/index.d.ts' to 'cadangan/raw-body/index.d.ts': No space left on device
+2026-01-02T03:04:00.9200001Z cp: error copying 'node_modules/router/LICENSE' to 'cadangan/router/LICENSE': No space left on device
+2026-01-02T03:04:00.9400001Z cp: error copying 'node_modules/router/index.js' to 'cadangan/router/index.js': No space left on device
+2026-01-02T03:04:00.9600001Z cp: error copying 'node_modules/router/lib/layer.js' to 'cadangan/router/lib/layer.js': No space left on device
+2026-01-02T03:04:00.9800001Z cp: error copying 'node_modules/router/lib/param.js' to 'cadangan/router/lib/param.js': No space left on device
+2026-01-02T03:04:01.0000001Z cp: error copying 'node_modules/router/lib/route.js' to 'cadangan/router/lib/route.js': No space left on device
+2026-01-02T03:04:01.0200001Z cp: error copying 'node_modules/router/lib/symbols.js' to 'cadangan/router/lib/symbols.js': No space left on device
+2026-01-02T03:04:01.0400001Z cp: error copying 'node_modules/router/lib/tracing.js' to 'cadangan/router/lib/tracing.js': No space left on device
+2026-01-02T03:04:01.0600001Z cp: error copying 'node_modules/router/lib/route.d.ts' to 'cadangan/router/lib/route.d.ts': No space left on device
+2026-01-02T03:04:01.0800001Z cp: error copying 'node_modules/router/package.json' to 'cadangan/router/package.json': No space left on device
+2026-01-02T03:04:01.1000001Z cp: error copying 'node_modules/router/HISTORY.md' to 'cadangan/router/HISTORY.md': No space left on device
+2026-01-02T03:04:01.1200001Z cp: error copying 'node_modules/router/README.md' to 'cadangan/router/README.md': No space left on device
+2026-01-02T03:04:01.1400001Z cp: error copying 'node_modules/router/index.d.ts' to 'cadangan/router/index.d.ts': No space left on device
+2026-01-02T03:04:01.1600001Z cp: error copying 'node_modules/safe-buffer/package.json' to 'cadangan/safe-buffer/package.json': No space left on device
+2026-01-02T03:04:01.1800001Z cp: error copying 'node_modules/safe-buffer/index.d.ts' to 'cadangan/safe-buffer/index.d.ts': No space left on device
+2026-01-02T03:04:01.2000001Z cp: error copying 'node_modules/safe-buffer/index.js' to 'cadangan/safe-buffer/index.js': No space left on device
+2026-01-02T03:04:01.2200001Z cp: error copying 'node_modules/safe-buffer/LICENSE' to 'cadangan/safe-buffer/LICENSE': No space left on device
+2026-01-02T03:04:01.2400001Z cp: error copying 'node_modules/safe-buffer/README.md' to 'cadangan/safe-buffer/README.md': No space left on device
+2026-01-02T03:04:01.2600001Z cp: error copying 'node_modules/safer-buffer/package.json' to 'cadangan/safer-buffer/package.json': No space left on device
+2026-01-02T03:04:01.2800001Z cp: error copying 'node_modules/safer-buffer/dangerous.js' to 'cadangan/safer-buffer/dangerous.js': No space left on device
+2026-01-02T03:04:01.3000001Z cp: error copying 'node_modules/safer-buffer/LICENSE' to 'cadangan/safer-buffer/LICENSE': No space left on device
+2026-01-02T03:04:01.3200001Z cp: error copying 'node_modules/safer-buffer/Porting-Buffer.md' to 'cadangan/safer-buffer/Porting-Buffer.md': No space left on device
+2026-01-02T03:04:01.3400001Z cp: error copying 'node_modules/safer-buffer/Readme.md' to 'cadangan/safer-buffer/Readme.md': No space left on device
+2026-01-02T03:04:01.3600001Z cp: error copying 'node_modules/safer-buffer/safer.js' to 'cadangan/safer-buffer/safer.js': No space left on device
+2026-01-02T03:04:01.3800001Z cp: error copying 'node_modules/safer-buffer/tests.js' to 'cadangan/safer-buffer/tests.js': No space left on device
+2026-01-02T03:04:01.4000001Z cp: error copying 'node_modules/send/LICENSE' to 'cadangan/send/LICENSE': No space left on device
+2026-01-02T03:04:01.4200001Z cp: error copying 'node_modules/send/index.js' to 'cadangan/send/index.js': No space left on device
+2026-01-02T03:04:01.4400001Z cp: error copying 'node_modules/send/package.json' to 'cadangan/send/package.json': No space left on device
+2026-01-02T03:04:01.4600001Z cp: error copying 'node_modules/send/README.md' to 'cadangan/send/README.md': No space left on device
+2026-01-02T03:04:01.4800001Z cp: error copying 'node_modules/serve-static/LICENSE' to 'cadangan/serve-static/LICENSE': No space left on device
+2026-01-02T03:04:01.5000001Z cp: error copying 'node_modules/serve-static/index.js' to 'cadangan/serve-static/index.js': No space left on device
+2026-01-02T03:04:01.5200001Z cp: error copying 'node_modules/serve-static/package.json' to 'cadangan/serve-static/package.json': No space left on device
+2026-01-02T03:04:01.5400001Z cp: error copying 'node_modules/serve-static/README.md' to 'cadangan/serve-static/README.md': No space left on device
+2026-01-02T03:04:01.5600001Z cp: error copying 'node_modules/setprototypeof/package.json' to 'cadangan/setprototypeof/package.json': No space left on device
+2026-01-02T03:04:01.5800001Z cp: error copying 'node_modules/setprototypeof/index.d.ts' to 'cadangan/setprototypeof/index.d.ts': No space left on device
+2026-01-02T03:04:01.6000001Z cp: error copying 'node_modules/setprototypeof/index.js' to 'cadangan/setprototypeof/index.js': No space left on device
+2026-01-02T03:04:01.6200001Z cp: error copying 'node_modules/setprototypeof/LICENSE' to 'cadangan/setprototypeof/LICENSE': No space left on device
+2026-01-02T03:04:01.6400001Z cp: error copying 'node_modules/setprototypeof/README.md' to 'cadangan/setprototypeof/README.md': No space left on device
+2026-01-02T03:04:01.6600001Z cp: error copying 'node_modules/setprototypeof/test/index.js' to 'cadangan/setprototypeof/test/index.js': No space left on device
+2026-01-02T03:04:01.6800001Z cp: error copying 'node_modules/side-channel/.editorconfig' to 'cadangan/side-channel/.editorconfig': No space left on device
+2026-01-02T03:04:01.7000001Z cp: error copying 'node_modules/side-channel/.eslintrc' to 'cadangan/side-channel/.eslintrc': No space left on device
+2026-01-02T03:04:01.7200001Z cp: error copying 'node_modules/side-channel/.nycrc' to 'cadangan/side-channel/.nycrc': No space left on device
+2026-01-02T03:04:01.7400001Z cp: error copying 'node_modules/side-channel/LICENSE' to 'cadangan/side-channel/LICENSE': No space left on device
+2026-01-02T03:04:01.7600001Z cp: error copying 'node_modules/side-channel/index.js' to 'cadangan/side-channel/index.js': No space left on device
+2026-01-02T03:04:01.7800001Z cp: error copying 'node_modules/side-channel/test/index.js' to 'cadangan/side-channel/test/index.js': No space left on device
+2026-01-02T03:04:01.8000001Z cp: error copying 'node_modules/side-channel/package.json' to 'cadangan/side-channel/package.json': No space left on device
+2026-01-02T03:04:01.8200001Z cp: error copying 'node_modules/side-channel/tsconfig.json' to 'cadangan/side-channel/tsconfig.json': No space left on device
+2026-01-02T03:04:01.8400001Z cp: error copying 'node_modules/side-channel/CHANGELOG.md' to 'cadangan/side-channel/CHANGELOG.md': No space left on device
+2026-01-02T03:04:01.8600001Z cp: error copying 'node_modules/side-channel/README.md' to 'cadangan/side-channel/README.md': No space left on device
+2026-01-02T03:04:01.8800001Z cp: error copying 'node_modules/side-channel/index.d.ts' to 'cadangan/side-channel/index.d.ts': No space left on device
+2026-01-02T03:04:01.9000001Z cp: error copying 'node_modules/side-channel/.github/FUNDING.yml' to 'cadangan/side-channel/.github/FUNDING.yml': No space left on device
+2026-01-02T03:04:01.9200001Z cp: error copying 'node_modules/side-channel-list/.editorconfig' to 'cadangan/side-channel-list/.editorconfig': No space left on device
+2026-01-02T03:04:01.9400001Z cp: error copying 'node_modules/side-channel-list/.eslintrc' to 'cadangan/side-channel-list/.eslintrc': No space left on device
+2026-01-02T03:04:01.9600001Z cp: error copying 'node_modules/side-channel-list/.nycrc' to 'cadangan/side-channel-list/.nycrc': No space left on device
+2026-01-02T03:04:01.9800001Z cp: error copying 'node_modules/side-channel-list/LICENSE' to 'cadangan/side-channel-list/LICENSE': No space left on device
+2026-01-02T03:04:02.0000001Z cp: error copying 'node_modules/side-channel-list/index.js' to 'cadangan/side-channel-list/index.js': No space left on device
+2026-01-02T03:04:02.0200001Z cp: error copying 'node_modules/side-channel-list/test/index.js' to 'cadangan/side-channel-list/test/index.js': No space left on device
+2026-01-02T03:04:02.0400001Z cp: error copying 'node_modules/side-channel-list/package.json' to 'cadangan/side-channel-list/package.json': No space left on device
+2026-01-02T03:04:02.0600001Z cp: error copying 'node_modules/side-channel-list/tsconfig.json' to 'cadangan/side-channel-list/tsconfig.json': No space left on device
+2026-01-02T03:04:02.0800001Z cp: error copying 'node_modules/side-channel-list/CHANGELOG.md' to 'cadangan/side-channel-list/CHANGELOG.md': No space left on device
+2026-01-02T03:04:02.1000001Z cp: error copying 'node_modules/side-channel-list/README.md' to 'cadangan/side-channel-list/README.md': No space left on device
+2026-01-02T03:04:02.1200001Z cp: error copying 'node_modules/side-channel-list/index.d.ts' to 'cadangan/side-channel-list/index.d.ts': No space left on device
+2026-01-02T03:04:02.1400001Z cp: error copying 'node_modules/side-channel-list/list.d.ts' to 'cadangan/side-channel-list/list.d.ts': No space left on device
+2026-01-02T03:04:02.1600001Z cp: error copying 'node_modules/side-channel-list/.github/FUNDING.yml' to 'cadangan/side-channel-list/.github/FUNDING.yml': No space left on device
+2026-01-02T03:04:02.1800001Z cp: error copying 'node_modules/side-channel-map/.editorconfig' to 'cadangan/side-channel-map/.editorconfig': No space left on device
+2026-01-02T03:04:02.2000001Z cp: error copying 'node_modules/side-channel-map/.eslintrc' to 'cadangan/side-channel-map/.eslintrc': No space left on device
+2026-01-02T03:04:02.2200001Z cp: error copying 'node_modules/side-channel-map/.nycrc' to 'cadangan/side-channel-map/.nycrc': No space left on device
+2026-01-02T03:04:02.2400001Z cp: error copying 'node_modules/side-channel-map/LICENSE' to 'cadangan/side-channel-map/LICENSE': No space left on device
+2026-01-02T03:04:02.2600001Z cp: error copying 'node_modules/side-channel-map/index.js' to 'cadangan/side-channel-map/index.js': No space left on device
+2026-01-02T03:04:02.2800001Z cp: error copying 'node_modules/side-channel-map/test/index.js' to 'cadangan/side-channel-map/test/index.js': No space left on device
+2026-01-02T03:04:02.3000001Z cp: error copying 'node_modules/side-channel-map/package.json' to 'cadangan/side-channel-map/package.json': No space left on device
+2026-01-02T03:04:02.3200001Z cp: error copying 'node_modules/side-channel-map/tsconfig.json' to 'cadangan/side-channel-map/tsconfig.json': No space left on device
+2026-01-02T03:04:02.3400001Z cp: error copying 'node_modules/side-channel-map/CHANGELOG.md' to 'cadangan/side-channel-map/CHANGELOG.md': No space left on device
+2026-01-02T03:04:02.3600001Z cp: error copying 'node_modules/side-channel-map/README.md' to 'cadangan/side-channel-map/README.md': No space left on device
+2026-01-02T03:04:02.3800001Z cp: error copying 'node_modules/side-channel-map/index.d.ts' to 'cadangan/side-channel-map/index.d.ts': No space left on device
+2026-01-02T03:04:02.4000001Z cp: error copying 'node_modules/side-channel-map/.github/FUNDING.yml' to 'cadangan/side-channel-map/.github/FUNDING.yml': No space left on device
+2026-01-02T03:04:02.4200001Z cp: error copying 'node_modules/side-channel-weakmap/.editorconfig' to 'cadangan/side-channel-weakmap/.editorconfig': No space left on device
+2026-01-02T03:04:02.4400001Z cp: error copying 'node_modules/side-channel-weakmap/.eslintrc' to 'cadangan/side-channel-weakmap/.eslintrc': No space left on device
+2026-01-02T03:04:02.4600001Z cp: error copying 'node_modules/side-channel-weakmap/.nycrc' to 'cadangan/side-channel-weakmap/.nycrc': No space left on device
+2026-01-02T03:04:02.4800001Z cp: error copying 'node_modules/side-channel-weakmap/LICENSE' to 'cadangan/side-channel-weakmap/LICENSE': No space left on device
+2026-01-02T03:04:02.5000001Z cp: error copying 'node_modules/side-channel-weakmap/index.js' to 'cadangan/side-channel-weakmap/index.js': No space left on device
+2026-01-02T03:04:02.5200001Z cp: error copying 'node_modules/side-channel-weakmap/test/index.js' to 'cadangan/side-channel-weakmap/test/index.js': No space left on device
+2026-01-02T03:04:02.5400001Z cp: error copying 'node_modules/side-channel-weakmap/package.json' to 'cadangan/side-channel-weakmap/package.json': No space left on device
+2026-01-02T03:04:02.5600001Z cp: error copying 'node_modules/side-channel-weakmap/tsconfig.json' to 'cadangan/side-channel-weakmap/tsconfig.json': No space left on device
+2026-01-02T03:04:02.5800001Z cp: error copying 'node_modules/side-channel-weakmap/CHANGELOG.md' to 'cadangan/side-channel-weakmap/CHANGELOG.md': No space left on device
+2026-01-02T03:04:02.6000001Z cp: error copying 'node_modules/side-channel-weakmap/README.md' to 'cadangan/side-channel-weakmap/README.md': No space left on device
+2026-01-02T03:04:02.6200001Z cp: error copying 'node_modules/side-channel-weakmap/index.d.ts' to 'cadangan/side-channel-weakmap/index.d.ts': No space left on device
+2026-01-02T03:04:02.6400001Z cp: error copying 'node_modules/side-channel-weakmap/.github/FUNDING.yml' to 'cadangan/side-channel-weakmap/.github/FUNDING.yml': No space left on device
+2026-01-02T03:04:02.6600001Z cp: error copying 'node_modules/statuses/LICENSE' to 'cadangan/statuses/LICENSE': No space left on device
+2026-01-02T03:04:02.6800001Z cp: error copying 'node_modules/statuses/index.js' to 'cadangan/statuses/index.js': No space left on device
+2026-01-02T03:04:02.7000001Z cp: error copying 'node_modules/statuses/codes.json' to 'cadangan/statuses/codes.json': No space left on device
+2026-01-02T03:04:02.7200001Z cp: error copying 'node_modules/statuses/package.json' to 'cadangan/statuses/package.json': No space left on device
+2026-01-02T03:04:02.7400001Z cp: error copying 'node_modules/statuses/HISTORY.md' to 'cadangan/statuses/HISTORY.md': No space left on device
+2026-01-02T03:04:02.7600001Z cp: error copying 'node_modules/statuses/README.md' to 'cadangan/statuses/README.md': No space left on device
+2026-01-02T03:04:02.7800001Z cp: error copying 'node_modules/toidentifier/LICENSE' to 'cadangan/toidentifier/LICENSE': No space left on device
+2026-01-02T03:04:02.8000001Z cp: error copying 'node_modules/toidentifier/index.js' to 'cadangan/toidentifier/index.js': No space left on device
+2026-01-02T03:04:02.8200001Z cp: error copying 'node_modules/toidentifier/package.json' to 'cadangan/toidentifier/package.json': No space left on device
+2026-01-02T03:04:02.8400001Z cp: error copying 'node_modules/toidentifier/HISTORY.md' to 'cadangan/toidentifier/HISTORY.md': No space left on device
+2026-01-02T03:04:02.8600001Z cp: error copying 'node_modules/toidentifier/README.md' to 'cadangan/toidentifier/README.md': No space left on device
+2026-01-02T03:04:02.8800001Z cp: error copying 'node_modules/type-is/LICENSE' to 'cadangan/type-is/LICENSE': No space left on device
+2026-01-02T03:04:02.9000001Z cp: error copying 'node_modules/type-is/index.js' to 'cadangan/type-is/index.js': No space left on device
+2026-01-02T03:04:02.9200001Z cp: error copying 'node_modules/type-is/package.json' to 'cadangan/type-is/package.json': No space left on device
+2026-01-02T03:04:02.9400001Z cp: error copying 'node_modules/type-is/HISTORY.md' to 'cadangan/type-is/HISTORY.md': No space left on device
+2026-01-02T03:04:02.9600001Z cp: error copying 'node_modules/type-is/README.md' to 'cadangan/type-is/README.md': No space left on device
+2026-01-02T03:04:02.9800001Z cp: error copying 'node_modules/unpipe/package.json' to 'cadangan/unpipe/package.json': No space left on device
+2026-01-02T03:04:03.0000001Z cp: error copying 'node_modules/unpipe/README.md' to 'cadangan/unpipe/README.md': No space left on device
+2026-01-02T03:04:03.0200001Z cp: error copying 'node_modules/unpipe/LICENSE' to 'cadangan/unpipe/LICENSE': No space left on device
+2026-01-02T03:04:03.0400001Z cp: error copying 'node_modules/unpipe/index.js' to 'cadangan/unpipe/index.js': No space left on device
+2026-01-02T03:04:03.0600001Z cp: error copying 'node_modules/unpipe/HISTORY.md' to 'cadangan/unpipe/HISTORY.md': No space left on device
+2026-01-02T03:04:03.0800001Z cp: error copying 'node_modules/vary/package.json' to 'cadangan/vary/package.json': No space left on device
+2026-01-02T03:04:03.1000001Z cp: error copying 'node_modules/vary/README.md' to 'cadangan/vary/README.md': No space left on device
+2026-01-02T03:04:03.1200001Z cp: error copying 'node_modules/vary/LICENSE' to 'cadangan/vary/LICENSE': No space left on device
+2026-01-02T03:04:03.1400001Z cp: error copying 'node_modules/vary/index.js' to 'cadangan/vary/index.js': No space left on device
+2026-01-02T03:04:03.1600001Z cp: error copying 'node_modules/vary/HISTORY.md' to 'cadangan/vary/HISTORY.md': No space left on device
+2026-01-02T03:04:03.1800001Z cp: error copying 'node_modules/wrappy/package.json' to 'cadangan/wrappy/package.json': No space left on device
+2026-01-02T03:04:03.2000001Z cp: error copying 'node_modules/wrappy/README.md' to 'cadangan/wrappy/README.md': No space left on device
+2026-01-02T03:04:03.2200001Z cp: error copying 'node_modules/wrappy/LICENSE' to 'cadangan/wrappy/LICENSE': No space left on device
+2026-01-02T03:04:03.2400001Z cp: error copying 'node_modules/wrappy/wrappy.js' to 'cadangan/wrappy/wrappy.js': No space left on device
+2026-01-02T03:04:03.2600001Z cp: error copying 'node_modules/accepts/LICENSE' to 'cadangan/accepts/LICENSE': No space left on device
+2026-01-02T03:04:03.2800001Z cp: error copying 'node_modules/accepts/index.js' to 'cadangan/accepts/index.js': No space left on device
+2026-01-02T03:04:03.3000001Z cp: error copying 'node_modules/accepts/package.json' to 'cadangan/accepts/package.json': No space left on device
+2026-01-02T03:04:03.3200001Z cp: error copying 'node_modules/accepts/HISTORY.md' to 'cadangan/accepts/HISTORY.md': No space left on device
+2026-01-02T03:04:03.3400001Z cp: error copying 'node_modules/accepts/README.md' to 'cadangan/accepts/README.md': No space left on device
+2026-01-02T03:04:03.3600001Z cp: error copying 'node_modules/express/node_modules/cookie-signature/LICENSE' to 'cadangan/express/node_modules/cookie-signature/LICENSE': No space left on device
+2026-01-02T03:04:03.3800001Z cp: error copying 'node_modules/express/node_modules/cookie-signature/index.js' to 'cadangan/express/node_modules/cookie-signature/index.js': No space left on device
+2026-01-02T03:04:03.4000001Z cp: error copying 'node_modules/express/node_modules/cookie-signature/package.json' to 'cadangan/express/node_modules/cookie-signature/package.json': No space left on device
+2026-01-02T03:04:03.4200001Z cp: error copying 'node_modules/express/node_modules/cookie-signature/History.md' to 'cadangan/express/node_modules/cookie-signature/History.md': No space left on device
+2026-01-02T03:04:03.4400001Z cp: error copying 'node_modules/express/node_modules/cookie-signature/Readme.md' to 'cadangan/express/node_modules/cookie-signature/Readme.md': No space left on device
+2026-01-02T03:04:03.4600001Z cp: error copying 'node_modules/express/LICENSE' to 'cadangan/express/LICENSE': No space left on device
+2026-01-02T03:04:03.4800001Z cp: error copying 'node_modules/express/lib/application.js' to 'cadangan/express/lib/application.js': No space left on device
+2026-01-02T03:04:03.5000001Z cp: error copying 'node_modules/express/lib/express.js' to 'cadangan/express/lib/express.js': No space left on device
+2026-01-02T03:04:03.5200001Z cp: error copying 'node_modules/express/lib/request.js' to 'cadangan/express/lib/request.js': No space left on device
+2026-01-02T03:04:03.5400001Z cp: error copying 'node_modules/express/lib/response.js' to 'cadangan/express/lib/response.js': No space left on device
+2026-01-02T03:04:03.5600001Z cp: error copying 'node_modules/express/lib/utils.js' to 'cadangan/express/lib/utils.js': No space left on device
+2026-01-02T03:04:03.5800001Z cp: error copying 'node_modules/express/lib/view.js' to 'cadangan/express/lib/view.js': No space left on device
+2026-01-02T03:04:03.6000001Z cp: error copying 'node_modules/express/index.js' to 'cadangan/express/index.js': No space left on device
+2026-01-02T03:04:03.6200001Z cp: error copying 'node_modules/express/package.json' to 'cadangan/express/package.json': No space left on device
+2026-01-02T03:04:03.6400001Z cp: error copying 'node_modules/express/Readme.md' to 'cadangan/express/Readme.md': No space left on device
+2026-01-02T03:04:03.6600001Z cp: error copying 'node_modules/.package-lock.json' to 'cadangan/.package-lock.json': No space left on device
+2026-01-02T03:04:03.6800001Z ##[error]Process completed with exit code 1.

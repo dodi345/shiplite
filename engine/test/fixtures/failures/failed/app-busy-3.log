@@ -1,0 +1,3 @@
+# expect: {"rule":"app-busy","values":{},"shows":"app sedang di-deploy; coba lagi nanti"}
+# facts: {"error":"app sedang di-deploy; coba lagi nanti"}
+app sedang di-deploy; coba lagi nanti

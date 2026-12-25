@@ -6,7 +6,16 @@ import { AgentError, type AgentRequest } from "../src/agent.js";
 import { CLOSED_DOORS } from "../src/doors.js";
 import { type PanelDeps, SESSION_COOKIE } from "../src/http/context.js";
 import { createTickets } from "../src/http/github.js";
-import { jobView, makePanel, type Panel } from "./panel.js";
+import {
+  BLOG,
+  BUILD,
+  FAILURE,
+  jobView,
+  makePanel,
+  makeSharedPanel,
+  type Panel,
+  TOKO,
+} from "./panel.js";
 
 const STATE = "state-rahasia-0123456789abcdef";
 const CODE = "code-rahasia-0123456789abcdef0123456789";
@@ -513,6 +522,126 @@ describe("repositories", () => {
       await ask();
       await ask();
       expect(panel.state.calls).toHaveLength(3);
+    });
+  });
+
+  describe("the last build of an app", () => {
+    const PATH = "/api/apps/toko/build";
+    const ASKED = { op: "app-build", name: "toko", spaces: ["main", "panel"], actor: "admin" };
+    const ANSWER = { build: BUILD, failure: FAILURE };
+    const ASK = { ...ANSWER, refused: false };
+
+    it("is what the engine knows, also when that is nothing", async () => {
+      for (const answer of [ANSWER, { build: null, failure: null }]) {
+        const panel = githubPanel();
+        panel.state.answers["app-build"] = { ...answer, refused: false };
+        expect(await panel.send("GET", PATH)).toEqual({ status: 200, body: answer });
+        expect(panel.state.calls).toEqual([ASKED]);
+        expect(panel.audits()).toEqual([]);
+        expect((await panel.send("GET", PATH, undefined, "palsu")).status).toBe(401);
+      }
+    });
+
+    it("after GitHub refused, only what is stored is asked for 60 seconds, for that app", async () => {
+      const panel = githubPanel();
+      panel.addUser("wati");
+      const other = panel.signIn("wati");
+      const asks = () => panel.state.calls.splice(0).map(({ name, ask }) => [name, ask ?? true]);
+      panel.state.answers["app-build"] = { ...ASK, refused: true };
+      expect((await panel.send("GET", PATH)).body).toEqual(ANSWER);
+      expect(asks()).toEqual([["toko", true]]);
+
+      // The page still gets what the server itself stored meanwhile.
+      const stored = { build: null, failure: FAILURE };
+      panel.state.answers["app-build"] = { ...stored, refused: false };
+      for (const [wait, session] of [[10_000], [20_000, other], [29_999]] as const) {
+        panel.state.now += wait;
+        expect((await panel.send("GET", PATH, undefined, session)).body).toEqual(stored);
+      }
+      const quiet = ["toko", false];
+      expect(asks()).toEqual([quiet, quiet, quiet]);
+      await panel.send("GET", "/api/apps/kasir/build");
+      expect(asks()).toEqual([["kasir", true]]);
+
+      panel.state.now += 10_000;
+      await panel.send("GET", PATH);
+      expect(asks()).toEqual([["toko", true]]);
+    });
+
+    it("an answer is not shared with somebody who reaches other spaces", async () => {
+      const panel = makeSharedPanel();
+      const path = "/api/apps/kedai/build";
+      for (const session of [panel.budi, panel.rina, panel.budi, panel.rina])
+        expect((await panel.send("GET", path, {}, session)).status).toBe(200);
+      const asked = panel.state.calls.filter(({ op }) => op === "app-build");
+      expect(asked.map(({ spaces }) => [...(spaces as string[])].sort())).toEqual([
+        [TOKO],
+        [BLOG, TOKO].sort(),
+      ]);
+    });
+
+    it("is asked again when the connection with GitHub changed, also after a refusal", async () => {
+      for (const refused of [false, true]) {
+        const panel = githubPanel();
+        panel.state.answers["app-build"] = { ...ASK, refused };
+        await panel.send("GET", PATH);
+        await panel.send("POST", "/api/connections/github/test");
+        await panel.send("GET", PATH);
+        const asked = panel.state.calls.filter(({ op }) => op === "app-build");
+        expect(asked).toEqual([ASKED, ASKED]);
+      }
+    });
+
+    it("is asked once in 10 seconds for all tabs, per app", async () => {
+      const panel = githubPanel();
+      panel.state.answers["app-build"] = ASK;
+      panel.addUser("wati");
+      const other = panel.signIn("wati");
+      await Promise.all([panel.send("GET", PATH), panel.send("GET", PATH, undefined, other)]);
+      panel.state.now += 9_000;
+      await panel.send("GET", PATH);
+      expect(panel.state.calls).toHaveLength(1);
+      await panel.send("GET", "/api/apps/kasir/build");
+      expect(panel.state.calls).toHaveLength(2);
+      panel.state.now += 1_000;
+      await panel.send("GET", PATH);
+      expect(panel.state.calls).toHaveLength(3);
+    });
+
+    it("a failure is not shared: the next question is asked again", async () => {
+      const panel = githubPanel();
+      panel.state.answers["app-build"] = () => {
+        throw new AgentError("operasi tidak dikenal");
+      };
+      expect((await panel.send("GET", PATH)).status).toBe(424);
+      panel.state.answers["app-build"] = ASK;
+      expect((await panel.send("GET", PATH)).status).toBe(200);
+    });
+
+    it("passes on no other columns, and no address outside GitHub; an unknown action is no action", async () => {
+      const panel = githubPanel();
+      const ask = async (answer: unknown) => {
+        panel.state.now += 10_000;
+        panel.state.answers["app-build"] = answer;
+        return panel.send("GET", PATH);
+      };
+      const more = {
+        build: { ...BUILD, token: "x" },
+        failure: { ...FAILURE, values: {} },
+        refused: false,
+        log: "x",
+      };
+      expect((await ask(more)).body).toEqual(ANSWER);
+      const action = { kind: "run-command", value: "rm", manager: false };
+      expect((await ask({ ...ASK, failure: { ...FAILURE, action } })).body).toMatchObject({
+        failure: { action: null },
+      });
+      for (const url of ["javascript:alert(1)", "https://github.com.example.com/x"]) {
+        const run = { ...FAILURE.run, url };
+        expect((await ask({ ...ASK, failure: { ...FAILURE, run } })).status).toBe(424);
+        expect((await ask({ ...ASK, build: { ...BUILD, url } })).status).toBe(424);
+      }
+      expect((await panel.send("GET", "/api/apps/Bukan/build")).status).toBe(400);
     });
   });
 

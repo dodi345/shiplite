@@ -1,0 +1,8 @@
+[deploy] paket diterima: 0.0 MB
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] resep: release 20261225093220-a1b2c3d00000 (php, tanpa domain)
+[release] $ php siapkan.php
+[release] Selesai
+[deploy] restart app@resep.service
+[deploy] sehat: http://127.0.0.1:4105/
+[deploy] resep a1b2c3d aktif ✅

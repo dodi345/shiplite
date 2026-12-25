@@ -1,0 +1,3 @@
+# expect: {"rule":"manifest-name-other","values":{"found":"blog-uji","app":"blog"},"shows":"deploy.json berisi name \"blog-uji\", padahal key deploy ini untuk app \"blog\""}
+# facts: {"error":"deploy.json berisi name \"blog-uji\", padahal key deploy ini untuk app \"blog\""}
+deploy.json berisi name "blog-uji", padahal key deploy ini untuk app "blog"

@@ -1,7 +1,7 @@
 import type { Check } from "../api";
 import { sentence } from "../format";
 
-// Hasil `shiplite periksa` di halaman Kondisi server. Nama pemeriksaan dari runNamedChecks (engine/lib/doctor.js).
+// Hasil `shiplite check` di halaman Kondisi server. Nama pemeriksaan dari runNamedChecks (engine/lib/doctor.js).
 
 const LINKS = new Map([
   ["Backup", { to: "/backups", label: "Buka Cadangan" }],

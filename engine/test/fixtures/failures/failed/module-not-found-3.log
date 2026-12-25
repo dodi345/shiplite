@@ -1,0 +1,56 @@
+# expect: {"rule":"module-not-found","values":{"module":"../components/Kepala.astro","kind":"file"},"shows":"[UNRESOLVED_IMPORT] Could not resolve '../components/Kepala.astro' in src/pages/"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pnpm install --frozen-lockfile && pnpm build
+2026-01-02T03:04:00.2600001Z Lockfile is up to date, resolution step is skipped
+2026-01-02T03:04:00.2800001Z Progress: resolved 1, reused 0, downloaded 0, added 0
+2026-01-02T03:04:00.3000001Z Packages: +185
+2026-01-02T03:04:00.3200001Z ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+2026-01-02T03:04:00.3400001Z Progress: resolved 185, reused 185, downloaded 0, added 41
+2026-01-02T03:04:00.3600001Z Progress: resolved 185, reused 185, downloaded 0, added 185, done
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z dependencies:
+2026-01-02T03:04:00.4200001Z + astro 7.5.3
+2026-01-02T03:04:00.4400001Z 
+2026-01-02T03:04:00.4600001Z Done in 2.5s using pnpm v10.34.10
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z > astro@0.0.1 build /home/runner/work/situs/situs
+2026-01-02T03:04:00.5200001Z > astro build
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z [2m08:44:08[22m [34m[types][39m Generated [2m478ms[22m
+2026-01-02T03:04:00.5800001Z [2m08:44:08[22m [34m[build][39m output: [34m"static"[39m
+2026-01-02T03:04:00.6000001Z [2m08:44:08[22m [34m[build][39m mode: [34m"static"[39m
+2026-01-02T03:04:00.6200001Z [2m08:44:08[22m [34m[build][39m directory: [34m/home/runner/work/situs/situs/dist/[39m
+2026-01-02T03:04:00.6400001Z [2m08:44:08[22m [34m[build][39m Collecting build info...
+2026-01-02T03:04:00.6600001Z [2m08:44:08[22m [34m[build][39m [32m✓ Completed in 578ms.[39m
+2026-01-02T03:04:00.6800001Z [2m08:44:08[22m [34m[build][39m Building static entrypoints...
+2026-01-02T03:04:00.7000001Z [31m[1m08:44:08[22m [ERROR] [vite][39m [31m✗[39m Build failed in 189ms
+2026-01-02T03:04:00.7200001Z [UNRESOLVED_IMPORT] Could not resolve '../components/Kepala.astro' in src/pages/index.astro
+2026-01-02T03:04:00.7400001Z    ╭─[ src/pages/index.astro:2:20 ]
+2026-01-02T03:04:00.7600001Z    │
+2026-01-02T03:04:00.7800001Z  2 │ import Kepala from "../components/Kepala.astro";
+2026-01-02T03:04:00.8000001Z    │                    ──────────────┬─────────────  
+2026-01-02T03:04:00.8200001Z    │                                  ╰─────────────── Module not found.
+2026-01-02T03:04:00.8400001Z    │ 
+2026-01-02T03:04:00.8600001Z    │ Help: 'src/pages/index.astro' is imported by the following path:
+2026-01-02T03:04:00.8800001Z    │         - src/pages/index.astro
+2026-01-02T03:04:00.9000001Z    │         - \0virtual:astro:page:src/pages/index@_@astro
+2026-01-02T03:04:00.9200001Z    │         - \0virtual:astro:pages
+2026-01-02T03:04:00.9400001Z    │         - \0virtual:astro:manifest
+2026-01-02T03:04:00.9600001Z    │         - node_modules/.pnpm/astro@7.5.3_yaml@2.9.1/node_modules/astro/dist/entrypoints/prerender.js
+2026-01-02T03:04:00.9800001Z ───╯
+2026-01-02T03:04:01.0000001Z 
+2026-01-02T03:04:01.0200001Z   [1mLocation:[22m
+2026-01-02T03:04:01.0400001Z     [4m/home/runner/work/situs/situs/src/pages/index.astro:2:19[24m
+2026-01-02T03:04:01.0600001Z  ELIFECYCLE  Command failed with exit code 1.
+2026-01-02T03:04:01.0800001Z ##[error]Process completed with exit code 1.

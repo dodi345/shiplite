@@ -1,0 +1,42 @@
+# facts: {"ports":[4500],"port":4500,"oom":false,"exitCode":null,"error":"http://127.0.0.1:4500/ tidak menjawab dalam 60 detik"}
+[deploy] toko: release 20261225102015-4f1c2ab (python, toko.example.com)
+[deploy] restart app@toko.service
+[deploy] GAGAL: http://127.0.0.1:4500/ tidak menjawab dalam 60 detik
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+[2026-12-25 10:50:29 +0000] [9615] [INFO] Starting gunicorn 23.0.0
+[2026-12-25 10:50:29 +0000] [9615] [INFO] Listening at: http://127.0.0.1:4500 (9615)
+[2026-12-25 10:50:29 +0000] [9615] [INFO] Using worker: sync
+[2026-12-25 10:50:29 +0000] [9618] [INFO] Booting worker with pid: 9618
+[2026-12-25 10:51:00 +0000] [9615] [CRITICAL] WORKER TIMEOUT (pid:9618)
+[2026-12-25 10:51:00 +0000] [9618] [ERROR] Error handling request /
+Traceback (most recent call last):
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/gunicorn/workers/sync.py", line 134, in handle
+    self.handle_request(listener, req, client, addr)
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/gunicorn/workers/sync.py", line 177, in handle_request
+    respiter = self.wsgi(environ, resp.start_response)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/flask/app.py", line 1536, in __call__
+    return self.wsgi_app(environ, start_response)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/flask/app.py", line 1511, in wsgi_app
+    response = self.full_dispatch_request()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/flask/app.py", line 917, in full_dispatch_request
+    rv = self.dispatch_request()
+         ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/flask/app.py", line 902, in dispatch_request
+    return self.ensure_sync(self.view_functions[rule.endpoint])(**view_args)  # type: ignore[no-any-return]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/app.py", line 10, in i
+    ambil_kurs()
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/app.py", line 6, in ambil_kurs
+    time.sleep(300)  # an outside service that does not answer, called without a time limit
+    ^^^^^^^^^^^^^^^
+  File "/srv/apps/toko/releases/20261225105028-4f1c2ab/vendor/gunicorn/workers/base.py", line 204, in handle_abort
+    sys.exit(1)
+SystemExit: 1
+[2026-12-25 10:51:00 +0000] [9618] [INFO] Worker exiting (pid: 9618)
+[2026-12-25 10:51:00 +0000] [9636] [INFO] Booting worker with pid: 9636
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4500/ tidak menjawab dalam 60 detik

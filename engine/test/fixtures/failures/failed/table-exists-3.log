@@ -1,0 +1,57 @@
+# expect: {"rule":"table-exists","values":{"table":"situs_tulisan"},"shows":"[release] django.db.utils.OperationalError: (1050, \"Table 'situs_tulisan' alread"}
+# facts: {"port":4102,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225112508-a1b2c3d00000 (python, tanpa domain)
+[release] $ python manage.py migrate
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/migrations/executor.py", line 169, in _migrate_all_forwards
+[release]     state = self.apply_migration(
+[release]             ^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/migrations/executor.py", line 257, in apply_migration
+[release]     state = migration.apply(state, schema_editor)
+[release]             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/migrations/migration.py", line 132, in apply
+[release]     operation.database_forwards(
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/migrations/operations/models.py", line 100, in database_forwards
+[release]     schema_editor.create_model(model)
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/base/schema.py", line 524, in create_model
+[release]     self.execute(sql, params or None)
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/base/schema.py", line 211, in execute
+[release]     cursor.execute(sql, params)
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/utils.py", line 79, in execute
+[release]     return self._execute_with_wrappers(
+[release]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/utils.py", line 92, in _execute_with_wrappers
+[release]     return executor(sql, params, many, context)
+[release]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/utils.py", line 100, in _execute
+[release]     with self.db.wrap_database_errors:
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/utils.py", line 94, in __exit__
+[release]     raise dj_exc_value.with_traceback(traceback) from exc_value
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/utils.py", line 103, in _execute
+[release]     return self.cursor.execute(sql)
+[release]            ^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/django/db/backends/mysql/base.py", line 78, in execute
+[release]     return self.cursor.execute(query, args)
+[release]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/cursors.py", line 170, in execute
+[release]     result = self._query(query)
+[release]              ^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/cursors.py", line 335, in _query
+[release]     conn.query(q)
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/connections.py", line 591, in query
+[release]     self._affected_rows = self._read_query_result(unbuffered=unbuffered)
+[release]                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/connections.py", line 867, in _read_query_result
+[release]     result.read()
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/connections.py", line 1300, in read
+[release]     first_packet = self.connection._read_packet()
+[release]                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/connections.py", line 820, in _read_packet
+[release]     packet.raise_for_error()
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/protocol.py", line 219, in raise_for_error
+[release]     err.raise_mysql_exception(self._data)
+[release]   File "/srv/apps/blog/releases/20261225112508-a1b2c3d00000/vendor/pymysql/err.py", line 154, in raise_mysql_exception
+[release]     raise errorclass(errno, errval, sqlstate=sqlstate)
+[release] django.db.utils.OperationalError: (1050, "Table 'situs_tulisan' already exists")
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
+perintah release gagal (kode 1); versi lama tetap jalan

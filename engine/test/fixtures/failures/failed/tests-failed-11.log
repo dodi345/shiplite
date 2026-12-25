@@ -1,0 +1,47 @@
+# expect: {"rule":"tests-failed","values":{"count":"1"},"shows":"✖ menjumlah harga (0.405191ms)"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && node --test harga.test.mjs
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 2s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z simpan: No space left on device
+2026-01-02T03:04:00.4200001Z ✔ menolak saat ENOSPC: no space left on device (1.310001ms)
+2026-01-02T03:04:00.4400001Z ✔ menyimpan berkas: No space left on device (3.548502ms)
+2026-01-02T03:04:00.4600001Z ✖ menjumlah harga (0.405191ms)
+2026-01-02T03:04:00.4800001Z ℹ tests 3
+2026-01-02T03:04:00.5000001Z ℹ suites 0
+2026-01-02T03:04:00.5200001Z ℹ pass 2
+2026-01-02T03:04:00.5400001Z ℹ fail 1
+2026-01-02T03:04:00.5600001Z ℹ cancelled 0
+2026-01-02T03:04:00.5800001Z ℹ skipped 0
+2026-01-02T03:04:00.6000001Z ℹ todo 0
+2026-01-02T03:04:00.6200001Z ℹ duration_ms 119.103268
+2026-01-02T03:04:00.6400001Z 
+2026-01-02T03:04:00.6600001Z ✖ failing tests:
+2026-01-02T03:04:00.6800001Z 
+2026-01-02T03:04:00.7000001Z test at harga.test.mjs:4:1
+2026-01-02T03:04:00.7200001Z ✖ menjumlah harga (0.405191ms)
+2026-01-02T03:04:00.7400001Z   Error: bukan 3
+2026-01-02T03:04:00.7600001Z       at TestContext.<anonymous> (file:///home/runner/work/toko/toko/harga.test.mjs:4:56)
+2026-01-02T03:04:00.7800001Z       at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+2026-01-02T03:04:00.8000001Z       at Test.run (node:internal/test_runner/test:1432:25)
+2026-01-02T03:04:00.8200001Z       at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+2026-01-02T03:04:00.8400001Z       at Test.postRun (node:internal/test_runner/test:1572:19)
+2026-01-02T03:04:00.8600001Z       at Test.run (node:internal/test_runner/test:1497:12)
+2026-01-02T03:04:00.8800001Z       at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7)
+2026-01-02T03:04:00.9000001Z ##[error]Process completed with exit code 1.

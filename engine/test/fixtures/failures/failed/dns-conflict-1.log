@@ -1,0 +1,4 @@
+# expect: {"rule":"dns-conflict","values":{"domain":"situs.example.com"},"shows":"DNS ditolak:"}
+# facts: {"error":"DNS ditolak:\n  - situs.example.com: sudah punya record A yang tidak dibuat platform; hapus atau ubah dulu di Cloudflare"}
+DNS ditolak:
+  - situs.example.com: sudah punya record A yang tidak dibuat platform; hapus atau ubah dulu di Cloudflare

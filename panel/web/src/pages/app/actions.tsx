@@ -26,7 +26,8 @@ import { followPanelRollback } from "./panel-rollback";
 import { useLive } from "./use-live";
 
 /** Versi untuk dibaca: judul commit, atau kode versinya jika judulnya tidak ada. */
-export const versionTitle = (ref: ReleaseRef) => ref.title || `Versi ${ref.sha.slice(0, 7)}`;
+export const versionTitle = (ref: Pick<ReleaseRef, "sha" | "title">) =>
+  ref.title || `Versi ${ref.sha.slice(0, 7)}`;
 
 export const siteUrl = (app: AppInfo): string | null =>
   app.current && app.domains[0] ? `https://${app.domains[0]}` : null;

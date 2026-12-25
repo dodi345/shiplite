@@ -1,0 +1,50 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx vite build && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 86 packages, and audited 87 packages in 15s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 37 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.4200001Z npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+2026-01-02T03:04:00.4400001Z npm warn install-scripts
+2026-01-02T03:04:00.4600001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.4800001Z Error: Cannot find module 'vite-plugin-gambar'
+2026-01-02T03:04:00.5000001Z Require stack:
+2026-01-02T03:04:00.5200001Z - /home/runner/work/toko/toko/vite.config.mjs
+2026-01-02T03:04:00.5400001Z     at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-01-02T03:04:00.5600001Z     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+2026-01-02T03:04:00.5800001Z     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+2026-01-02T03:04:00.6000001Z     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+2026-01-02T03:04:00.6200001Z     at Module._load (node:internal/modules/cjs/loader:1343:5)
+2026-01-02T03:04:00.6400001Z     at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-01-02T03:04:00.6600001Z     at Module.require (node:internal/modules/cjs/loader:1686:12)
+2026-01-02T03:04:00.6800001Z     at require (node:internal/modules/helpers:157:16)
+2026-01-02T03:04:00.7000001Z     at file:///home/runner/work/toko/toko/node_modules/.vite-temp/vite.config.mjs.timestamp-1798195850421-63dbfffc02f328.mjs:6:69
+2026-01-02T03:04:00.7200001Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25) {
+2026-01-02T03:04:00.7400001Z   code: 'MODULE_NOT_FOUND',
+2026-01-02T03:04:00.7600001Z   requireStack: [ '/home/runner/work/toko/toko/vite.config.mjs' ]
+2026-01-02T03:04:00.7800001Z }
+2026-01-02T03:04:00.8000001Z [36mvite v7.3.8 [32mbuilding client environment for production...[36m[39m
+2026-01-02T03:04:00.8200001Z transforming...
+2026-01-02T03:04:00.8400001Z [32m✓[39m 3 modules transformed.
+2026-01-02T03:04:00.8600001Z rendering chunks...
+2026-01-02T03:04:00.8800001Z computing gzip size...
+2026-01-02T03:04:00.9000001Z [2mdist/[22m[32mindex.html                [39m[1m[2m0.08 kB[22m[1m[22m[2m │ gzip: 0.09 kB[22m
+2026-01-02T03:04:00.9200001Z [2mdist/[22m[2massets/[22m[36mindex-BUczvBw7.js  [39m[1m[2m0.73 kB[22m[1m[22m[2m │ gzip: 0.41 kB[22m
+2026-01-02T03:04:00.9400001Z [32m✓ built in 76ms[39m
+2026-01-02T03:04:00.9600001Z jumlah halaman: 0
+2026-01-02T03:04:00.9800001Z ##[error]Process completed with exit code 3.

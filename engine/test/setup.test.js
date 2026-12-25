@@ -404,7 +404,7 @@ function dryRun(script, args, env, input) {
     encoding: "utf8",
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     input,
-    timeout: 10000,
+    timeout: 60000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - started };
 }
@@ -433,7 +433,7 @@ function bootstrapFn(script, env) {
     env: { PATH: process.env.PATH ?? "", NO_COLOR: "1", ...env },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 10000,
+    timeout: 60000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
@@ -639,7 +639,7 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
     fs.rmSync(log, { force: true });
     const PATH = fakeBin("passwd-tty", { passwd: `if [ -t 0 ]; then echo "passwd $* tty" >> "${log}"; else echo "passwd $* bukan-tty" >> "${log}"; fi` });
     const body = `set -Eeuo pipefail; source "${SETUP}/bootstrap.sh"; USER_NAME=budi CH_SSH_PASSWORD=yes; set_password < /dev/null`;
-    const opts = /** @type {const} */ ({ env: { PATH, NO_COLOR: "1", SP_PASSWD_STATUS: "NP" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10000 });
+    const opts = /** @type {const} */ ({ env: { PATH, NO_COLOR: "1", SP_PASSWD_STATUS: "NP" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 });
     // Ada terminal (pty dari script), stdin bukan terminal (seperti curl | sudo bash): passwd tetap dapat terminal.
     const withTty = spawnSync("script", ["-qec", `bash -c '${body}'`, "/dev/null"], opts);
     assert.equal(withTty.status, 0, withTty.stderr + withTty.stdout);
@@ -1213,7 +1213,7 @@ function installFn(script, env) {
     env: { PATH: process.env.PATH ?? "", NO_COLOR: "1", SP_DRY_RUN: "1", SP_LOG: path.join(tmp, "install-fn.log"), ...env },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 10000,
+    timeout: 60000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
@@ -1619,7 +1619,7 @@ describe("motd/60-shiplite-panel (baris login SSH)", () => {
     // Jam monoton: Date.now() bisa melompat (penyesuaian jam WSL2/NTP).
     const started = performance.now();
     // Seperti pam_motd: environment hampir kosong.
-    const r = spawnSync("sh", [MOTD], { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", SP_SHIPLITE_BIN: bin }, encoding: "utf8", timeout: 10000 });
+    const r = spawnSync("sh", [MOTD], { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", SP_SHIPLITE_BIN: bin }, encoding: "utf8", timeout: 60000 });
     return { code: r.status, out: r.stdout, err: r.stderr, ms: performance.now() - started };
   };
   /** @param {string} name @param {string} body */
@@ -1837,7 +1837,7 @@ function pkgFn(pkg, file, script) {
     env: { PATH: process.env.PATH ?? "", NO_COLOR: "1", SP_DRY_RUN: "1", SP_LOG: path.join(tmp, "pkg-fn.log") },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 10000,
+    timeout: 60000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }

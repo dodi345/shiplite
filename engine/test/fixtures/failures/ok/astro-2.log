@@ -1,0 +1,64 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app situs (static), domain: situs.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=pnpm "pnpm@$PNPM_VERSION" ||
+2026-01-02T03:04:00.1000001Z [36;1mnpm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=pnpm "pnpm@$PNPM_VERSION" ||[0m
+2026-01-02T03:04:00.1200001Z [36;1m  echo "::warning::pnpm $PNPM_VERSION tidak dapat disiapkan; build berjalan tanpanya"[0m
+2026-01-02T03:04:00.1400001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.1600001Z env:
+2026-01-02T03:04:00.1800001Z   PNPM_VERSION: 10
+2026-01-02T03:04:00.2000001Z ##[endgroup]
+2026-01-02T03:04:00.2200001Z 
+2026-01-02T03:04:00.2400001Z added 1 package in 5s
+2026-01-02T03:04:00.2600001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.2800001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.3000001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.3200001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.3400001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.3600001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.3800001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.4000001Z [36;1melse[0m
+2026-01-02T03:04:00.4200001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.4400001Z [36;1mfi[0m
+2026-01-02T03:04:00.4600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.4800001Z ##[endgroup]
+2026-01-02T03:04:00.5000001Z $ pnpm install && pnpm build
+2026-01-02T03:04:00.5200001Z Lockfile is up to date, resolution step is skipped
+2026-01-02T03:04:00.5400001Z Progress: resolved 1, reused 0, downloaded 0, added 0
+2026-01-02T03:04:00.5600001Z Packages: +185
+2026-01-02T03:04:00.5800001Z ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+2026-01-02T03:04:00.6000001Z Progress: resolved 185, reused 182, downloaded 0, added 0
+2026-01-02T03:04:00.6200001Z Progress: resolved 185, reused 185, downloaded 0, added 145
+2026-01-02T03:04:00.6400001Z Progress: resolved 185, reused 185, downloaded 0, added 185, done
+2026-01-02T03:04:00.6600001Z 
+2026-01-02T03:04:00.6800001Z dependencies:
+2026-01-02T03:04:00.7000001Z + astro 7.5.3
+2026-01-02T03:04:00.7200001Z 
+2026-01-02T03:04:00.7400001Z Done in 3.3s using pnpm v10.34.10
+2026-01-02T03:04:00.7600001Z 
+2026-01-02T03:04:00.7800001Z > astro@0.0.1 build /home/runner/work/situs/situs
+2026-01-02T03:04:00.8000001Z > astro build
+2026-01-02T03:04:00.8200001Z 
+2026-01-02T03:04:00.8400001Z [2m09:01:43[22m [34m[types][39m Generated [2m471ms[22m
+2026-01-02T03:04:00.8600001Z [2m09:01:43[22m [34m[build][39m output: [34m"static"[39m
+2026-01-02T03:04:00.8800001Z [2m09:01:43[22m [34m[build][39m mode: [34m"static"[39m
+2026-01-02T03:04:00.9000001Z [2m09:01:43[22m [34m[build][39m directory: [34m/home/runner/work/situs/situs/dist/[39m
+2026-01-02T03:04:00.9200001Z [2m09:01:43[22m [34m[build][39m Collecting build info...
+2026-01-02T03:04:00.9400001Z [2m09:01:43[22m [34m[build][39m [32m✓ Completed in 522ms.[39m
+2026-01-02T03:04:00.9600001Z [2m09:01:43[22m [34m[build][39m Building static entrypoints...
+2026-01-02T03:04:00.9800001Z [2m09:01:44[22m [34m[vite][39m [32m✓ built in 584ms[39m
+2026-01-02T03:04:01.0000001Z [2m09:01:44[22m [34m[vite][39m [32m✓ built in 53ms[39m
+2026-01-02T03:04:01.0200001Z [2m09:01:44[22m [34m[build][39m Rearranging server assets...
+2026-01-02T03:04:01.0400001Z 
+2026-01-02T03:04:01.0600001Z [42m[30m generating static routes [39m[49m
+2026-01-02T03:04:01.0800001Z [2m09:01:44[22m   [34m├─[39m [2m/index.html[22m [2m(+17ms)[22m 
+2026-01-02T03:04:01.1000001Z [2m09:01:44[22m [32m✓ Completed in 42ms.
+2026-01-02T03:04:01.1200001Z [39m
+2026-01-02T03:04:01.1400001Z [2m09:01:44[22m [34m[build][39m [32m✓ Completed in 779ms.[39m
+2026-01-02T03:04:01.1600001Z [2m09:01:44[22m [34m[build][39m 1 page(s) built in [1m1.31s[22m
+2026-01-02T03:04:01.1800001Z [2m09:01:44[22m [34m[build][39m [1mComplete![22m
+2026-01-02T03:04:01.2000001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:01.2200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:01.2400001Z ##[endgroup]
+2026-01-02T03:04:01.2600001Z -rw-r--r-- 1 runner runner 1.7K Dec 25 09:01 /home/runner/work/_temp/release.tgz

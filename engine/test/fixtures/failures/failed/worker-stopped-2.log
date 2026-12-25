@@ -1,0 +1,64 @@
+# expect: {"rule":"worker-stopped","values":{"worker":"jadwal"},"shows":"Started app-worker@toko:jadwal.service - Worker toko:jadwal (Shiplite)."}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[4101],"error":"worker jadwal berhenti setelah start (sudo shiplite logs toko --worker jadwal)"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092804-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] sehat: http://127.0.0.1:4101/
+[deploy] restart app-worker@toko:jadwal.service
+[deploy] GAGAL: worker jadwal berhenti setelah start (sudo shiplite logs toko --worker jadwal)
+[deploy] log terakhir app@toko.service:
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Menunggu antrean pesan
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+[deploy] log terakhir app-worker@toko:jadwal.service:
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+Started app-worker@toko:jadwal.service - Worker toko:jadwal (Shiplite).
+Jadwal tidak dapat dibaca
+app-worker@toko:jadwal.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+app-worker@toko:jadwal.service: Failed with result 'exit-code'.
+app-worker@toko:jadwal.service: Scheduled restart job, restart counter is at 1.
+Started app-worker@toko:jadwal.service - Worker toko:jadwal (Shiplite).
+Jadwal tidak dapat dibaca
+app-worker@toko:jadwal.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+app-worker@toko:jadwal.service: Failed with result 'exit-code'.
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+[deploy] dikembalikan ke release 20261225092330-a1b2c3d00000
+worker jadwal berhenti setelah start (sudo shiplite logs toko --worker jadwal)

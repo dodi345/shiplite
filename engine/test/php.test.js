@@ -172,6 +172,7 @@ describe("PHP_INI", () => {
       "post_max_size=25M",
       "session.save_path=/tmp",
       "session.gc_probability=1",
+      "zend.exception_ignore_args=1",
     ]) {
       assert.ok(lines.includes(line), line);
     }

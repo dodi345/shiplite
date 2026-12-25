@@ -223,6 +223,12 @@ export function mountApps(app: PanelApp, deps: PanelDeps, tools: Tools): void {
     return c.json(parseAnswer(appCertificatesSchema, answer));
   });
 
+  route(app, "app", "GET", "/api/apps/:name/build", async (c) => {
+    const name = appNameOf(c.req.param("name"));
+    if (!name) return c.json({ error: BAD_APP_NAME }, 400);
+    return c.json(await tools.appBuild(c, name));
+  });
+
   route(app, "app", "GET", "/api/apps/:name/logs", async (c) => {
     const name = appNameOf(c.req.param("name"));
     if (!name) return c.json({ error: BAD_APP_NAME }, 400);

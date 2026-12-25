@@ -1,0 +1,29 @@
+# expect: {"rule":"npm-version-missing","values":{"package":"nanoid@5.99.9"},"shows":"  ╰─▶ Failed to resolve dependency tree: No matching version found for nanoid@5."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pnpm install --no-frozen-lockfile && pnpm build
+2026-01-02T03:04:00.2600001Z ✗ Lockfile failed supply-chain policy check (66/265 entries in 878ms)
+2026-01-02T03:04:00.2800001Z Error: ERR_PNPM_NO_MATCHING_VERSION
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z   × installing dependencies
+2026-01-02T03:04:00.3400001Z   ╰─▶ Failed to resolve dependency tree: No matching version found for nanoid@5.99.9 while fetching it from https://registry.npmjs.org/
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z       Failed to resolve nanoid@5.99.9
+2026-01-02T03:04:00.4000001Z   help: The latest release of nanoid is "6.0.2".
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z         Other releases are:
+2026-01-02T03:04:00.4600001Z           * legacy: 3.3.20
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z         If you need the full list of all 135 published versions run "pnpm view nanoid versions".
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z ##[error]Process completed with exit code 1.

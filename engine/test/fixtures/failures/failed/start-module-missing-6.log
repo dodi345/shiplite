@@ -1,0 +1,49 @@
+# expect: {"rule":"start-module-missing","values":{"module":"gunicorn","kind":"python","package":"","vendor":"no"},"shows":"/usr/bin/python3.12: No module named gunicorn"}
+# facts: {"port":4102,"oom":false,"exitCode":1,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225092209-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Listening on 8000
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopping app@blog.service - App blog (Shiplite)...
+app@blog.service: Deactivated successfully.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+Memuat data
+app@blog.service: Deactivated successfully.
+app@blog.service: Consumed 1.150s CPU time, 64.0M memory peak, 361.6M memory swap peak.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092202-a1b2c3d00000/app.py", line 1, in <module>
+    from flask import Flask
+ModuleNotFoundError: No module named 'flask'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225092202-a1b2c3d00000/app.py", line 1, in <module>
+    from flask import Flask
+ModuleNotFoundError: No module named 'flask'
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@blog.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@blog.service - App blog (Shiplite).
+Started app@blog.service - App blog (Shiplite).
+/usr/bin/python3.12: No module named gunicorn
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+app@blog.service: Scheduled restart job, restart counter is at 1.
+Started app@blog.service - App blog (Shiplite).
+/usr/bin/python3.12: No module named gunicorn
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

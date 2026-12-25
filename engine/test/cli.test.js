@@ -10,6 +10,7 @@ import { deploy } from "../lib/deploy.js";
 import { modeSpaces } from "../lib/dns-modes.js";
 import { LEGACY_APP_COMMENT_PREFIX, LEGACY_ORIGIN_COMMENT, readDnsConfig, writeDnsConfig } from "../lib/dns.js";
 import { DeployError } from "../lib/errors.js";
+import { updateFailures } from "../lib/failures.js";
 import { listJobs, readJob, startJob } from "../lib/jobs.js";
 import { readPanelState } from "../lib/panel.js";
 import { appPaths, isRegistered, listAppNames, movingFrom, readActiveManifest, writeAppOrigin } from "../lib/registry.js";
@@ -260,6 +261,164 @@ describe("perintah lain", () => {
   it("nama app tidak valid / belum terdaftar ditolak", async () => {
     assert.equal(await main(["register", "Bad Name"], ctx().context), 1);
     assert.equal(await main(["status", "hantu"], ctx().context), 1);
+  });
+});
+
+describe("explain", () => {
+  /** @param {Partial<import("../lib/failures.js").Failure>} [over] */
+  const addFailure = async (over = {}) => {
+    const { fake, context } = ctx();
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const run = { id: 7, attempt: 1, url: "https://github.com/contoh/words/actions/runs/7" };
+    await updateFailures(context, "words", () => ({
+      build: null,
+      entries: [{ id: "f1", at, source: "github", sha: "abcdef1234", title: "Ubah harga", branch: "main", run, step: "Kirim ke server", rule: "ssh-key-refused", values: {}, evidence: ["deploy@server: Permission denied (publickey).", "  kode 255"], count: 1, ...over }],
+    }));
+    fake.logs.length = 0;
+    return at;
+  };
+  /** @param {string[]} args */
+  const explain = async (...args) => {
+    const { fake, context } = ctx();
+    const code = await main(["explain", ...args], context);
+    return { code, text: fake.logs.join("\n"), calls: fake.calls };
+  };
+
+  it("a healthy app: one sentence and code 0", async () => {
+    await registerAndDeploy();
+    assert.deepEqual(await explain("words"), { code: 0, text: "Tidak ada masalah yang tercatat untuk words.", calls: [] });
+  });
+
+  it("title, what happened, what to do, evidence and the address of the build, in this order; code 1", async () => {
+    await registerAndDeploy();
+    const at = await addFailure();
+    const { code, text, calls } = await explain("words");
+    assert.equal(code, 1);
+    assert.deepEqual(calls, [], "it only reads");
+    assert.deepEqual(text.split("\n"), [
+      "✗ Server menolak kunci deployment",
+      `Deployment words gagal di GitHub pada langkah "Kirim ke server", ${at.slice(0, 16).replace("T", " ")} UTC`,
+      "Commit abcdef1 (Ubah harga)",
+      "",
+      "Yang terjadi:",
+      "  Kunci di secret DEPLOY_SSH_KEY tidak dikenal server. Biasanya aplikasi didaftarkan ulang atau server diganti setelah secret itu dibuat.",
+      "",
+      "Yang perlu dilakukan:",
+      "  Perbarui sambungan GitHub aplikasi ini, lalu jalankan ulang build-nya.",
+      "",
+      "Bukti dari log:",
+      "  deploy@server: Permission denied (publickey).",
+      "    kode 255",
+      "",
+      "Log lengkap: https://github.com/contoh/words/actions/runs/7",
+      "Versi sebelumnya tetap berjalan.",
+    ]);
+  });
+
+  it("without a step, a log or a build these lines are left out; a repeated one says how often", async () => {
+    await main(["register", "words"], ctx().context);
+    await addFailure({ source: "server", rule: null, run: null, step: null, title: null, evidence: [], count: 3 });
+    const { text } = await explain("words");
+    assert.match(text, /^✗ Penyebabnya belum dikenali\nDeployment words gagal di server, \S+ \S+ UTC \(sudah 3 kali\)\nCommit abcdef1\n/);
+    assert.doesNotMatch(text, /Bukti|Log lengkap|Versi sebelumnya/);
+  });
+
+  /** Add a failed deployment to the history. @param {string} at @param {string} error */
+  const addFailed = (at, error) => {
+    const { state } = appPaths(env.paths, "words");
+    const stored = JSON.parse(fs.readFileSync(state, "utf8"));
+    const last = { release: "r9", sha: "9999999eee", at, title: "Ubah\u001b[2J stok", result: "failed", error };
+    fs.writeFileSync(state, JSON.stringify({ ...stored, history: [...stored.history, last] }));
+  };
+
+  it("the last deployment failed without a record: what the history says, and that there is no cause; code 1", async () => {
+    await registerAndDeploy();
+    // Older, so it says nothing about that deployment.
+    await addFailure();
+    const at = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    addFailed(at, "env belum diisi: LAIN\u001b[1m (sudo shiplite env words)\n  - baris kedua");
+    const { code, text, calls } = await explain("words");
+    assert.deepEqual([code, calls], [1, []]);
+    assert.deepEqual(text.split("\n"), [
+      "✗ Deployment terakhir words gagal",
+      `Versi 9999999 (Ubah[2J stok), ${at.slice(0, 16).replace("T", " ")} UTC`,
+      "",
+      "Yang terjadi:",
+      "  env belum diisi: LAIN[1m (sudo shiplite env words)",
+      "    - baris kedua",
+      "",
+      "Penyebabnya tidak tercatat, sehingga tidak ada langkah perbaikan atau bukti dari log.",
+      "Versi sebelumnya tetap berjalan.",
+    ]);
+  });
+
+  it("a failure that is newer than the last deployment, or the record of it, is explained", async () => {
+    await registerAndDeploy();
+    const at = await addFailure();
+    addFailed(at, "x");
+    assert.match((await explain("words")).text, /^✗ Server menolak kunci deployment/);
+    await addFailure({ at: new Date(Date.now() + 4 * 3_600_000).toISOString() });
+    assert.match((await explain("words")).text, /^✗ Server menolak kunci deployment/);
+  });
+
+  it("control characters of a log or a commit never reach the terminal", async () => {
+    await registerAndDeploy();
+    const nasty = "a\u001b[2J\u0007\u009b31m\r\nb\u202ec\u2028d\u200fe\tf";
+    await addFailure({ evidence: [nasty], title: nasty, step: nasty, sha: "abc\u001b[1m", run: { id: 1, attempt: 1, url: `https://github.com/${nasty}` } });
+    const { text } = await explain("words");
+    assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+    // A line of a log cannot look like one of the command.
+    assert.doesNotMatch(text, /^b/m);
+    assert.match(text, /^ {2}a\[2J31mbcde {2}f$/m);
+  });
+
+  it("an app that is not registered is refused, and so is --space", async () => {
+    assert.deepEqual(await explain("hantu"), { code: 1, text: '✗ app "hantu" belum terdaftar', calls: [] });
+    assert.match((await explain()).text, /nama app wajib diisi/);
+    assert.match((await explain("hantu", "--space", "main")).text, /--space tidak berlaku/);
+    assert.match(USAGE, /^ {2}explain <nama> /m);
+  });
+});
+
+describe("text of an app in the terminal of root", () => {
+  const EVIL = "\x1b]0;judul palsu\x07\x1b[2J\x1b[1;1H\x9b2J\u202e\x7f";
+  const clean = (/** @type {string[]} */ logs) => assert.doesNotMatch(logs.join("\n"), /(?!\n)[\p{Cc}\p{Cf}]/u);
+  /** @param {string[]} args @param {import("./helpers.js").FakeOptions} [options] @param {string} [answer] */
+  const run = async (args, options, answer) => {
+    const { fake, context } = ctx(undefined, answer, options);
+    const code = await main(args, context);
+    clean(fake.logs);
+    return { code, text: fake.logs.join("\n") };
+  };
+
+  it("status, list and explain show what is stored without its commands, also when an older version stored it", async () => {
+    await registerAndDeploy();
+    const file = appPaths(env.paths, "words").state;
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    const failed = { ...state.current, title: `Ubah ${EVIL}harga`, at: "2026-12-24T01:00:00.000Z", result: "failed", error: `deploy.json tidak valid:\n  - ${EVIL}headers` };
+    fs.writeFileSync(file, JSON.stringify({ ...state, current: { ...state.current, title: `Judul ${EVIL}lama` }, history: [...state.history, failed] }));
+    assert.match((await run(["status", "words"])).text, /failed {2}\(deploy\.json tidak valid:\n {2}- 2Jheaders\)/);
+    await run(["list"]);
+    await run(["list", "--json"]);
+    assert.match((await run(["explain", "words"])).text, /headers/);
+  });
+
+  it("an error, the log of an app that a rollback prints, and the report of a job", async () => {
+    await registerAndDeploy();
+    assert.match((await run(["status", `hantu${EVIL}`])).text, /hantu/);
+    const refuses = { runHook: (/** @type {string} */ cmd, /** @type {string[]} */ args) => (cmd === "systemctl" && args[0] === "restart" ? { status: 1, stdout: "", stderr: `Job ${EVIL}gagal` } : undefined) };
+    assert.match((await run(["restart", "words"], refuses)).text, /^✗ .*gagal/s);
+
+    const archive = makeArchive(env.root, nodeManifest("words"), NODE_FILES);
+    const later = fakeSystem();
+    const { now } = later.sys;
+    later.sys.now = () => new Date(now().getTime() + 3_600_000);
+    await deploy({ paths: env.paths, sys: later.sys, name: "words", sha: "abcdef2", archive, stableMs: 0 });
+    const prints = { restarts: () => 1, runHook: (/** @type {string} */ cmd) => (cmd === "journalctl" ? { status: 0, stdout: `baris ${EVIL}aplikasi\n`, stderr: "" } : undefined) };
+    assert.match((await run(["rollback", "words"], prints)).text, /baris 2Japlikasi/);
+
+    await createSpace({ paths: env.paths, sys: fakeSystem().sys }, { name: "Toko", limits: null });
+    assert.match((await run(["space", "move", "words", "toko"], refuses, "words")).text, /gagal/);
   });
 });
 
@@ -848,7 +1007,7 @@ describe("panel-setup-code dan panel-user", () => {
     assert.deepEqual(sleeps, [3000, 3000, 3000], "cek tiap 3 detik lewat sys.sleep sampai certWaitMs lewat");
     assert.deepEqual(fake.logs, [
       "Kode setup: 7KQM-2XPA (berlaku 60 menit)",
-      "! Panel belum bisa dibuka lewat https://203.0.113.10 (sertifikat belum terbit). Cek: sudo shiplite periksa",
+      "! Panel belum bisa dibuka lewat https://203.0.113.10 (sertifikat belum terbit). Cek: sudo shiplite check",
       "  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600",
     ]);
   });
@@ -1004,7 +1163,7 @@ describe("perintah pintu tunnel", () => {
     const r = run({ fetch: offline });
     const { tunnelWaitMs: _limit, ...context } = r.context;
     assert.equal(await main(["panel-tunnel", "on"], context), 0);
-    assert.deepEqual(r.fake.logs, ["! Tunnel belum tersambung. Cek: sudo shiplite periksa"]);
+    assert.deepEqual(r.fake.logs, ["! Tunnel belum tersambung. Cek: sudo shiplite check"]);
     assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
   });
 
@@ -1044,7 +1203,7 @@ describe("perintah pintu tunnel", () => {
     for (const fetch of [offline, tunnelFetch(false)]) {
       const down = await cli(["panel-url"], { fetch });
       assert.equal(down.code, 0);
-      assert.equal(down.logs[1], "Tunnel     mati (cek: sudo shiplite periksa)");
+      assert.equal(down.logs[1], "Tunnel     mati (cek: sudo shiplite check)");
       assert.deepEqual(down.sleeps, []);
     }
   });
@@ -1069,8 +1228,8 @@ describe("perintah pintu tunnel", () => {
     /** @type {[object, typeof fetch | undefined, string[]][]} */
     const cases = [
       [{ tunnel: true, ipOpen: true, domain: "panel.example.com" }, undefined, [`Panel: https://${TUNNEL_HOST}`]],
-      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), ["! Tunnel panel mati. Cek: sudo shiplite periksa"]],
-      [{ tunnel: true }, offline, ["! Tunnel panel mati. Cek: sudo shiplite periksa"]],
+      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), ["! Tunnel panel mati. Cek: sudo shiplite check"]],
+      [{ tunnel: true }, offline, ["! Tunnel panel mati. Cek: sudo shiplite check"]],
       [{ ipOpen: true, domain: "panel.example.com" }, undefined, ["Panel: https://panel.example.com"]],
       [{ ipOpen: true }, undefined, [`Panel: https://${IP}`]],
       [{}, undefined, []],
@@ -1115,7 +1274,7 @@ describe("perintah pintu tunnel", () => {
     assert.equal(await main(["panel-setup-code"], context), 0);
     assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
     assert.deepEqual(r.fake.logs, [
-      "! Tunnel panel belum tersambung. Cek: sudo shiplite periksa",
+      "! Tunnel panel belum tersambung. Cek: sudo shiplite check",
       "Kode setup 7KQM-2XPA (berlaku 60 menit)",
       "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
       `Cadangan   ${SSH}`,
@@ -1510,7 +1669,7 @@ describe("spaces in the terminal", () => {
     // Stopped after the owner was written: the same command finishes it, as `periksa` says.
     const file = appPaths(env.paths, "kedai").registration;
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), moving_from: toko }));
-    assert.match((await run(["periksa"], "", { fetch: tunnelFetch(false), detectIp: async () => "203.0.113.10" })).text, /sudo shiplite space move kedai main/);
+    assert.match((await run(["check"], "", { fetch: tunnelFetch(false), detectIp: async () => "203.0.113.10" })).text, /sudo shiplite space move kedai main/);
     const finished = await run(["space", "move", "kedai", "main"], "kedai");
     assert.equal(finished.code, 0, finished.text);
     assert.ok(finished.calls.some((call) => call.endsWith(`app-move kedai: ${toko} → main`)));

@@ -1,0 +1,103 @@
+# expect: {"rule":"database-refused","values":{"port":"27017","database":"MongoDB"},"shows":"MongoServerSelectionError: connect ECONNREFUSED 127.0.0.1:27017"}
+# facts: {"port":4101,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@toko.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225112438-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] GAGAL: app@toko.service crash saat start
+[deploy] log terakhir app@toko.service:
+Started app@toko.service - App toko (Shiplite).
+/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/sdam/topology.js:327
+                const timeoutError = new error_1.MongoServerSelectionError(`Server selection timed out after ${timeout?.duration} ms`, this.description);
+                                     ^
+MongoServerSelectionError: connect ECONNREFUSED 127.0.0.1:27017
+    at Topology.selectServer (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/sdam/topology.js:327:38)
+    at async Topology._connect (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/sdam/topology.js:200:28)
+    at async Topology.connect (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/sdam/topology.js:152:13)
+    at async topologyConnect (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/mongo_client.js:261:17)
+    at async MongoClient._connect (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/mongo_client.js:274:13)
+    at async MongoClient.connect (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/mongo_client.js:199:13) {
+  errorLabelSet: Set(0) {},
+  reason: TopologyDescription {
+    type: 'Unknown',
+    servers: Map(1) {
+      'localhost:27017' => ServerDescription {
+        address: 'localhost:27017',
+        type: 'Unknown',
+        hosts: [],
+        passives: [],
+        arbiters: [],
+        tags: {},
+        minWireVersion: 0,
+        maxWireVersion: 0,
+        roundTripTime: -1,
+        minRoundTripTime: 0,
+        lastUpdateTime: 82911181,
+        lastWriteDate: 0,
+        error: MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27017
+            at Socket.<anonymous> (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/cmap/connect.js:286:44)
+            at Socket.wrapper (node:events:639:12)
+            at Socket.emit (node:events:514:28)
+            at emitErrorNT (node:internal/streams/destroy:170:8)
+            at emitErrorCloseNT (node:internal/streams/destroy:129:3)
+            at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+          errorLabelSet: Set(1) { 'ResetPool' },
+          beforeHandshake: false,
+          [cause]: Error: connect ECONNREFUSED 127.0.0.1:27017
+              at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+            errno: -111,
+            code: 'ECONNREFUSED',
+            syscall: 'connect',
+            address: '127.0.0.1',
+            port: 27017
+          }
+        },
+        topologyVersion: null,
+        setName: null,
+        setVersion: null,
+        electionId: null,
+        logicalSessionTimeoutMinutes: null,
+        maxMessageSizeBytes: null,
+        maxWriteBatchSize: null,
+        maxBsonObjectSize: null,
+        primary: null,
+        me: null,
+        '$clusterTime': null,
+        iscryptd: false
+      }
+    },
+    stale: false,
+    compatible: true,
+    heartbeatFrequencyMS: 10000,
+    localThresholdMS: 15,
+    setName: null,
+    maxElectionId: null,
+    maxSetVersion: null,
+    commonWireVersion: 0,
+    logicalSessionTimeoutMinutes: null
+  },
+  code: undefined,
+  [cause]: MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27017
+      at Socket.<anonymous> (/srv/apps/toko/releases/20261225112438-a1b2c3d00000/node_modules/mongodb/lib/cmap/connect.js:286:44)
+      at Socket.wrapper (node:events:639:12)
+      at Socket.emit (node:events:514:28)
+      at emitErrorNT (node:internal/streams/destroy:170:8)
+      at emitErrorCloseNT (node:internal/streams/destroy:129:3)
+      at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+    errorLabelSet: Set(1) { 'ResetPool' },
+    beforeHandshake: false,
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:27017
+        at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+      errno: -111,
+      code: 'ECONNREFUSED',
+      syscall: 'connect',
+      address: '127.0.0.1',
+      port: 27017
+    }
+  }
+}
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+app@toko.service: Scheduled restart job, restart counter is at 1.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@toko.service crash saat start

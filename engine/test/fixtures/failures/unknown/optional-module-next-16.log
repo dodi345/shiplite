@@ -1,0 +1,68 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm install && npx next build  && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 29 packages, and audited 31 packages in 18s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 6 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z ▲ Next.js 16.5.3 (Turbopack)
+2026-01-02T03:04:00.4200001Z ✓ Running next.config took 36ms
+2026-01-02T03:04:00.4400001Z ⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+2026-01-02T03:04:00.4600001Z Attention: Next.js now collects completely anonymous telemetry regarding usage.
+2026-01-02T03:04:00.4800001Z This information is used to shape Next.js' roadmap and prioritize features.
+2026-01-02T03:04:00.5000001Z You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+2026-01-02T03:04:00.5200001Z https://nextjs.org/telemetry
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z   Creating an optimized production build ...
+2026-01-02T03:04:00.6000001Z ✓ Compiled successfully in 5.6s
+2026-01-02T03:04:00.6200001Z   Running TypeScript ...
+2026-01-02T03:04:00.6400001Z 
+2026-01-02T03:04:00.6600001Z   We detected TypeScript in your project and created a tsconfig.json file for you.
+2026-01-02T03:04:00.6800001Z   Finished TypeScript in 3.2s ...
+2026-01-02T03:04:00.7000001Z   Collecting page data using 1 worker ...
+2026-01-02T03:04:00.7200001Z   Generating static pages using 1 worker (0/3) ...
+2026-01-02T03:04:00.7400001Z ✓ Generating static pages using 1 worker (3/3) in 107ms
+2026-01-02T03:04:00.7600001Z Turbopack build encountered 1 warning:
+2026-01-02T03:04:00.7800001Z ./paket/pelogger/index.js:2:16
+2026-01-02T03:04:00.8000001Z Warning: Module not found: Can't resolve 'pino-pretty'
+2026-01-02T03:04:00.8200001Z   [90m1 |[0m [36mlet[0m cantik = [36mnull[0m;
+2026-01-02T03:04:00.8400001Z [33m[1m>[0m [90m2 |[0m [36mtry[0m { cantik = require([32m"pino-pretty"[0m); } [36mcatch[0m {}
+2026-01-02T03:04:00.8600001Z   [90m  |[0m                [33m[1m^^^^^^^^^^^^^^^^^^^^^^[0m
+2026-01-02T03:04:00.8800001Z   [90m3 |[0m module.exports = { tulis: (x) => [33mString[0m(x), cantik };
+2026-01-02T03:04:00.9000001Z   [90m4 |[0m
+2026-01-02T03:04:00.9200001Z 
+2026-01-02T03:04:00.9400001Z 
+2026-01-02T03:04:00.9600001Z 
+2026-01-02T03:04:00.9800001Z Import trace:
+2026-01-02T03:04:01.0000001Z   Server Component:
+2026-01-02T03:04:01.0200001Z     ./paket/pelogger/index.js
+2026-01-02T03:04:01.0400001Z     ./app/page.tsx
+2026-01-02T03:04:01.0600001Z 
+2026-01-02T03:04:01.0800001Z https://nextjs.org/docs/messages/module-not-found
+2026-01-02T03:04:01.1000001Z 
+2026-01-02T03:04:01.1200001Z 
+2026-01-02T03:04:01.1400001Z   Finalizing page optimization ...
+2026-01-02T03:04:01.1600001Z 
+2026-01-02T03:04:01.1800001Z Route (app)
+2026-01-02T03:04:01.2000001Z ┌ ○ /
+2026-01-02T03:04:01.2200001Z └ ○ /_not-found
+2026-01-02T03:04:01.2400001Z 
+2026-01-02T03:04:01.2600001Z 
+2026-01-02T03:04:01.2800001Z ○  (Static)  prerendered as static content
+2026-01-02T03:04:01.3000001Z 
+2026-01-02T03:04:01.3200001Z jumlah halaman: 0
+2026-01-02T03:04:01.3400001Z ##[error]Process completed with exit code 3.

@@ -1,0 +1,39 @@
+# expect: {"rule":"out-of-memory","values":{"tool":"Node"},"shows":"FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memor"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && node --max-old-space-size=60 scripts/data.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z <--- Last few GCs --->
+2026-01-02T03:04:00.4400001Z 
+2026-01-02T03:04:00.4600001Z [1831:0x30490000]       85 ms: Mark-Compact 30.7 (85.3) -> 27.8 (92.5) MB, pooled: 0 MB, 20.82 / 0.00 ms  (+ 0.1 ms in 10 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 24 ms) (average mu = 0.745, current mu = 0.745) fi[1831:0x30490000]      159 ms: Mark-Compact 67.0 (119.6) -> 59.1 (124.4) MB, pooled: 0 MB, 44.30 / 0.00 ms  (+ 0.2 ms in 4 steps since start of marking, biggest step 0.1 ms, walltime since start of marking 47 ms) (average mu = 0.581, current mu = 0.401) f
+2026-01-02T03:04:00.4800001Z FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+2026-01-02T03:04:00.5000001Z ----- Native stack trace -----
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z  1: 0x93a9b0  [node]
+2026-01-02T03:04:00.5600001Z  2: 0x75e586 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [node]
+2026-01-02T03:04:00.5800001Z  3: 0xc9b860  [node]
+2026-01-02T03:04:00.6000001Z  4: 0xc9b94f  [node]
+2026-01-02T03:04:00.6200001Z  5: 0xf3fb65  [node]
+2026-01-02T03:04:00.6400001Z  6: 0xf50cbc  [node]
+2026-01-02T03:04:00.6600001Z  7: 0xe87b18  [node]
+2026-01-02T03:04:00.6800001Z  8: 0x13f428e  [node]
+2026-01-02T03:04:00.7000001Z  9: 0x1b099b6  [node]
+2026-01-02T03:04:00.7200001Z /home/runner/work/_temp/s.sh: line 9:  1831 Aborted                 (core dumped) bash -euo pipefail -c "$BUILD"
+2026-01-02T03:04:00.7400001Z ##[error]Process completed with exit code 134.

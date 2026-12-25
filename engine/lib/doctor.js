@@ -1,5 +1,5 @@
 // @ts-check
-// `sudo shiplite periksa`: pemeriksaan kesehatan server, hanya membaca (tidak mengubah apa pun).
+// `sudo shiplite check`: pemeriksaan kesehatan server, hanya membaca (tidak mengubah apa pun).
 // Perintah yang boleh dijalankan: sshd -T, ss -H -ltn, ufw status, systemctl is-active, df -P /,
 // timedatectl show -p NTPSynchronized --value, uname -m, apt-config dump, systemctl show -p Id -p ControlGroup,
 // dan ss -Hltnp untuk port database yang terbuka ke luar.

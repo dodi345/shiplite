@@ -450,7 +450,7 @@ describe("freezing a space", () => {
     assert.deepEqual(server.running(), OTHER_UNITS);
     const lines = log.split("\n").filter((line) => line.startsWith("!"));
     assert.equal(lines.length, 1, log);
-    assert.match(String(lines[0]), /toko.*tidak dapat ditentukan.*periksa/);
+    assert.match(String(lines[0]), /toko.*tidak dapat ditentukan.*shiplite check/);
     assert.doesNotMatch(String(lines[0]), /blog/);
   });
 
@@ -1316,7 +1316,7 @@ describe("what turns up during a removal", () => {
     fs.mkdirSync(dir);
     for (const text of ["{rusak", '{"space":"szzzzz"}']) {
       fs.writeFileSync(state, text);
-      assert.match(String((await job("space-remove", budi, { withoutBackup: true })).job.error), /lama.*shiplite periksa/);
+      assert.match(String((await job("space-remove", budi, { withoutBackup: true })).job.error), /lama.*shiplite check/);
       const [check, ...more] = await checks();
       assert.deepEqual(more, []);
       assert.equal(check?.status, "warn");

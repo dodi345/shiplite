@@ -1,0 +1,26 @@
+# expect: {"rule":"frontend-not-built","values":{"folder":"public/build","kind":"vite"},"shows":"[2026-12-25 11:44:04] production.ERROR: Vite manifest not found at: /srv/apps/we"}
+# facts: {"port":4800,"healthStatus":500,"oom":false,"exitCode":null,"ended":false,"ports":[4800],"error":"http://127.0.0.1:4800/ menjawab HTTP 500, bukan 200 sampai 399"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] web: release 20261225114305-a1b2c3d00000 (php, web.example.com)
+[deploy] restart app@web.service
+[deploy] GAGAL: http://127.0.0.1:4800/ menjawab HTTP 500, bukan 200 sampai 399
+[deploy] log terakhir app@web.service:
+"}
+[2026-12-25 11:44:04] production.ERROR: Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+"}
+[2026-12-25 11:44:05] production.ERROR: Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+"}
+[2026-12-25 11:44:06] production.ERROR: Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) {"exception":"[object] (Illuminate\\View\\ViewException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json (View: /srv/apps/web/releases/20261225114305-a1b2c3d00000/resources/views/beranda.blade.php) at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+[previous exception] [object] (Illuminate\\Foundation\\ViteManifestNotFoundException(code: 0): Vite manifest not found at: /srv/apps/web/releases/20261225114305-a1b2c3d00000/public/build/manifest.json at /srv/apps/web/releases/20261225114305-a1b2c3d00000/vendor/laravel/framework/src/Illuminate/Foundation/Vite.php:946)
+[stacktrace]
+"}
+[deploy] Baris jejak PHP (#0, #1, dan seterusnya) tidak ditampilkan. Log lengkapnya ada di halaman Log aplikasi ini di panel, atau: sudo shiplite logs web
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+http://127.0.0.1:4800/ menjawab HTTP 500, bukan 200 sampai 399

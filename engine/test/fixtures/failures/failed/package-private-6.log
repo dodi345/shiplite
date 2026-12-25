@@ -1,0 +1,29 @@
+# expect: {"rule":"package-private","values":{"package":"paket-contoh-yang-tidak-ada","source":"registry"},"shows":"  help: paket-contoh-yang-tidak-ada is not in the npm registry, or you have no p"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ pnpm install --no-frozen-lockfile && pnpm build
+2026-01-02T03:04:00.2600001Z Progress: resolved 0, reused 0, downloaded 1, added 0
+2026-01-02T03:04:00.2800001Z ✗ Lockfile failed supply-chain policy check (64/265 entries in 557ms)
+2026-01-02T03:04:00.3000001Z [WARN] GET https://registry.npmjs.org/unstorage/-/unstorage-1.17.6.tgz error (task 529 was cancelled) — 1
+2026-01-02T03:04:00.3200001Z Will retry in 10s. 1 retries left.
+2026-01-02T03:04:00.3400001Z Error: ERR_PNPM_FETCH_404
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z   × installing dependencies
+2026-01-02T03:04:00.4000001Z   ╰─▶ Failed to resolve dependency tree: GET https://registry.npmjs.org/paket-contoh-yang-tidak-ada: Not Found - 404
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z       Failed to resolve paket-contoh-yang-tidak-ada@^1.0.0
+2026-01-02T03:04:00.4600001Z   help: paket-contoh-yang-tidak-ada is not in the npm registry, or you have no permission to fetch it.
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z         No authorization header was set for the request.
+2026-01-02T03:04:00.5200001Z 
+2026-01-02T03:04:00.5400001Z ##[error]Process completed with exit code 1.

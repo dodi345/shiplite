@@ -1,0 +1,28 @@
+# expect: {"rule":"start-variable-missing","values":{"names":"DATABASE_URL, MIDTRANS_KEY","kind":"field"},"shows":"pydantic_core._pydantic_core.ValidationError: 2 validation errors for Pengaturan"}
+# facts: {"port":4102,"healthStatus":null,"oom":false,"exitCode":1,"ended":false,"ports":[],"error":"app@blog.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] blog: release 20261225112350-a1b2c3d00000 (python, tanpa domain)
+[deploy] restart app@blog.service
+[deploy] GAGAL: app@blog.service crash saat start
+[deploy] log terakhir app@blog.service:
+Started app@blog.service - App blog (Shiplite).
+Traceback (most recent call last):
+  File "/srv/apps/blog/releases/20261225112350-a1b2c3d00000/app.py", line 9, in <module>
+    print(Pengaturan().database_url)
+          ^^^^^^^^^^^^
+  File "/srv/apps/blog/releases/20261225112350-a1b2c3d00000/vendor/pydantic_settings/main.py", line 167, in __init__
+    super().__init__(
+  File "/srv/apps/blog/releases/20261225112350-a1b2c3d00000/vendor/pydantic/main.py", line 280, in __init__
+    validated_self = self.__pydantic_validator__.validate_python(data, self_instance=self)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+pydantic_core._pydantic_core.ValidationError: 2 validation errors for Pengaturan
+database_url
+  Field required [type=missing, input_value={}, input_type=dict]
+    For further information visit https://errors.pydantic.dev/2.14/v/missing
+midtrans_key
+  Field required [type=missing, input_value={}, input_type=dict]
+    For further information visit https://errors.pydantic.dev/2.14/v/missing
+app@blog.service: Main process exited, code=exited, status=1/FAILURE
+app@blog.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@blog.service crash saat start

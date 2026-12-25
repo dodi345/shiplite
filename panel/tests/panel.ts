@@ -201,6 +201,33 @@ export const databaseView = (id: string, name: string, app: string, space: strin
   lastBackup: null as object | null,
 });
 
+const RUN = { id: 7, attempt: 1, url: "https://github.com/contoh/kedai/actions/runs/7" };
+export const BUILD = {
+  ...RUN,
+  status: "failed",
+  sha: "abcdef1234",
+  title: "Ubah harga",
+  startedAt: STARTED_AT,
+};
+/** A failure as the engine explains it. */
+export const FAILURE = {
+  id: "f1",
+  at: STARTED_AT,
+  source: "github",
+  sha: "abcdef1234",
+  commitTitle: "Ubah harga",
+  branch: "main",
+  known: true,
+  title: "Server menolak kunci deployment",
+  text: "Kunci di secret DEPLOY_SSH_KEY tidak dikenal server.",
+  fix: "Perbarui sambungan GitHub aplikasi ini, lalu jalankan ulang build-nya.",
+  action: { kind: "github-link", value: null, manager: false },
+  step: "Kirim ke server",
+  run: RUN,
+  count: 1,
+  evidence: ["Permission denied (publickey)."],
+};
+
 // ---- A server with three spaces ---------------------------------------------------------------
 
 export const TOKO = "s1toko";
@@ -255,7 +282,9 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     workers: [],
     current: RELEASE as Release | null,
     previous: null,
-    lastDeploy: { ...RELEASE, result: "ok" } as object | null,
+    lastDeploy: { ...RELEASE, result: "ok", doneAt: RELEASE.at } as object | null,
+    failure: null as object | null,
+    build: null as object | null,
     backup: null,
     unit: {
       active: "active",
@@ -411,7 +440,8 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
   Object.assign(state.answers, {
     list: (request: AgentRequest) =>
       apps.filter(({ space }) => request.spaces === "*" || within(request, space)).map(shown),
-    status: (request: AgentRequest) => ({ ...shown(openApp(request)), history: [] }),
+    status: (request: AgentRequest) => ({ ...shown(openApp(request)), history: [], failures: [] }),
+    "app-build": forApp({ build: BUILD, failure: FAILURE, refused: false }),
     logs: forApp([{ time: STARTED_AT, priority: 6, message: "baris" }]),
     restart: (request: AgentRequest) => ({ restarted: openApp(request).name }),
     rollback: (request: AgentRequest) => ({ rolledBack: openApp(request).name }),
@@ -465,6 +495,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       const url = `postgres://${user}:sandi-rahasia@${host}:${port}/${database}`;
       return { engine, host, port, database, user, password: "sandi-rahasia", url };
     },
+    "builds-watch": () => [{ space: TOKO, problem: null }],
     "db-health": () => ({ backups: [], services: [], databases: [] }),
     "db-backup-list": (request: AgentRequest) => {
       openBackups(request);

@@ -8,11 +8,12 @@
 // kunci berkas cadangan, kunci GitHub App, `code` dan `state` dari GitHub, dan nilai env tidak pernah masuk log atau
 // pesan error.
 import path from "node:path";
-import { AgentError, agentLog, appSummary, changeEnv, checkPanelEnv, enterScope, requireApp } from "./agent.js";
+import { AgentError, agentLog, appSummary, buildView, changeEnv, checkPanelEnv, enterScope, requireApp } from "./agent.js";
 import { checkManifest, deployHost, registerApp } from "./app-admin.js";
 import { BackupError, listBackups } from "./backup.js";
 import { backupHeader, backupOverview, disconnectStorage, openStorage, saveStorage, testStoredStorage } from "./backup-admin.js";
 import { BackupKeyError } from "./backup-crypto.js";
+import { watchBuild, watchBuilds } from "./build-watch.js";
 import { CloudflareError } from "./cloudflare.js";
 import * as databases from "./db-admin.js";
 import { databaseHeader, listDatabaseBackups } from "./db-backup.js";
@@ -184,6 +185,16 @@ function linkOf(req, actor) {
   return { app, variables, replace, actor };
 }
 
+/**
+ * GitHub said no, so asking again soon makes no sense. Not found is no refusal: a log comes later.
+ * @param {unknown} error
+ */
+function isRefusal(error) {
+  if (!(error instanceof DeployError)) return false;
+  const { code, status = 0 } = /** @type {Partial<import("./github.js").GithubError>} */ (error);
+  return status >= 400 && status < 500 && !(code === "not_found" && status === 404);
+}
+
 /** @type {Record<string, (ctx: ScopedContext, req: Request, actor: string) => unknown>} */
 const HANDLERS = {
   "app-register": async (ctx, req, actor) => {
@@ -276,6 +287,23 @@ const HANDLERS = {
   "domain-check": (ctx, req) => checkAppDomain(ctx, textOf(req, "domain")),
 
   "app-certificates": (ctx, req) => appCertificates(ctx, requireApp(ctx, req.name)),
+
+  // An open page asks for this. What is stored is the answer when GitHub cannot be asked: builds-watch tells the monitor.
+  // `refused`: the panel sends `ask: false` for a while.
+  "app-build": async (ctx, req) => {
+    const name = requireApp(ctx, req.name);
+    let refused = false;
+    try {
+      if (req.ask !== false) await watchBuild(ctx, name);
+    } catch (error) {
+      refused = isRefusal(error);
+      if (!(error instanceof DeployError)) agentLog(ctx, `error app-build ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // GitHub can take a minute, in which the app can be removed or moved.
+    return { ...buildView(enterScope(ctx, "app", name), name), refused };
+  },
+
+  "builds-watch": (ctx) => watchBuilds(ctx),
 
   // Isinya diperiksa di github-admin.js. `state` di jawaban ini hanya untuk formulir ke GitHub.
   "github-start": async (ctx, req, actor) => {

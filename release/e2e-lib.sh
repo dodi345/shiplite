@@ -242,14 +242,14 @@ php_of() {
     | sed -n 's|^/usr/sbin/||p' | sort -u
 }
 
-# Sets OLD_PHP to the apps `shiplite periksa` names because they still use a replaced PHP, separated by spaces. Fails when
+# Sets OLD_PHP to the apps `shiplite check` names because they still use a replaced PHP, separated by spaces. Fails when
 # periksa broke or could not look, because "names nobody" would then prove nothing. Not in $( ): fail has to end the test.
 find_old_php() {
   local output code=0
-  output="$(sudo shiplite periksa)" || code=$?
-  if [[ "$code" != 0 && "$code" != 1 ]]; then fail "shiplite periksa ended with code $code: $output"; fi
-  if [[ "$output" != *"✓ Layanan caddy aktif"* ]]; then fail "shiplite periksa did not check the server: $output"; fi
-  if [[ "$output" == *"PHP aplikasi: tidak bisa dicek"* ]]; then fail "shiplite periksa could not look at PHP: $output"; fi
+  output="$(sudo shiplite check)" || code=$?
+  if [[ "$code" != 0 && "$code" != 1 ]]; then fail "shiplite check ended with code $code: $output"; fi
+  if [[ "$output" != *"✓ Layanan caddy aktif"* ]]; then fail "shiplite check did not check the server: $output"; fi
+  if [[ "$output" == *"PHP aplikasi: tidak bisa dicek"* ]]; then fail "shiplite check could not look at PHP: $output"; fi
   # shellcheck disable=SC2034 # read by the scripts that call this
   OLD_PHP="$(sed -nE 's/.* App ([^ ]+) masih memakai PHP lama.*/\1/p' <<< "$output" | paste -sd' ')"
 }

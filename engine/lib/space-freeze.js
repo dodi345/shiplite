@@ -430,7 +430,7 @@ async function freeze(ctx, hidden, id) {
     }),
   );
   if (unclear.length > 0) {
-    sys.log(`! Yang ikut berhenti: ${list(unclear)}. Ruang pemiliknya tidak dapat ditentukan, jadi pencairan tidak menjalankannya lagi. Perbaiki di server (sudo shiplite periksa), lalu mulai ulang.`);
+    sys.log(`! Yang ikut berhenti: ${list(unclear)}. Ruang pemiliknya tidak dapat ditentukan, jadi pencairan tidak menjalankannya lagi. Perbaiki di server (sudo shiplite check), lalu mulai ulang.`);
   }
   for (const name of arriving(paths, id)) sys.log(`! Pemindahan aplikasi ${name} ke ruang ini belum selesai. Setelah ruang ini dicairkan, jalankan pemindahan itu sekali lagi.`);
 
@@ -548,7 +548,7 @@ function refuseUnclear(paths, id) {
   if (databases.length > 0) throw new SpaceWorkError(databasesLeft(databases));
   const folders = leftFolders(paths).filter(({ space, aside }) => space === null && !aside);
   const unclear = [...appsWithoutSpace(paths).map(({ app }) => app), ...folders.map(({ name }) => name)];
-  if (unclear.length > 0) throw new SpaceWorkError(`Ruang pemilik ${list(unclear)} tidak dapat ditentukan. Perbaiki dahulu di server (sudo shiplite periksa).`);
+  if (unclear.length > 0) throw new SpaceWorkError(`Ruang pemilik ${list(unclear)} tidak dapat ditentukan. Perbaiki dahulu di server (sudo shiplite check).`);
   const moving = leaving(paths, id);
   if (moving.length > 0) throw moveFirst(moving);
   const arrived = arriving(paths, id);

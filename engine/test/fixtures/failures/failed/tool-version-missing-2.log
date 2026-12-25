@@ -1,0 +1,20 @@
+# expect: {"rule":"tool-version-missing","values":{"tool":"Bun","version":"1.98"},"shows":"##[error]Bun 1.98 dari deploy.json tidak dapat disiapkan"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run if ! npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=bun "bun@$BUN_VERSION"; then
+2026-01-02T03:04:00.0200001Z [36;1mif ! npm install -g --prefix "$RUNNER_TEMP/shiplite-tools" --allow-scripts=bun "bun@$BUN_VERSION"; then[0m
+2026-01-02T03:04:00.0400001Z [36;1m  if [ -n "$BUN_REQUIRED" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m    echo "::error::Bun $BUN_VERSION dari deploy.json tidak dapat disiapkan"[0m
+2026-01-02T03:04:00.0800001Z [36;1m    exit 1[0m
+2026-01-02T03:04:00.1000001Z [36;1m  fi[0m
+2026-01-02T03:04:00.1200001Z [36;1m  echo "::warning::Bun $BUN_VERSION tidak dapat disiapkan; build berjalan tanpanya"[0m
+2026-01-02T03:04:00.1400001Z [36;1mfi[0m
+2026-01-02T03:04:00.1600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.1800001Z env:
+2026-01-02T03:04:00.2000001Z   BUN_VERSION: 1.98
+2026-01-02T03:04:00.2200001Z   BUN_REQUIRED: 1
+2026-01-02T03:04:00.2400001Z ##[endgroup]
+2026-01-02T03:04:00.2600001Z npm error code ETARGET
+2026-01-02T03:04:00.2800001Z npm error notarget No matching version found for bun@1.98.
+2026-01-02T03:04:00.3000001Z npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.
+2026-01-02T03:04:00.3200001Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-01-02T03_04_05_000Z-debug-0.log
+2026-01-02T03:04:00.3400001Z ##[error]Bun 1.98 dari deploy.json tidak dapat disiapkan
+2026-01-02T03:04:00.3600001Z ##[error]Process completed with exit code 1.

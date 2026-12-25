@@ -1,0 +1,59 @@
+# expect: {"rule":"composer-php-version","values":{"package":"ezyang/htmlpurifier","wants":"~5.6.0 || ~7.0.0 || ~7.1.0 || ~7.2.0 || ~7.3.0 || ~7.4.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0","php":"8.6","suggest":"8.4"},"shows":"    - ezyang/htmlpurifier v4.18.0 requires php ~5.6.0 || ~7.0.0 || ~7.1.0 || ~7."}
+﻿2026-01-02T03:04:05.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:05.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:05.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:05.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:05.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:05.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:05.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:05.1400001Z [36;1melse[0m
+2026-01-02T03:04:05.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:05.1800001Z [36;1mfi[0m
+2026-01-02T03:04:05.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:05.2200001Z env:
+2026-01-02T03:04:05.2400001Z   COMPOSER_PROCESS_TIMEOUT: 0
+2026-01-02T03:04:05.2600001Z   COMPOSER_NO_INTERACTION: 1
+2026-01-02T03:04:05.2800001Z   COMPOSER_NO_AUDIT: 1
+2026-01-02T03:04:05.3000001Z ##[endgroup]
+2026-01-02T03:04:05.3200001Z $ composer install --no-dev --optimize-autoloader --no-interaction && npm install && npm run build
+2026-01-02T03:04:05.3400001Z Installing dependencies from lock file
+2026-01-02T03:04:05.3600001Z Verifying lock file contents can be installed on current platform.
+2026-01-02T03:04:05.3800001Z Your lock file does not contain a compatible set of packages. Please run composer update.
+2026-01-02T03:04:05.4000001Z ##[error]Your lock file does not contain a compatible set of packages. Please run composer update.
+2026-01-02T03:04:05.4200001Z 
+2026-01-02T03:04:05.4400001Z   Problem 1
+2026-01-02T03:04:05.4600001Z     - ezyang/htmlpurifier is locked to version v4.18.0 and an update of this package was not requested.
+2026-01-02T03:04:05.4800001Z     - ezyang/htmlpurifier v4.18.0 requires php ~5.6.0 || ~7.0.0 || ~7.1.0 || ~7.2.0 || ~7.3.0 || ~7.4.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.5000001Z   Problem 2
+2026-01-02T03:04:05.5200001Z     - mpdf/mpdf is locked to version v8.2.5 and an update of this package was not requested.
+2026-01-02T03:04:05.5400001Z     - mpdf/mpdf v8.2.5 requires php ^5.6 || ^7.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.5600001Z   Problem 3
+2026-01-02T03:04:05.5800001Z     - nette/schema is locked to version v1.3.2 and an update of this package was not requested.
+2026-01-02T03:04:05.6000001Z     - nette/schema v1.3.2 requires php 8.1 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.6200001Z   Problem 4
+2026-01-02T03:04:05.6400001Z     - nette/utils is locked to version v4.0.5 and an update of this package was not requested.
+2026-01-02T03:04:05.6600001Z     - nette/utils v4.0.5 requires php 8.0 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.6800001Z   Problem 5
+2026-01-02T03:04:05.7000001Z     - phpoffice/phpspreadsheet is locked to version 1.29.6 and an update of this package was not requested.
+2026-01-02T03:04:05.7200001Z     - ezyang/htmlpurifier v4.18.0 requires php ~5.6.0 || ~7.0.0 || ~7.1.0 || ~7.2.0 || ~7.3.0 || ~7.4.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.7400001Z     - phpoffice/phpspreadsheet 1.29.6 requires ezyang/htmlpurifier ^4.15 -> satisfiable by ezyang/htmlpurifier[v4.18.0].
+2026-01-02T03:04:05.7600001Z 
+2026-01-02T03:04:05.7800001Z 
+2026-01-02T03:04:05.8000001Z   Problem 1
+2026-01-02T03:04:05.8200001Z     - ezyang/htmlpurifier is locked to version v4.18.0 and an update of this package was not requested.
+2026-01-02T03:04:05.8400001Z     - ezyang/htmlpurifier v4.18.0 requires php ~5.6.0 || ~7.0.0 || ~7.1.0 || ~7.2.0 || ~7.3.0 || ~7.4.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.8600001Z   Problem 2
+2026-01-02T03:04:05.8800001Z     - mpdf/mpdf is locked to version v8.2.5 and an update of this package was not requested.
+2026-01-02T03:04:05.9000001Z     - mpdf/mpdf v8.2.5 requires php ^5.6 || ^7.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.9200001Z   Problem 3
+2026-01-02T03:04:05.9400001Z     - nette/schema is locked to version v1.3.2 and an update of this package was not requested.
+2026-01-02T03:04:05.9600001Z     - nette/schema v1.3.2 requires php 8.1 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:05.9800001Z   Problem 4
+2026-01-02T03:04:06.0000001Z     - nette/utils is locked to version v4.0.5 and an update of this package was not requested.
+2026-01-02T03:04:06.0200001Z     - nette/utils v4.0.5 requires php 8.0 - 8.4 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:06.0400001Z   Problem 5
+2026-01-02T03:04:06.0600001Z     - phpoffice/phpspreadsheet is locked to version 1.29.6 and an update of this package was not requested.
+2026-01-02T03:04:06.0800001Z     - ezyang/htmlpurifier v4.18.0 requires php ~5.6.0 || ~7.0.0 || ~7.1.0 || ~7.2.0 || ~7.3.0 || ~7.4.0 || ~8.0.0 || ~8.1.0 || ~8.2.0 || ~8.3.0 || ~8.4.0 -> your php version (8.6.1) does not satisfy that requirement.
+2026-01-02T03:04:06.1000001Z     - phpoffice/phpspreadsheet 1.29.6 requires ezyang/htmlpurifier ^4.15 -> satisfiable by ezyang/htmlpurifier[v4.18.0].
+2026-01-02T03:04:06.1200001Z 
+2026-01-02T03:04:06.1400001Z ##[error]Process completed with exit code 2.

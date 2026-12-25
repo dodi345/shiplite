@@ -1,0 +1,2 @@
+# Sample logs are compared byte for byte; some have the line ends of the tool that wrote them.
+engine/test/fixtures/failures/** -text

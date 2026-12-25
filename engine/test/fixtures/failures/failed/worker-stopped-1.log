@@ -1,0 +1,82 @@
+# expect: {"rule":"worker-stopped","values":{"worker":"antrian"},"shows":"Started app-worker@toko:antrian.service - Worker toko:antrian (Shiplite)."}
+# facts: {"port":4101,"oom":false,"exitCode":null,"ports":[4101],"error":"worker antrian berhenti setelah start (sudo shiplite logs toko --worker antrian)"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092746-a1b2c3d00000 (node, tanpa domain)
+[deploy] restart app@toko.service
+[deploy] sehat: http://127.0.0.1:4101/
+[deploy] restart app-worker@toko:antrian.service
+[deploy] GAGAL: worker antrian berhenti setelah start (sudo shiplite logs toko --worker antrian)
+[deploy] log terakhir app@toko.service:
+    at Module._load (node:internal/modules/cjs/loader:1453:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47
+Node.js v24.24.0
+app@toko.service: Main process exited, code=exited, status=1/FAILURE
+app@toko.service: Failed with result 'exit-code'.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+[warn] error log is not configured, failed requests are not kept
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Menunggu antrean pesan
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+Stopping app@toko.service - App toko (Shiplite)...
+app@toko.service: Deactivated successfully.
+Stopped app@toko.service - App toko (Shiplite).
+Started app@toko.service - App toko (Shiplite).
+Siap di port 4101
+[deploy] log terakhir app-worker@toko:antrian.service:
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+Started app-worker@toko:antrian.service - Worker toko:antrian (Shiplite).
+Antrean kosong, selesai
+app-worker@toko:antrian.service: Deactivated successfully.
+app-worker@toko:antrian.service: Scheduled restart job, restart counter is at 1.
+Started app-worker@toko:antrian.service - Worker toko:antrian (Shiplite).
+Antrean kosong, selesai
+app-worker@toko:antrian.service: Deactivated successfully.
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+app-worker@toko:antrian.service: Scheduled restart job, restart counter is at 2.
+Started app-worker@toko:antrian.service - Worker toko:antrian (Shiplite).
+node:internal/modules/cjs/loader:1580
+  throw err;
+  ^
+Error: Cannot find module '/srv/apps/toko/releases/20261225092330-a1b2c3d00000/antrian.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+    at Module._load (node:internal/modules/cjs/loader:1343:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)
+    at node:internal/main/run_main_module:33:47 {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}
+Node.js v24.24.0
+/etc/systemd/system/app-worker@.service:16: Special user nobody configured, this is not safe!
+app-worker@toko:antrian.service: Main process exited, code=exited, status=1/FAILURE
+app-worker@toko:antrian.service: Failed with result 'exit-code'.
+[deploy] dikembalikan ke release 20261225092330-a1b2c3d00000
+worker antrian berhenti setelah start (sudo shiplite logs toko --worker antrian)

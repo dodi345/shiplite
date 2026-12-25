@@ -1,0 +1,48 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app blog (python), domain: blog.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ pip install --target vendor -r requirements.txt
+2026-01-02T03:04:00.3400001Z Collecting blinker==1.9.0 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.3600001Z   Downloading blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+2026-01-02T03:04:00.3800001Z Collecting click==8.5.1 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.4000001Z   Downloading click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+2026-01-02T03:04:00.4200001Z Collecting Flask==3.1.3 (from -r requirements.txt (line 3))
+2026-01-02T03:04:00.4400001Z   Downloading flask-3.1.3-py3-none-any.whl.metadata (3.2 kB)
+2026-01-02T03:04:00.4600001Z Collecting itsdangerous==2.2.0 (from -r requirements.txt (line 4))
+2026-01-02T03:04:00.4800001Z   Downloading itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+2026-01-02T03:04:00.5000001Z Collecting Jinja2==3.1.6 (from -r requirements.txt (line 5))
+2026-01-02T03:04:00.5200001Z   Downloading jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+2026-01-02T03:04:00.5400001Z Collecting MarkupSafe==3.0.4 (from -r requirements.txt (line 6))
+2026-01-02T03:04:00.5600001Z   Downloading markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+2026-01-02T03:04:00.5800001Z Collecting Werkzeug==3.1.9 (from -r requirements.txt (line 7))
+2026-01-02T03:04:00.6000001Z   Downloading werkzeug-3.1.9-py3-none-any.whl.metadata (4.1 kB)
+2026-01-02T03:04:00.6200001Z Downloading blinker-1.9.0-py3-none-any.whl (8.5 kB)
+2026-01-02T03:04:00.6400001Z Downloading click-8.5.1-py3-none-any.whl (126 kB)
+2026-01-02T03:04:00.6600001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 126.2/126.2 kB 882.8 kB/s eta 0:00:00
+2026-01-02T03:04:00.6800001Z Downloading flask-3.1.3-py3-none-any.whl (103 kB)
+2026-01-02T03:04:00.7000001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 103.4/103.4 kB 1.7 MB/s eta 0:00:00
+2026-01-02T03:04:00.7200001Z Downloading itsdangerous-2.2.0-py3-none-any.whl (16 kB)
+2026-01-02T03:04:00.7400001Z Downloading jinja2-3.1.6-py3-none-any.whl (134 kB)
+2026-01-02T03:04:00.7600001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 134.9/134.9 kB 1.8 MB/s eta 0:00:00
+2026-01-02T03:04:00.7800001Z Downloading markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (22 kB)
+2026-01-02T03:04:00.8000001Z Downloading werkzeug-3.1.9-py3-none-any.whl (228 kB)
+2026-01-02T03:04:00.8200001Z    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 228.7/228.7 kB 2.1 MB/s eta 0:00:00
+2026-01-02T03:04:00.8400001Z Installing collected packages: MarkupSafe, itsdangerous, click, blinker, Werkzeug, Jinja2, Flask
+2026-01-02T03:04:00.8600001Z Successfully installed Flask-3.1.3 Jinja2-3.1.6 MarkupSafe-3.0.4 Werkzeug-3.1.9 blinker-1.9.0 click-8.5.1 itsdangerous-2.2.0
+2026-01-02T03:04:00.8800001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.9000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.9200001Z ##[endgroup]
+2026-01-02T03:04:00.9400001Z -rw-r--r-- 1 runner runner 1.6M Dec 25 08:45 /home/runner/work/_temp/release.tgz

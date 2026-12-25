@@ -352,7 +352,7 @@ export class UnknownSizeError extends DeployError {
   /** @param {string} which databases */
   constructor(which) {
     super(
-      `ukuran database ${which} tidak dapat dibaca, jadi belum dapat dipastikan bahwa jatah disk ruang tujuan cukup. Pengelola server dapat memastikan layanan database berjalan (sudo shiplite periksa), atau menghapus jatah disk ruang tujuan untuk sementara (sudo shiplite space limit <ruang> --no-limit), lalu pindahkan sekali lagi`,
+      `ukuran database ${which} tidak dapat dibaca, jadi belum dapat dipastikan bahwa jatah disk ruang tujuan cukup. Pengelola server dapat memastikan layanan database berjalan (sudo shiplite check), atau menghapus jatah disk ruang tujuan untuk sementara (sudo shiplite space limit <ruang> --no-limit), lalu pindahkan sekali lagi`,
     );
   }
 }

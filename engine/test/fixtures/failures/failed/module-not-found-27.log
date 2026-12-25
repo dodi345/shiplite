@@ -1,0 +1,72 @@
+# expect: {"rule":"module-not-found","values":{"module":"@rolldown/binding-linux-x64-gnu","kind":"native"},"shows":"Error: Cannot find native binding. npm has a bug related to optional dependencie"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && node scripts/aset.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 87 packages, and audited 88 packages in 979ms
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 39 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z 1 critical severity vulnerability
+2026-01-02T03:04:00.4000001Z 
+2026-01-02T03:04:00.4200001Z To address all issues, run:
+2026-01-02T03:04:00.4400001Z   npm audit fix --force
+2026-01-02T03:04:00.4600001Z 
+2026-01-02T03:04:00.4800001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5000001Z file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:507
+2026-01-02T03:04:00.5200001Z 		if (loadErrors.length > 0) throw new Error("Cannot find native binding. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828). Please try `npm i` again after removing both package-lock.json and node_modules directory.", { cause: loadErrors.reduce((err, cur) => {
+2026-01-02T03:04:00.5400001Z 		                                 ^
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z Error: Cannot find native binding. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828). Please try `npm i` again after removing both package-lock.json and node_modules directory.
+2026-01-02T03:04:00.6000001Z     at file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:507:36
+2026-01-02T03:04:00.6200001Z     at file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:9:48
+2026-01-02T03:04:00.6400001Z     at file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/parse-B3SIKejW.mjs:39:46
+2026-01-02T03:04:00.6600001Z     at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+2026-01-02T03:04:00.6800001Z     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-01-02T03:04:00.7000001Z     at async node:internal/modules/esm/loader:647:26 {
+2026-01-02T03:04:00.7200001Z   [cause]: Error: Cannot find module '@rolldown/binding-linux-x64-gnu'
+2026-01-02T03:04:00.7400001Z   Require stack:
+2026-01-02T03:04:00.7600001Z   - /home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs
+2026-01-02T03:04:00.7800001Z       at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-01-02T03:04:00.8000001Z       ... 6 lines matching cause stack trace ...
+2026-01-02T03:04:00.8200001Z       at require (node:internal/modules/helpers:157:16)
+2026-01-02T03:04:00.8400001Z       at requireNative (file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:277:21)
+2026-01-02T03:04:00.8600001Z       at file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:475:18 {
+2026-01-02T03:04:00.8800001Z     code: 'MODULE_NOT_FOUND',
+2026-01-02T03:04:00.9000001Z     requireStack: [
+2026-01-02T03:04:00.9200001Z       '/home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs'
+2026-01-02T03:04:00.9400001Z     ],
+2026-01-02T03:04:00.9600001Z     cause: Error: Cannot find module '../rolldown-binding.linux-x64-gnu.node'
+2026-01-02T03:04:00.9800001Z     Require stack:
+2026-01-02T03:04:01.0000001Z     - /home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs
+2026-01-02T03:04:01.0200001Z         at Module._resolveFilename (node:internal/modules/cjs/loader:1576:15)
+2026-01-02T03:04:01.0400001Z         at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+2026-01-02T03:04:01.0600001Z         at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+2026-01-02T03:04:01.0800001Z         at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+2026-01-02T03:04:01.1000001Z         at Module._load (node:internal/modules/cjs/loader:1343:5)
+2026-01-02T03:04:01.1200001Z         at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+2026-01-02T03:04:01.1400001Z         at Module.require (node:internal/modules/cjs/loader:1686:12)
+2026-01-02T03:04:01.1600001Z         at require (node:internal/modules/helpers:157:16)
+2026-01-02T03:04:01.1800001Z         at requireNative (file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:272:12)
+2026-01-02T03:04:01.2000001Z         at file:///home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs:475:18 {
+2026-01-02T03:04:01.2200001Z       code: 'MODULE_NOT_FOUND',
+2026-01-02T03:04:01.2400001Z       requireStack: [
+2026-01-02T03:04:01.2600001Z         '/home/runner/work/toko/toko/node_modules/rolldown/dist/shared/binding-C5G6_6ql.mjs'
+2026-01-02T03:04:01.2800001Z       ]
+2026-01-02T03:04:01.3000001Z     }
+2026-01-02T03:04:01.3200001Z   }
+2026-01-02T03:04:01.3400001Z }
+2026-01-02T03:04:01.3600001Z 
+2026-01-02T03:04:01.3800001Z Node.js v24.24.0
+2026-01-02T03:04:01.4000001Z ##[error]Process completed with exit code 1.

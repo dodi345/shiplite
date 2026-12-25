@@ -1384,7 +1384,7 @@ for app in "${APPS[@]}"; do
   if [[ "$TERMINAL" != *"Isinya database \"$app\" dari"* ]]; then fail "$app: the verification does not say the name of the database: $TERMINAL"; fi
   in_terminal "restore of $id" "[[\"Ketik nama database\", \"$app\"]]" db restore "$id" --as "$app" --key-file "$WORK/backup.key"
   collect_passwords
-  in_terminal "link of $app" '[["Ketik ya", "ya"]]' db link "$app" "$app" --ganti
+  in_terminal "link of $app" '[["Ketik ya", "ya"]]' db link "$app" "$app" --replace
   equals "$app on the new server" "$(data "$app" /data)" "$(record "$app" .connection.database) ${NOTES[$app]}"
   equals "$app: unit" "$(database_unit "$app")" "linked"
 done

@@ -1,0 +1,42 @@
+# expect: {"rule":"start-command-missing","values":{"command":"server","reason":"format"},"shows":"app@jam.service: Failed to execute /srv/apps/jam/current/server: Exec format err"}
+# facts: {"port":4104,"oom":false,"exitCode":203,"ports":[],"error":"app@jam.service crash saat start"}
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] jam: release 20261225092230-a1b2c3d00000 (binary, tanpa domain)
+[deploy] restart app@jam.service
+[deploy] GAGAL: app@jam.service crash saat start
+[deploy] log terakhir app@jam.service:
+Started app@jam.service - App jam (Shiplite).
+/usr/bin/env: ‘bun’: No such file or directory
+app@jam.service: Main process exited, code=exited, status=127/n/a
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Scheduled restart job, restart counter is at 1.
+Started app@jam.service - App jam (Shiplite).
+/usr/bin/env: ‘bun’: No such file or directory
+app@jam.service: Main process exited, code=exited, status=127/n/a
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@jam.service - App jam (Shiplite).
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: No such file or directory
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Scheduled restart job, restart counter is at 1.
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: No such file or directory
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+app@jam.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Stopped app@jam.service - App jam (Shiplite).
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: Exec format error
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+app@jam.service: Scheduled restart job, restart counter is at 1.
+Started app@jam.service - App jam (Shiplite).
+app@jam.service: Failed to execute /srv/apps/jam/current/server: Exec format error
+app@jam.service: Main process exited, code=exited, status=203/EXEC
+app@jam.service: Failed with result 'exit-code'.
+[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)
+app@jam.service crash saat start

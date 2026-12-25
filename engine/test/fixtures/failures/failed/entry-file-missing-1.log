@@ -1,0 +1,3 @@
+# expect: {"rule":"entry-file-missing","values":{"file":"dist/server.js","reason":"missing"},"shows":"file start \"dist/server.js\" tidak ada di paket (cek \"package\" di deploy.json)"}
+# facts: {"error":"file start \"dist/server.js\" tidak ada di paket (cek \"package\" di deploy.json)"}
+file start "dist/server.js" tidak ada di paket (cek "package" di deploy.json)

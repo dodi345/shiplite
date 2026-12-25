@@ -1,0 +1,4 @@
+# expect: {"rule":"domain-or-port-taken","values":{"what":"domain","domain":"kasir.example.test"},"shows":"bentrok dengan app lain:"}
+# facts: {"error":"bentrok dengan app lain:\n  - domain kasir.example.test sudah dipakai app \"kasir\""}
+bentrok dengan app lain:
+  - domain kasir.example.test sudah dipakai app "kasir"

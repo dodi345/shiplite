@@ -1,0 +1,3 @@
+# expect: {"rule":"disk-full","values":{"where":"server"},"shows":"ENOSPC: no space left on device, write"}
+# facts: {"error":"ENOSPC: no space left on device, write"}
+ENOSPC: no space left on device, write

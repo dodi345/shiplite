@@ -1,0 +1,51 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && npm run build
+2026-01-02T03:04:00.2600001Z npm warn deprecated tsconfck@3.1.6: unmaintained
+2026-01-02T03:04:00.2800001Z 
+2026-01-02T03:04:00.3000001Z added 277 packages, and audited 278 packages in 30s
+2026-01-02T03:04:00.3200001Z 
+2026-01-02T03:04:00.3400001Z 149 packages are looking for funding
+2026-01-02T03:04:00.3600001Z   run `npm fund` for details
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z 9 vulnerabilities (1 low, 2 moderate, 5 high, 1 critical)
+2026-01-02T03:04:00.4200001Z 
+2026-01-02T03:04:00.4400001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:00.4600001Z   npm audit fix --force
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5200001Z npm warn install-scripts 3 packages have install scripts not yet covered by allowScripts:
+2026-01-02T03:04:00.5400001Z npm warn install-scripts   esbuild@0.27.7 (postinstall: node install.js)
+2026-01-02T03:04:00.5600001Z npm warn install-scripts   sharp@0.34.5 (install: node install/check.js || npm run build)
+2026-01-02T03:04:00.5800001Z npm warn install-scripts   esbuild@0.25.12 (postinstall: node install.js)
+2026-01-02T03:04:00.6000001Z npm warn install-scripts
+2026-01-02T03:04:00.6200001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:00.6400001Z 
+2026-01-02T03:04:00.6600001Z > toko@1.0.0 build
+2026-01-02T03:04:00.6800001Z > astro build
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z [2m10:21:16[22m [34m[content][39m Syncing content
+2026-01-02T03:04:00.7400001Z [31m[InvalidContentEntryDataError][39m [1mblog → dua[22m data does not match collection schema.
+2026-01-02T03:04:00.7600001Z 
+2026-01-02T03:04:00.7800001Z   [1mdate**: **date[22m: Expected type `"date"`, received `"string"`
+2026-01-02T03:04:00.8000001Z 
+2026-01-02T03:04:00.8200001Z   [1mHint:[22m
+2026-01-02T03:04:00.8400001Z [33m    See [4mhttps://docs.astro.build/en/guides/content-collections/[24m for more information on content schemas.[39m
+2026-01-02T03:04:00.8600001Z   [1mError reference:[22m
+2026-01-02T03:04:00.8800001Z     [36m[4mhttps://docs.astro.build/en/reference/errors/invalid-content-entry-data-error/[24m[39m
+2026-01-02T03:04:00.9000001Z   [1mLocation:[22m
+2026-01-02T03:04:00.9200001Z     [4m/home/runner/work/toko/toko/src/content/blog/dua.md:0:0[24m
+2026-01-02T03:04:00.9400001Z   [1mStack trace:[22m
+2026-01-02T03:04:00.9600001Z [2m    at getEntryDataAndImages (file:///home/runner/work/toko/toko/node_modules/astro/dist/content/utils.js:168:26)
+2026-01-02T03:04:00.9800001Z     at async syncData (/home/runner/work/toko/toko/node_modules/astro/dist/content/loaders/glob.js:97:28)[22m
+2026-01-02T03:04:01.0000001Z ##[error]Process completed with exit code 1.

@@ -8,13 +8,17 @@ import {
   AgentError,
   type AgentRequest,
   agentAppListSchema,
+  appBuildSchema,
   appCertificatesSchema,
   backupDisconnectSchema,
+  buildSchema,
+  buildsWatchSchema,
   connectionTestSchema,
   databaseHealthSchema,
   dnsDisconnectSchema,
   domainCheckSchema,
   domainModeSchema,
+  failureSchema,
   githubDisconnectSchema,
   githubInspectionSchema,
   githubProgressSchema,
@@ -256,9 +260,9 @@ async function openEngine() {
     head_repository: { id: REPO },
     run_started_at: "2026-11-24T12:01:00Z",
   });
-  repo.jobs[1] = [
-    { name: "deploy", conclusion: "failure", steps: [{ name: "Build", conclusion: "failure" }] },
-  ];
+  const steps = [{ name: "Build", conclusion: "failure" }];
+  repo.jobs[1] = [{ id: 10, name: "deploy", conclusion: "failure", steps }];
+  repo.logs.set(10, Buffer.from("npm error code E404\nProcess completed with exit code 1.\n"));
 
   const { id: running } = (await call({ op: "job-start", ...COMMAND, ...own })) as { id: string };
   const names: Names = { toko, done, running, code: github.newCode(), state };
@@ -311,6 +315,8 @@ const browserApp = z.object({
   current: release.nullable(),
   previous: release.nullable(),
   lastDeploy: deployment.nullable(),
+  failure: failureSchema.omit({ evidence: true }).nullable(),
+  build: buildSchema.nullable(),
   movePending: z.boolean(),
   unit: z
     .object({
@@ -323,7 +329,10 @@ const browserApp = z.object({
     })
     .nullable(),
 });
-const browserDetail = browserApp.extend({ history: z.array(deployment) });
+const browserDetail = browserApp.extend({
+  history: z.array(deployment),
+  failures: z.array(failureSchema),
+});
 const logLines = z.array(z.object({ time: text, priority: z.number(), message: text }));
 const envKeys = z.object({
   keys: z.array(text),
@@ -449,6 +458,10 @@ const ROWS: Row[] = [
   row("list", LIST, {}, WHOLE),
   row("status", browserDetail, kedai),
   row("status", browserDetail, baru, about("not deployed")),
+  row("builds-watch", buildsWatchSchema),
+  row("app-build", appBuildSchema, kedai),
+  row("list", LIST, {}, about("with a failed build")),
+  row("status", browserDetail, kedai, about("with a failed build")),
   row("app-certificates", appCertificatesSchema, kedai),
   row("logs", logLines, { ...kedai, lines: 200 }),
   row("env-keys", envKeys, kedai),
@@ -729,6 +742,15 @@ describe("answers of the real engine", () => {
       pull: { state: "merged" },
       run: { step: "Build" },
     });
+    expect(first("builds-watch")).toEqual([{ space: world.names.toko, problem: null }]);
+    expect(first("app-build")).toMatchObject({
+      build: { id: 1, status: "failed" },
+      failure: {
+        step: "Build",
+        run: { id: 1 },
+        evidence: ["npm error code E404", "Process completed with exit code 1."],
+      },
+    });
     expect(first("space-list")).toMatchObject([
       { id: "main", server: { memoryMb: 4000 }, suggested: {} },
       { apps: [{ name: "baru" }, { name: "kedai" }] },
@@ -849,6 +871,7 @@ describe("the pages with the real engine behind them", () => {
     "apps/kedai/logs",
     "apps/kedai/env",
     "apps/kedai/github",
+    "apps/kedai/build",
     "databases",
     "databases/name?engine=postgres&name=toko",
     "databases/dtoko0001",

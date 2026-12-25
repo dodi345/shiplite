@@ -1,0 +1,38 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ python -m pip install --no-cache-dir --target vendor -r requirements.txt
+2026-01-02T03:04:00.2600001Z Collecting requests==2.31.0 (from -r requirements.txt (line 1))
+2026-01-02T03:04:00.2800001Z   Downloading requests-2.31.0-py3-none-any.whl.metadata (4.6 kB)
+2026-01-02T03:04:00.3000001Z Collecting urllib3==1.20 (from -r requirements.txt (line 2))
+2026-01-02T03:04:00.3200001Z   Downloading urllib3-1.20-py2.py3-none-any.whl.metadata (29 kB)
+2026-01-02T03:04:00.3400001Z Collecting boto3==1.34.0 (from -r requirements.txt (line 3))
+2026-01-02T03:04:00.3600001Z   Downloading boto3-1.34.0-py3-none-any.whl.metadata (6.6 kB)
+2026-01-02T03:04:00.3800001Z Collecting charset-normalizer<4,>=2 (from requests==2.31.0->-r requirements.txt (line 1))
+2026-01-02T03:04:00.4000001Z   Downloading charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl.metadata (43 kB)
+2026-01-02T03:04:00.4200001Z Collecting idna<4,>=2.5 (from requests==2.31.0->-r requirements.txt (line 1))
+2026-01-02T03:04:00.4400001Z   Downloading idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+2026-01-02T03:04:00.4600001Z ERROR: Cannot install -r requirements.txt (line 1) and urllib3==1.20 because these package versions have conflicting dependencies.
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z The conflict is caused by:
+2026-01-02T03:04:00.5200001Z     The user requested urllib3==1.20
+2026-01-02T03:04:00.5400001Z     requests 2.31.0 depends on urllib3<3 and >=1.21.1
+2026-01-02T03:04:00.5600001Z 
+2026-01-02T03:04:00.5800001Z Additionally, some packages in these conflicts have no matching distributions available for your environment:
+2026-01-02T03:04:00.6000001Z     urllib3
+2026-01-02T03:04:00.6200001Z 
+2026-01-02T03:04:00.6400001Z To fix this you could try to:
+2026-01-02T03:04:00.6600001Z 1. loosen the range of package versions you've specified
+2026-01-02T03:04:00.6800001Z 2. remove package versions to allow pip to attempt to solve the dependency conflict
+2026-01-02T03:04:00.7000001Z 
+2026-01-02T03:04:00.7200001Z ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/latest/topics/dependency-resolution/#dealing-with-dependency-conflicts
+2026-01-02T03:04:00.7400001Z ##[error]Process completed with exit code 1.

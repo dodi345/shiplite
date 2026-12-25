@@ -1,0 +1,82 @@
+# expect: {"rule":"lint-failed","values":{"count":"","kind":"react"},"shows":"Treating warnings as errors because process.env.CI = true."}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && npm run build
+2026-01-02T03:04:00.2600001Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+2026-01-02T03:04:00.2800001Z npm warn deprecated glob@7.2.3: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting support@example.com
+2026-01-02T03:04:00.3000001Z npm warn deprecated whatwg-encoding@1.0.5: Use @exodus/bytes instead for a more spec-conformant and faster implementation
+2026-01-02T03:04:00.3200001Z npm warn deprecated workbox-cacheable-response@6.6.0: workbox-background-sync@6.6.0
+2026-01-02T03:04:00.3400001Z npm warn deprecated workbox-google-analytics@6.6.0: It is not compatible with newer versions of GA starting with v4, as long as you are using GAv3 it should be ok, but the package is not longer being maintained
+2026-01-02T03:04:00.3600001Z npm warn deprecated w3c-hr-time@1.0.2: Use your platform's native performance.now() and performance.timeOrigin.
+2026-01-02T03:04:00.3800001Z npm warn deprecated uuid@8.3.2: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+2026-01-02T03:04:00.4000001Z npm warn deprecated stable@0.1.8: Modern JS already guarantees Array#sort() is a stable sort, so this library is deprecated. See the compatibility table on MDN: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort#browser_compatibility
+2026-01-02T03:04:00.4200001Z npm warn deprecated sourcemap-codec@1.4.8: Please use @jridgewell/sourcemap-codec instead
+2026-01-02T03:04:00.4400001Z npm warn deprecated rollup-plugin-terser@7.0.2: This package has been deprecated and is no longer maintained. Please use @rollup/plugin-terser
+2026-01-02T03:04:00.4600001Z npm warn deprecated rimraf@3.0.2: Rimraf versions prior to v4 are no longer supported
+2026-01-02T03:04:00.4800001Z npm warn deprecated svgo@1.3.2: This SVGO version is no longer supported. Upgrade to v2.x.x.
+2026-01-02T03:04:00.5000001Z npm warn deprecated q@1.5.1: You or someone you depend on is using Q, the JavaScript Promise library that gave JavaScript developers strong feelings about promises. They can almost certainly migrate to the native JavaScript promise now. Thank you literally everyone for joining me in this bet against the odds. Be excellent to each other.
+2026-01-02T03:04:00.5200001Z npm warn deprecated
+2026-01-02T03:04:00.5400001Z npm warn deprecated (For a CapTP with native promises, see @endo/eventual-send and @endo/captp)
+2026-01-02T03:04:00.5600001Z npm warn deprecated domexception@2.0.1: Use your platform's native DOMException instead
+2026-01-02T03:04:00.5800001Z npm warn deprecated abab@2.0.6: Use your platform's native atob() and btoa() methods instead
+2026-01-02T03:04:00.6000001Z npm warn deprecated @humanwhocodes/object-schema@2.0.3: Use @eslint/object-schema instead
+2026-01-02T03:04:00.6200001Z npm warn deprecated @humanwhocodes/config-array@0.13.0: Use @eslint/config-array instead
+2026-01-02T03:04:00.6400001Z npm warn deprecated @babel/plugin-proposal-private-methods@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-private-methods instead.
+2026-01-02T03:04:00.6600001Z npm warn deprecated @babel/plugin-proposal-numeric-separator@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-numeric-separator instead.
+2026-01-02T03:04:00.6800001Z npm warn deprecated @babel/plugin-proposal-optional-chaining@7.21.0: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-optional-chaining instead.
+2026-01-02T03:04:00.7000001Z npm warn deprecated @babel/plugin-proposal-class-properties@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-class-properties instead.
+2026-01-02T03:04:00.7200001Z npm warn deprecated @babel/plugin-proposal-nullish-coalescing-operator@7.18.6: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-nullish-coalescing-operator instead.
+2026-01-02T03:04:00.7400001Z npm warn deprecated @babel/plugin-proposal-private-property-in-object@7.21.11: This proposal has been merged to the ECMAScript standard and thus this plugin is no longer maintained. Please use @babel/plugin-transform-private-property-in-object instead.
+2026-01-02T03:04:00.7600001Z npm warn deprecated eslint@8.57.1: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+2026-01-02T03:04:00.7800001Z 
+2026-01-02T03:04:00.8000001Z added 1286 packages, and audited 1287 packages in 40s
+2026-01-02T03:04:00.8200001Z 
+2026-01-02T03:04:00.8400001Z 274 packages are looking for funding
+2026-01-02T03:04:00.8600001Z   run `npm fund` for details
+2026-01-02T03:04:00.8800001Z 
+2026-01-02T03:04:00.9000001Z 39 vulnerabilities (9 low, 9 moderate, 20 high, 1 critical)
+2026-01-02T03:04:00.9200001Z 
+2026-01-02T03:04:00.9400001Z To address issues that do not require attention, run:
+2026-01-02T03:04:00.9600001Z   npm audit fix
+2026-01-02T03:04:00.9800001Z 
+2026-01-02T03:04:01.0000001Z To address all issues (including breaking changes), run:
+2026-01-02T03:04:01.0200001Z   npm audit fix --force
+2026-01-02T03:04:01.0400001Z 
+2026-01-02T03:04:01.0600001Z Run `npm audit` for details.
+2026-01-02T03:04:01.0800001Z npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+2026-01-02T03:04:01.1000001Z npm warn install-scripts   core-js@3.52.0 (postinstall: node -e "try{require('./postinstall')}catch(e){}")
+2026-01-02T03:04:01.1200001Z npm warn install-scripts   core-js-pure@3.52.0 (postinstall: node -e "try{require('./postinstall')}catch(e){}")
+2026-01-02T03:04:01.1400001Z npm warn install-scripts
+2026-01-02T03:04:01.1600001Z npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+2026-01-02T03:04:01.1800001Z 
+2026-01-02T03:04:01.2000001Z > toko@0.1.0 build
+2026-01-02T03:04:01.2200001Z > react-scripts build
+2026-01-02T03:04:01.2400001Z 
+2026-01-02T03:04:01.2600001Z (node:75) [DEP0176] DeprecationWarning: fs.F_OK is deprecated, use fs.constants.F_OK instead
+2026-01-02T03:04:01.2800001Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-01-02T03:04:01.3000001Z Creating an optimized production build...
+2026-01-02T03:04:01.3200001Z 
+2026-01-02T03:04:01.3400001Z Treating warnings as errors because process.env.CI = true.
+2026-01-02T03:04:01.3600001Z Most CI servers set it automatically.
+2026-01-02T03:04:01.3800001Z 
+2026-01-02T03:04:01.4000001Z Failed to compile.
+2026-01-02T03:04:01.4200001Z 
+2026-01-02T03:04:01.4400001Z [eslint] 
+2026-01-02T03:04:01.4600001Z src/index.js
+2026-01-02T03:04:01.4800001Z   Line 1:27:  'useEffect' is defined but never used                                                                                                                                                                                                                                                                                                                              no-unused-vars
+2026-01-02T03:04:01.5000001Z   Line 3:24:  'n' is assigned a value but never used                                                                                                                                                                                                                                                                                                                             no-unused-vars
+2026-01-02T03:04:01.5200001Z   Line 3:27:  'setN' is assigned a value but never used                                                                                                                                                                                                                                                                                                                          no-unused-vars
+2026-01-02T03:04:01.5400001Z   Line 3:55:  The href attribute requires a valid value to be accessible. Provide a valid, navigable address as the href value. If you cannot provide a valid href, but still need the element to resemble a link, use a button and change it with appropriate styles. Learn more: https://github.com/jsx-eslint/eslint-plugin-jsx-a11y/blob/HEAD/docs/rules/anchor-is-valid.md  jsx-a11y/anchor-is-valid
+2026-01-02T03:04:01.5600001Z 
+2026-01-02T03:04:01.5800001Z 
+2026-01-02T03:04:01.6000001Z ##[error]Process completed with exit code 1.

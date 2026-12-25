@@ -1,0 +1,33 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.0200001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.0400001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.0600001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.0800001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1000001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.1200001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.1400001Z [36;1melse[0m
+2026-01-02T03:04:00.1600001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.1800001Z [36;1mfi[0m
+2026-01-02T03:04:00.2000001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2200001Z ##[endgroup]
+2026-01-02T03:04:00.2400001Z $ npm ci && npx --yes rolldown@1.0.0 src/app.js --file dist/app.js && node periksa.js
+2026-01-02T03:04:00.2600001Z 
+2026-01-02T03:04:00.2800001Z added 73 packages, and audited 74 packages in 1s
+2026-01-02T03:04:00.3000001Z 
+2026-01-02T03:04:00.3200001Z 32 packages are looking for funding
+2026-01-02T03:04:00.3400001Z   run `npm fund` for details
+2026-01-02T03:04:00.3600001Z 
+2026-01-02T03:04:00.3800001Z found 0 vulnerabilities
+2026-01-02T03:04:00.4000001Z src/app.js (1:14) [33m[UNRESOLVED_IMPORT] Warning:[0m Could not resolve 'canvas-confetti' in src/app.js
+2026-01-02T03:04:00.4200001Z    [38;5;246m╭[0m[38;5;246m─[0m[38;5;246m[[0m src/app.js:1:15 [38;5;246m][0m
+2026-01-02T03:04:00.4400001Z    [38;5;246m│[0m
+2026-01-02T03:04:00.4600001Z  [38;5;246m1 │[0m [38;5;249mi[0m[38;5;249mm[0m[38;5;249mp[0m[38;5;249mo[0m[38;5;249mr[0m[38;5;249mt[0m[38;5;249m [0m[38;5;249mc[0m[38;5;249m [0m[38;5;249mf[0m[38;5;249mr[0m[38;5;249mo[0m[38;5;249mm[0m[38;5;249m [0m"canvas-confetti"[38;5;249m;[0m[38;5;249m [0m[38;5;249mc[0m[38;5;249m([0m[38;5;249m)[0m[38;5;249m;[0m
+2026-01-02T03:04:00.4800001Z  [38;5;240m  │[0m               ────────┬────────  
+2026-01-02T03:04:00.5000001Z  [38;5;240m  │[0m                       ╰────────── Module not found, treating it as an external dependency
+2026-01-02T03:04:00.5200001Z [38;5;246m───╯[0m
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z [log] <DIR>/app.js  chunk │ size: 0.07 kB
+2026-01-02T03:04:00.5800001Z [log]
+2026-01-02T03:04:00.6000001Z [success] rolldown v1.0.0 Finished in 17.85 ms
+2026-01-02T03:04:00.6200001Z jumlah halaman: 0
+2026-01-02T03:04:00.6400001Z ##[error]Process completed with exit code 3.

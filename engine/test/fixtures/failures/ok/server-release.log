@@ -1,0 +1,8 @@
+[deploy] paket diterima: 0.0 MB
+[dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
+[deploy] toko: release 20261225092330-a1b2c3d00000 (node, tanpa domain)
+[release] $ node siapkan.js
+[release] Migrasi 001 selesai, 0 error
+[deploy] restart app@toko.service
+[deploy] sehat: http://127.0.0.1:4101/
+[deploy] toko a1b2c3d aktif ✅

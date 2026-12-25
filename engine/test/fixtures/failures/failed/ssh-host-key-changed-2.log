@@ -1,0 +1,22 @@
+# expect: {"rule":"ssh-host-key-changed","values":{},"shows":"No ED25519 host key is known for [***]:*** and you have requested strict checkin"}
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run PORT="${DEPLOY_PORT:-22}"
+2026-01-02T03:04:00.0200001Z [36;1mPORT="${DEPLOY_PORT:-22}"[0m
+2026-01-02T03:04:00.0400001Z [36;1minstall -m 700 -d ~/.ssh[0m
+2026-01-02T03:04:00.0600001Z [36;1mprintf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key[0m
+2026-01-02T03:04:00.0800001Z [36;1mchmod 600 ~/.ssh/deploy_key[0m
+2026-01-02T03:04:00.1000001Z [36;1mif [ "$PORT" = "22" ]; then HOST_ENTRY="$DEPLOY_HOST"; else HOST_ENTRY="[$DEPLOY_HOST]:$PORT"; fi[0m
+2026-01-02T03:04:00.1200001Z [36;1mprintf '%s %s\n' "$HOST_ENTRY" "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts[0m
+2026-01-02T03:04:00.1400001Z [36;1mssh -i ~/.ssh/deploy_key -p "$PORT" \[0m
+2026-01-02T03:04:00.1600001Z [36;1m  -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \[0m
+2026-01-02T03:04:00.1800001Z [36;1m  -o ConnectTimeout=20 -o ServerAliveInterval=15 \[0m
+2026-01-02T03:04:00.2000001Z [36;1m  "deploy@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_REPOSITORY" < "$RUNNER_TEMP/release.tgz"[0m
+2026-01-02T03:04:00.2200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.2400001Z env:
+2026-01-02T03:04:00.2600001Z   DEPLOY_SSH_KEY: ***
+2026-01-02T03:04:00.2800001Z   DEPLOY_HOST: ***
+2026-01-02T03:04:00.3000001Z   DEPLOY_HOST_KEY: ***
+2026-01-02T03:04:00.3200001Z   DEPLOY_PORT: ***
+2026-01-02T03:04:00.3400001Z ##[endgroup]
+2026-01-02T03:04:00.3600001Z No ED25519 host key is known for [***]:*** and you have requested strict checking.
+2026-01-02T03:04:00.3800001Z Host key verification failed.
+2026-01-02T03:04:00.4000001Z ##[error]Process completed with exit code 255.

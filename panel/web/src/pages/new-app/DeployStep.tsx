@@ -3,10 +3,12 @@ import { Link } from "react-router";
 import { type AppDetail, getDns, getEnv, saveEnv } from "../../api";
 import { ago, followed, sentence } from "../../format";
 import { IconExternal } from "../../icons";
+import { openFailure } from "../../lib/deployments";
 import { checkSettled, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
 import { type AppForm, needsPortVariable } from "../../lib/manifest";
 import { Card, Notice, Spinner, Tick } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
+import { Explanation } from "../../ui/explanation";
 import { problemText } from "../../ui/jobs";
 import { siteUrl, versionTitle } from "../app/actions";
 import { CERTIFICATE_WAIT, CertificateFailed, useCertificates } from "../app/certificates";
@@ -38,10 +40,13 @@ export function DeployStep({
   remember: Remember;
 }) {
   if (detail?.current) return <Success app={detail} />;
-  const failed = recentFailure(readDraft(app), detail?.lastDeploy ?? null);
+  const failure = detail && openFailure(detail);
+  const refused = failure ? null : recentFailure(readDraft(app), detail?.lastDeploy ?? null);
+  const failed = failure !== null || refused !== null;
   return (
     <>
-      {failed && (
+      {failure && <Explanation failure={failure} app={detail} served={false} />}
+      {refused && (
         <div className="new-gap">
           <Notice
             status="bad"
@@ -52,7 +57,7 @@ export function DeployStep({
               </Link>
             }
           >
-            {sentence(failed.error)} ({ago(failed.at)})
+            {sentence(refused.error)} ({ago(refused.at)})
           </Notice>
         </div>
       )}

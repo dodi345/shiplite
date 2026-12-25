@@ -64,6 +64,7 @@ export function PageHead({
 
 /** `pad`: isi diberi jarak tepi. Tanpa `pad` untuk daftar dan tabel yang menempel ke tepi kartu. */
 export function Card({
+  id,
   title,
   text,
   actions,
@@ -71,6 +72,8 @@ export function Card({
   pad,
   children,
 }: {
+  /** The part of an address that leads here; the page itself goes there. */
+  id?: string;
   title?: ReactNode;
   text?: ReactNode;
   actions?: ReactNode;
@@ -79,7 +82,7 @@ export function Card({
   children?: ReactNode;
 }) {
   return (
-    <section className="card">
+    <section className="card" id={id} tabIndex={id === undefined ? undefined : -1}>
       {(title || actions) && (
         <header>
           <div>

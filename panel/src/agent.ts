@@ -104,6 +104,23 @@ export const agentAppSchema = z.looseObject({
     .extend({ result: z.enum(["ok", "failed", "rollback"]), error: z.string().optional() })
     .nullable()
     .optional(),
+  /**
+   * What the monitor tells about a deployment that failed, on GitHub or on the server; null = none is open. Never the
+   * evidence. undefined = not sent (engines before 0.8) or not readable: then lastDeploy tells it.
+   */
+  failure: z
+    .object({
+      id: z.string(),
+      at: z.string(),
+      sha: z.string(),
+      known: z.boolean(),
+      title: z.string(),
+      fix: z.string(),
+      step: z.string().nullable(),
+      action: z.object({ manager: z.boolean() }).nullable(),
+    })
+    .nullish()
+    .catch(undefined),
   /** A move into its space was interrupted. Not sent by engines before 0.6. */
   movePending: z.boolean().default(false),
   /** Status backup off-site; null = backup belum diatur di server. */
@@ -235,6 +252,70 @@ const githubUrlSchema = z.string().refine((text) => {
   return url?.origin === "https://github.com" && url.username === "" && url.password === "";
 });
 const repoSchema = z.object({ id: z.number().int(), fullName: z.string() });
+
+/** Last build of an app on GitHub, as the engine knows it. */
+export const buildSchema = z.object({
+  id: z.number(),
+  attempt: z.number(),
+  status: z.enum(["queued", "running", "ok", "failed", "cancelled"]),
+  sha: z.string(),
+  title: z.string().nullable(),
+  url: githubUrlSchema,
+  startedAt: z.string(),
+});
+
+/** Why a deployment failed, explained by the engine. */
+export const failureSchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  source: z.enum(["github", "server"]),
+  sha: z.string(),
+  commitTitle: z.string().nullable(),
+  branch: z.string().nullable(),
+  known: z.boolean(),
+  title: z.string(),
+  text: z.string(),
+  fix: z.string(),
+  /** A kind this panel does not know is no button. */
+  action: z
+    .object({
+      kind: z.enum([
+        "edit-manifest",
+        "open-run",
+        "variables",
+        "runtime",
+        "logs",
+        "resources",
+        "github-link",
+        "domains",
+        "database",
+        "disk",
+      ]),
+      value: z.string().nullable(),
+      manager: z.boolean(),
+    })
+    .nullable()
+    .catch(null),
+  step: z.string().nullable(),
+  run: z.object({ id: z.number(), attempt: z.number(), url: githubUrlSchema }).nullable(),
+  /** How many times in a row. */
+  count: z.number(),
+  /** Lines of the log. */
+  evidence: z.array(z.string()),
+});
+
+/** Answer of `app-build`. */
+export const appBuildSchema = z.object({
+  build: buildSchema.nullable(),
+  failure: failureSchema.nullable(),
+  /** GitHub said no, or that there were too many requests. */
+  refused: z.boolean(),
+});
+
+/** Answer of `builds-watch`: per space with GitHub, why its builds could not be looked at. */
+export const buildsWatchSchema = z.array(
+  z.object({ space: z.string(), problem: z.string().nullable() }),
+);
 
 /** Jawaban `github-start`. */
 export const githubStartSchema = z.object({

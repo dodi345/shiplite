@@ -1,0 +1,46 @@
+﻿2026-01-02T03:04:00.0000001Z ##[group]Run # shellcheck disable=SC2016 # backtick di bawah milik JavaScript (template literal), bukan shell
+2026-01-02T03:04:00.0200001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.0400001Z ##[endgroup]
+2026-01-02T03:04:00.0600001Z app toko (node), domain: toko.example.com
+2026-01-02T03:04:00.0800001Z ##[group]Run BUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"
+2026-01-02T03:04:00.1000001Z [36;1mBUILD="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).build ?? "")')"[0m
+2026-01-02T03:04:00.1200001Z [36;1mif [ -n "$BUILD" ]; then[0m
+2026-01-02T03:04:00.1400001Z [36;1m  # Di akhir PATH: yang sudah ada atau dipasang build sendiri tetap menang.[0m
+2026-01-02T03:04:00.1600001Z [36;1m  export PATH="$PATH:$RUNNER_TEMP/shiplite-tools/bin"[0m
+2026-01-02T03:04:00.1800001Z [36;1m  echo "$ $BUILD"[0m
+2026-01-02T03:04:00.2000001Z [36;1m  bash -euo pipefail -c "$BUILD"[0m
+2026-01-02T03:04:00.2200001Z [36;1melse[0m
+2026-01-02T03:04:00.2400001Z [36;1m  echo "(tanpa langkah build)"[0m
+2026-01-02T03:04:00.2600001Z [36;1mfi[0m
+2026-01-02T03:04:00.2800001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.3000001Z ##[endgroup]
+2026-01-02T03:04:00.3200001Z $ npm install && npx vitest run
+2026-01-02T03:04:00.3400001Z 
+2026-01-02T03:04:00.3600001Z added 110 packages, and audited 111 packages in 10s
+2026-01-02T03:04:00.3800001Z 
+2026-01-02T03:04:00.4000001Z 44 packages are looking for funding
+2026-01-02T03:04:00.4200001Z   run `npm fund` for details
+2026-01-02T03:04:00.4400001Z 
+2026-01-02T03:04:00.4600001Z 2 moderate severity vulnerabilities
+2026-01-02T03:04:00.4800001Z 
+2026-01-02T03:04:00.5000001Z To address all issues, run:
+2026-01-02T03:04:00.5200001Z   npm audit fix --force
+2026-01-02T03:04:00.5400001Z 
+2026-01-02T03:04:00.5600001Z Run `npm audit` for details.
+2026-01-02T03:04:00.5800001Z 
+2026-01-02T03:04:00.6000001Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.0 [39m[90m/home/runner/work/toko/toko[39m
+2026-01-02T03:04:00.6200001Z 
+2026-01-02T03:04:00.6400001Z [90mstderr[2m | src/harga.test.js[2m > [22m[2mpesan error tampil jika pembayaran failed
+2026-01-02T03:04:00.6600001Z [22m[39mError: pembayaran failed
+2026-01-02T03:04:00.6800001Z 
+2026-01-02T03:04:00.7000001Z  [32m✓[39m src/harga.test.js [2m([22m[2m2 tests[22m[2m | [22m[33m1 skipped[39m[2m)[22m[32m 12[2mms[22m[39m
+2026-01-02T03:04:00.7200001Z 
+2026-01-02T03:04:00.7400001Z [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+2026-01-02T03:04:00.7600001Z [2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m1 skipped[39m[90m (2)[39m
+2026-01-02T03:04:00.7800001Z [2m   Start at [22m 08:58:31
+2026-01-02T03:04:00.8000001Z [2m   Duration [22m 491ms[2m (transform 57%, import 23%, worker 11%, tests 8%)[22m
+2026-01-02T03:04:00.8200001Z 
+2026-01-02T03:04:00.8400001Z ##[group]Run mapfile -t PATHS < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync("deploy.json", "utf8")).package) console.log(p)')
+2026-01-02T03:04:00.8600001Z shell: /usr/bin/bash -e {0}
+2026-01-02T03:04:00.8800001Z ##[endgroup]
+2026-01-02T03:04:00.9000001Z -rw-r--r-- 1 runner runner 18M Dec 25 08:58 /home/runner/work/_temp/release.tgz
