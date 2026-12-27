@@ -14,15 +14,18 @@ import { openFailure } from "../../lib/deployments";
 import type { DomainDns } from "../../lib/dns-words";
 import { githubBlocked, rateLimited } from "../../lib/github-problem";
 import { latestSetup, type Stage, stagesOf, waitedMs } from "../../lib/repo-setup";
-import { Card, Empty, Notice } from "../../ui/controls";
+import { useOverview } from "../../overview";
+import { Card, Empty, Notice, Pill } from "../../ui/controls";
 import { Explanation } from "../../ui/explanation";
-import { isRunning } from "../app/status";
+import { RowLink } from "../../ui/table";
+import { appStatus, isRunning } from "../app/status";
 import { useBuildWatch } from "../app/use-build-watch";
 import { useLive } from "../app/use-live";
 import { Outside } from "../connections/Guide";
 import { NewDomain, Success } from "./DeployStep";
 import { setupPath, waitingSince } from "./draft";
 import { GithubBlocked } from "./Inspected";
+import { siteOf } from "./neighbours";
 import { StepRow } from "./Steps";
 import type { InspectionState } from "./use-inspection";
 
@@ -44,6 +47,7 @@ export function Progress({
   failed,
   error,
   repository,
+  next = null,
 }: {
   app: string;
   repo: RepoRef;
@@ -54,6 +58,8 @@ export function Progress({
   /** Why `detail` could not be refreshed. */
   error: string | null;
   repository: InspectionState;
+  /** Chosen from the same repository, and not added yet. */
+  next?: { name: string; to: string } | null;
 }) {
   const running = detail?.current != null;
   const opened = useRef<string | null>(null);
@@ -107,10 +113,31 @@ export function Progress({
     .map(({ domain }) => (
       <NewDomain key={`${domain} ${running}`} domain={domain} deployed={running} />
     ));
+  const others = (
+    <>
+      {next && (
+        <div className="new-gap">
+          <Notice
+            status="warn"
+            title={`${next.name} belum ditambahkan`}
+            action={
+              <Link className="btn sm go" to={next.to}>
+                Lanjut ke {next.name}
+              </Link>
+            }
+          >
+            Tambahkan sebelum menggabungkan pull request, agar semuanya masuk sekaligus.
+          </Notice>
+        </div>
+      )}
+      <Partners app={app} repo={repo.id} />
+    </>
+  );
   if (running)
     return (
       <>
         <Success app={detail} branch="utama" />
+        {others}
         {manual}
       </>
     );
@@ -155,6 +182,7 @@ export function Progress({
     null;
   return (
     <>
+      {next && others}
       <Card
         title="Menuju deployment pertama"
         text={
@@ -195,9 +223,39 @@ export function Progress({
       {failure && detail && (
         <Explanation failure={failure} app={detail} served={isRunning(detail)} />
       )}
+      {!next && others}
       {manual}
       <Leave app={app} />
     </>
+  );
+}
+
+/** How far the other apps from this repository are. */
+function Partners({ app, repo }: { app: string; repo: number }) {
+  const { data } = useOverview();
+  const partners = (data?.apps ?? []).filter(
+    ({ name, repo: own }) => name !== app && own?.id === repo,
+  );
+  if (partners.length === 0) return null;
+  return (
+    <Card title="Aplikasi lain dari repositori ini">
+      <ul className="list" aria-label="Aplikasi lain dari repositori ini">
+        {partners.map((partner) => {
+          const { status, label } = appStatus(partner);
+          return (
+            <li key={partner.name}>
+              <div className="new-app-name">
+                <RowLink to={partner.current ? `/apps/${partner.name}` : setupPath(partner.name)}>
+                  {partner.name}
+                </RowLink>
+                <span className="dim sm-t">{siteOf(partner) ?? "Belum ada domain"}</span>
+              </div>
+              <Pill status={status}>{label}</Pill>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
   );
 }
 

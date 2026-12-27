@@ -337,16 +337,16 @@ export async function githubStatus(ctx) {
 }
 
 /**
- * Repositories the owner allowed, at most 1,000. app = the application of this space already bound to that repository.
+ * Repositories the owner allowed, at most 1,000. apps = the applications of this space already bound to that repository.
  * @param {GithubContext} ctx
- * @returns {Promise<(import("./github.js").GithubRepo & { app: string | null })[]>}
+ * @returns {Promise<(import("./github.js").GithubRepo & { apps: string[] })[]>}
  */
 export async function listRepos(ctx) {
   const { github, client, installation } = await openInstalledApp(ctx);
   const repos = await github.installation(await client.token(installation, READ_METADATA)).listRepos(MAX_REPOS);
   const apps = appsByRepo(ctx.paths);
   const own = appsHere(ctx.paths);
-  return repos.map((repo) => ({ ...repo, app: own.find((app) => app === apps.get(repo.id)) ?? null }));
+  return repos.map((repo) => ({ ...repo, apps: (apps.get(repo.id) ?? []).filter((app) => own.includes(app)) }));
 }
 
 /**

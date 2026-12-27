@@ -228,12 +228,15 @@ Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
 | `rust` | binary | | versi Rust untuk build di GitHub saja (`rustup`), mis. `"1.100"` |
 | `bun` | binary | | versi Bun untuk build di GitHub saja, mis. `"1.5"`. Paling banyak satu dari `go`, `rust`, `bun` |
 | `build` | semua | | perintah build di GitHub, mis. `"npm ci && npm run build && npm prune --omit=dev"` |
+| `build_env` | semua | | variabel untuk `build`, mis. `{"VITE_API_URL": "https://api.toko.com"}`. Terbaca di repositori dan di halaman, jadi nama yang tampak seperti rahasia ditolak, mis. yang memuat `SECRET`, `PASSWORD`, `TOKEN`, atau `PRIVATE`, dan `DATABASE_URL` |
+| `directory` | semua | | folder aplikasi di repositori, mis. `"apps/web"`. `build` berjalan di sana, dan `package` relatif terhadapnya. Hanya dibaca di GitHub |
 | `package` | semua | ✓ | path hasil build yang dikirim ke server (`deploy.json` selalu ikut) |
 | `port` | service | ✓ | port app di `127.0.0.1` (unik per server, 1024–65535) |
 | `start` | service | ✓ (php: lihat `root`) | node: `["node", "<file>", ...]`; python: `["python", "-m", "<modul>", ...]` atau `["python", "<file>.py", ...]`; php mode start: `["php", "<file>", ...]`; binary: `["./<program>", ...]`. Relatif ke folder release |
 | `root` | php | tepat satu dari `root`/`start` | folder publik, yaitu folder berisi `index.php`: mis. `"public"`, atau `"."` untuk folder utama (mode root) |
 | `path_param` | php | | hanya dengan `root`: nama parameter yang berisi alamat yang dikunjungi, mis. `"url"` (lihat **App PHP**) |
 | `php_ini` | php | | **folder** di paket berisi `*.ini` tambahan, mis. `"config/php"` |
+| `paths` | service | | bagian domain yang dijawab app ini, mis. `["/api"]`; sisanya milik app lain dengan domain yang sama (lihat **Domain bersama**) |
 | `workers` | service | | proses pendamping (antrian, jadwal), maks 5: `{ "queue": { "start": [...], "memory": "128M" } }` |
 | `release` | service | | perintah sekali per deploy sebelum versi baru aktif, mis. migrasi (batas 10 menit) |
 | `health` | service | | path health check (default `/`); harus 2xx/3xx dalam 60 detik |
@@ -252,6 +255,16 @@ Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
 
 Semua nilai divalidasi ketat (tanpa kutip, kurung kurawal, atau baris baru), jadi `deploy.json` tidak bisa
 menyisipkan config Caddy lain. `Cache-Control` diatur platform lewat `immutable`.
+
+**Beberapa app dalam satu repositori.** Setiap app memiliki berkas deployment `.shiplite/<nama>.json` dengan field yang sama,
+workflow `.github/workflows/deploy-<nama>.yml` yang memanggil `deploy.yml` dengan `app: <nama>`, dan secret
+`DEPLOY_SSH_KEY_<NAMA>` (huruf besar, `-` menjadi `_`). `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, dan `DEPLOY_PORT` dipakai bersama.
+`paths` di workflow menentukan perubahan folder mana yang men-deploy app itu. App di `deploy.json` boleh ada bersamanya.
+
+**Domain bersama.** Beberapa app boleh menyebut domain yang sama jika paling banyak satu di antaranya tanpa `paths`, dan tidak ada
+awalan yang sama atau bertumpuk. `/api` mencakup `/api` dan `/api/…`, tetapi bukan `/apiary`. Awalan tidak dibuang sebelum permintaan
+sampai ke app. Berbagi domain hanya boleh di dalam satu ruang, dan hanya untuk app dari repositori GitHub yang sama. App lain perlu
+diizinkan sekali: `sudo shiplite domain-share <nama> <domain>`. Alamat yang tidak dimiliki app mana pun dijawab 404.
 
 App service (node, python, php, binary) berjalan dengan `WorkingDirectory` = folder release, sebagai user `app-<nama>`, dengan env dari
 `shared/.env`. App hanya bisa menulis ke `shared/` (dan `/tmp` pribadinya), dan harus listen di
@@ -555,7 +568,8 @@ sudo shiplite db remove <nama> [--without-backup | --forget]   (--forget: yang g
   app itu yang bisa di-deploy ulang, dan `--rotate-key` langsung mencabutnya.
 - **User `deploy`:** tanpa password, dan hanya boleh `sudo /usr/local/bin/shiplite-deploy`.
 - **`shiplite-deploy` memvalidasi `deploy.json` secara ketat** sebelum apa pun ditulis ke Caddy atau systemd (domain, port,
-  argumen start tanpa karakter khusus), dan menolak domain atau port yang dipakai app lain.
+  argumen start tanpa karakter khusus), dan menolak domain atau port yang dipakai app lain. `paths` tidak cukup
+  untuk masuk ke domain app lain: keduanya harus dari repositori yang sama, atau diizinkan root (`domain-share`).
 - **Paket hanya boleh berisi berkas biasa, folder, dan symlink, dengan nama UTF-8.** Yang lain (node perangkat, FIFO,
   socket) ditolak sebelum isinya dibaca; node perangkat, FIFO, dan socket juga saat rollback ke release lama. Bit
   setuid/setgid dibuang, dan `deploy.json` harus berkas biasa (paling besar 1 MB). Tanpa ini, paket bisa membawa node
@@ -866,6 +880,14 @@ database, dan riwayat deployment tidak berubah. Yang perlu diketahui:
   aplikasi) dibiarkan, dan ditampilkan lagi sesudah kembali ke versi ini.
 - `sudo shiplite check` bernama `sudo shiplite periksa` di rc.4, dan pilihan perintah `db` memakai nama lama. Lihat
   `sudo shiplite help` di versi itu.
+
+**Kembali ke 0.8.0-rc.2:** periksa pekerjaan yang berjalan seperti di atas. Semua app tetap berjalan, juga sesudah server dinyalakan
+ulang, dan domain bersama tetap dijawab. 0.8 tidak mengenal `paths` dan `.shiplite/`, jadi selama di sana:
+
+- **Jangan deploy, kembalikan versi, atau pulihkan app di domain bersama, termasuk app tanpa `paths`.** App dengan `paths` langsung
+  ditolak. App lain di domain itu baru gagal setelah perintah `release`-nya berjalan (mis. migrasi) dan app-nya dimulai ulang; versi
+  sebelumnya lalu dikembalikan, tetapi database yang sudah berubah tidak. Tunda juga push ke repositorinya.
+- Jangan hapus app yang berbagi domain. Lakukan sesudah kembali ke versi ini.
 
 **Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
 tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Database tidak

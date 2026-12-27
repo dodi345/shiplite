@@ -7,9 +7,9 @@
 // panel.js imports this file indirectly: do not use its imports outside functions.
 import fs from "node:fs";
 import { DeployError } from "./errors.js";
-import { conflicts, DOMAIN_RE, isService, suffixProblems } from "./manifest.js";
+import { conflicts, DOMAIN_RE, isService, pathsOf, suffixProblems } from "./manifest.js";
 import { PANEL_NAME, readPanelState } from "./panel.js";
-import { appPaths, listAppNames, readActiveManifest } from "./registry.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, sharedDomains } from "./registry.js";
 import { addAllowedDomain, allowedDomains, connectionSpace, MAIN_SPACE, ownerOf, PANEL_SPACE, removeAllowedDomain, spaceOf } from "./spaces.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -124,6 +124,32 @@ export function domainClash(paths, app, domain) {
 }
 
 /**
+ * Domains of other apps in the space that this one may not have a part of. The deploy.json alone does not decide it: who
+ * holds the key of one app must not get addresses, visitors and cookies of another. Apps of one repository belong
+ * together, and what is shared already stays so; anything else is allowed by root (`domain-share`).
+ * @param {PlatformPaths} paths
+ * @param {Manifest} manifest
+ * @param {Manifest[]} others active, of the same space
+ * @returns {string[]}
+ */
+function unapproved(paths, manifest, others) {
+  const { name } = manifest;
+  const { repo } = readAppOrigin(paths, name);
+  const now = readActiveManifest(paths, name)?.domains ?? [];
+  const allowed = [...now, ...sharedDomains(paths, name)];
+  return others.flatMap((other) => {
+    if (other.name === name || (pathsOf(manifest).length === 0 && pathsOf(other).length === 0)) return [];
+    if (repo !== null && readAppOrigin(paths, other.name).repo?.id === repo.id) return [];
+    return manifest.domains
+      .filter((domain) => other.domains.includes(domain) && !allowed.includes(domain))
+      .map(
+        (domain) =>
+          `domain ${domain} sudah dipakai app "${other.name}", yang tidak berasal dari repositori yang sama; untuk mengizinkan app ini memakai sebagian alamatnya: sudo shiplite domain-share ${name} ${domain}`,
+      );
+  });
+}
+
+/**
  * Conflicts of a manifest with the active version of the other apps, for the space whose connections `paths` has. Only
  * apps of that space are named.
  * @param {PlatformPaths} paths
@@ -134,7 +160,11 @@ export function domainClash(paths, app, domain) {
 export function manifestConflicts(paths, manifest) {
   const space = connectionSpace(paths);
   const own = activeApps(paths).filter((app) => app.space === space);
-  return [...conflicts(manifest, own.map((app) => app.manifest)), ...foreignConflicts(paths, manifest)];
+  const others = own.map((app) => app.manifest);
+  const clash = conflicts(manifest, others);
+  // Of an app that is not there yet, nobody knows its repository: a person is filling in the form.
+  if (clash.length === 0 && isRegistered(paths, manifest.name)) clash.push(...unapproved(paths, manifest, others));
+  return [...clash, ...foreignConflicts(paths, manifest)];
 }
 
 /**
@@ -167,6 +197,11 @@ export function moveConflicts(paths, manifest) {
   return manifest.domains.flatMap((domain) => {
     const clash = clashIn(paths, others, connectionSpace(paths), domain);
     if (clash === null) return [];
+    // Not a word about who: the manager of the server, who may not see the apps of a space, can read this too.
+    const source = ownerOf(paths, manifest.name);
+    if (others.some((app) => app.manifest.domains.includes(domain) && app.space !== null && source !== null && app.space === groupOf(source))) {
+      return `domain ${domain} dipakai bersama aplikasi lain di ruang asalnya; pisahkan domainnya dahulu`;
+    }
     const same = others.some((app) => app.manifest.domains.includes(domain));
     return same ? clash : `${clash}. Pengelola server dapat mengizinkan domain ${domain} untuk ruang tujuan`;
   });

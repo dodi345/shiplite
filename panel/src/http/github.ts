@@ -41,7 +41,12 @@ const startSchema = z.object({ owner: z.string().regex(OWNER_RE).nullish() });
 /** `code` and `state`: long enough to always be masked in error messages (context.ts maskSecrets). */
 const secretSchema = z.string().regex(/^[!-~]{16,256}$/);
 const finishSchema = z.object({ code: secretSchema, state: secretSchema });
-const setupSchema = z.object({ repo: z.number().int().positive() });
+const setupSchema = z.object({
+  repo: z.number().int().positive(),
+  /** The app gets files of its own beside other apps; `watch` = what in the repository deploys it. */
+  separate: z.boolean().optional(),
+  watch: z.array(z.string().max(300)).max(50).optional(),
+});
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -211,11 +216,11 @@ export function mountGithub(
 
   route(app, "space", "GET", "/api/github/repos", async (c) => {
     const repos = parseAnswer(githubReposSchema, await connections.read(c, "github-repos"));
-    const names = repos.flatMap((repo) => (repo.app === null ? [] : [repo.app]));
-    const sees = await tools.reachable(c, names);
-    return c.json(
-      repos.map((repo) => (repo.app === null || sees(repo.app) ? repo : { ...repo, app: null })),
+    const sees = await tools.reachable(
+      c,
+      repos.flatMap(({ apps }) => apps),
     );
+    return c.json(repos.map((repo) => ({ ...repo, apps: repo.apps.filter(sees) })));
   });
 
   route(app, "space", "GET", "/api/github/repos/:id", async (c) => {
@@ -234,17 +239,33 @@ export function mountGithub(
     const parsed = setupSchema.safeParse(body);
     // Passed on as it is, like /api/manifest/check: the manifest check of the engine reports unknown keys.
     const manifest = (body as { manifest?: unknown } | null)?.manifest;
-    if (!parsed.success) return c.json({ error: "ID repositori tidak valid." }, 400);
+    if (!parsed.success) {
+      const wrong = parsed.error.issues[0]?.path[0];
+      const error =
+        wrong === "separate" || wrong === "watch"
+          ? "Keterangan folder aplikasi tidak valid."
+          : "ID repositori tidak valid.";
+      return c.json({ error }, 400);
+    }
     if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest))
       return c.json({ error: "Isi deploy.json harus berupa objek JSON." }, 400);
     const denied = refuseCode(c, "github-setup", name, codeOf(body));
     if (denied) return denied;
-    const { repo } = parsed.data;
+    const { repo, separate, watch } = parsed.data;
     const detail = `ID repositori ${repo}`;
     const job = await startJob(
       c,
       { detail },
-      { type: "github-setup", name, args: { repo, manifest } },
+      {
+        type: "github-setup",
+        name,
+        args: {
+          repo,
+          manifest,
+          ...(separate === undefined ? {} : { separate }),
+          ...(watch === undefined ? {} : { watch }),
+        },
+      },
     ).finally(connections.drop);
     return c.json({ job });
   });

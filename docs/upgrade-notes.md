@@ -2,6 +2,16 @@
 
 Yang perlu diketahui saat memperbarui dari versi yang disebut. Jika melompati beberapa versi, baca juga bagian di atasnya.
 
+## Dari 0.8
+
+- **Satu repositori dapat berisi beberapa aplikasi**, dan aplikasi dapat berbagi satu domain:
+  [Aplikasi](applications.md#beberapa-aplikasi-dalam-satu-repositori). Aplikasi yang sudah ada tidak berubah: `deploy.json`,
+  workflow, dan secret-nya tetap, dan tidak ada yang dimulai ulang.
+- **Kembali ke 0.8** tidak menghentikan aplikasi. Alamatnya tetap dijawab, juga di domain bersama. Namun, selama di sana jangan
+  men-deploy atau mengembalikan versi aplikasi mana pun yang berbagi domain: upayanya gagal, dan perintah `release` dapat
+  terlanjur mengubah database.
+  Rinciannya di [referensi engine](../engine/README.md) bagian 8.
+
 ## Dari 0.7
 
 - **Deployment yang gagal kini dijelaskan**, di GitHub maupun di server: di halaman aplikasi, di notifikasi, dan dengan

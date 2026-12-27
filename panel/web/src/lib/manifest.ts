@@ -25,6 +25,12 @@ export type AppForm = {
   backup: boolean | "all";
   /** Dijalankan sekali per deployment sebelum versi baru aktif; kosong = tidak ada. */
   release: string;
+  /** Folder of the repository in which the app is built; empty = the root. */
+  directory: string;
+  /** Values for the build. They are public in the repository. */
+  buildEnv: Record<string, string>;
+  /** The parts of the domain that it answers, for a domain shared with another app; empty = all of it. */
+  paths: string[];
   /**
    * The deploy.json this form started from: the engine's proposal, or the file in the repository. Fields the form does
    * not know, and those the user did not change, are taken from it as they are. null = the form alone.
@@ -35,7 +41,10 @@ export type AppForm = {
 };
 
 type Defaults = Omit<AppForm, "name" | "domain">;
+/** Fields of an app in a folder of its own, or on a shared domain. */
+export const FOLDER = { directory: "", buildEnv: {}, paths: [] };
 const SERVICE = {
+  ...FOLDER,
   port: null,
   health: "/health",
   memory: "256M",
@@ -120,6 +129,7 @@ const DEFAULTS: Record<Language, Defaults> = {
     health: "/",
   },
   static: {
+    ...FOLDER,
     type: "static",
     language: "static",
     version: "24",
@@ -179,6 +189,8 @@ function fromInputs(form: AppForm): Record<string, unknown> {
     ...(version && versionKey && { [versionKey]: version }),
     domains: domain ? [domain] : [],
     ...(build && { build }),
+    ...(form.directory.trim() && { directory: form.directory.trim() }),
+    ...(Object.keys(form.buildEnv).length > 0 && { build_env: form.buildEnv }),
     package: form.package,
   };
   if (type === "static") return { ...manifest, root: start };
@@ -186,6 +198,7 @@ function fromInputs(form: AppForm): Record<string, unknown> {
   const release = form.release.trim();
   return {
     ...manifest,
+    ...(domain && form.paths.length > 0 && { paths: form.paths }),
     ...(type === "php" && !isPhpCommand(start) ? { root: start } : { start: command }),
     ...(port !== null && { port }),
     health: form.health.trim(),
@@ -198,11 +211,28 @@ function fromInputs(form: AppForm): Record<string, unknown> {
 
 type Settings = Pick<
   AppForm,
-  "version" | "build" | "package" | "start" | "health" | "memory" | "shared" | "backup" | "release"
+  | "version"
+  | "build"
+  | "package"
+  | "start"
+  | "health"
+  | "memory"
+  | "shared"
+  | "backup"
+  | "release"
+  | "directory"
+  | "buildEnv"
+  | "paths"
 >;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const texts = (value: unknown) =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+const named = (value: unknown): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(typeof value === "object" && value !== null ? value : {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
 
 /** The form's view of a deploy.json. */
 function settingsOf(manifest: Record<string, unknown>, language: Language): Settings {
@@ -218,6 +248,9 @@ function settingsOf(manifest: Record<string, unknown>, language: Language): Sett
     shared,
     backup: shared.length > 0 && texts(manifest.backup).length > 0,
     release: texts(manifest.release).join(" "),
+    directory: text(manifest.directory),
+    buildEnv: named(manifest.build_env),
+    paths: texts(manifest.paths),
   };
 }
 
@@ -230,6 +263,9 @@ const WRITES: Record<Exclude<keyof Settings, "version" | "backup">, string[]> = 
   memory: ["memory"],
   shared: ["shared", "backup"],
   release: ["release"],
+  directory: ["directory"],
+  buildEnv: ["build_env"],
+  paths: ["paths"],
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const isWithin = (path: string, folder: string) => `${path}/`.startsWith(`${folder}/`);
@@ -300,7 +336,8 @@ export function dailyBackup(form: AppForm): {
 
 /** The usual order of deploy.json, for people who read the pull request. */
 const ORDER = [
-  ...["name", "type", "node", "php", "python", "go", "rust", "bun", "domains", "build", "package"],
+  ...["name", "type", "node", "php", "python", "go", "rust", "bun"],
+  ...["domains", "paths", "directory", "build", "build_env", "package"],
   ...["start", "root", "path_param", "port", "health", "memory", "shared", "backup", "release"],
 ];
 const inOrder = (manifest: Record<string, unknown>) =>
@@ -332,7 +369,7 @@ export function suggestName(fullName: string, taken: string[]): string {
 const TYPES: AppType[] = ["node", "python", "php", "binary", "static"];
 
 /** Form for a repository, filled in by the engine. A valid deploy.json in the repository wins and locks the form. */
-export function formFrom({ language, manifest, existing, repo }: Inspection): AppForm {
+export function formFrom({ language, manifest, existing, repo, place }: Inspection): AppForm {
   const own = existing.deployJsonProblems.length === 0 ? existing.deployJson : null;
   const known = isLanguage(language) ? language : "other";
   const type = TYPES.find((name) => name === manifest.type) ?? "binary";
@@ -340,7 +377,7 @@ export function formFrom({ language, manifest, existing, repo }: Inspection): Ap
     ...settingsOf(manifest, known),
     type,
     language: known,
-    name: text(own?.name) || suggestName(repo.fullName, []),
+    name: text(own?.name) || suggestName(place?.name ?? repo.fullName, []),
     domain: texts(own?.domains)[0] ?? "",
     port: type !== "static" && typeof own?.port === "number" ? own.port : null,
     base: own ?? manifest,
@@ -390,6 +427,9 @@ const FILE_LABELS: Partial<Record<keyof AppForm, string>> = {
   memory: "Batas RAM",
   shared: "Folder data",
   release: "Perintah sebelum versi baru aktif",
+  directory: "Folder aplikasi",
+  buildEnv: "Nilai saat build",
+  paths: "Bagian domain",
 };
 /** One problem of a deploy.json written by the user: what is wrong in plain words, and the exact rule of the engine. */
 export function fileProblem(rule: string): { plain: string; rule: string } {
@@ -410,6 +450,8 @@ const DOMAIN_RE = new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)+[a-z]{2,63}$`);
 
 const NAME_HINT = "Gunakan 2 sampai 31 huruf kecil, angka, atau tanda hubung, diawali huruf.";
 export const PORT_HINT = "Port harus berupa angka dari 1024 sampai 65535.";
+export const PATHS_HINT =
+  "Tulis 1 sampai 10 awalan yang diawali garis miring, misalnya /api, tanpa ada yang mencakup awalan lain.";
 const DOMAIN_HINT = "Tulis satu nama domain yang lengkap, misalnya toko.example.com.";
 
 /** Alasan nama ini tidak dapat dipakai; null = sah. `existing` = nama aplikasi yang sudah terdaftar. */
@@ -448,6 +490,10 @@ const FIELDS: Record<string, keyof AppForm> = {
   shared: "shared",
   backup: "shared",
   release: "release",
+  directory: "directory",
+  build_env: "buildEnv",
+  paths: "paths",
+  alamat: "paths",
 };
 
 const START_HINT: Record<AppType, string> = {
@@ -487,6 +533,10 @@ function hint(field: keyof AppForm, type: AppType, language: Language): string {
       return PORT_HINT;
     case "health":
       return "Jalur harus diawali garis miring, misalnya /health.";
+    case "directory":
+      return "Tulis folder di repositori tanpa garis miring di depan, misalnya apps/web.";
+    case "paths":
+      return PATHS_HINT;
     case "memory":
       return "Tulis jumlahnya dengan M atau G, misalnya 256M atau 1G.";
     default:
@@ -509,7 +559,10 @@ export function problemsByField(
     const field = Object.hasOwn(FIELDS, key) ? FIELDS[key] : undefined;
     const overlap = /^shared: "([^"]+)" juga ada di package/.exec(problem);
     const nested = /^shared: ("[^"]+" memuat "[^"]+");/.exec(problem);
-    if (field === undefined) other.push(asSentence(problem));
+    const value = /^build_env(?:\.(\w+))?: (.+)/s.exec(problem);
+    if (value)
+      fields.buildEnv ??= asSentence(value[1] ? `${value[1]}: ${value[2]}` : `${value[2]}`);
+    else if (field === undefined) other.push(asSentence(problem));
     else if (nested) fields[field] ??= `Folder ${nested[1]}. Tulis salah satunya saja.`;
     else if (overlap)
       fields[field] ??=
@@ -680,10 +733,37 @@ jobs:
 `;
 
 /** For another default branch, escaped as in callerWorkflow (engine/lib/app-admin.js): `on.push.branches` is a filter. */
+const filterText = (text: string) => text.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''");
 export const workflowFor = (branch: string) =>
-  WORKFLOW.replace(
-    "['main']",
-    () => `['${branch.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''")}']`,
-  );
+  WORKFLOW.replace("['main']", () => `['${filterText(branch)}']`);
+
+/** The files of one app in its repository (engine/lib/repo-files.js). */
+export const repoFiles = (name: string, separate = false) => ({
+  manifest: separate ? `.shiplite/${name}.json` : "deploy.json",
+  workflow: separate ? `deploy-${name}.yml` : "deploy.yml",
+});
+
+/** Like appWorkflow in engine/lib/repo-files.js: `watch` = folders and files whose changes deploy the app; none = all. */
+export function appWorkflowFor(branch: string, name: string, watch: string[]): string {
+  const patterns = watch.flatMap((entry) => {
+    const path = entry.replace(/\/$/, "");
+    const maybeFile = path === entry && path.slice(path.lastIndexOf("/") + 1).includes(".");
+    return maybeFile ? [filterText(path), `${filterText(path)}/**`] : [`${filterText(path)}/**`];
+  });
+  const paths = [
+    ...new Set(patterns),
+    `.shiplite/${name}.json`,
+    `.github/workflows/deploy-${name}.yml`,
+  ];
+  const list = paths.map((path) => `\n      - '${path}'`).join("");
+  return workflowFor(branch)
+    .replace("name: Deploy", () => `name: Deploy ${name}`)
+    .replace(/(branches: .*)/, (line) => (watch.length > 0 ? `${line}\n    paths:${list}` : line))
+    .replace("@v0\n", () => `@v0\n    with:\n      app: '${name}'\n`)
+    .replace(
+      "secrets.DEPLOY_SSH_KEY ",
+      () => `secrets.DEPLOY_SSH_KEY_${name.toUpperCase().replaceAll("-", "_")} `,
+    );
+}
 
 export const manifestText = (form: AppForm) => `${JSON.stringify(buildManifest(form), null, 2)}\n`;

@@ -301,7 +301,7 @@ describe("explain", () => {
       "Commit abcdef1 (Ubah harga)",
       "",
       "Yang terjadi:",
-      "  Kunci di secret DEPLOY_SSH_KEY tidak dikenal server. Biasanya aplikasi didaftarkan ulang atau server diganti setelah secret itu dibuat.",
+      "  Kunci SSH di secret aplikasi ini (namanya diawali DEPLOY_SSH_KEY) tidak dikenal server. Biasanya aplikasi didaftarkan ulang atau server diganti setelah secret itu dibuat.",
       "",
       "Yang perlu dilakukan:",
       "  Perbarui sambungan GitHub aplikasi ini, lalu jalankan ulang build-nya.",

@@ -154,7 +154,12 @@ export type Build = {
   startedAt: string;
 };
 export type AppType = "node" | "python" | "php" | "binary" | "static";
-export type RepoRef = { id: number; fullName: string };
+export type RepoRef = {
+  id: number;
+  fullName: string;
+  /** The app has files of its own beside those of other apps in the repository. */
+  separate?: boolean;
+};
 export type AppInfo = {
   name: string;
   /** Its owner; "panel" for the panel itself. */
@@ -170,6 +175,8 @@ export type AppInfo = {
   /** Nama worker; kosong untuk situs statis dan yang belum pernah di-deploy. */
   workers: string[];
   domains: string[];
+  /** The parts of its domains that it answers; empty = all of them. Absent in engines before 0.9. */
+  paths?: string[];
   port: number | null;
   health: string | null;
   memoryLimit: string | null;
@@ -530,11 +537,11 @@ export const finishGithub = (body: { code: string; state: string }) =>
 export type Repo = RepoRef & {
   private: boolean;
   pushedAt: string | null;
-  /** The app that uses this repository. */
-  app: string | null;
+  /** The apps that use this repository. */
+  apps: string[];
 };
-/** The engine's proposal for one repository (engine/lib/detect.js). */
-export type Inspection = {
+/** The engine's proposal for one folder of a repository (engine/lib/detect.js). */
+export type Proposal = {
   language: Language;
   framework: Framework | null;
   /** "Astro, dari package.json" */
@@ -548,11 +555,6 @@ export type Inspection = {
     deployJsonProblems: string[];
     workflow: boolean;
   };
-  repo: RepoRef;
-  /** The default branch: merging or pushing there deploys. */
-  branch: string;
-  /** null = the repository is empty. */
-  commit: string | null;
   /** The database server the repository asks for. Absent in older engines. */
   database?: {
     engine: "postgres" | "mysql" | null;
@@ -560,6 +562,42 @@ export type Inspection = {
     variables: DatabaseVariable[];
     evidence: string | null;
   };
+};
+/** One of the apps in a repository (engine/lib/detect-apps.js). */
+export type FoundApp = Proposal & {
+  /** "" = the root. */
+  directory: string;
+  /** A suggestion. */
+  name: string;
+  /** library = nothing in it runs or is served. */
+  role: "frontend" | "backend" | "library";
+  /** Suggested parts of a shared domain, for a backend next to a frontend. */
+  paths: string[];
+  /** What else in the repository must deploy the app when it changes. */
+  watch: string[];
+};
+/** .shiplite/<name>.json in the repository; `manifest` null = it cannot be read. */
+export type AppFile = {
+  name: string;
+  manifest: Record<string, unknown> | null;
+  problems: string[];
+  workflow: boolean;
+};
+export type Inspection = Proposal & {
+  repo: RepoRef;
+  /** The default branch: merging or pushing there deploys. */
+  branch: string;
+  /** null = the repository is empty. */
+  commit: string | null;
+  /** Empty when the repository holds a single app in its root. */
+  apps: FoundApp[];
+  /** Folders that were not looked into. */
+  more: string[];
+  /** Folder of a static frontend that the app in the root may serve itself. */
+  servedBy: string | null;
+  files: AppFile[];
+  /** Not from the server: this is the view of one app in the repository (lib/repo-apps.ts). */
+  place?: { folder: string; separate: boolean; name: string; watch: string[] };
 };
 export type SetupProgress = {
   pull: { url: string; state: "open" | "merged" | "closed"; mergedAt: string | null } | null;
@@ -576,7 +614,15 @@ export type SetupProgress = {
 
 export const getRepos = () => get<Repo[]>("/api/github/repos");
 export const inspectRepo = (id: number) => get<Inspection>(`/api/github/repos/${id}`);
-export const setupRepo = (name: string, body: { repo: number; manifest: object; code: string }) =>
+type SetupBody = {
+  repo: number;
+  manifest: object;
+  /** For an app with files of its own; `watch` = folders and files whose changes deploy it. */
+  separate?: boolean;
+  watch?: string[];
+  code: string;
+};
+export const setupRepo = (name: string, body: SetupBody) =>
   post<JobStarted>(`/api/apps/${name}/github`, body);
 /** `now` = the time at the server. `fresh` = not an answer of some seconds ago, for after something changed. */
 export const getProgress = (name: string, fresh = false) =>
@@ -869,6 +915,8 @@ export const removeSpace = (
 /** What a move will change, as planMove in engine/lib/space-admin.js tells it. */
 export type MovePlan = {
   repo: "kept" | "unlinked" | "none";
+  /** Unlinked because other apps in the old space use it, so it cannot be linked again; absent in older engines. */
+  repoShared?: boolean;
   domains: { domain: string; mode: "kept" | "manual" }[];
   /** kept-at-old: the copies made so far stay in the storage of the space it leaves. */
   backups: "kept-at-old" | "none";

@@ -43,6 +43,24 @@ const TABS = [...source("pages/AppDetail.tsx").matchAll(/^ {6}\["([a-z]*)", "/gm
   ([, tab]) => tab,
 );
 
+describe("the deployment file of an app", () => {
+  const address = (separate: boolean, branch: string | null) =>
+    failureAction(
+      action("edit-manifest"),
+      app({ repo: { id: 7, fullName: "contoh/toko", separate } }),
+      {
+        manager: true,
+        branch,
+      },
+    )?.href;
+  it("is its own one when the repository has several apps", () => {
+    const files = "https://github.com/contoh/toko";
+    expect(address(true, "main")).toBe(`${files}/edit/main/.shiplite/toko.json`);
+    expect(address(true, null)).toBe(`${files}/blob/HEAD/.shiplite/toko.json`);
+    expect(address(false, "main")).toBe(`${files}/edit/main/deploy.json`);
+  });
+});
+
 describe("failureAction", () => {
   it.each(KINDS)("%s leads to a place that exists", (kind) => {
     const to = failureAction(action(kind), app(), { manager: true, run: RUN });

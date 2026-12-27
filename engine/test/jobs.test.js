@@ -259,6 +259,25 @@ describe("startJob", () => {
     assert.deepEqual(started(calls), []);
   });
 
+  it("the setup of an app that shares its repository: only a yes or no, and a limited list of folders", async () => {
+    addApp("words");
+    const { ctx } = context();
+    const base = { repo: 7, manifest: { name: "words" } };
+    const setup = (/** @type {Record<string, any>} */ extra) => plain("github-setup", "words", { ...base, ...extra });
+    for (const [extra, message] of /** @type {const} */ ([
+      [{ separate: "true" }, /args\.separate harus true atau false/],
+      [{ separate: null }, /args\.separate harus true atau false/],
+      [{ watch: "web/" }, /args\.watch tidak valid/],
+      [{ watch: [1] }, /args\.watch tidak valid/],
+      [{ watch: ["x".repeat(301)] }, /args\.watch tidak valid/],
+      [{ watch: Array(51).fill("web/") }, /args\.watch tidak valid/],
+      [{ folder: "web" }, /tidak dikenal: folder/],
+    ])) await assert.rejects(startJob(ctx, setup(extra)), message);
+    const watch = Array(50).fill("w".repeat(300));
+    const job = await startJob(ctx, setup({ separate: true, watch }));
+    assert.deepEqual(readRecord(job.id).args, { ...base, separate: true, watch });
+  });
+
   it("pekerjaan runtime memakai nama runtime sebagai target", async () => {
     const { ctx } = context();
     assert.equal((await startJob(ctx, plain("runtime-add", null, { lang: "node", version: "24" }))).target, "Node 24");

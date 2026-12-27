@@ -14,6 +14,7 @@ import { GithubError, githubUrl, isId, oneLine, unknownAnswer } from "./github.j
 import { hasGithub, withInstallationToken, withRepoToken } from "./github-admin.js";
 import { deploysAt, failedJob, JOB_LIMIT_MS, shaOf } from "./github-setup.js";
 import { LockBusyError, withLock } from "./lock.js";
+import { repoFiles } from "./repo-files.js";
 import { appPaths, isRegistered, readAppOrigin, readState, registeredAt } from "./registry.js";
 import { appsOf, inFrozenSpace, inSpace, ownerOf, readSpaces, spaceOf } from "./spaces.js";
 
@@ -23,7 +24,7 @@ import { appsOf, inFrozenSpace, inSpace, ownerOf, readSpaces, spaceOf } from "./
 /** @typedef {import("./failures.js").Build} Build */
 /** @typedef {import("./failures.js").Failures} Failures */
 /** @typedef {{ build: Build, branch: string | null, endedAt: string, timedOut: boolean }} Run endedAt: only means something once it ended */
-/** @typedef {{ name: string, space: string, repo: number | null, since: number }} WatchedApp since: its registration, in ms */
+/** @typedef {{ name: string, space: string, repo: number | null, workflow: string, since: number }} WatchedApp workflow: file name; since: its registration, in ms */
 /** @typedef {NonNullable<Awaited<ReturnType<typeof failedJob>>>} Job */
 /** @typedef {{ app: WatchedApp, known: Build | null, client: RepoClient, repoPath: string, signal: AbortSignal }} Look known: the build that was stored when it began */
 
@@ -91,17 +92,18 @@ function runOf(raw) {
 }
 
 /**
- * The last runs of deploy.yml in this very repository, since the app was registered, from old to new.
+ * The last runs of the workflow of an app in this very repository, since the app was registered, from old to new.
  * @param {RepoClient} client
  * @param {string} repoPath
+ * @param {string} workflow file name
  * @param {number} since
  * @returns {Promise<{ runs: Run[], complete: boolean } | null>} complete: GitHub has no older ones; null = it does not
  *   know the workflow, or the repository is not allowed
  */
-async function lastRuns(client, repoPath, since) {
+async function lastRuns(client, repoPath, workflow, since) {
   let raw;
   try {
-    raw = await client.request("GET", `${repoPath}/actions/workflows/deploy.yml/runs`, { query: { per_page: String(RUNS) } });
+    raw = await client.request("GET", `${repoPath}/actions/workflows/${workflow}/runs`, { query: { per_page: String(RUNS) } });
   } catch (error) {
     if (error instanceof GithubError && error.status === 404) return null;
     throw error;
@@ -118,7 +120,8 @@ async function lastRuns(client, repoPath, since) {
 /** @param {PlatformPaths} paths @param {string} name @param {string} space @returns {WatchedApp | null} null = not in this space */
 function watchedApp(paths, name, space) {
   if (ownerOf(paths, name) !== space) return null;
-  return { name, space, repo: readAppOrigin(paths, name).repo?.id ?? null, since: registeredAt(paths, name) };
+  const { repo } = readAppOrigin(paths, name);
+  return { name, space, repo: repo?.id ?? null, workflow: repoFiles(name, repo?.separate === true).workflowName, since: registeredAt(paths, name) };
 }
 
 /** Whether this is still the app that GitHub was asked about, and may be written to. @param {PlatformPaths} paths @param {WatchedApp} app */
@@ -279,7 +282,7 @@ function isNews(build, known) {
 async function watchApp(ctx, app, client, signal) {
   const repoPath = `/repositories/${app.repo}`;
   let { build: known } = readFailures(ctx.paths, app.name);
-  const found = await lastRuns(client, repoPath, app.since);
+  const found = await lastRuns(client, repoPath, app.workflow, app.since);
   if (found === null) return false;
   const { runs, complete } = found;
   const before = known;
@@ -287,7 +290,7 @@ async function watchApp(ctx, app, client, signal) {
   const fresh = before === null ? runs.slice(-1) : runs.filter(({ build }) => isNews(build, before));
   for (const run of fresh) {
     const { build } = run;
-    if (build.id !== known?.id && !(await deploysAt(client, { path: repoPath }, build.sha))) continue;
+    if (build.id !== known?.id && !(await deploysAt(client, { path: repoPath }, build.sha, app.workflow))) continue;
     if (!isDeepStrictEqual(build, known)) {
       const look = { app, known, client, repoPath, signal };
       const stoppedLate = build.status === "cancelled" && Date.parse(run.endedAt) - Date.parse(build.startedAt) >= JOB_LIMIT_MS;

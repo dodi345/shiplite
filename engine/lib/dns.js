@@ -15,7 +15,7 @@ import { spaceModes } from "./dns-modes.js";
 import { waitForRecords } from "./dns-wait.js";
 import { DeployError } from "./errors.js";
 import { DOMAIN_RE } from "./manifest.js";
-import { isRegistered, readActiveManifest } from "./registry.js";
+import { appPaths, isRegistered, readActiveManifest } from "./registry.js";
 import { appsHere, connectionSpace, MAIN_SPACE, readSpaces, spaceOption } from "./spaces.js";
 
 /** @typedef {import("./system.js").PlatformPaths} PlatformPaths */
@@ -118,19 +118,21 @@ export function findZone(zones, domain) {
 /**
  * Apa yang harus dilakukan pada record di nama domain app. Alasan bentrok tidak pernah memuat
  * isi record (bisa berupa IP, dan pesan ini masuk log deploy).
- * @param {{ app: string, zoneName: string, records: DnsRecord[], originIp: string, hidden?: (app: string) => boolean }} input
+ * @param {{ app: string, zoneName: string, records: DnsRecord[], originIp: string, hidden?: (app: string) => boolean, sharing?: string[] }} input
  *   records: semua record di nama domain (tipe apa pun); originIp: isi record origin, atau IP
- *   dari config kalau origin akan dibuat; hidden: apps whose name the reader may not see (default none)
+ *   dari config kalau origin akan dibuat; hidden: apps whose name the reader may not see (default none); sharing: other
+ *   apps here that answer a part of this domain, so that the record of one is right for all of them
  * @returns {RecordDecision}
  */
-export function decideRecord({ app, zoneName, records, originIp, hidden = () => false }) {
+export function decideRecord({ app, zoneName, records, originIp, hidden = () => false, sharing = [] }) {
+  const ours = (/** @type {string | null} */ owner) => owner === app || (owner !== null && sharing.includes(owner));
   const address = records.filter((r) => ADDRESS_TYPES.has(r.type));
   if (address.length === 0) return { kind: "create" };
 
-  const owner = address.map((r) => commentOwner(r.comment)).find((o) => o !== null && o !== app);
+  const owner = address.map((r) => commentOwner(r.comment)).find((o) => o !== null && !ours(o));
   if (owner !== undefined && owner !== null) return { kind: "conflict", reason: hidden(owner) ? "dipakai app lain" : `dipakai app "${owner}"` };
 
-  const own = address.find((r) => commentOwner(r.comment) === app);
+  const own = address.find((r) => ours(commentOwner(r.comment)));
   if (own !== undefined && address.length === 1) {
     // Penanda lama atau baru sama-sama benar; fix tidak mengubah penandanya.
     return own.type === "CNAME" && own.content === originName(zoneName) && own.proxied ? { kind: "ok" } : { kind: "fix", id: own.id };
@@ -173,6 +175,46 @@ export function missingCertificates(paths, domains) {
 function hiddenApps(paths) {
   const own = readSpaces(paths).length === 1 ? null : appsHere(paths);
   return (/** @type {string} */ app) => own !== null && !own.includes(app);
+}
+
+/**
+ * The other apps of this space whose active version has the domain too (`paths` in deploy.json).
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @returns {(domain: string) => string[]}
+ */
+function sharingWith(paths, name) {
+  const others = appsHere(paths).flatMap((app) => (app === name ? [] : (readActiveManifest(paths, app) ?? [])));
+  return (domain) => others.filter(({ domains }) => domains.includes(domain)).map((manifest) => manifest.name);
+}
+
+/**
+ * The same, and the apps of this space that were never deployed: the apps of one pull request come up side by side, and
+ * the first one makes the record that the others need too. Whether they may share the domain is for `manifestConflicts`.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @returns {(domain: string) => string[]}
+ */
+export function recordOwners(paths, name) {
+  const sharing = sharingWith(paths, name);
+  const fresh = appsHere(paths).filter((app) => app !== name && fs.lstatSync(appPaths(paths, app).current, { throwIfNoEntry: false }) === undefined);
+  return (domain) => [...sharing(domain), ...fresh];
+}
+
+/**
+ * Another deployment can have made the same record since it was looked for.
+ * @param {CloudflareClient} cf
+ * @param {string} zoneId
+ * @param {NewRecord} record
+ */
+async function createOnce(cf, zoneId, record) {
+  try {
+    await cf.createRecord(zoneId, record);
+  } catch (error) {
+    if (!(error instanceof CloudflareError)) throw error;
+    const now = await cf.listRecords(zoneId, { name: record.name });
+    if (!now.some(({ type, content, proxied }) => type === record.type && content === record.content && proxied === record.proxied)) throw error;
+  }
 }
 
 /** dns-setup sets the token of main. @param {PlatformPaths} paths */
@@ -318,6 +360,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
     const warnings = [];
     /** @type {Map<string, ZonePlan | null>} */
     const zonePlans = new Map();
+    const sharing = recordOwners(paths, name);
     /** @typedef {{ before: string[], unclear: boolean }} Old */
     /** @type {{ domain: string, zone: Zone, decision: RecordDecision, old: Old }[]} */
     const plans = [];
@@ -353,6 +396,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
         records,
         originIp: zonePlan.originIp,
         hidden: hiddenApps(paths),
+        sharing: sharing(domain),
       });
       if (decision.kind === "conflict") problems.push(`${domain}: ${decision.reason}; hapus atau ubah dulu di Cloudflare`);
       else if (decision.kind === "create" || decision.kind === "fix") plans.push({ domain, zone, decision, old: await oldOf(zone, domain, records) });
@@ -367,7 +411,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
       if (!zonePlan?.createOrigin) continue;
       const origin = originName(zonePlan.zone.name);
       const old = await oldOf(zonePlan.zone, origin, []);
-      await cf.createRecord(zonePlan.zone.id, { type: "A", name: origin, content: config.originIp, proxied: true, comment: ORIGIN_COMMENT });
+      await createOnce(cf, zonePlan.zone.id, { type: "A", name: origin, content: config.originIp, proxied: true, comment: ORIGIN_COMMENT });
       sys.log(`[dns] ${origin}: dibuat (A ke IP server ini)`);
       written(zonePlan.zone, origin, old);
     }
@@ -377,7 +421,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
       /** @type {NewRecord} */
       const cname = { type: "CNAME", name: domain, content: target, proxied: true, comment: appComment(name) };
       if (decision.kind === "create") {
-        await cf.createRecord(zone.id, cname);
+        await createOnce(cf, zone.id, cname);
         sys.log(`[dns] ${domain}: dibuat (CNAME → ${target})`);
       } else if (decision.kind === "fix") {
         // Tanpa comment: penanda yang sudah ada (baru atau lama) dipertahankan.
@@ -404,7 +448,8 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
 }
 
 /**
- * Hapus record milik app yang domainnya tidak ada lagi di keepDomains ([] = semua, untuk remove).
+ * Hapus record milik app yang domainnya tidak ada lagi di keepDomains ([] = semua, untuk remove). A record that another
+ * app of the space still needs becomes that app's.
  * Hanya dilakukan di zone yang origin-nya mengarah ke server ini: server lain yang sedang melayani
  * trafik tidak boleh kehilangan record-nya. Record di nama domain manual tidak pernah dihapus, walau berpenanda app ini.
  * @param {DnsContext} ctx
@@ -447,6 +492,7 @@ export async function pruneAppDns(ctx, name, wanted, before = []) {
   if (config === null) return false;
   const cf = clientFor(ctx, config);
   let left = false;
+  const sharing = sharingWith(paths, name);
   try {
     for (const zone of await cf.listZones()) {
       // Penanda baru dan lama (dua filter yang tidak bertumpuk). Filter comment Cloudflare tidak peka huruf
@@ -459,7 +505,11 @@ export async function pruneAppDns(ctx, name, wanted, before = []) {
       const origin = classifyOrigin(await cf.listRecords(zone.id, { name: originName(zone.name) }));
       const active = origin.kind === "owned" && origin.record.content === config.originIp;
       for (const record of stale) {
-        if (active) {
+        const [heir] = sharing(record.name);
+        if (heir !== undefined) {
+          await cf.updateRecord(zone.id, record.id, { comment: appComment(heir) });
+          sys.log(`[dns] ${record.name}: dipertahankan untuk ${heir}`);
+        } else if (active) {
           await cf.deleteRecord(zone.id, record.id);
           sys.log(`[dns] ${record.name}: dihapus (tidak dipakai ${name} lagi)`);
         } else {
@@ -623,7 +673,7 @@ export async function dnsStatusView(ctx) {
     /** @type {DomainView[]} */
     const domains = [];
     for (const { app, domain } of items) {
-      const decision = decideRecord({ app, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp, hidden });
+      const decision = decideRecord({ app, zoneName: zone.name, records: await cf.listRecords(zone.id, { name: domain }), originIp, hidden, sharing: recordOwners(ctx.paths, app)(domain) });
       domains.push({ domain, app, state: decision.kind, reason: decision.kind === "conflict" ? decision.reason : null });
     }
     views.push({ name: zone.name, status: zone.status, ssl, origin, domains });

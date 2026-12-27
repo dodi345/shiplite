@@ -2,10 +2,10 @@
 // Proposes language, framework and deploy.json from a repository's file list and a few small files. Pure: no network,
 // process or eval. The repository is written by others, so only names that pass SAFE_RE (detect-repo.js) reach build,
 // start or package; text is read line by line with a length limit; values from .env.example never leave this module.
-// PHP and the folders an app writes to have files of their own: detect-php*.js and detect-folders.js, the database
-// db-variables.js.
+// PHP has files of its own, detect-php*.js, and so has the database, db-variables.js. The folders an app writes to are in
+// detect-folders.js; a repository with several apps is detect-apps.js, which calls this file for each of them.
 import { suggestDatabase } from "./db-variables.js";
-import { CI_DATABASE, CI_ENV, withWritable } from "./detect-folders.js";
+import { CI_DATABASE, CI_ENV, inWorkspace, withWritable } from "./detect-folders.js";
 import { folderRules, HTACCESS, htaccessRules } from "./detect-php-htaccess.js";
 import { withOpenFolders } from "./detect-php-public.js";
 import { includedFiles } from "./detect-php-version.js";
@@ -35,6 +35,8 @@ const MAX_FILES = 20;
 /** Deeper JSON breaks JSON.stringify further on; deploy.json needs four levels. */
 const MAX_DEPTH = 50;
 const WORKFLOW = ".github/workflows/deploy.yml";
+/** Next.js with output: "standalone": the server with only the packages it uses. */
+const NEXT_STANDALONE = ".next/standalone";
 /** Listen address for servers that only read it from a variable; loaded with node --env-file. */
 const LISTEN_FILE = "listen.env";
 /** Toolchain versions when the repository names none; the same as in engine/templates. */
@@ -51,6 +53,8 @@ const ROOT_FILES = [
   ...ENV_EXAMPLES, ".nvmrc", ".node-version", ".python-version",
   // Only read for the database they ask for.
   "prisma/schema.prisma", "schema.prisma", "Gemfile",
+  // Which folders belong to the workspace.
+  "pnpm-workspace.yaml",
 ];
 
 const JS_ENTRIES = ["server", "index", "main", "app"].flatMap((name) =>
@@ -230,6 +234,38 @@ function sourceOf(r, file) {
   return [`src/${rest}`, rest].flatMap((p) => ["ts", "mts", "js", "mjs"].map((ext) => `${p}.${ext}`)).find((p) => r.files.has(p)) ?? null;
 }
 
+/** A path of the app as the package has it: in a workspace the package holds the whole repository. @param {Repo} r @param {string} path */
+const at = (r, path) => (r.member ? `${r.member.folder}/${path}` : path);
+
+/**
+ * The commands and the package of an app in a workspace. Everything runs in the root of the repository, where
+ * node_modules and the lock file are; null = the app stands alone.
+ * @param {Repo} r
+ */
+function workspaceOf(r) {
+  const { member } = r;
+  if (member === null) return null;
+  const pm = packageManager(r);
+  const name = pm.run.split(" ", 1)[0];
+  /** The build script of a folder, or a tool of its own. @param {string} folder @param {string | null} tool @param {string} [env] */
+  const run = (folder, tool, env = "") => {
+    if (name === "npm") return `${env}${tool === null ? `npm run build --workspace ${folder}` : `npm exec --workspace ${folder} -- ${tool}`}`;
+    if (name === "pnpm") return `${env}pnpm --filter ./${folder} ${tool === null ? "build" : `exec ${tool}`}`;
+    return `(cd ${folder} && ${env}${tool === null ? `${pm.run} build` : `${pm.exec} ${tool}`})`;
+  };
+  // `pnpm prune` and the second installation of Bun do not cover the other folders of a workspace; "focus" of Yarn does with --all.
+  const prune = name === "pnpm" || name === "bun" ? null : (pm.prune?.replace("workspaces focus --production", "workspaces focus --all --production") ?? null);
+  return {
+    // Bun otherwise keeps the packages in a node_modules of every folder.
+    install: [`${pm.install}${name === "bun" ? " --linker hoisted" : ""}`, ...member.builds.map((folder) => run(folder, null))],
+    build: (/** @type {string} */ tool, env = "") => run(member.folder, r.scripts.build ? null : tool, env),
+    prune,
+    /** Of pnpm, the packages of an app are in its own folder. */
+    modules: name === "pnpm" ? at(r, "node_modules") : "node_modules",
+    files: ["package.json", "node_modules", ...member.shared.slice(0, MAX_PACKAGE - 3), member.folder],
+  };
+}
+
 /**
  * Node server whose command comes from package.json (Express, Fastify, Hono, NestJS or unknown).
  * @param {Repo} r
@@ -253,7 +289,7 @@ function nodeServer(r, framework, reason) {
   if (command === null) {
     // `fastify start` reads PORT itself and listens on localhost.
     const cli = /^fastify start\b/.test(r.scripts.start ?? "");
-    warnings.push(startNeeded(cli ? "node node_modules/fastify-cli/cli.js start app.js" : "node dist/index.js"));
+    warnings.push(startNeeded(cli ? `node ${workspaceOf(r)?.modules ?? "node_modules"}/fastify-cli/cli.js start ${at(r, "app.js")}` : `node ${at(r, "dist/index.js")}`));
   }
   const file = command?.file ?? null;
   const built = Boolean(r.scripts.build);
@@ -274,6 +310,7 @@ function nodeServer(r, framework, reason) {
   }
   const entry = sourceOf(r, file);
   warnings.push(...networkWarnings(r, entry ?? file, framework === "fastify" ? "local" : "all"));
+  const workspace = workspaceOf(r);
   return {
     language: "node",
     framework,
@@ -288,6 +325,15 @@ function nodeServer(r, framework, reason) {
       health: healthOf(r, entry),
       memory: "300M",
     },
+    ...(workspace
+      ? {
+        workspace: {
+          build: [...workspace.install, ...(built ? [workspace.build("")] : []), ...(workspace.prune ? [workspace.prune] : [])].join(" && "),
+          package: workspace.files,
+          ...(command ? { start: command.start.map((arg) => (arg === file ? at(r, arg) : arg.replace(/^(--(?:require|import)=)\.\//, `$1./${at(r, "")}`))) } : {}),
+        },
+      }
+      : {}),
     warnings,
   };
 }
@@ -301,12 +347,14 @@ function nodeServer(r, framework, reason) {
 function builtSite(r, { framework, reason, tool, root, extra, warnings = [] }) {
   const node = nodeVersion(r);
   const pm = packageManager(r);
+  const workspace = workspaceOf(r);
   return {
     language: "static",
     framework,
     reason,
     built: [root],
     manifest: { type: "static", node: node.version, build: jsBuild(r, pm, tool), package: [root], root, ...extra },
+    ...(workspace ? { workspace: { build: [...workspace.install, workspace.build(tool)].join(" && "), package: [at(r, root)], root: at(r, root) } } : {}),
     warnings: [...node.warnings, ...pm.warnings, ...warnings],
   };
 }
@@ -314,7 +362,8 @@ function builtSite(r, { framework, reason, tool, root, extra, warnings = [] }) {
 /**
  * Node server built by a framework that only reads its listen address from a variable (default: all addresses).
  * @param {Repo} r
- * @param {{ framework: Framework, reason: string, build: string[], dir: string, server: string, env?: string[], modules?: boolean, memory: string, warnings: Warning[] }} app
+ * @param {{ framework: Framework, reason: string, tool: string, buildEnv?: string, copy?: (at: (path: string) => string, inner: string) => string[], dir: string, server: string, env?: string[], modules?: boolean, memory: string, warnings: Warning[] }} app
+ *   buildEnv: variable for the build command only; copy: commands after the build; inner: folder of the server in `dir`
  * @returns {Guess}
  */
 function builtServer(r, app) {
@@ -322,8 +371,12 @@ function builtServer(r, app) {
   const pm = packageManager(r);
   const env = app.env ?? ["HOST=127.0.0.1"];
   const modules = app.modules && hasRuntimeDeps(r);
+  const write = (/** @type {string} */ listen) => (env.length === 1 ? `echo ${env[0]} > ${listen}` : `printf '${env.map((e) => `${e}\\n`).join("")}' > ${listen}`);
   const listen = `${app.dir}/${LISTEN_FILE}`;
-  const write = env.length === 1 ? `echo ${env[0]} > ${listen}` : `printf '${env.map((e) => `${e}\\n`).join("")}' > ${listen}`;
+  const workspace = workspaceOf(r);
+  const dir = at(r, app.dir);
+  // Next.js repeats the folders of the workspace in its standalone output.
+  const inner = r.member && app.dir === NEXT_STANDALONE ? `${dir}/${r.member.folder}` : dir;
   return {
     language: "node",
     framework: app.framework,
@@ -332,12 +385,27 @@ function builtServer(r, app) {
     manifest: {
       type: "node",
       node: node.version,
-      build: [...app.build, ...(modules && pm.prune ? [pm.prune] : []), write].join(" && "),
+      build: [jsBuild(r, pm, app.tool, app.buildEnv), ...(app.copy?.((path) => path, app.dir) ?? []), ...(modules && pm.prune ? [pm.prune] : []), write(listen)].join(" && "),
       package: [app.dir, ...(app.modules ? ["package.json"] : []), ...(modules ? ["node_modules"] : [])],
       start: ["node", `--env-file=${listen}`, `${app.dir}/${app.server}`],
       health: "/",
       memory: app.memory,
     },
+    ...(workspace
+      ? {
+        workspace: {
+          build: [
+            ...workspace.install,
+            workspace.build(app.tool, app.buildEnv),
+            ...(app.copy?.((path) => at(r, path), inner) ?? []),
+            ...(app.modules && workspace.prune ? [workspace.prune] : []),
+            write(`${dir}/${LISTEN_FILE}`),
+          ].join(" && "),
+          package: app.modules ? workspace.files : [dir],
+          start: ["node", `--env-file=${dir}/${LISTEN_FILE}`, `${inner}/${app.server}`],
+        },
+      }
+      : {}),
     warnings: [...node.warnings, ...pm.warnings, ...app.warnings],
   };
 }
@@ -352,16 +420,12 @@ function nextApp(r) {
     return builtSite(r, { framework: "next", reason, tool: "next build", root: "out", extra });
   }
   if (output !== "standalone") return nextWithModules(r, config, reason);
-  const dir = ".next/standalone";
   return builtServer(r, {
     framework: "next",
     reason,
-    build: [
-      jsBuild(r, packageManager(r), "next build"),
-      ...(r.top.get("public") ? [`cp -r public ${dir}/`] : []),
-      `cp -r .next/static ${dir}/.next/`,
-    ],
-    dir,
+    tool: "next build",
+    copy: (from, inner) => [...(r.top.get("public") ? [`cp -r ${from("public")} ${inner}/`] : []), `cp -r ${from(".next/static")} ${inner}/.next/`],
+    dir: NEXT_STANDALONE,
     server: "server.js",
     env: ["HOSTNAME=127.0.0.1"],
     memory: "400M",
@@ -391,6 +455,7 @@ function nextWithModules(r, config, reason) {
     const pkg = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/");
     return pkg in r.deps && !(pkg in r.runtimeDeps);
   });
+  const workspace = workspaceOf(r);
   return {
     language: "node",
     framework: "next",
@@ -405,6 +470,15 @@ function nextWithModules(r, config, reason) {
       health: "/",
       memory: "400M",
     },
+    ...(workspace
+      ? {
+        workspace: {
+          build: [...workspace.install, workspace.build("next build"), ...(workspace.prune && !needsDev ? [workspace.prune] : []), `rm -rf ${at(r, ".next/cache")}`].join(" && "),
+          package: workspace.files,
+          start: ["node", `${workspace.modules}/next/dist/bin/next`, "start", r.member?.folder ?? ".", "-H", "127.0.0.1", "-p", "{port}"],
+        },
+      }
+      : {}),
     warnings: [
       ...node.warnings,
       ...pm.warnings,
@@ -425,7 +499,7 @@ function nuxtApp(r) {
   return builtServer(r, {
     framework: "nuxt",
     reason,
-    build: [jsBuild(r, packageManager(r), "nuxt build")],
+    tool: "nuxt build",
     dir: ".output",
     server: "server/index.mjs",
     memory: "400M",
@@ -451,7 +525,8 @@ function svelteKit(r) {
     framework: "svelte",
     reason,
     // adapter-auto installs and uses adapter-node when it believes it runs on Google Cloud Run.
-    build: [jsBuild(r, packageManager(r), "vite build", ready ? "" : "GCP_BUILDPACKS=1 ")],
+    tool: "vite build",
+    buildEnv: ready ? "" : "GCP_BUILDPACKS=1 ",
     dir: "build",
     server: "index.js",
     // Without these two headers form posts are refused, because the origin is taken for http.
@@ -475,7 +550,7 @@ function astroSite(r) {
     return builtServer(r, {
       framework: "astro",
       reason,
-      build: [jsBuild(r, packageManager(r), "astro build")],
+      tool: "astro build",
       dir: dist,
       server: "server/entry.mjs",
       modules: true,
@@ -537,6 +612,9 @@ function bunApp(r, framework, reason) {
     ...(locked ? [] : [warn("lockfile-missing", "Repositori tidak memiliki berkas kunci, sehingga versi paket dapat berubah pada setiap build. Jalankan bun install, lalu simpan bun.lock ke repositori.")]),
     ...(entry ? [] : [warn("entry-missing", "Berkas utama aplikasi tidak ditemukan. Ganti src/index.ts pada perintah build dengan berkas yang benar.")]),
   ];
+  // Not the full --minify: Elysia advises keeping function names intact.
+  const compile = `bun build --compile --minify-whitespace --minify-syntax --target=bun-linux-x64-baseline --outfile ${at(r, name)} ${at(r, entry ?? "src/index.ts")}`;
+  const workspace = workspaceOf(r);
   return {
     language: "bun",
     framework,
@@ -545,13 +623,15 @@ function bunApp(r, framework, reason) {
     manifest: {
       type: "binary",
       bun: TOOL_VERSIONS.bun,
-      // Not the full --minify: Elysia advises keeping function names intact.
-      build: `bun install${locked ? " --frozen-lockfile" : ""} && bun build --compile --minify-whitespace --minify-syntax --target=bun-linux-x64-baseline --outfile ${name} ${entry ?? "src/index.ts"}`,
+      build: `bun install${locked ? " --frozen-lockfile" : ""} && ${compile}`,
       package: [name, ...assets(r)],
       start: [`./${name}`],
       health: healthOf(r, entry),
       memory: "256M",
     },
+    ...(workspace
+      ? { workspace: { build: [...workspace.install, compile].join(" && "), package: [name, ...assets(r)].map((path) => at(r, path)), start: [`./${at(r, name)}`] } }
+      : {}),
     warnings,
   };
 }
@@ -974,7 +1054,7 @@ function guess(r) {
   if (foreign) return notSupported(foreign);
 
   const nested = projectFolder(r);
-  const monorepo = () => other("aplikasi di subfolder", warn("monorepo", `Aplikasi ditemukan di folder ${nested}, dan repositori berisi beberapa proyek belum didukung. Pindahkan aplikasi ke folder utama atau ke repositori sendiri.`));
+  const monorepo = () => other("aplikasi di subfolder", warn("monorepo", `Aplikasi ditemukan di folder ${nested}, tetapi tidak dapat diusulkan secara otomatis. Pindahkan aplikasi ke folder utama atau ke repositori sendiri.`));
   if (r.files.has("package.json")) {
     if (r.pkg === null) {
       return other("package.json tidak terbaca", warn("package-json-invalid", "Isi package.json bukan JSON yang valid atau lebih dari 256 KB. Perbaiki berkas itu, lalu periksa ulang repositori."));
@@ -1036,21 +1116,27 @@ function isTooDeep(value) {
   return false;
 }
 
-/** @param {Repo} r @returns {{ deployJson: Record<string, any> | null, deployJsonProblems: string[] }} */
-function existingManifest(r) {
+/** @param {Repo} r */
+const existingManifest = (r) => (r.files.has("deploy.json") ? readManifest(r.text("deploy.json"), "deploy.json") : { deployJson: null, deployJsonProblems: [] });
+
+/**
+ * A deployment file from a repository.
+ * @param {string | null} text null = it could not be read
+ * @param {string} file its name, for the messages
+ * @returns {{ deployJson: Record<string, any> | null, deployJsonProblems: string[] }}
+ */
+export function readManifest(text, file) {
   const refused = (/** @type {string} */ problem) => ({ deployJson: null, deployJsonProblems: [problem] });
-  if (!r.files.has("deploy.json")) return { deployJson: null, deployJsonProblems: [] };
-  const text = r.text("deploy.json");
-  if (text === null) return refused("deploy.json tidak terbaca atau lebih dari 256 KB");
+  if (text === null) return refused(`${file} tidak terbaca atau lebih dari 256 KB`);
   const deployJson = parseObject(text);
-  if (deployJson === null) return refused("deploy.json bukan objek JSON yang valid");
-  if (isTooDeep(deployJson)) return refused(`deploy.json bersarang lebih dari ${MAX_DEPTH} tingkat`);
+  if (deployJson === null) return refused(`${file} bukan objek JSON yang valid`);
+  if (isTooDeep(deployJson)) return refused(`${file} bersarang lebih dari ${MAX_DEPTH} tingkat`);
   try {
     parseManifest(deployJson);
     return { deployJson, deployJsonProblems: [] };
   } catch (error) {
     // Anything but a ManifestError comes from values that cannot be turned into text, e.g. {"toString": 1}.
-    const problems = error instanceof ManifestError ? error.problems : ["deploy.json memuat nilai yang tidak dapat diperiksa"];
+    const problems = error instanceof ManifestError ? error.problems : [`${file} memuat nilai yang tidak dapat diperiksa`];
     // The messages can contain field names from that file.
     return { deployJson, deployJsonProblems: problems.slice(0, 20).map((p) => oneLine(p).slice(0, 300)) };
   }
@@ -1068,13 +1154,13 @@ function languageOf(manifest) {
  * Proposal for one repository. `manifest` is deploy.json without name, domains and port; "{port}" in start is replaced
  * once the port is reserved. `start` is absent when the user must fill it in (warning "start-needed"). Language "other"
  * only has type and health. An existing deploy.json wins over the guess.
- * @param {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog, now?: Date }} input now: for Laravel's support dates
+ * @param {import("./detect-repo.js").RepoInput} input now: for Laravel's support dates; member: a folder of a workspace
  * @returns {Detection}
  */
 export function detect(input) {
   const r = readRepo(input);
-  const { built, ...proposal } = guess(r);
-  const found = withOpenFolders(r, withWritable(r, proposal, built));
+  const { built, workspace, ...proposal } = guess(r);
+  const found = inWorkspace(r, withOpenFolders(r, withWritable(r, proposal, built)), workspace);
   const { deployJson, deployJsonProblems } = existingManifest(r);
   const workflow = r.files.has(WORKFLOW);
   const workflowText = r.text(WORKFLOW);

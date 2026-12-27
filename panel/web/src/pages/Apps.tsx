@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { type AppInfo, getUsage, type Overview } from "../api";
 import { ago, bytes, isService, limitBytes, percent } from "../format";
 import { IconExternal, IconMore, IconPlus, IconRestart } from "../icons";
+import { addressOf, byRepository } from "../lib/repo-apps";
 import { quotaWords } from "../lib/usage";
 import { useOverview } from "../overview";
 import { useSession } from "../session";
@@ -246,6 +247,9 @@ function AppList({
     return filter === "all" || (!frozen && appStatus(app, false).status !== "ok");
   });
 
+  const rows = byRepository(shown);
+  const groups = new Map(rows.map(({ app, group }) => [app.name, group]));
+
   const items = (app: AppInfo): MenuItem[] => {
     const site = siteUrl(app);
     const service = app.type !== "static";
@@ -284,7 +288,7 @@ function AppList({
           <LangMark type={app.type} language={app.language} framework={app.framework} />
           <div>
             <RowLink to={`/apps/${app.name}`}>{app.name}</RowLink>
-            <span className="dim sm-t">{app.domains[0] ?? "Belum ada domain"}</span>
+            <span className="dim sm-t">{addressOf(app) ?? "Belum ada domain"}</span>
           </div>
         </div>
       ),
@@ -336,8 +340,9 @@ function AppList({
           label="Aplikasi"
           className="apps"
           columns={columns}
-          rows={shown}
+          rows={rows.map(({ app }) => app)}
           rowKey={(app) => app.name}
+          groupOf={(app) => groups.get(app.name) ?? null}
         />
       ) : (
         <Empty title="Tidak ada hasil">Ubah kata kunci atau pilih Semua.</Empty>

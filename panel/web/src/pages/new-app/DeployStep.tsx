@@ -5,7 +5,7 @@ import { ago, followed, sentence } from "../../format";
 import { IconExternal } from "../../icons";
 import { openFailure } from "../../lib/deployments";
 import { checkSettled, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
-import { type AppForm, needsPortVariable } from "../../lib/manifest";
+import { type AppForm, needsPortVariable, repoFiles } from "../../lib/manifest";
 import { Card, Notice, Spinner, Tick } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
 import { Explanation } from "../../ui/explanation";
@@ -305,8 +305,8 @@ export function Success({ app, branch = "main" }: { app: AppDetail; branch?: str
         )}
         {site === null && (
           <p>
-            Aplikasi belum memiliki domain. Tambahkan di domains pada deploy.json agar dapat dibuka
-            dari internet.
+            Aplikasi belum memiliki domain. Tambahkan di domains pada{" "}
+            {repoFiles(name, app.repo?.separate).manifest} agar dapat dibuka dari internet.
           </p>
         )}
         {site !== null && stage === "unknown" && (

@@ -16,7 +16,7 @@ import { backupPlan, readBackupConfig, readBackupState } from "./backup.js";
 import { lockedVariables, refuseLocked, requireDatabase } from "./databases.js";
 import { APP_LOCK_WAIT_MS, DeployError, restartApp, restartUnlocked, rollback, withAppLock } from "./deploy.js";
 import { checkEnvFile, envValueProblem, missingEnv, PANEL_ENV_KEYS, setEnvValue, unsetEnvValue } from "./envfile.js";
-import { isService } from "./manifest.js";
+import { isService, pathsOf } from "./manifest.js";
 import { NotFoundError } from "./errors.js";
 import { explain, openFailure, readFailures } from "./failures.js";
 import { AUD_RE, PANEL_NAME, panelDomains, panelDoorsView, readPanelState, setPanelAccess, setPanelDomain, setPanelIpDoor, setPanelTunnel } from "./panel.js";
@@ -287,6 +287,8 @@ export function appSummary(ctx, name) {
     runtime: manifest === null ? null : runtimeOf(manifest),
     ...readAppOrigin(ctx.paths, name),
     domains: name === PANEL_NAME ? panelDomains(ctx.paths) : (manifest?.domains ?? []),
+    /** The parts of its domains that it answers; empty = all of them. */
+    paths: manifest === null ? [] : pathsOf(manifest),
     port: isService(manifest) ? manifest.port : null,
     health: isService(manifest) ? manifest.health : null,
     memoryLimit: isService(manifest) ? manifest.memory : null,

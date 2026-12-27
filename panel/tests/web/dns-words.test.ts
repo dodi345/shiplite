@@ -7,6 +7,7 @@ import {
   checkWords,
   type DomainMode,
   manualDomains,
+  oncePerDomain,
   outsideText,
   proposeMode,
   recordName,
@@ -209,6 +210,19 @@ it("manual domains: from the engine, or every app domain without Cloudflare", ()
   expect(manualDomains({ ...connected([]), manual }, apps)).toEqual(manual);
   // An older engine does not send the list.
   expect(manualDomains({ ...connected([]), manual: undefined }, apps)).toEqual([]);
+});
+
+it("a domain that several apps share is listed once, with all of them", () => {
+  const rows = [
+    { domain: "toko.example.com", app: "toko-web", state: "ok" },
+    { domain: "blog.example.com", app: "blog", state: "fix" },
+    { domain: "toko.example.com", app: "toko-api", state: "ok" },
+  ];
+  expect(oncePerDomain(rows)).toEqual([
+    { domain: "toko.example.com", app: "toko-web", apps: ["toko-web", "toko-api"], state: "ok" },
+    { domain: "blog.example.com", app: "blog", apps: ["blog"], state: "fix" },
+  ]);
+  expect(oncePerDomain([])).toEqual([]);
 });
 
 it("a domain that will be refused mentions manual mode as a way out", () => {

@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { conflicts, ManifestError, parseManifest } from "../lib/manifest.js";
+import { conflicts, covers, ManifestError, parseManifest } from "../lib/manifest.js";
 import { nodeManifest, pythonManifest } from "./helpers.js";
 
 /** @param {unknown} value */
@@ -360,8 +360,11 @@ describe("parseManifest: php, binary, workers, release", () => {
       domains: ["lajur.example.com"],
       redirect_www: false,
       build: "npm ci && npm run build",
+      directory: null,
+      build_env: {},
       package: ["dist", "package.json"],
       port: 4300,
+      paths: [],
       start: ["node", "dist/server.js"],
       health: "/api/health",
       shared: ["data"],
@@ -379,8 +382,11 @@ describe("parseManifest: php, binary, workers, release", () => {
       domains: ["grammar.example.com"],
       redirect_www: false,
       build: 'python -m pip install --target vendor ".[server]"',
+      directory: null,
+      build_env: {},
       package: ["vendor"],
       port: 4700,
+      paths: [],
       start: ["python", "-m", "gunicorn", "--bind", "127.0.0.1:4700", "tools_work.web.wsgi:app"],
       health: "/api/health",
       shared: [],
@@ -434,5 +440,68 @@ describe("conflicts", () => {
     assert.deepEqual(conflicts(php, [bin]), ['port 4800 sudah dipakai app "api"']);
     assert.deepEqual(conflicts(bin, [node]), ['port 4800 sudah dipakai app "words"']);
     assert.deepEqual(conflicts(node, [php]), ['port 4800 sudah dipakai app "toko"']);
+  });
+});
+
+describe("one repository with several apps", () => {
+  const app = (/** @type {Record<string, unknown>} */ more, name = "shop-api") => nodeManifest(name, { domains: ["shop.example.com"], ...more });
+  const refused = (/** @type {Record<string, unknown>} */ more, /** @type {string} */ field) =>
+    assert.ok(problems(app(more)).some((p) => p.startsWith(field)), JSON.stringify(more).slice(0, 120));
+
+  it("directory: a relative folder, for every type; null without one", () => {
+    assert.equal(parseManifest(app({ directory: "apps/web" })).directory, "apps/web");
+    assert.equal(parseManifest(app({ directory: "apps/web/" })).directory, "apps/web");
+    assert.equal(parseManifest(app({})).directory, null);
+    assert.equal(parseManifest({ name: "site", type: "static", domains: ["s.com"], package: ["dist"], directory: "web" }).directory, "web");
+    for (const directory of ["/x", "../x", "a/../b", "a b", "", ".", "./", "-x", "a//b", 1, ["web"]]) refused({ directory }, "directory:");
+  });
+
+  it("build_env: names and values for the build, without secrets", () => {
+    assert.deepEqual(parseManifest(app({ build_env: { NEXT_PUBLIC_A: "x", API_URL: "" } })).build_env, { NEXT_PUBLIC_A: "x", API_URL: "" });
+    assert.deepEqual(parseManifest(app({})).build_env, {});
+    for (const name of ["1A", "A-B", "", "API_SECRET", "next_private_x", "DB_PASSWORD", "VITE_TOKEN", "API_KEY", "APP_KEY", "DATABASE_URL", "DB_PASS", "SMTP_PASSWD", "AWS_ACCESS_KEY_ID", "GOOGLE_CREDENTIALS", "PATH", "HOME", "BASH_ENV", "GITHUB_ENV", "RUNNER_TEMP", "NODE_OPTIONS", "LD_PRELOAD"]) {
+      refused({ build_env: { [name]: "x" } }, "build_env");
+    }
+    for (const name of ["VITE_MAPS_KEY", "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", "PUBLIC_API_KEY", "REACT_APP_FIREBASE_API_KEY", "KEYBOARD", "COMPASS_URL"]) {
+      assert.deepEqual(parseManifest(app({ build_env: { [name]: "x" } })).build_env, { [name]: "x" });
+    }
+    for (const value of [1, null, "a\nb", "a\u0000", "x".repeat(1001)]) refused({ build_env: { A: value } }, "build_env");
+    refused({ build_env: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`A${i}`, "x"])) }, "build_env");
+    refused({ build_env: ["A"] }, "build_env");
+  });
+
+  it("paths: the part of its domains that a service answers", () => {
+    const m = parseManifest(app({ paths: ["/api/", "/uploads"] }));
+    assert.deepEqual(m.type === "node" && m.paths, ["/api", "/uploads"]);
+    const whole = parseManifest(app({}));
+    assert.deepEqual(whole.type === "node" && whole.paths, []);
+    for (const paths of [[], ["/"], ["//"], ["api"], ["/a*"], ["/a/../b"], ["/a/./b"], ["/a//b"], ["/a b"], ["/a%2Fb"], [1], "/api", Array.from({ length: 11 }, (_, i) => `/a${i}`), ["/api", "/api/v2"], ["/api", "/API"]]) {
+      refused({ paths }, "paths");
+    }
+    refused({ paths: ["/api"], domains: [] }, "paths");
+    // Whoever answers there can get a certificate for the whole domain.
+    for (const path of ["/.well-known", "/.WELL-known/acme-challenge", "/.well-known/acme-challenge/x", "/.well-known/pki-validation"]) refused({ paths: [path] }, "paths");
+    assert.equal(problems(app({ paths: ["/.well-known/openid-configuration"] })).length, 0);
+    refused({ paths: ["/api"], domains: ["shop.example.com", "www.shop.example.com"], redirect_www: true }, "paths");
+    assert.ok(problems({ name: "site", type: "static", domains: ["s.com"], package: ["dist"], paths: ["/api"] }).some((p) => p.startsWith("paths")));
+  });
+
+  it("covers: whole folders of the address, letters of any case, like Caddy", () => {
+    for (const path of ["/api", "/api/", "/api/v1", "/API/v1"]) assert.ok(covers("/api", path), path);
+    for (const path of ["/apix", "/", "/v1/api"]) assert.ok(!covers("/api", path), path);
+  });
+
+  it("apps share a domain when one serves the rest and no parts overlap", () => {
+    const web = parseManifest(app({ port: 4301 }, "shop-web"));
+    const api = parseManifest(app({ port: 4302, paths: ["/api"] }));
+    const v2 = parseManifest(app({ port: 4303, paths: ["/files", "/API/v2"] }, "shop-v2"));
+    const second = parseManifest(app({ port: 4304 }, "shop-two"));
+    const files = parseManifest(app({ port: 4305, paths: ["/files"] }, "shop-files"));
+    assert.deepEqual(conflicts(web, [api]), []);
+    assert.deepEqual(conflicts(api, [web, files]), []);
+    assert.deepEqual(conflicts(second, [web, api]), ['domain shop.example.com sudah dipakai app "shop-web"']);
+    assert.deepEqual(conflicts(v2, [api]), ['alamat shop.example.com/api sudah dipakai app "shop-api"']);
+    assert.deepEqual(conflicts(api, [v2]), ['alamat shop.example.com/API/v2 sudah dipakai app "shop-v2"']);
+    assert.deepEqual(conflicts(parseManifest(app({ port: 4301, paths: ["/x"] })), [web]), ['port 4301 sudah dipakai app "shop-web"']);
   });
 });

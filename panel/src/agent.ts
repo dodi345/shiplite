@@ -333,17 +333,22 @@ export const githubStatusSchema = z.object({
   problem: z.string().nullable(),
 });
 
-export const githubReposSchema = z.array(
-  repoSchema.extend({
-    private: z.boolean(),
-    pushedAt: z.string().nullable(),
-    /** Aplikasi yang sudah terikat ke repositori ini. */
-    app: z.string().nullable(),
-  }),
-);
+export const githubReposSchema = z
+  .array(
+    repoSchema.extend({
+      private: z.boolean(),
+      pushedAt: z.string().nullable(),
+      /** The apps that are bound to this repository. Engines before 0.9 know one at most, and send it as `app`. */
+      apps: z.array(z.string()).optional(),
+      app: z.string().nullish(),
+    }),
+  )
+  .transform((repos) =>
+    repos.map(({ app, apps, ...repo }) => ({ ...repo, apps: apps ?? (app ? [app] : []) })),
+  );
 
-/** Jawaban `github-inspect`: tebakan framework dan berkas Shiplite yang sudah ada. */
-export const githubInspectionSchema = z.object({
+/** What the engine proposes for one folder of a repository, and the files of Shiplite that are there. */
+const proposalSchema = z.object({
   language: z.string(),
   framework: z.string().nullable(),
   reason: z.string(),
@@ -370,9 +375,41 @@ export const githubInspectionSchema = z.object({
     deployJsonProblems: z.array(z.string()),
     workflow: z.boolean(),
   }),
+});
+
+/** Answer of `github-inspect`: the proposal for the root. Engines before 0.9 know nothing of several apps. */
+export const githubInspectionSchema = proposalSchema.extend({
   repo: repoSchema,
   branch: z.string(),
   commit: z.string().nullable(),
+  /** Empty when the repository holds a single app in its root. */
+  apps: z
+    .array(
+      proposalSchema.extend({
+        /** "" = the root. */
+        directory: z.string(),
+        name: z.string(),
+        role: z.enum(["frontend", "backend", "library"]),
+        paths: z.array(z.string()),
+        watch: z.array(z.string()),
+      }),
+    )
+    .default([]),
+  /** Folders that were not looked into. */
+  more: z.array(z.string()).default([]),
+  /** Folder of a static frontend that the app in the root may serve itself. */
+  servedBy: z.string().nullable().default(null),
+  /** Files of apps that share the repository (.shiplite/<name>.json); null = cannot be read as JSON. */
+  files: z
+    .array(
+      z.object({
+        name: z.string(),
+        manifest: z.record(z.string(), z.unknown()).nullable(),
+        problems: z.array(z.string()),
+        workflow: z.boolean(),
+      }),
+    )
+    .default([]),
 });
 
 /** Answer of `github-runs`: the pull request of the setup and its latest run. */
@@ -474,6 +511,8 @@ export const savedSpaceSchema = spaceSchema;
 /** Answer of `space-move-plan`: what a move will change. `notes` says the same in words, and more. */
 export const movePlanSchema = z.object({
   repo: z.enum(["kept", "unlinked", "none"]),
+  /** Unlinked because other apps in the old space use it; absent in older engines. */
+  repoShared: z.boolean().optional(),
   domains: z.array(z.object({ domain: z.string(), mode: z.enum(["kept", "manual"]) })),
   backups: z.enum(["kept-at-old", "none"]),
   /** false = the move will be refused. */

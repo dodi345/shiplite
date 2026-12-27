@@ -13,7 +13,8 @@ import {
 import { answerLost } from "../lib/backup-outcome";
 import type { DomainDns, DomainMode } from "../lib/dns-words";
 import { appOfFile, belongsElsewhere, linkCommand } from "../lib/inspection";
-import { type AppForm, formFrom, NAME_RE, ownSettings } from "../lib/manifest";
+import { type AppForm, formFrom, NAME_RE, ownSettings, repoFiles } from "../lib/manifest";
+import { candidates, inspectionFor, withServed } from "../lib/repo-apps";
 import { useOverview } from "../overview";
 import { useToast } from "../toast";
 import { Card, Crumb, Empty, Notice, PageHead } from "../ui/controls";
@@ -27,45 +28,52 @@ import { DeployStep } from "./new-app/DeployStep";
 import { EMPTY_MEMORY } from "./new-app/database-setup";
 import { dnsAfterRetry, notStored, unsavedModes } from "./new-app/dns-choice";
 import {
+  type ChosenRepo,
   draftOfRepo,
   endDraft,
   isRepoStep,
   type RepoStepName,
   readDraft,
   recentFailure,
+  repoPath,
   resumeStep,
   type Step,
   sameOwner,
   saveForm,
+  saveRepo,
   saveStep,
   setBaseline,
   setupPath,
   startDraft,
   stepOf,
 } from "./new-app/draft";
+import { FolderChoice, FoundStep } from "./new-app/FoundStep";
+import { itemPath, markRegistered, nextInGroup, placeInGroup, readGroup } from "./new-app/group";
 import { InfoStep } from "./new-app/InfoStep";
 import { Inspected } from "./new-app/Inspected";
 import { useKeyGuard } from "./new-app/key-guard";
+import { neighboursOf } from "./new-app/neighbours";
 import { NotCompared, OwnSettings } from "./new-app/OwnSettings";
 import { Progress } from "./new-app/Progress";
 import { RepoStep } from "./new-app/RepoStep";
 import { SetupStep } from "./new-app/SetupStep";
-import { useInspection } from "./new-app/use-inspection";
+import { type InspectionState, useInspection } from "./new-app/use-inspection";
 import { VariablesStep } from "./new-app/VariablesStep";
 
 // Tambah aplikasi. Before the app is registered: /apps/new chooses a repository, ?repo=<id> checks what was recognised,
-// ?manual=1 is the form by hand. After that ?app=<name>&step=<step>; without `step` it is chosen from the state of the app
+// (&folder=<folder> for one of several apps in it, "." = the root), ?manual=1 is the form by hand. After that ?app=<name>&step=<step>; without `step` it is chosen from the state of the app
 // ("Lanjutkan penyiapan"). Kunci deployment hanya ada di state halaman ini.
 
 const POLL_MS = 5_000;
-type Place = "repo" | Step;
+type Place = "repo" | "found" | Step;
 const MANUAL_STEPS: [Place, string][] = [
   [1, "Informasi aplikasi"],
   [2, "Hubungkan GitHub"],
   [3, "Variabel dan deployment"],
 ];
-const REPO_STEPS: ["repo" | RepoStepName, string][] = [
+const REPO_STEPS: ["repo" | "found" | RepoStepName, string][] = [
   ["repo", "Repositori"],
+  ["found", "Aplikasi"],
   ["check", "Pengaturan"],
   ["database", "Database"],
   ["variables", "Variabel"],
@@ -91,7 +99,7 @@ const afterCheck = (form: AppForm) => (form.type === "static" ? "setup" : "datab
  * What the first step hands over. `dns` = the modes of the domains in the form, as far as they are known here.
  * `repo` null = by hand.
  */
-type Info = { form: AppForm; dns: DomainDns[]; repo: RepoRef | null };
+type Info = { form: AppForm; dns: DomainDns[]; repo: ChosenRepo | null };
 const NOTHING = { form: null, dns: [], repo: null };
 
 export function NewAppPage() {
@@ -101,6 +109,9 @@ export function NewAppPage() {
   const step = stepOf(params.get("step"));
   const chosen = Number(params.get("repo"));
   const repoId = app === null && Number.isSafeInteger(chosen) && chosen > 0 ? chosen : null;
+  /** One of several apps in it; "" = the root. */
+  const folderText = repoId === null ? null : params.get("folder");
+  const folder = folderText === "." ? "" : folderText;
   const manual = app === null && repoId === null && params.has("manual");
   const [key, setKey] = useState<DeployKey | null>(null);
   /** Isian terakhir di halaman ini; tetap dipakai walau penyimpanan peramban diblokir. */
@@ -124,7 +135,7 @@ export function NewAppPage() {
     pending,
     useCallback(() => setKey(null), []),
   );
-  useStepFocus(`${app} ${step} ${repoId} ${manual}`);
+  useStepFocus(`${app} ${step} ${repoId} ${folder} ${manual}`);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -150,6 +161,7 @@ export function NewAppPage() {
     });
   };
   const showRegistered = ({ form, dns, repo }: Info) => {
+    if (repo?.folder !== undefined) markRegistered(repo.id, repo.folder, form.name);
     setMade({ form, dns, repo });
     // Tombol Kembali membuka informasi aplikasi yang sudah terdaftar, bukan formulir pendaftaran.
     navigate(setupPath(form.name, repo ? "check" : 1), { replace: true });
@@ -215,11 +227,39 @@ export function NewAppPage() {
     return apps.find(({ repo }) => repo?.id === id) ?? apps.find(({ name }) => name === drafted);
   };
   const user = repoId === null ? undefined : userOf(repoId);
+  /** Also those that are registered from it in this browser and not bound yet. */
+  const bound = (repo: RepoRef) =>
+    apps.map((app) => {
+      const drafted = app.repo || app.current ? null : readDraft(app.name)?.repo;
+      return drafted?.id === repo.id ? { ...app, repo: drafted } : app;
+    });
+  const { inspection: whole } = repository;
+  const several =
+    folder !== null ||
+    repo?.separate === true ||
+    (repoId !== null && (whole?.apps.length ?? 0) > 0);
   const byRepo = isRepoStep(step) || (app === null && !manual) || (step === null && repo !== null);
   const steps: [Place, string][] = byRepo
-    ? REPO_STEPS.filter(([id]) => !((id === "database" || id === "variables") && isStatic))
+    ? REPO_STEPS.filter(
+        ([id]) =>
+          !((id === "database" || id === "variables") && isStatic) && (id !== "found" || several),
+      )
     : MANUAL_STEPS;
-  const place = app === null ? (repoId === null ? (manual ? 1 : "repo") : "check") : (step ?? 1);
+  const place =
+    app === null
+      ? repoId === null
+        ? manual
+          ? 1
+          : "repo"
+        : several && folder === null
+          ? "found"
+          : "check"
+      : (step ?? 1);
+  const groupId = repoId ?? repo?.id ?? null;
+  const position =
+    groupId === null
+      ? null
+      : placeInGroup(groupId, (item) => (app === null ? item.folder === folder : item.app === app));
   return (
     <div className="wiz">
       <Crumb to="/" label="Aplikasi" current="Tambah aplikasi" />
@@ -228,10 +268,16 @@ export function NewAppPage() {
           app === null
             ? repoId === null
               ? "Tambah aplikasi"
-              : "Periksa pengaturan"
+              : several && folder === null
+                ? "Pilih aplikasi"
+                : "Periksa pengaturan"
             : step === null
               ? `Siapkan ${app}`
               : TITLES[step](app)
+        }
+        text={
+          position &&
+          `Aplikasi ${position.at} dari ${position.of} yang Anda pilih di repositori ini.`
         }
       />
       <div className="new-cols">
@@ -249,10 +295,28 @@ export function NewAppPage() {
               onDone={(form, dns) => setWanted({ form, dns, repo: null, framework: null })}
             />
           )}
-          {user && <InUse app={user} />}
-          {repoId !== null && !user && (
+          {user && (repository.error !== null || (whole !== null && !several)) && (
+            <InUse app={user} />
+          )}
+          {repoId !== null && !(user && (repository.error !== null || (whole && !several))) && (
             <Inspected key={repoId} state={repository}>
               {(inspection) => {
+                if (several) {
+                  const items = candidates(inspection, bound(inspection.repo), folderOf);
+                  if (folder === null) return <FoundStep inspection={inspection} items={items} />;
+                  return (
+                    <OneOfSeveral
+                      key={folder}
+                      inspection={inspection}
+                      repository={repository}
+                      folder={folder}
+                      taken={items.find(({ found }) => found.directory === folder)?.app ?? null}
+                      apps={apps}
+                      busy={wanted !== null}
+                      onDone={setWanted}
+                    />
+                  );
+                }
                 const owner = appOfFile(inspection, apps);
                 return owner ? (
                   <AppThere
@@ -355,12 +419,92 @@ function StepList({ steps, place }: { steps: [Place, string][]; place: Place }) 
   );
 }
 
+const folderOf = (app: string) => readDraft(app)?.repo?.folder ?? null;
+
+/** The settings of one of the apps in a repository, before it is registered. */
+function OneOfSeveral({
+  inspection: whole,
+  repository,
+  folder,
+  taken,
+  apps,
+  busy,
+  onDone,
+}: {
+  inspection: Inspection;
+  repository: InspectionState;
+  folder: string;
+  /** The app that this folder is already. */
+  taken: AppInfo | null;
+  apps: AppInfo[];
+  busy: boolean;
+  onDone: (info: Info & { framework: Inspection["framework"] }) => void;
+}) {
+  const { id } = whole.repo;
+  const item = useMemo(
+    () => readGroup(id)?.items.find((item) => item.folder === folder) ?? null,
+    [id, folder],
+  );
+  // Without a choice in this tab, such as after a restart of the browser: like the app was chosen alone.
+  const separate =
+    item?.separate ??
+    (folder !== "" || apps.some(({ repo }) => repo?.id === id && repo.separate !== true));
+  const inspection = useMemo(() => {
+    const own = inspectionFor(whole, { app: null, separate, folder });
+    return own && item?.serves ? withServed({ ...own, apps: whole.apps }, item.serves) : own;
+  }, [whole, separate, folder, item]);
+  if (taken) return <InUse app={taken} several />;
+  if (inspection === null)
+    return (
+      <Card>
+        <Empty
+          title="Folder ini tidak berisi aplikasi"
+          action={
+            <Link className="btn go" to={repoPath(id)}>
+              Lihat aplikasi yang ditemukan
+            </Link>
+          }
+        >
+          Isi repositori mungkin berubah sejak halaman ini dibuka.
+        </Empty>
+      </Card>
+    );
+  return (
+    <Inspected state={{ ...repository, inspection }}>
+      {(inspection) => (
+        <InfoStep
+          registered={null}
+          reserved={null}
+          form={null}
+          dns={[]}
+          inspection={inspection}
+          preset={item}
+          neighbours={neighboursOf(id, null, apps)}
+          busy={busy}
+          onDone={(form, dns) =>
+            onDone({
+              form,
+              dns,
+              repo: { ...whole.repo, folder, ...(separate && { separate }) },
+              framework: form.language === inspection.language ? inspection.framework : null,
+            })
+          }
+        />
+      )}
+    </Inspected>
+  );
+}
+
 /** The repository already has an app that is not finished, or another one: a second app could never use it. */
-function InUse({ app }: { app: AppInfo }) {
+function InUse({ app, several = false }: { app: AppInfo; several?: boolean }) {
   return (
     <Card>
       <Empty
-        title={`Repositori ini sudah dipakai ${app.name}`}
+        title={
+          several
+            ? `Folder ini sudah menjadi aplikasi ${app.name}`
+            : `Repositori ini sudah dipakai ${app.name}`
+        }
         action={
           <>
             <Link className="btn" to="/apps/new">
@@ -373,7 +517,9 @@ function InUse({ app }: { app: AppInfo }) {
         }
       >
         {app.current
-          ? "Satu repositori hanya untuk satu aplikasi."
+          ? several
+            ? "Pilih folder lain dari repositori ini, atau buka aplikasinya."
+            : "Tidak ada aplikasi lain yang ditemukan di repositori ini."
           : "Aplikasinya sudah terdaftar, tetapi belum selesai disiapkan. Untuk memulai dari awal, hapus dahulu aplikasi itu dari halamannya."}
       </Empty>
     </Card>
@@ -474,7 +620,7 @@ function Registered({
   form: AppForm | null;
   dns: DomainDns[];
   /** From this browser. Once the app is bound, the server decides. */
-  repo: RepoRef | null;
+  repo: ChosenRepo | null;
   deployKey: DeployKey | null;
   keyLost: boolean;
   onKey: (key: DeployKey) => void;
@@ -484,7 +630,7 @@ function Registered({
   onLeave: (go: () => void) => void;
 }) {
   const navigate = useNavigate();
-  const { reload: reloadApps } = useOverview();
+  const { data: overview, reload: reloadApps } = useOverview();
   /** Pernah terlihat tanpa versi yang berjalan: yang muncul setelahnya adalah hasil penyiapan ini. */
   const [waited, setWaited] = useState(deployKey !== null);
   const [deployed, setDeployed] = useState(false);
@@ -513,17 +659,26 @@ function Registered({
   useEffect(() => {
     if (running === false && step !== null && step !== 1 && step !== "check") saveStep(app, step);
   }, [running, app, step]);
-  const repo = data?.repo ?? chosen;
+  /** Chosen on this page, because neither this browser nor the repository knows it. */
+  const [folder, setFolder] = useState<string | null>(null);
+  const repo: ChosenRepo | null = data?.repo ?? chosen;
   // Bound to another repository in the terminal: what was filled in here belongs to the old one.
   const moved = chosen !== null && repo !== null && chosen.id !== repo.id;
+  const ownFolder = folder ?? (moved ? null : (chosen?.folder ?? null));
+  const separate = repo?.separate === true;
   const form = moved ? null : typed;
   const dns = moved ? [] : stored;
   /** Filled in here for this repository: not to be lost before it was compared with the file that is in use. */
   const pending = form !== null && !form.locked && chosen !== null;
   /** The app runs, so the file that counts is in the repository now. What was read before that is old. */
   const [reread, setReread] = useState(false);
-  const repository = useInspection(isRepoStep(step) || reread ? (repo?.id ?? null) : null);
-  const { inspection, forget } = repository;
+  const whole = useInspection(isRepoStep(step) || reread ? (repo?.id ?? null) : null);
+  const { forget } = whole;
+  const inspection = useMemo(
+    () => whole.inspection && inspectionFor(whole.inspection, { app, separate, folder: ownFolder }),
+    [whole.inspection, app, separate, ownFolder],
+  );
+  const repository = { ...whole, inspection };
   useEffect(() => {
     if (running !== true || !pending || reread) return;
     setReread(true);
@@ -534,11 +689,16 @@ function Registered({
     if (running === true) endDraft(app, reread ? inspection : null);
   }, [running, app, reread, inspection, form]);
   const own = ownSettings(form, inspection);
+  const placed = repo && ownFolder !== null && !moved ? { ...repo, folder: ownFolder } : repo;
   /** A deploy.json that names another app must not move what belongs to this one. */
   const keep = (info: Info) => onInfo({ ...info, form: { ...info.form, name: app } });
   /** A deploy.json on the default branch decides, whatever was filled in before it was merged. */
   const formOf = (inspection: Inspection | null) =>
     inspection?.existing.deployJson ? formFrom(inspection) : form;
+
+  const next = repo && nextInGroup(repo.id);
+  const neighbours = repo ? neighboursOf(repo.id, app, overview?.apps ?? []) : [];
+  const file = repoFiles(app, separate).manifest;
 
   const missing = error !== null && (isMissingApp(error) || /tidak valid/.test(error));
   useEffect(() => {
@@ -582,10 +742,11 @@ function Registered({
     own && inspection && repo ? (
       <OwnSettings
         form={own}
+        file={file}
         repo={repo.fullName}
         branch={inspection.branch}
         onDrop={() => {
-          keep({ form: formFrom(inspection), dns, repo });
+          keep({ form: formFrom(inspection), dns, repo: placed });
           if (step === "setup" || step === "progress") saveStep(app, step);
         }}
         onReturn={repository.reload}
@@ -632,6 +793,18 @@ function Registered({
   // Not bound and unknown in this browser: only the way by hand is left.
   if (step === "check" && repo === null) return <Navigate to={setupPath(app, 2)} replace />;
 
+  if (isRepoStep(step) && repo !== null && whole.inspection !== null && inspection === null)
+    return (
+      <FolderChoice
+        app={app}
+        items={whole.inspection.apps}
+        onChoose={(folder) => {
+          setFolder(folder);
+          saveRepo(app, { ...repo, folder });
+        }}
+      />
+    );
+
   if (step === 1 || step === "check") {
     const proceed = (info: Info) => {
       // A locked form only showed the file in the repository: what was filled in here stays.
@@ -645,9 +818,10 @@ function Registered({
         form={form}
         dns={dns}
         inspection={inspection}
+        neighbours={neighbours}
         busy={unsaved !== null}
         onDone={(form, next) => {
-          const info = { form, dns: next, repo: step === "check" ? repo : null };
+          const info = { form, dns: next, repo: step === "check" ? placed : null };
           const modes = unsavedModes(dns, next);
           if (modes.length === 0) proceed(info);
           else setUnsaved({ ...info, modes });
@@ -744,6 +918,7 @@ function Registered({
               inspection={inspection}
               memory={memory}
               remember={remember}
+              neighbours={neighbours}
               onNext={() => navigate(setupPath(app, "setup"))}
             />
           );
@@ -763,6 +938,7 @@ function Registered({
           failed={recentFailure(readDraft(app), data?.lastDeploy ?? null)}
           error={error}
           repository={repository}
+          next={next && { name: next.name, to: itemPath(repo.id, next) }}
         />
       ) : (
         <SetupStep
@@ -776,7 +952,8 @@ function Registered({
             repository.forget();
             reload();
           }}
-          onDone={() => navigate(setupPath(app, "progress"))}
+          next={next?.name ?? null}
+          onDone={() => navigate(next ? itemPath(repo.id, next) : setupPath(app, "progress"))}
         />
       )}
     </>

@@ -213,9 +213,10 @@ export class FakeContents {
       }
       if (method === "POST" && rest[0] === "trees") {
         const files = this.flat(this.commits.get(body.base_tree)?.tree ?? body.base_tree);
-        for (const { path: file, mode, type, content } of body.tree) {
+        for (const { path: file, mode, type, content, sha } of body.tree) {
           if (file.startsWith(".github/workflows/") && granted.workflows !== "write") return refused;
-          files.set(file, { ...this.blob(content), mode, type });
+          if (sha !== undefined && (content !== undefined || !this.blobs.has(sha))) return invalid("tree.sha is not a valid blob");
+          files.set(file, { ...(sha === undefined ? this.blob(content) : { sha }), mode, type });
         }
         return answer(201, { sha: this.writeTree(files) });
       }
@@ -299,7 +300,7 @@ export class FakeContents {
       if (!can("actions")) return refused;
       if (rest[0] === "workflows" && last === "runs") {
         if (this.files(repo.default_branch)[`.github/workflows/${rest[1]}`] === undefined) return missing();
-        const runs = this.runs.filter((run) => query.branch === undefined || run.head_branch === query.branch);
+        const runs = this.runs.filter((run) => run.path === undefined || run.path === `.github/workflows/${rest[1]}`).filter((run) => query.branch === undefined || run.head_branch === query.branch);
         return answer(200, { total_count: runs.length, workflow_runs: runs.toReversed().slice(0, Number(query.per_page ?? 30)) });
       }
       if (rest[0] === "jobs" && last === "logs") {

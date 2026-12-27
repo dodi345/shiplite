@@ -26,11 +26,13 @@
 #      app stays down
 #   7  update once more: the list of databases is still there and in use, and the app still belongs to its space (from 0.5:
 #      and runs again after unfreezing it)
+#   8  two apps share a domain, which only this version can do. Back in the old release both still answer, also after a
+#      restart, and a deployment of one of them is refused without harm; after the last update both can be deployed again
 #
 # After every update and every way back all apps and the site answer, the history of the apps is whole, and a nightly
 # backup works.
 #
-# The old version must be 0.5, 0.6, or 0.7.0 from rc.2 on. Installs Shiplite and changes what dpkg knows about installed
+# The old version must be 0.5, 0.6, 0.7.0 from rc.2 on, or 0.8. Installs Shiplite and changes what dpkg knows about installed
 # packages: only for a server that is thrown away afterwards. Needs sudo, curl, jq, ssh, node 24 and the internet.
 set -euo pipefail
 
@@ -63,7 +65,7 @@ APPS=("$APP" "$REPO_APP" "$PHP_APP") # of the main space, with a process
 CONNECTIONS=(github.json dns-modes.json backup.json)
 CADDY_OPTIONS="/etc/caddy/global.d/90-ci.caddy"
 DATABASES="/etc/shiplite/databases.json"
-declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904) APP_PID=() APP_RELEASE=() HISTORY=()
+declare -A PORT=([hello]=4900 [hello-github]=4901 [kedai]=4902 [notes-php]=4903 [archive-php]=4904 [shared-api]=4905 [shared-web]=4906) APP_PID=() APP_RELEASE=() HISTORY=()
 REFUSED="4545454"       # the version of $APP that is refused
 PANEL_SCHEME="http"
 PANEL_HOST="localhost:4600"
@@ -395,6 +397,24 @@ databases_work() {
   equals "daftar database setelah $1" "$(sudo sha256sum "$DATABASES")" "$database_list"
   equals "proses layanan database setelah $1" "$(database_services)" "$service_pids"
   if ! sudo test -e "/etc/systemd/system/app@$PHP_APP.service.d/30-database.conf"; then fail "$PHP_APP tidak lagi dinyalakan terus setelah $1"; fi
+}
+
+# One of the two apps on https://shared.example.test. Arguments: app, sha. The output is in $WORK/<app>.txt.
+deploy_shared() {
+  local dir="$WORK/$1" paths="[]"
+  if [[ "$1" == "shared-api" ]]; then paths='["/health"]'; fi
+  mkdir -p "$dir"
+  cp "$HERE/fixtures/hello/server.js" "$dir/"
+  manifest "$1" | jq --argjson paths "$paths" '.domains = ["shared.example.test"] | if $paths == [] then . else .paths = $paths end' > "$dir/deploy.json"
+  tar --owner=0 --group=0 -czf "$WORK/$1.tgz" -C "$dir" deploy.json server.js
+  # shellcheck disable=SC2024 # paket milik user ini, sengaja dibaca tanpa sudo
+  sudo shiplite-deploy "$1" "$2" < "$WORK/$1.tgz" > "$WORK/$1.txt" 2>&1
+}
+
+# /health belongs to one app and every other address to the other, which answers it with 404. Argument: stage.
+shared_domain_works() {
+  equals "alamat shared-api setelah $1" "$(site_get shared.example.test /health | jq -r .release)" "$(release_of shared-api)"
+  equals "alamat shared-web setelah $1" "$(site_get shared.example.test /lain -w ' %{http_code}' | paste -sd' ')" "not found  404"
 }
 
 unit_state() {
@@ -806,5 +826,51 @@ fi
 equals "release $SPACE_APP di ruangnya" "$(release_of "$SPACE_APP")" "${APP_RELEASE[$SPACE_APP]}"
 equals "slice $SPACE_APP" "$(slice_of "$SPACE_APP") $(unit_state "$SPACE_APP")" "shiplite-$space.slice active,enabled"
 ok "sambungan, repositori, dan ruang kedua masih ada; $SPACE_APP berjalan"
+
+# --------------------------------------------------------------------------------------------------------------
+step "8. Dua aplikasi di satu domain, kembali ke $OLD_VERSION, lalu perbarui"
+
+if [[ -z "$OLD_HAS_SPACES" ]]; then
+  ok "dilewati: $OLD_VERSION tidak mengenal ruang, dan ruang kedua sudah dicairkan"
+else
+  for app in shared-api shared-web; do
+    sudo shiplite register "$app" > /dev/null
+    if [[ "$app" == "shared-web" ]]; then
+      if deploy_shared "$app" 1010101; then fail "$app mendapat sebagian domain shared-api tanpa izin"; fi
+      sudo shiplite domain-share "$app" shared.example.test
+    fi
+    deploy_shared "$app" 1010101 || fail "deploy $app: $(cat "$WORK/$app.txt")"
+    remember "$app" 1010101
+    APPS+=("$app")
+  done
+  shared_domain_works "deploy pertama"
+  go_back
+  untouched "kembali ke $OLD_VERSION dengan domain bersama"
+  shared_domain_works "kembali ke $OLD_VERSION"
+  for app in shared-api shared-web; do
+    sudo systemctl restart "app@$app"
+    wait_until 30 "$app setelah dimulai ulang di $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$app]}/health"
+    remember "$app" 1010101
+    if deploy_shared "$app" 2020202; then fail "$OLD_VERSION menerima $app, padahal domainnya dipakai bersama: $(cat "$WORK/$app.txt")"; fi
+    # It may only be refused by Caddy, after the service was started again with the new version; then the old one is back.
+    wait_until 30 "$app setelah deploy yang ditolak $OLD_VERSION" curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:${PORT[$app]}/health"
+    remember "$app" 1010101
+    HISTORY[$app]="$(sudo jq -c '.history | map({at, sha, result})' "/srv/apps/$app/state.json")"
+  done
+  untouched "deploy yang ditolak $OLD_VERSION"
+  shared_domain_works "deploy yang ditolak $OLD_VERSION"
+  deploy_here "$REPO_APP" 3030303
+  shared_domain_works "deploy aplikasi lain di $OLD_VERSION"
+  sudo bash "$HERE/shiplite-install.sh" --file "$PACKAGE" install
+  new_panel_works "pembaruan keempat"
+  untouched "pembaruan keempat"
+  shared_domain_works "pembaruan keempat"
+  for app in shared-api shared-web; do
+    deploy_shared "$app" 4040404 || fail "deploy $app setelah pembaruan keempat: $(cat "$WORK/$app.txt")"
+    remember "$app" 4040404
+    shared_domain_works "deploy $app setelah pembaruan keempat"
+  done
+  ok "domain bersama tetap dijawab di $OLD_VERSION, dan dapat diperbarui lagi sesudahnya"
+fi
 
 printf '\n✓ e2e pembaruan lolos\n'

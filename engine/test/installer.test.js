@@ -413,6 +413,7 @@ const VALID_PACKAGE = {
   "engine/vendor/tweetnacl/package.json": "{}\n",
   "engine/vendor/noble-hashes/blake2.js": "\n",
   "engine/templates/caller-workflow.yml": "\n",
+  "engine/templates/caller-workflow-app.yml": "\n",
   "engine/setup/bootstrap.sh": "\n",
   "engine/setup/install.sh": "\n",
   "engine/setup/lib/paths.sh": "\n",

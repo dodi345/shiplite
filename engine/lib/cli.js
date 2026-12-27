@@ -21,9 +21,10 @@ import { RuntimeError } from "./errors.js";
 import { explain, openFailure } from "./failures.js";
 import { linkRepo } from "./github-setup.js";
 import { requireNotRemoving, runHere } from "./jobs.js";
-import { isService } from "./manifest.js";
+import { DOMAIN_RE, isService } from "./manifest.js";
 import { PANEL_NAME, panelDeploy, panelDomains, readPanelState, setPanelIpDoor, setPanelTunnel, sshFallback } from "./panel.js";
-import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState } from "./registry.js";
+import { appPaths, isRegistered, listAppNames, readActiveManifest, readAppOrigin, readState, writeSharedDomain } from "./registry.js";
+import { repoFiles } from "./repo-files.js";
 import { formatRuntime, parseRuntime, parseRuntimeList, readSetup, runtimeLabel } from "./runtime.js";
 import { addRuntime, ensureRuntimes, listRuntimes, removeRuntime, updateRuntime } from "./runtime-install.js";
 import { S3Error } from "./s3.js";
@@ -91,9 +92,10 @@ export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
                                   kode setup untuk pengguna panel baru: pengelola server, atau anggota satu ruang
                                   (server dengan beberapa ruang: perannya wajib disebut)
   panel-user reset <nama>         kode untuk mengatur ulang password + 2FA pengguna itu
-  github-link <nama> <pemilik/repo>
+  github-link <nama> <pemilik/repo> [--separate]
                                   hubungkan app dengan repositori GitHub-nya, atau pindahkan; secret DEPLOY_* di
-                                  repositori itu selanjutnya diisi Shiplite
+                                  repositori itu selanjutnya diisi Shiplite (--separate: app ini memakai berkas
+                                  .shiplite/<nama>.json, di samping app lain dari repositori yang sama)
   remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
 
 Ruang (beberapa orang memakai satu server; <ruang> = nama atau id-nya):
@@ -135,6 +137,9 @@ DNS Cloudflare otomatis (record CNAME → origin.<zone> dibuat saat deploy):
   dns-origin [--force]            pindahkan trafik ke server ini: origin.<zone> diarahkan ke IP server ini
   dns-manual <domain>             DNS domain ini diatur sendiri; Shiplite tidak menyentuhnya di Cloudflare
   dns-auto <domain>               DNS domain ini diatur lewat Cloudflare lagi
+  domain-share <nama> <domain> [--stop]
+                                  izinkan app ini memakai sebagian alamat (paths) di domain app lain, atau cabut izinnya;
+                                  tidak perlu untuk app dari repositori yang sama
 
 Runtime app (Node di /opt/runtimes, PHP dan Python dari apt; versi yang didukung ada di lib/runtimes.txt):
   runtime list                    bahasa, versi terpasang, app yang memakainya
@@ -282,6 +287,7 @@ async function register(ctx, name, opts) {
   const space = rotate ? spaceOf(ctx.paths, appName) : (chosen ?? undefined);
   const { privateKey, hostKey, addresses } = await registerApp(ctx, appName, { rotateKey: opts.rotateKey, space });
   const { repo } = readAppOrigin(ctx.paths, appName);
+  const { keySecret } = repoFiles(appName, repo?.separate === true);
   ctx.sys.log(
     [
       exists ? `Key deploy baru untuk "${appName}" (key lama tidak berlaku lagi).` : `App "${appName}" terdaftar.`,
@@ -291,14 +297,14 @@ async function register(ctx, name, opts) {
       "",
       "DEPLOY_HOST     = IP publik VM ini (salah satu dari: " + (addresses.join(", ") || "?") + ")",
       `DEPLOY_HOST_KEY = ${hostKey}`,
-      "DEPLOY_SSH_KEY  = (salin semua baris di bawah, termasuk BEGIN/END)",
+      `${keySecret.padEnd(15)} = (salin semua baris di bawah, termasuk BEGIN/END)`,
       privateKey.trimEnd(),
       "",
       ...(repo === null
         ? []
         : [
             `App ini terhubung dengan ${repo.fullName}, dan secret di repositori itu belum berubah.`,
-            "Karena itu deployment gagal sampai DEPLOY_SSH_KEY di sana diganti dengan key di atas.",
+            `Karena itu deployment gagal sampai ${keySecret} di sana diganti dengan key di atas.`,
             "Mengganti kunci deployment dari panel mengisi secret itu secara otomatis.",
           ]),
       exists ? "" : `Berikutnya: sudo shiplite env ${appName}   (isi .env), lalu push repo-nya.`,
@@ -311,12 +317,13 @@ async function register(ctx, name, opts) {
  * @param {string | undefined} name
  * @param {string | undefined} fullName
  * @param {string | null} space
+ * @param {boolean} separate
  */
-async function githubLink(ctx, name, fullName, space) {
+async function githubLink(ctx, name, fullName, space, separate) {
   const appName = requireAppIn(ctx, name, space);
   if (appName === PANEL_NAME) fail(`app "${PANEL_NAME}" tidak di-deploy dari GitHub`);
-  if (fullName === undefined) throw new DeployError("pemakaian: sudo shiplite github-link <nama> <pemilik/repo>");
-  const { repo, previous } = await linkRepo(ctx, appName, fullName);
+  if (fullName === undefined) throw new DeployError("pemakaian: sudo shiplite github-link <nama> <pemilik/repo> [--separate]");
+  const { repo, previous } = await linkRepo(ctx, appName, fullName, separate || undefined);
   // The other changes to a repository reach the journal through the agent or a job; this one only prints to the terminal.
   const before = previous === null ? "" : `, sebelumnya ${previous.id} ${previous.fullName}`;
   audit(ctx, `github-link ${appName}: repositori ${repo.id} ${repo.fullName}${before}`);
@@ -1226,6 +1233,25 @@ async function dnsMode(ctx, domain, mode, space) {
 }
 
 /**
+ * @param {CliContext} ctx
+ * @param {string | undefined} name
+ * @param {string | undefined} domain
+ * @param {boolean} stop
+ */
+function domainShare(ctx, name, domain, stop) {
+  const usage = "pemakaian: sudo shiplite domain-share <nama> <domain> [--stop]";
+  if (domain === undefined || !DOMAIN_RE.test(domain)) return fail(usage);
+  const app = requireApp(ctx, name);
+  if (app === PANEL_NAME) return fail(usage);
+  writeSharedDomain(ctx.paths, app, domain, !stop);
+  ctx.sys.log(
+    stop
+      ? `✓ Izin dicabut. Selama versi aktif ${app} masih memakai ${domain}, domain itu tetap dibagi.`
+      : `✓ ${app} boleh memakai sebagian alamat di ${domain}. Berlaku mulai deployment berikutnya.`,
+  );
+}
+
+/**
  * Cutover: arahkan origin.<zone> milik platform ke IP server ini.
  * @param {CliContext} ctx
  * @param {{ force: boolean }} opts
@@ -1528,7 +1554,7 @@ export async function main(argv, given) {
         await rollback({ ...opts, name: requireApp(ctx, name) });
         return 0;
       case "github-link":
-        await githubLink(ctx, name, positional[1], space);
+        await githubLink(ctx, name, positional[1], space, flags.has("--separate"));
         return 0;
       case "remove":
         await remove(ctx, name, { purge: flags.has("--purge") });
@@ -1558,6 +1584,9 @@ export async function main(argv, given) {
         return 0;
       case "dns-auto":
         await dnsMode(ctx, name, "auto", space);
+        return 0;
+      case "domain-share":
+        domainShare(ctx, name, positional[1], flags.has("--stop"));
         return 0;
       case "backup-setup":
         await backupSetup(own, { keepKey: flags.has("--keep-key"), publicKey: flagValue("--public-key"), region: flags.has("--region") ? (flagValue("--region") ?? "-") : null });

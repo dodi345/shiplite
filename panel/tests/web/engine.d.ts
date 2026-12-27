@@ -30,6 +30,29 @@ declare module "*/engine/lib/envfile.js" {
 declare module "*/engine/lib/app-admin.js" {
   export function callerWorkflow(branch: string): string;
 }
+declare module "*/engine/lib/repo-files.js" {
+  export function repoFiles(
+    name: string,
+    separate: boolean,
+  ): { manifest: string; workflowName: string };
+  export function appWorkflow(branch: string, name: string, folders: string[]): string;
+}
+declare module "*/engine/lib/detect-apps.js" {
+  type Files = { path: string; size: number }[];
+  type Input = {
+    tree: Files;
+    files: Record<string, string>;
+    catalog: Record<string, string[]>;
+  };
+  export function appFolders(tree: Files): { folders: string[]; more: string[] };
+  export function inTree(tree: Files, folder: string): Files;
+  export function foundApps(input: {
+    root: Input;
+    folders: { folder: string; input: Input }[];
+    repo?: string;
+  }): import("../../web/src/api").FoundApp[];
+  export function servedFolder(apps: import("../../web/src/api").FoundApp[]): string | null;
+}
 declare module "*/engine/lib/detect.js" {
   type Files = { path: string; size: number }[];
   export function filesToRead(tree: Files): string[];
@@ -37,5 +60,8 @@ declare module "*/engine/lib/detect.js" {
     tree: Files;
     files: Record<string, string>;
     catalog: Record<string, string[]>;
-  }): Omit<import("../../web/src/api").Inspection, "repo" | "branch" | "commit">;
+  }): Omit<
+    import("../../web/src/api").Inspection,
+    "repo" | "branch" | "commit" | "apps" | "more" | "servedBy" | "files"
+  >;
 }

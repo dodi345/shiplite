@@ -18,6 +18,8 @@ yang berjalan dengan HTTPS. Tanpa Docker, dan cukup dengan RAM 1 GB.
 ## Fitur
 
 - **Deployment dari GitHub.** Bahasa dan framework dikenali otomatis, dan pengaturannya diusulkan melalui pull request.
+- **Beberapa aplikasi dalam satu repositori.** Frontend dan backend ditemukan di foldernya masing-masing, dan dapat berbagi satu
+  domain.
 - **HTTPS dan domain.** Sertifikat terbit otomatis. Catatan DNS dapat dibuat otomatis melalui Cloudflare.
 - **Kembali ke versi sebelumnya.** Versi baru yang gagal dibatalkan otomatis, dan versi lama dapat dikembalikan dari panel.
 - **Penjelasan kegagalan.** Deployment yang gagal ditampilkan dengan penyebab, langkah perbaikan, dan bukti dari log.
@@ -51,8 +53,8 @@ Domain tidak wajib untuk memasang dan membuka panel.
 **1. Pasang di server.** Prosesnya diakhiri dengan alamat panel dan kode setup.
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.2
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.9.0-rc.1/shiplite-install.sh \
+  | sudo bash -s -- --version v0.9.0-rc.1
 ```
 
 **2. Buka alamat panel**, masukkan kode setup, lalu buat akun admin.

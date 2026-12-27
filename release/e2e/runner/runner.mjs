@@ -37,34 +37,39 @@ const STEP_KEYS = new Set(["name", "id", "if", "uses", "with", "env", "run"]);
 const containers = new Set();
 let stopping = false;
 
-/** @typedef {{ id: number, repository: string, sha: string, title: string, files: { path: string, mode: string, content: string }[], secrets: Record<string, string> }} Run */
-/** @typedef {{ steps: Record<string, { outputs: Record<string, string> }>, secrets: Record<string, string>, github: Record<string, string> }} Context */
+/** @typedef {{ id: number, repository: string, sha: string, title: string, files: { path: string, mode: string, content: string }[], secrets: Record<string, string>, inputs?: Record<string, string> }} Run */
+/** @typedef {{ steps: Record<string, { outputs: Record<string, string> }>, secrets: Record<string, string>, github: Record<string, string>, inputs: Record<string, string> }} Context */
 
 /**
  * @param {string[]} args @param {{ input?: string | Buffer, env?: Record<string, string>, log?: (data: Buffer) => void }} [options]
- * @returns {Promise<{ code: number | null, stdout: string }>}
+ * @returns {Promise<{ code: number | null, stdout: string, stderr: string }>}
  */
 function docker(args, { input = "", env = {}, log = () => {} } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn("docker", args, { env: { ...process.env, ...env } });
     let stdout = "";
+    let stderr = "";
     child.stdout.on("data", (data) => {
       stdout += data;
       log(data);
     });
-    child.stderr.on("data", log);
+    child.stderr.on("data", (data) => {
+      stderr += data;
+      log(data);
+    });
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout }));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
 }
 
 /** The value of `a.b.c`. Only the forms deploy.yml uses; anything else stops the test. @param {string} expression @param {Context} context */
-function lookup(expression, { steps, secrets, github }) {
+function lookup(expression, { steps, secrets, github, inputs }) {
   const [area = "", ...rest] = expression.split(".");
   if (area === "secrets" && rest.length === 1) return secrets[rest[0] ?? ""] ?? "";
   if (area === "github" && rest.length === 1 && (rest[0] ?? "") in github) return github[rest[0] ?? ""] ?? "";
+  if (area === "inputs" && rest.length === 1 && (rest[0] ?? "") in inputs) return inputs[rest[0] ?? ""] ?? "";
   if (area === "steps" && rest.length === 3 && rest[1] === "outputs") return steps[rest[0] ?? ""]?.outputs[rest[2] ?? ""] ?? "";
   throw new Error(`expression in deploy.yml that this runner does not know: ${expression}`);
 }
@@ -126,7 +131,7 @@ async function execute(run, steps) {
     }
   };
   /** @type {Context} */
-  const context = { steps: {}, secrets: run.secrets, github: { sha: run.sha, repository: run.repository } };
+  const context = { steps: {}, secrets: run.secrets, github: { sha: run.sha, repository: run.repository }, inputs: run.inputs ?? {} };
   /** @type {string[]} */
   const paths = [];
   /** @type {Record<string, string>} */
@@ -175,7 +180,14 @@ async function execute(run, steps) {
       }
       const started = Date.now();
       log(`\n### ${title}\n`);
-      const ok = (await shell(script, env)).code === 0;
+      let { code, stderr } = await shell(script, env);
+      // A race in npm on a busy machine: it starts a program (esbuild) that another process of npm still holds open. It says
+      // nothing about the app, so this one error gets a second chance.
+      if (code !== 0 && /\bETXTBSY\b/.test(stderr)) {
+        log("### again, after ETXTBSY\n");
+        ({ code } = await shell(script, env));
+      }
+      const ok = code === 0;
       log(`### ${ok ? "ok" : "failed"}, ${Math.round((Date.now() - started) / 1000)} s\n`);
       if (step.id !== undefined) {
         const lines = await collect(FILES.GITHUB_OUTPUT);

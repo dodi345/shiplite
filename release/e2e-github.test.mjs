@@ -8,7 +8,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { checkPassedSecrets, parseYaml } from "./e2e/github.mjs";
+import { appWorkflow } from "../engine/lib/repo-files.js";
+import { checkPassedSecrets, parseYaml, passedInputs, startsFor, WORKFLOWS } from "./e2e/github.mjs";
 import { pageProblem } from "./e2e/page.mjs";
 import { checkSteps } from "./e2e/runner/runner.mjs";
 
@@ -41,6 +42,27 @@ describe("fake GitHub: secrets of the caller workflow", () => {
     assert.throws(() => checkPassedSecrets({ ...CALLER, DEPLOY_KEY: "x" }, SHARED), /DEPLOY_KEY is not defined/);
     assert.throws(() => checkPassedSecrets(undefined, SHARED), /DEPLOY_SSH_KEY is required/);
     assert.throws(() => checkPassedSecrets("inherit", SHARED), /inherit/);
+  });
+});
+
+describe("fake GitHub: a workflow per app", () => {
+  const { on, jobs } = parseYaml(appWorkflow("main", "shop-web", ["web/", "a+b/[x]/", "package-lock.json"]));
+
+  it("a push starts it only when a file of the app changed", () => {
+    const starts = (/** @type {string[]} */ ...files) => startsFor(on.push.paths, files);
+    for (const file of ["web/app/page.tsx", "a+b/[x]/y", "package-lock.json", ".shiplite/shop-web.json", ".github/workflows/deploy-shop-web.yml"]) assert.ok(starts("README.md", file), file);
+    for (const file of ["api/index.php", "website/x", "web", ".shiplite/shop-api.json"]) assert.ok(!starts(file), file);
+    assert.ok(startsFor(undefined, ["README.md"]));
+    assert.throws(() => startsFor(["web/*.js"], ["web/a.js"]), /does not know/);
+    const own = ["deploy.yml", "deploy-shop-api.yml", "phpunit.yml", "close-pull-request.yml"].filter((file) => WORKFLOWS.test(`.github/workflows/${file}`));
+    assert.deepEqual(own, ["deploy.yml", "deploy-shop-api.yml"]);
+  });
+
+  it("passes the name of the app and its own key; an unknown input is refused", () => {
+    checkPassedSecrets(jobs.deploy.secrets, SHARED);
+    assert.deepEqual(passedInputs(jobs.deploy.with, SHARED), { app: "shop-web" });
+    assert.deepEqual(passedInputs(undefined, SHARED), { app: "" });
+    assert.throws(() => passedInputs({ folder: "web" }, SHARED), /folder is not defined/);
   });
 });
 

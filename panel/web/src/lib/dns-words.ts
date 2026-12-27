@@ -131,6 +131,17 @@ export function manualDomains(
     .flatMap(({ name, domains }) => domains.map((domain) => ({ domain, app: name })));
 }
 
+/** A domain that several apps share is one line, with the names of all of them. */
+export function oncePerDomain<Row extends AppDomain>(rows: Row[]): (Row & { apps: string[] })[] {
+  const lines = new Map<string, Row & { apps: string[] }>();
+  for (const row of rows) {
+    const line = lines.get(row.domain);
+    if (line) line.apps.push(row.app);
+    else lines.set(row.domain, { ...row, apps: [row.app] });
+  }
+  return [...lines.values()];
+}
+
 /** Name of the record as providers ask for it: "@" for the zone itself. Unknown zone = the full name. */
 export function recordName(domain: string, zone: string | null): string {
   if (zone === null) return domain;

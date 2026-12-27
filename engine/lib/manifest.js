@@ -75,9 +75,11 @@ const BINARY_TOOLS = /** @type {const} */ (["go", "rust", "bun"]);
 export const WORKER_NAME_RE = /^[a-z][a-z0-9-]{0,20}$/;
 export const MAX_WORKERS = 5;
 
-const COMMON_KEYS = ["name", "type", "domains", "redirect_www", "build", "node", "package"];
+const COMMON_KEYS = ["name", "type", "domains", "redirect_www", "build", "node", "package", "directory", "build_env"];
+/** Read by the workflow only, which leaves them out of the package: a server before 0.9 refuses fields it does not know. */
+export const BUILD_KEYS = ["directory", "build_env"];
 /** Field app yang jalan sebagai service (node, python, php, binary). */
-const SERVICE_KEYS = ["port", "start", "health", "shared", "memory", "required_env", "backup", "workers", "release"];
+const SERVICE_KEYS = ["port", "paths", "start", "health", "shared", "memory", "required_env", "backup", "workers", "release"];
 const STATIC_KEYS = [
   "root",
   "spa",
@@ -98,6 +100,22 @@ const URL_PREFIX_RE = /^\/(?:[A-Za-z0-9._~-]+\/)*$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
 /** Nilai header: ASCII tampak + spasi, tanpa " \ ` { } (bisa memecah atau mengubah config Caddy). */
 const HEADER_VALUE_RE = /^[\x20-\x21\x23-\x5B\x5D-\x5F\x61-\x7A\x7C\x7E]{1,2000}$/;
+/** Part of a domain, e.g. "/api": no "%", because Caddy compares the decoded address. */
+const PATH_PREFIX_RE = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._~-]+)+$/;
+const MAX_PATHS = 10;
+/** A folder of the repository; not "-x", which a command would read as an option. */
+const DIRECTORY_RE = /^(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._@+][A-Za-z0-9._@+-]*(?:\/(?!$)|$))+$/;
+const MAX_BUILD_ENV = 50;
+const MAX_BUILD_VALUE = 1000;
+/** Answers here prove to a certificate authority who has the domain, so no app gets this part for itself. */
+const PROOF_PATHS = ["/.well-known/acme-challenge", "/.well-known/pki-validation"];
+/**
+ * Names that look like a secret; the second half not for names that frameworks put into the page anyway. It stops an
+ * oversight: nobody can tell a secret from its name for certain. The same in .github/workflows/deploy.yml.
+ */
+export const SECRET_NAME_RE = /SECRET|PASSWORD|TOKEN|PRIVATE|^(?!(?:VITE|REACT_APP|GATSBY|(?:[A-Z]+_)?PUBLIC)_).*(?:(?:^|_)PASS(?:WD|PHRASE)?(?:_|$)|CREDENTIAL|DATABASE_URL|_KEY(?:_ID)?$)/i;
+/** Names with which a value would change the build machine or its shell instead of the app. */
+const RUNNER_NAME_RE = /^(?:PATH|HOME|SHELL|SHELLOPTS|BASHOPTS|BASH_.*|ENV|IFS|CDPATH|NODE_OPTIONS|LD_.*|GITHUB_.*|RUNNER_.*|ACTIONS_.*|SHIPLITE_.*)$/i;
 const SIMPLE_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const REDIRECT_STATUSES = [301, 302, 307, 308];
 /** Header yang diatur platform sendiri (lihat "immutable"). */
@@ -110,9 +128,12 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string[]} domains
  * @property {boolean} redirect_www
  * @property {string | null} build
+ * @property {string | null} directory folder of the repository in which the app is built and packaged; null = the root
+ * @property {Record<string, string>} build_env values for the build; they are public in the repository
  * @property {string} node
  * @property {string[]} package
  * @property {number} port
+ * @property {string[]} paths the parts of its domains that it answers, e.g. "/api"; empty = all of them
  * @property {string[]} start
  * @property {string} health
  * @property {string[]} shared
@@ -140,10 +161,13 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string[]} domains
  * @property {boolean} redirect_www
  * @property {string | null} build
+ * @property {string | null} directory folder of the repository in which the app is built and packaged; null = the root
+ * @property {Record<string, string>} build_env values for the build; they are public in the repository
  * @property {string} python versi mayor.minor, mis. "3.12"
  * @property {string | null} node Node opsional untuk langkah build (mis. aset frontend)
  * @property {string[]} package
  * @property {number} port
+ * @property {string[]} paths the parts of its domains that it answers, e.g. "/api"; empty = all of them
  * @property {string[]} start ["python", "-m", "<modul>", ...] atau ["python", "<file>.py", ...]
  * @property {string} health
  * @property {string[]} shared
@@ -163,6 +187,8 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string[]} domains
  * @property {boolean} redirect_www
  * @property {string | null} build
+ * @property {string | null} directory folder of the repository in which the app is built and packaged; null = the root
+ * @property {Record<string, string>} build_env values for the build; they are public in the repository
  * @property {string} php versi mayor.minor, mis. "8.6"
  * @property {string | null} root folder di paket yang dilayani (mode root)
  * @property {string[] | null} start ["php", "<file>", ...argumen] (mode start)
@@ -171,6 +197,7 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string | null} node Node opsional untuk langkah build
  * @property {string[]} package
  * @property {number} port
+ * @property {string[]} paths the parts of its domains that it answers, e.g. "/api"; empty = all of them
  * @property {string} health
  * @property {string[]} shared
  * @property {string} memory
@@ -188,6 +215,8 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string[]} domains
  * @property {boolean} redirect_www
  * @property {string | null} build
+ * @property {string | null} directory folder of the repository in which the app is built and packaged; null = the root
+ * @property {Record<string, string>} build_env values for the build; they are public in the repository
  * @property {string[]} start start[0] = path program di paket (awalan "./" dibuang)
  * @property {string | null} go versi Go untuk build saja
  * @property {string | null} rust versi Rust untuk build saja
@@ -195,6 +224,7 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string | null} node Node opsional untuk langkah build
  * @property {string[]} package
  * @property {number} port
+ * @property {string[]} paths the parts of its domains that it answers, e.g. "/api"; empty = all of them
  * @property {string} health
  * @property {string[]} shared
  * @property {string} memory
@@ -211,6 +241,8 @@ const MANAGED_HEADERS = ["cache-control"];
  * @property {string[]} domains
  * @property {boolean} redirect_www
  * @property {string | null} build
+ * @property {string | null} directory folder of the repository in which the app is built and packaged; null = the root
+ * @property {Record<string, string>} build_env values for the build; they are public in the repository
  * @property {string | null} node
  * @property {string[]} package
  * @property {string} root
@@ -383,6 +415,12 @@ export function parseManifest(value) {
     problems.push("build: perintah build (string, maks 500 karakter)");
   }
 
+  const directory = typeof raw.directory === "string" ? raw.directory.replace(/(?<=[^/.])\/$/, "") : (raw.directory ?? null);
+  if (directory !== null && (typeof directory !== "string" || directory.length > 200 || !DIRECTORY_RE.test(directory))) {
+    problems.push('directory: folder aplikasi di repositori, mis. "apps/web"');
+  }
+  checkBuildEnv(raw.build_env ?? {}, problems);
+
   const nodeVersion = raw.node ?? null;
   if (type === "node" && (typeof nodeVersion !== "string" || !NODE_MAJOR_RE.test(nodeVersion))) {
     problems.push('node: versi mayor Node, mis. "24"');
@@ -426,7 +464,10 @@ export function parseManifest(value) {
     });
   }
 
+  /** @type {string[]} */
+  let paths = [];
   if (service) {
+    paths = parsePaths(raw.paths ?? null, { domains, redirectWww }, problems);
     const port = raw.port;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) {
       problems.push("port: bilangan bulat 1024–65535");
@@ -554,6 +595,8 @@ export function parseManifest(value) {
     domains,
     redirect_www: /** @type {boolean} */ (redirectWww),
     build: /** @type {string | null} */ (build),
+    directory: /** @type {string | null} */ (directory),
+    build_env: /** @type {Record<string, string>} */ (raw.build_env ?? {}),
     package: pkg,
   };
   if (service) {
@@ -561,6 +604,7 @@ export function parseManifest(value) {
     const fields = {
       ...common,
       port: /** @type {number} */ (raw.port),
+      paths,
       health: /** @type {string} */ (raw.health ?? "/"),
       shared: /** @type {string[]} */ (raw.shared ?? []),
       memory,
@@ -739,8 +783,67 @@ function parseRedirects(value, problems) {
   return result;
 }
 
+/** @param {unknown} value @param {string[]} problems */
+function checkBuildEnv(value, problems) {
+  if (!isObject(value) || Object.keys(value).length > MAX_BUILD_ENV) {
+    problems.push(`build_env: objek nama → nilai, maks ${MAX_BUILD_ENV} variabel`);
+    return;
+  }
+  for (const [name, text] of Object.entries(value)) {
+    if (!ENV_KEY_RE.test(name) || name.length > 100) problems.push(`build_env: nama "${name}" tidak valid`);
+    else if (SECRET_NAME_RE.test(name)) problems.push(`build_env.${name}: nilai ini terbuka di repositori, jadi rahasia tidak boleh ditulis di sini`);
+    else if (RUNNER_NAME_RE.test(name)) problems.push(`build_env.${name}: nama ini dipakai mesin build`);
+    else if (typeof text !== "string" || text.length > MAX_BUILD_VALUE || /\p{Cc}/u.test(text)) problems.push(`build_env.${name}: teks satu baris, maks ${MAX_BUILD_VALUE} karakter`);
+  }
+}
+
 /**
- * Bentrok dengan app lain: domain atau port yang sama.
+ * @param {unknown} value
+ * @param {{ domains: string[], redirectWww: unknown }} site
+ * @param {string[]} problems
+ * @returns {string[]}
+ */
+function parsePaths(value, { domains, redirectWww }, problems) {
+  if (value === null) return [];
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PATHS) {
+    problems.push(`paths: daftar 1–${MAX_PATHS} awalan alamat, mis. "/api"; hapus isian ini jika aplikasi melayani seluruh domain`);
+    return [];
+  }
+  const paths = value.map((path) => (typeof path === "string" ? path.replace(/(?<=[^/])\/$/, "") : ""));
+  paths.forEach((path, i) => {
+    if (path.length > 200 || !PATH_PREFIX_RE.test(path)) problems.push(`paths[${i}]: awalan alamat diawali "/", mis. "/api"`);
+    else if (PROOF_PATHS.some((proof) => covers(path, proof) || covers(proof, path))) problems.push(`paths[${i}]: ${path} dipakai untuk sertifikat domain, jadi tidak dapat diberikan kepada satu aplikasi`);
+    else if (paths.some((other, j) => i !== j && covers(other, path) && (j < i || !covers(path, other)))) problems.push(`paths[${i}]: ${path} sudah tercakup awalan lain`);
+  });
+  if (domains.length === 0) problems.push("paths: isi domains juga");
+  if (redirectWww === true) problems.push("paths: redirect_www hanya diatur di aplikasi yang melayani seluruh domain");
+  return paths;
+}
+
+/** Whether an address is inside a part of a domain. Caddy compares without regard to case. @param {string} prefix @param {string} path */
+export function covers(prefix, path) {
+  const [outer, inner] = [prefix.toLowerCase(), path.toLowerCase()];
+  return inner === outer || inner.startsWith(`${outer}/`);
+}
+
+/** The parts of its domains that an app answers; empty = all of them. @param {Manifest} manifest */
+export const pathsOf = (manifest) => (isService(manifest) ? (manifest.paths ?? []) : []);
+
+/**
+ * What stops two apps from sharing a domain: both answer all of it, or parts of it overlap.
+ * @param {Manifest} manifest
+ * @param {Manifest} other
+ * @param {string} domain served by both
+ * @returns {string[]}
+ */
+function sharingProblems(manifest, other, domain) {
+  const [own, theirs] = [pathsOf(manifest), pathsOf(other)];
+  if (own.length === 0 && theirs.length === 0) return [`domain ${domain} sudah dipakai app "${other.name}"`];
+  return theirs.filter((path) => own.some((mine) => covers(mine, path) || covers(path, mine))).map((path) => `alamat ${domain}${path} sudah dipakai app "${other.name}"`);
+}
+
+/**
+ * Bentrok dengan app lain: domain (kecuali dibagi menurut `paths`) atau port yang sama.
  * @param {Manifest} manifest
  * @param {Manifest[]} others manifest aktif app lain
  * @returns {string[]}
@@ -751,7 +854,7 @@ export function conflicts(manifest, others) {
   for (const other of others) {
     if (other.name === manifest.name) continue;
     for (const d of manifest.domains) {
-      if (other.domains.includes(d)) problems.push(`domain ${d} sudah dipakai app "${other.name}"`);
+      if (other.domains.includes(d)) problems.push(...sharingProblems(manifest, other, d));
     }
     if (isService(manifest) && isService(other) && other.port === manifest.port) {
       problems.push(`port ${manifest.port} sudah dipakai app "${other.name}"`);

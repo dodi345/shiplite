@@ -18,7 +18,7 @@ import { hasGithub, withRepoToken } from "./github-admin.js";
 import { GithubError, oneLine } from "./github.js";
 import { LockBusyError, stillRuns } from "./lock.js";
 import { PANEL_NAME } from "./panel.js";
-import { AGENT_GROUP, appPaths, hasAgentAccess, isRegistered, movingFrom, readActiveManifest, readAppOrigin, writeMove } from "./registry.js";
+import { AGENT_GROUP, appPaths, appsByRepo, hasAgentAccess, isRegistered, movingFrom, passOnSetup, readActiveManifest, readAppOrigin, readSetupRecord, writeMove } from "./registry.js";
 import { moveConflicts } from "./space-domains.js";
 import { stoppedUnits, thawApp } from "./space-freeze.js";
 import { databaseSizes, fitsDisk, remeasureDisk, syncSpaceUnits, UnknownSizeError } from "./space-units.js";
@@ -30,6 +30,7 @@ import { inSpace, isEmptying, moveSource, readSpaces, spaceOf, spacePaths, withS
 /**
  * @typedef {object} MovePlan
  * @property {"kept" | "unlinked" | "none"} repo none = the app has no repository
+ * @property {boolean} repoShared unlinked because other apps in the old space use it, so it cannot be linked in the new one
  * @property {{ domain: string, mode: "kept" | "manual" }[]} domains
  * @property {{ id: string, name: string, engine: import("./databases.js").Connection["engine"], bytes: number | null }[]} databases
  *   that move along; bytes null = unknown, or on a server of somebody else
@@ -252,7 +253,9 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
     checkDomains(target.paths, manifest);
   }
   const { repo } = readAppOrigin(ctx.paths, app);
-  const repoState = repo === null ? "none" : route.resumed || (await opensRepo(target, repo.id)) ? "kept" : "unlinked";
+  // The apps of one repository are all in one space (checkRepoFree).
+  const alone = repo !== null && (appsByRepo(ctx.paths).get(repo.id) ?? []).every((other) => other === app);
+  const repoState = repo === null ? "none" : route.resumed || (alone && (await opensRepo(target, repo.id))) ? "kept" : "unlinked";
   const domains = await domainModes(target, route.from, manifest?.domains ?? []);
   const sizes = await databaseSizes(ctx, databases);
   const diskOk = route.resumed || (await orRefuse("pemakaian disk tidak dapat diukur; coba lagi nanti", () => fitsDisk(ctx, to, app, { fresh, databases: sizes })));
@@ -275,7 +278,9 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
   }
   notes.push(...databaseNotes(databases.map(({ name }) => name), route.resumed || source === null ? [] : usedWithoutLink({ ...ctx, paths: source }, app), hasDatabaseBackups));
   if (!deployed) notes.push("Aplikasi ini belum pernah di-deploy, jadi domain yang sudah dipilih di panel tidak ikut; pilih lagi setelah pindah.");
-  if (repoState === "unlinked") {
+  if (repoState === "unlinked" && !alone) {
+    notes.push("Sambungan ke repositori GitHub dilepas, karena repositori itu dipakai aplikasi lain di ruang asal, dan satu repositori hanya untuk satu ruang. Isi dan secret di repositori tidak diubah, jadi deployment dari GitHub tetap berjalan.");
+  } else if (repoState === "unlinked") {
     notes.push(
       `Sambungan ke repositori GitHub dilepas, karena GitHub App ruang tujuan tidak dapat membukanya. Isi dan secret di repositori tidak diubah. Untuk menghubungkannya lagi: hubungkan GitHub di ruang tujuan, izinkan repositori itu untuk GitHub App-nya, lalu pengelola server menjalankan: sudo shiplite github-link ${app} <pemilik/repo>`,
     );
@@ -286,7 +291,7 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
   }
   if (hasAppBackups) notes.push("Cadangan lama tetap di penyimpanan ruang asal dan tidak tampil di ruang tujuan. Ruang tujuan memulai cadangannya sendiri.");
   const moving = databases.map(({ id, name, connection }) => ({ id, name, engine: connection.engine, bytes: sizes.bytes.get(id) ?? null }));
-  return { ...route, repo: repoState, domains, databases: moving, backups, diskOk, deployed, notes, agent };
+  return { ...route, repo: repoState, repoShared: repoState === "unlinked" && !alone, domains, databases: moving, backups, diskOk, deployed, notes, agent };
 }
 
 /**
@@ -298,8 +303,8 @@ async function checkMove(ctx, app, to, { fresh, ...asked }) {
  * @throws {DeployError} the move would be refused, for another reason than the disk
  */
 export async function planMove(ctx, app, to) {
-  const { repo, domains, databases, backups, diskOk, deployed, notes } = await checkMove(ctx, app, to, { fresh: false });
-  return { repo, domains, databases, backups, diskOk, deployed, notes };
+  const { repo, repoShared, domains, databases, backups, diskOk, deployed, notes } = await checkMove(ctx, app, to, { fresh: false });
+  return { repo, repoShared, domains, databases, backups, diskOk, deployed, notes };
 }
 
 /**
@@ -339,7 +344,10 @@ export async function moveApp(ctx, app, to, asked = {}) {
             const source = inSpace(ctx, plan.from);
             const renamed = await moveRecords(ctx, app, { from: plan.from, to }, (databases) => checkDatabases(source, app, databases), () => {
               if (usesAgent(ctx, app)) dropAgentAccess(ctx, app, report);
+              const { repo } = readAppOrigin(paths, app);
+              const setup = repo === null || plan.repo !== "unlinked" ? null : readSetupRecord(paths, app, repo.id);
               writeMove(paths, app, { from: plan.from, to, unlink: plan.repo === "unlinked" });
+              if (repo !== null && setup !== null) passOnSetup(paths, repo, setup);
               left = plan.from;
             });
             for (const names of renamed) sys.log(`Database "${names.from}" bernama "${names.to}" di ruang tujuan, karena nama itu sudah dipakai di sana.`);
@@ -350,7 +358,7 @@ export async function moveApp(ctx, app, to, asked = {}) {
       await settleMove(ctx, app);
       await moveModes(target, plan.from, plan.domains.map(({ domain, mode }) => ({ domain, manual: mode === "manual" })));
       await syncSpaceUnits(quiet);
-      if (stopped !== null) thawApp(quiet, app, stopped);
+      if (stopped !== null) await thawApp(quiet, app, stopped);
       if (plan.deployed) await restartUnlocked({ ...target, name: app });
       await finishMove(ctx, app);
     });

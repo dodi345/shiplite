@@ -3,11 +3,13 @@ import { Link } from "react-router";
 import { getEnv, type Inspection, saveEnv } from "../../api";
 import { placeWarnings } from "../../lib/inspection";
 import type { AppForm } from "../../lib/manifest";
+import { unsetBuildNames } from "../../lib/repo-apps";
 import { Card, Field, Notice, Pill, Spinner } from "../../ui/controls";
 import { useUnlock } from "../../ui/dialog";
 import { problemText } from "../../ui/jobs";
 import { Paste, useChange } from "../app/Env";
 import { useLive } from "../app/use-live";
+import { type Neighbour, Suggest } from "./BuildValues";
 import { DatabaseLines } from "./DatabaseLines";
 import { putBack, type Remember, type SetupMemory, takeOut, toSave } from "./database-setup";
 import { setupPath } from "./draft";
@@ -24,8 +26,8 @@ export function BuildVariables({ names }: { names: string[] }) {
       </p>
       <p className="new-note">
         Build berjalan di GitHub dan nilainya ikut terkirim ke peramban pengunjung, jadi jangan isi
-        dengan rahasia. Simpan nilainya di berkas <code>.env.production</code> di repositori, atau
-        tulis di depan perintah build.
+        dengan rahasia. Isi nilainya di langkah Pengaturan. Untuk berkas deployment yang sudah ada
+        di repositori, tulis di <code>build_env</code>.
       </p>
     </div>
   );
@@ -41,6 +43,7 @@ export function VariablesStep({
   inspection,
   memory,
   remember,
+  neighbours,
   onNext,
 }: {
   app: string;
@@ -48,6 +51,7 @@ export function VariablesStep({
   inspection: Inspection;
   memory: SetupMemory;
   remember: Remember;
+  neighbours: Neighbour[];
   onNext: () => void;
 }) {
   const {
@@ -190,6 +194,15 @@ export function VariablesStep({
                         onChange={(event) => type(name, event.target.value)}
                       />
                     </Field>
+                    {!saved.includes(name) && (
+                      <Suggest
+                        name={name}
+                        value={values[name] ?? ""}
+                        from="local"
+                        neighbours={neighbours}
+                        onPick={(address) => type(name, address)}
+                      />
+                    )}
                     {lacking && (
                       <p className="err" id={`env-${name}`}>
                         Tanpa nilai ini, deployment akan ditolak.
@@ -210,7 +223,7 @@ export function VariablesStep({
               )}
             </div>
             <BuildVariables
-              names={names.filter(({ buildTime }) => buildTime).map(({ name }) => name)}
+              names={unsetBuildNames(names, [...saved, ...Object.keys(typed)], form.buildEnv)}
             />
           </div>
         </Card>

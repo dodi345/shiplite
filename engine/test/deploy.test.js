@@ -13,7 +13,7 @@ import { RULES } from "../lib/failure-rules.js";
 import { openFailure, readFailures } from "../lib/failures.js";
 import { lockHolder } from "../lib/lock.js";
 import { PHP_INI, PHP_SERVE, phpFiles } from "../lib/php.js";
-import { appPaths, createAppAccount, readActiveManifest, readState } from "../lib/registry.js";
+import { appPaths, createAppAccount, readActiveManifest, readState, writeAppOrigin } from "../lib/registry.js";
 import { createSpace, updateSpace } from "../lib/spaces.js";
 import { realRun } from "../lib/system.js";
 import {
@@ -1906,6 +1906,91 @@ describe("deploying to a frozen space", () => {
   });
 });
 
+describe("a domain that several apps answer: who may join", () => {
+  const SHOP = "shop.example.com";
+  const REPO = { id: 7, fullName: "contoh/shop" };
+  const shop = nodeManifest("shop", { domains: [SHOP], port: 4301 });
+  const part = (/** @type {string} */ name, paths = ["/login"]) => nodeManifest(name, { domains: [SHOP], port: 4302, paths });
+  const sites = () => Object.fromEntries(fs.readdirSync(env.paths.caddySites).map((file) => [file, fs.readFileSync(path.join(env.paths.caddySites, file), "utf8")]));
+
+  it("the key of another app is not enough, whatever its deploy.json says", async () => {
+    await register("shop");
+    await register("evil");
+    await run("shop", SHA1, shop, fakeSystem());
+    const before = sites();
+    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /domain shop\.example\.com sudah dipakai app "shop", yang tidak berasal dari repositori yang sama.*domain-share evil shop\.example\.com/);
+    assert.deepEqual(sites(), before);
+    assert.equal(readActiveManifest(env.paths, "evil"), null);
+    // Nor may it take the rest of a domain of which the other one answers a part.
+    await run("shop", SHA2, part("shop", ["/api"]), fakeSystem());
+    await assert.rejects(run("evil", SHA2, nodeManifest("evil", { domains: [SHOP], port: 4302 }), fakeSystem()), /sudah dipakai app "shop"/);
+    // Another repository does not help.
+    writeAppOrigin(env.paths, "shop", { repo: REPO });
+    writeAppOrigin(env.paths, "evil", { repo: { id: 8, fullName: "contoh/evil" } });
+    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /sudah dipakai app "shop"/);
+  });
+
+  it("apps of one repository may, and what is shared stays shared", async () => {
+    for (const name of ["shop", "shop-api"]) {
+      await register(name);
+      writeAppOrigin(env.paths, name, { repo: REPO });
+    }
+    await run("shop", SHA1, shop, fakeSystem());
+    await run("shop-api", SHA1, part("shop-api"), fakeSystem());
+    for (const name of ["shop", "shop-api"]) writeAppOrigin(env.paths, name, { repo: null });
+    await run("shop-api", SHA2, part("shop-api", ["/api"]), fakeSystem());
+    await run("shop", SHA2, shop, fakeSystem());
+  });
+
+  it("without a common repository root allows it for one app and one domain, and can take that back", async () => {
+    await register("shop");
+    await register("shop-api");
+    await run("shop", SHA1, shop, fakeSystem());
+    const share = (/** @type {string[]} */ ...args) => main(["domain-share", ...args], { paths: env.paths, sys: fakeSystem().sys });
+    assert.equal(await share("shop-api"), 1);
+    assert.equal(await share("shop-api", "not a domain"), 1);
+    assert.equal(await share("nobody", SHOP), 1);
+    assert.equal(await share("shop-api", SHOP), 0);
+    assert.equal(await share("shop-api", SHOP, "--stop"), 0);
+    await assert.rejects(run("shop-api", SHA1, part("shop-api"), fakeSystem()), /sudah dipakai app "shop"/);
+    assert.equal(await share("shop-api", SHOP), 0);
+    await run("shop-api", SHA1, part("shop-api"), fakeSystem());
+  });
+
+  for (const [what, evilPaths, ownerPaths] of /** @type {[string, string[] | undefined, string[] | undefined][]} */ ([
+    ["both a part of it", ["/api"], ["/api"]],
+    ["the whole of it, the owner a part", undefined, ["/api"]],
+    ["a part of it, the owner the whole", ["/api"], undefined],
+  ])) {
+    it(`a deployment that fails takes no domain back that another space has by now: it had ${what}`, async () => {
+      const { id } = await createSpace({ paths: env.paths, sys: fakeSystem().sys }, { name: "Budi", limits: null });
+      createAppAccount({ paths: env.paths, sys: fakeSystem().sys }, "evil", { space: id });
+      await register("shop");
+      const old = nodeManifest("evil", { domains: [SHOP], port: 4302, ...(evilPaths && { paths: evilPaths }) });
+      await run("evil", SHA1, old, fakeSystem());
+      const fake = fakeSystem();
+      /** @type {{ active: boolean, sites: Record<string, string> } | null} */
+      let owner = null;
+      const sys = {
+        ...fake.sys,
+        httpStatus: async () => {
+          if (owner === null) {
+            const active = await run("shop", SHA2, { ...shop, ...(ownerPaths && { paths: ownerPaths }) }, fakeSystem()).then(() => true, () => false);
+            owner = { active, sites: sites() };
+          }
+          return 500;
+        },
+      };
+      await assert.rejects(run("evil", SHA2, nodeManifest("evil", { domains: ["other.example.net"], port: 4302 }), { ...fake, sys }));
+      const seen = /** @type {{ active: boolean, sites: Record<string, string> } | null} */ (owner);
+      // Either the owner got it, and keeps it; or was refused while the old site was there, and evil is as it was.
+      const answers = Object.values(sites()).filter((text) => text.includes(SHOP) && text.includes(seen?.active ? "127.0.0.1:4301" : "127.0.0.1:4302"));
+      assert.equal(answers.length, 1, JSON.stringify(sites(), null, 1));
+      if (seen?.active) assert.ok(Object.entries(seen.sites).filter(([, text]) => text.includes("127.0.0.1:4301")).every(([file, text]) => sites()[file] === text));
+    });
+  }
+});
+
 describe("every deployment that fails is recorded", () => {
   const PAGE = { name: "toko", type: "static", domains: ["toko.example.com"], package: ["index.html"], root: "." };
   const app = () => appPaths(env.paths, "toko");
@@ -1931,6 +2016,11 @@ describe("every deployment that fails is recorded", () => {
       await register("lain");
       await run("lain", SHA1, nodeManifest("lain", { port: 4301 }), fakeSystem());
       return run("toko", SHA2, nodeManifest("toko", { domains: ["lain.example.com"] }), fakeSystem());
+    }],
+    ["a part of a domain that another app has", /^bentrok dengan app lain:\n {2}- alamat lain\.example\.com\/api sudah dipakai app "lain"$/, "domain-or-port-taken", async () => {
+      await register("lain");
+      await run("lain", SHA1, nodeManifest("lain", { port: 4301, paths: ["/api"] }), fakeSystem());
+      return run("toko", SHA2, nodeManifest("toko", { domains: ["lain.example.com"], paths: ["/api"] }), fakeSystem());
     }],
     ["no index.html", /^tidak ada \.\/index\.html di paket$/, "entry-file-missing", () => run("toko", SHA2, PAGE, fakeSystem(), { "about.html": "x" })],
     ["a DNS record that is not ours", /^DNS ditolak:/, "dns-conflict", () => {

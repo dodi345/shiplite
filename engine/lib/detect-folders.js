@@ -2,7 +2,10 @@
 // The folders an app writes to: which become shared folders, and what of them belongs in the daily backup.
 import { isMadeAgain } from "./data-folders.js";
 import { phpCode } from "./detect-php-version.js";
-import { baseOf, dirOf, ENV_EXAMPLES, isSafe, isWithin, join, listed, matching, own, parseObject, PHP_PUBLIC, SIDE_DIR_RE, TEST_DIRS, topmost, warn } from "./detect-repo.js";
+import {
+  baseOf, dirOf, ENV_EXAMPLES, isSafe, isWithin, join, listed, matching, own, parseObject, PHP_PUBLIC, SIDE_DIR_RE,
+  TEST_DIRS, topmost, warn,
+} from "./detect-repo.js";
 import { MARKER_MAX_BYTES, MARKERS } from "./php-stored.js";
 
 /** @typedef {import("./detect-repo.js").Proposal} Proposal */
@@ -205,7 +208,8 @@ export function withWritable(r, found, built) {
   const served = [manifest.root, "public", "static"];
   const isNoted = (/** @type {Folder} */ { dir, name, files, source }) => files && !source && NOTED.includes(name.toLowerCase()) && (dir === name || served.includes(topOf(dir)));
   // A foreign marker file must stay out of the package, which only works for a whole top-level folder without others in it.
-  const isStuck = (/** @type {Folder} */ { dir, files, foreign, nested }) => !files && foreign && (nested || dir !== topOf(dir));
+  // In a workspace the whole folder of the app is in the package.
+  const isStuck = (/** @type {Folder} */ { dir, files, foreign, nested }) => !files && foreign && (nested || dir !== topOf(dir) || r.member !== null);
   const dirs = (/** @type {Folder[]} */ list) => list.map(({ dir }) => dir);
   const isLost = (/** @type {Folder} */ folder) => isCopied(folder) && (!folder.files || isNoted(folder)) && (!isPublic(folder.dir) || UPLOAD_RE.test(folder.dir));
   const copied = topmost(dirs(folders.filter(isLost)));
@@ -222,16 +226,18 @@ export function withWritable(r, found, built) {
 
   const told = framework === "laravel" || said("symfony-var") || said("django-sqlite");
   const databases = told ? [] : matching(r.paths, (p) => /\.(?:sqlite3?|db)$/i.test(p) && !/(?:^|\/)(?:\.|thumbs\.db$)/i.test(p) && !SIDE_DIR_RE.test(p));
+  // From where the standalone server of Next.js runs to the root of the package.
+  const up = "../".repeat(2 + (r.member ? 2 * r.member.folder.split("/").length : 0));
   const notes = [
     ...(noted.length > 0 ? [`Folder ${listed(noted)} berisi berkas dari repositori, jadi isinya hanya dapat dibaca di server. Jika aplikasi menulis ke sana, hapus berkas itu dari repositori, sisakan .gitkeep, lalu daftarkan foldernya sebagai folder bersama.`] : []),
     ...(copied.length > 0
       ? [
         standalone
-          ? `Folder ${listed(copied)} tidak dapat ditulis di server, karena Next.js berjalan dari .next/standalone. Daftarkan folder data sebagai folder bersama, arahkan aplikasi ke ../../data, lalu sajikan berkasnya lewat aplikasi.`
+          ? `Folder ${listed(copied)} tidak dapat ditulis di server, karena Next.js berjalan dari .next/standalone. Daftarkan folder data sebagai folder bersama, arahkan aplikasi ke ${up}data, lalu sajikan berkasnya lewat aplikasi.`
           : `Folder ${listed(copied)} hanya disalin saat build, sehingga berkas baru di sana tidak disajikan. Daftarkan folder data sebagai folder bersama, simpan berkasnya di sana, lalu sajikan lewat aplikasi.`,
       ]
       : []),
-    ...(databases.length > 0 ? [`Basis data ${listed(databases)} dari repositori tidak dapat ditulis di server. Simpan basis data di folder bersama, misalnya data${standalone ? " (dari aplikasi: ../../data)" : ""}, lalu sesuaikan lokasinya di pengaturan aplikasi.`] : []),
+    ...(databases.length > 0 ? [`Basis data ${listed(databases)} dari repositori tidak dapat ditulis di server. Simpan basis data di folder bersama, misalnya data${standalone ? ` (dari aplikasi: ${up}data)` : ""}, lalu sesuaikan lokasinya di pengaturan aplikasi.`] : []),
     ...(left.length > 0 ? [`Folder bersama paling banyak ${MAX_SHARED}, jadi ${listed(left)} belum diusulkan.`] : []),
   ];
   return {
@@ -243,5 +249,42 @@ export function withWritable(r, found, built) {
       ...(backup.length > 0 ? { backup } : {}),
     },
     warnings: [...found.warnings, ...(notes.length > 0 ? [warn("writable-folder", notes.join(" "))] : [])],
+  };
+}
+
+/**
+ * The same proposal for an app in a workspace, whose package holds the repository instead of the folder of the app.
+ * @param {Repo} r
+ * @param {Proposal} found
+ * @param {Record<string, any> | undefined} changes undefined = the build does not need the workspace, e.g. PHP
+ * @returns {Proposal}
+ */
+export function inWorkspace(r, found, changes) {
+  if (r.member === null) return found;
+  const { folder } = r.member;
+  if (changes === undefined) return { ...found, manifest: { directory: folder, ...found.manifest } };
+  const { shared = [], backup = [], ...manifest } = found.manifest;
+  const place = (/** @type {string} */ dir) => `${folder}/${dir}`;
+  const fits = (/** @type {string} */ dir) => place(dir).split("/").length <= 3 && place(dir).split("/").every((name) => SHARED_PART_RE.test(name));
+  const kept = shared.filter(fits);
+  const left = shared.filter((/** @type {string} */ dir) => !fits(dir));
+  const saved = backup.filter((/** @type {string} */ dir) => isWithin(dir, kept));
+  return {
+    ...found,
+    manifest: {
+      ...manifest,
+      ...changes,
+      ...(kept.length > 0 ? { shared: kept.map(place) } : {}),
+      ...(saved.length > 0 ? { backup: saved.map(place) } : {}),
+    },
+    warnings: [
+      ...found.warnings,
+      ...(manifest.type !== "static" && found.framework !== "next"
+        ? [warn("workspace-folder", `Aplikasi berjalan dari folder utama repositori, bukan dari ${folder}. Sesuaikan alamat berkas yang relatif di kode aplikasi, seperti ./data atau ./public.`)]
+        : []),
+      ...(left.length > 0
+        ? [warn("workspace-shared", `Folder ${listed(left.map(place))} tidak dapat menjadi folder bersama, karena letaknya terlalu dalam atau namanya memuat karakter khusus. Daftarkan folder data sebagai folder bersama, lalu simpan berkasnya di sana.`)]
+        : []),
+    ],
   };
 }

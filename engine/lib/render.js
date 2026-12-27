@@ -2,7 +2,7 @@
 // Config Caddy dan drop-in systemd dari manifest yang sudah divalidasi (lib/manifest.js).
 
 import path from "node:path";
-import { isService } from "./manifest.js";
+import { isService, pathsOf } from "./manifest.js";
 import { phpBinary } from "./runtime.js";
 
 /** @typedef {import("./manifest.js").Manifest} Manifest */
@@ -19,21 +19,85 @@ export function renderCaddySite(manifest, currentDir) {
   if (manifest.domains.length === 0) return null;
   const redirects = manifest.redirect_www ? manifest.domains.filter((d) => d.startsWith("www.")) : [];
   const primary = manifest.domains.filter((d) => !redirects.includes(d));
-  const lines = [HEADER(manifest.name).trimEnd(), `${primary.join(", ")} {`, "\tencode zstd gzip", "\theader -Server"];
+  const lines = [HEADER(manifest.name).trimEnd()];
+  // Only www. is left when the domain itself is shared with another app (sites.js).
+  if (primary.length > 0) lines.push(`${primary.join(", ")} {`, ...siteLines(manifest, currentDir), "}", "");
+  for (const www of redirects) lines.push(`${www} {`, `\tredir https://${www.slice(4)}{uri} permanent`, "}", "");
+  return lines.join("\n");
+}
 
-  if (isService(manifest)) {
-    // X-Real-IP = IP asli pengunjung versi Caddy ({client_ip}, lihat trusted_proxies di Caddyfile utama),
-    // selalu ditimpa sehingga tidak bisa dipalsukan pengunjung.
-    lines.push(`\treverse_proxy 127.0.0.1:${manifest.port} {`, "\t\theader_up X-Real-IP {client_ip}", "\t}");
-  } else {
-    lines.push(...renderStaticBody(manifest, currentDir));
+/** Everything between the braces. @param {Manifest} manifest @param {string} currentDir */
+function siteLines(manifest, currentDir) {
+  const lines = ["\tencode zstd gzip", "\theader -Server"];
+  if (isService(manifest)) lines.push(...proxyLines(manifest.port));
+  else {
+    const { matchers, route, errors } = renderStaticBody(manifest, currentDir);
+    lines.push(...matchers, ...route, ...errors);
   }
-  lines.push("}");
+  return lines;
+}
 
-  for (const www of redirects) {
-    lines.push("", `${www} {`, `\tredir https://${www.slice(4)}{uri} permanent`, "}");
+/**
+ * X-Real-IP = IP asli pengunjung versi Caddy ({client_ip}, lihat trusted_proxies di Caddyfile utama), selalu ditimpa
+ * sehingga tidak bisa dipalsukan pengunjung.
+ * @param {number} port
+ */
+const proxyLines = (port) => [`\treverse_proxy 127.0.0.1:${port} {`, "\t\theader_up X-Real-IP {client_ip}", "\t}"];
+
+/** Second line of a shared site: which domain it is for. */
+const DOMAIN_LINE = "# domain: ";
+const APPS_LINE = "# apps: ";
+
+/** @param {string} domain @param {Manifest[]} apps */
+const sharedHeader = (domain, apps) => [
+  "# Shiplite: dibuat otomatis dari deploy.json aplikasi di bawah ini. Jangan diedit manual.",
+  `${DOMAIN_LINE}${domain}`,
+  `${APPS_LINE}${apps.map((app) => app.name).join(" ")}`,
+];
+
+/** What a shared site is about, from its first lines; null = not one of ours. @param {string} text */
+export function readSharedSite(text) {
+  const [, domain, apps] = text.split("\n", 3);
+  if (!domain?.startsWith(DOMAIN_LINE) || !apps?.startsWith(APPS_LINE)) return null;
+  return { domain: domain.slice(DOMAIN_LINE.length), apps: apps.slice(APPS_LINE.length).split(" ") };
+}
+
+/**
+ * The site of a domain that several apps answer: each its own part, and one of them the rest. Parts never overlap
+ * (conflicts in manifest.js), so their order does not matter. The address is passed on unchanged.
+ * @param {string} domain
+ * @param {{ manifest: Manifest, currentDir: string }[]} members
+ * @returns {string}
+ */
+export function renderSharedSite(domain, members) {
+  const header = sharedHeader(domain, members.map(({ manifest }) => manifest));
+  const main = members.find(({ manifest }) => pathsOf(manifest).length === 0);
+  if (main?.manifest.redirect_www && domain.startsWith("www.")) {
+    return `${[...header, `${domain} {`, `\tredir https://${domain.slice(4)}{uri} permanent`, "}"].join("\n")}\n`;
   }
-  return `${lines.join("\n")}\n`;
+  /** @type {string[]} */
+  const matchers = [];
+  /** @type {string[]} */
+  const handles = [];
+  /** @type {string[]} */
+  let errors = [];
+  const indented = (/** @type {string[]} */ lines) => lines.map((line) => `\t${line}`);
+  for (const { manifest } of members) {
+    if (!isService(manifest) || pathsOf(manifest).length === 0) continue;
+    // "@app-" keeps the name apart from the matchers of a static site.
+    matchers.push(`\t@app-${manifest.name} path ${manifest.paths.flatMap((path) => [path, `${path}/*`]).join(" ")}`);
+    handles.push(`\thandle @app-${manifest.name} {`, ...indented(proxyLines(manifest.port)), "\t}");
+  }
+  if (main === undefined) handles.push("\thandle {", "\t\trespond 404", "\t}");
+  else if (isService(main.manifest)) handles.push("\thandle {", ...indented(proxyLines(main.manifest.port)), "\t}");
+  else {
+    const site = renderStaticBody(main.manifest, main.currentDir);
+    matchers.push(...site.matchers);
+    handles.push("\thandle {", ...indented(site.route), "\t}");
+    // Only for a 404 of the static site: an answer of an app is not an error of Caddy, whatever its status.
+    errors = site.errors;
+  }
+  return `${[...header, `${domain} {`, "\tencode zstd gzip", "\theader -Server", ...matchers, ...handles, ...errors, "}"].join("\n")}\n`;
 }
 
 /** Page of a frozen space. No braces or backticks: Caddy reads those. It says nothing about the reason or the owner. */
@@ -54,15 +118,25 @@ const FROZEN_PAGE = [
  */
 export function renderFrozenSite(manifest) {
   if (manifest.domains.length === 0) return null;
-  const lines = [
-    `${manifest.domains.join(", ")} {`,
+  return `${HEADER(manifest.name)}${frozenLines(manifest.domains).join("\n")}\n`;
+}
+
+/** The same for one domain that several apps answer. @param {string} domain @param {Manifest[]} apps */
+export const renderFrozenShared = (domain, apps) => `${[...sharedHeader(domain, apps), ...frozenLines([domain])].join("\n")}\n`;
+
+/** Whether a site answers with the page of a frozen space. @param {string} text */
+export const isFrozenSite = (text) => text.includes(FROZEN_PAGE);
+
+/** @param {string[]} domains */
+function frozenLines(domains) {
+  return [
+    `${domains.join(", ")} {`,
     "\theader -Server",
     '\theader Content-Type "text/html; charset=utf-8"',
     '\theader Cache-Control "no-store"',
     `\trespond \`${FROZEN_PAGE}\` 503`,
     "}",
   ];
-  return `${HEADER(manifest.name)}${lines.join("\n")}\n`;
 }
 
 /**
@@ -70,7 +144,7 @@ export function renderFrozenSite(manifest) {
  * tertulis (Caddy biasanya mengurutkan directive sendiri). Nilai sudah divalidasi manifest.js.
  * @param {import("./manifest.js").StaticManifest} m
  * @param {string} currentDir
- * @returns {string[]}
+ * @returns {{ matchers: string[], route: string[], errors: string[] }} errors: for the whole site, outside any `handle`
  */
 function renderStaticBody(m, currentDir) {
   const root = m.root === "." ? currentDir : `${currentDir}/${m.root}`;
@@ -117,14 +191,14 @@ function renderStaticBody(m, currentDir) {
   else if (m.clean_urls) route.push("\t\ttry_files {path} {path}.html {path}/index.html");
   route.push("\t\tfile_server");
 
-  const lines = [...matchers, "\troute {", ...route, "\t}"];
-
+  /** @type {string[]} */
+  const errors = [];
   if (m.not_found.length > 0) {
     // Satu matcher per awalan, saling lepas (awalan yang lebih panjang dikecualikan dari yang pendek).
-    lines.push("\thandle_errors {");
+    errors.push("\thandle_errors {");
     m.not_found.forEach((entry, i) => {
       const longer = m.not_found.slice(0, i).map((e) => `${e.prefix}*`);
-      lines.push(
+      errors.push(
         `\t\t@notfound${i} {`,
         "\t\t\texpression `{err.status_code} == 404`",
         `\t\t\tpath ${entry.prefix}*`,
@@ -139,9 +213,9 @@ function renderStaticBody(m, currentDir) {
         "\t\t}",
       );
     });
-    lines.push("\t}");
+    errors.push("\t}");
   }
-  return lines;
+  return { matchers, route: ["\troute {", ...route, "\t}"], errors };
 }
 
 /**

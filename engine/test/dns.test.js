@@ -18,7 +18,8 @@ import {
 import { CloudflareError } from "../lib/cloudflare.js";
 import { setDnsMode } from "../lib/dns-modes.js";
 import { DeployError } from "../lib/errors.js";
-import { createTestEnv, fakeCloudflare, fakeSystem, exampleZoneRecords } from "./helpers.js";
+import { appPaths } from "../lib/registry.js";
+import { createTestEnv, fakeCloudflare, fakeSystem, exampleZoneRecords, nodeManifest } from "./helpers.js";
 
 /** @typedef {import("../lib/cloudflare.js").DnsRecord} DnsRecord */
 
@@ -661,6 +662,81 @@ describe("ensureAppDns / pruneAppDns", () => {
     assert.equal(s.named("ai.example.com").length, 1);
     assert.equal(s.named("ml.example.com").length, 1);
     s.checkInvariants();
+  });
+
+  describe("a domain that several apps answer", () => {
+    const DOMAIN = "shop.example.com";
+    /** Two apps that are active on the domain. */
+    const deployed = () => {
+      for (const raw of [nodeManifest("shop-web", { domains: [DOMAIN] }), nodeManifest("shop-api", { domains: [DOMAIN], port: 4302, paths: ["/api"] })]) {
+        const app = appPaths(env.paths, /** @type {string} */ (raw.name));
+        fs.mkdirSync(app.current, { recursive: true });
+        fs.writeFileSync(path.join(app.current, "deploy.json"), JSON.stringify(raw));
+        fs.writeFileSync(app.registration, JSON.stringify({ name: raw.name }));
+      }
+    };
+    const owned = (/** @type {string} */ app, content = ORIGIN) => [ownOrigin(SERVER_IP), zr("c1", "CNAME", DOMAIN, content, `shiplite: app ${app}`)];
+
+    it("the record of one is right for the other, and repaired by it, but not taken from an app that is not there", async () => {
+      deployed();
+      const right = scene(owned("shop-web"));
+      assert.equal(await ensureAppDns(right.ctx, "shop-api", [DOMAIN]), true);
+      assert.deepEqual(right.cf.calls.filter((c) => WRITES.test(c)), []);
+      const wrong = scene(owned("shop-web", "other.example.test"));
+      assert.equal(await ensureAppDns(wrong.ctx, "shop-api", [DOMAIN]), true);
+      assert.deepEqual(wrong.named(DOMAIN).map(({ content, comment }) => [content, comment]), [[ORIGIN, "shiplite: app shop-web"]]);
+      await assert.rejects(ensureAppDns(scene(owned("elsewhere")).ctx, "shop-api", [DOMAIN]), /dipakai app "elsewhere"/);
+    });
+
+    /** Two apps of one pull request, both on their first deployment. */
+    const registered = () => {
+      for (const name of ["shop-web", "shop-api"]) {
+        const app = appPaths(env.paths, name);
+        fs.mkdirSync(app.dir, { recursive: true });
+        fs.writeFileSync(app.registration, JSON.stringify({ name }));
+      }
+    };
+
+    it("both deployed for the first time: the record that the first one made is right for the second", async () => {
+      registered();
+      const s = scene();
+      for (const name of ["shop-api", "shop-web"]) assert.equal(await ensureAppDns(s.ctx, name, [DOMAIN]), true);
+      assert.deepEqual(s.named(DOMAIN).map(({ content, comment }) => [content, comment]), [[ORIGIN, "shiplite: app shop-api"]]);
+      // It answers nothing yet, so a record that is no longer needed does not become its.
+      await pruneAppDns(s.ctx, "shop-api", []);
+      assert.deepEqual(s.named(DOMAIN), []);
+    });
+
+    it("both at the same moment: a record that the other one made first is no failure", async () => {
+      registered();
+      const s = scene();
+      const cloudflare = (/** @type {string} */ token) => {
+        const client = s.cf.factory(token);
+        return {
+          ...client,
+          async createRecord(/** @type {string} */ zoneId, /** @type {import("../lib/cloudflare.js").NewRecord} */ record) {
+            await client.createRecord(zoneId, { ...record, comment: record.type === "A" ? record.comment : "shiplite: app shop-api" });
+            throw new CloudflareError("Cloudflare menolak POST (400): An identical record already exists.", 400);
+          },
+        };
+      };
+      assert.equal(await ensureAppDns({ ...s.ctx, cloudflare }, "shop-web", [DOMAIN]), true, s.fake.logs.join("\n"));
+      assert.deepEqual([s.named(ORIGIN).length, s.named(DOMAIN).length], [1, 1]);
+      s.checkInvariants();
+      const refusing = (/** @type {string} */ token) => ({ ...s.cf.factory(token), createRecord: () => Promise.reject(new CloudflareError("Cloudflare menolak POST (403)", 403)) });
+      assert.equal(await ensureAppDns({ ...s.ctx, cloudflare: refusing }, "shop-web", ["new.example.com"]), false);
+    });
+
+    it("the owner leaves the domain or is removed: the other app gets the record", async () => {
+      deployed();
+      for (const [keep, before] of /** @type {[string[] | null, string[]][]} */ ([[["new.example.com"], [DOMAIN]], [null, []]])) {
+        const s = scene(owned("shop-web"));
+        assert.equal(await pruneAppDns(s.ctx, "shop-web", keep, before), true);
+        assert.deepEqual(s.named(DOMAIN).map(({ content, comment }) => [content, comment]), [[ORIGIN, "shiplite: app shop-api"]]);
+        assert.ok(s.fake.logs.some((l) => l.includes(`${DOMAIN}: dipertahankan untuk shop-api`)), s.fake.logs.join("\n"));
+        s.checkInvariants();
+      }
+    });
   });
 
   it("prune di server yang bukan origin aktif: tidak ada yang dihapus, ada peringatan", async () => {

@@ -459,7 +459,7 @@ describe("spaces", () => {
     writeAppOrigin(env.paths, "words", { repo: { id: 7, fullName: "contoh/words" } });
     writeAppOrigin(env.paths, "toko", { repo: { id: 8, fullName: "contoh/toko" } });
     const { response } = await call({ op: "github-repos", spaces: [budi] }, undefined, extra);
-    assert.deepEqual(response.data.map((/** @type {any} */ repo) => [repo.id, repo.app]).sort(), [[7, null], [8, "toko"], [9, null]]);
+    assert.deepEqual(response.data.map((/** @type {any} */ repo) => [repo.id, repo.apps]).sort(), [[7, []], [8, ["toko"]], [9, []]]);
     assert.equal((await call({ op: "github-status", spaces: ["main"] }, undefined, extra)).response.data.state, "none");
   });
 

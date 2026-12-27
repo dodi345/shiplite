@@ -4,7 +4,7 @@ import type { Inspection } from "../../api";
 import { sentence } from "../../format";
 import { githubBlocked } from "../../lib/github-problem";
 import { blockedBy } from "../../lib/inspection";
-import { fileProblem } from "../../lib/manifest";
+import { fileProblem, repoFiles } from "../../lib/manifest";
 import { Card, Notice } from "../../ui/controls";
 import { useOnReturn } from "../app/use-return";
 import { MANUAL_PATH } from "./draft";
@@ -78,13 +78,14 @@ export function Inspected({
   const blocked = blockedBy(inspection);
   if (blocked === null) return children(inspection);
   const { fullName } = inspection.repo;
+  const { name = "", separate } = inspection.place ?? {};
   return (
     <>
       <Card
         title={
           blocked === "empty"
             ? `${fullName} masih kosong`
-            : `deploy.json di ${fullName} perlu diperbaiki`
+            : `${repoFiles(name, separate).manifest} di ${fullName} perlu diperbaiki`
         }
         footer={
           <>

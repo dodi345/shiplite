@@ -10,11 +10,21 @@ import { Hints } from "./Hints";
 
 /** Isian lanjutan sebagai teks, persis seperti yang diketik. */
 export type Inputs = Record<
-  "version" | "build" | "package" | "start" | "port" | "health" | "memory" | "shared" | "release",
+  | "version"
+  | "build"
+  | "package"
+  | "start"
+  | "port"
+  | "health"
+  | "memory"
+  | "shared"
+  | "release"
+  | "directory"
+  | "paths",
   string
 > &
-  Pick<AppForm, "backup">;
-export type TextKey = Exclude<keyof Inputs, "backup">;
+  Pick<AppForm, "backup" | "buildEnv">;
+export type TextKey = Exclude<keyof Inputs, "backup" | "buildEnv">;
 
 export const toInputs = (form: Omit<AppForm, "name" | "domain">): Inputs => ({
   version: form.version,
@@ -26,6 +36,9 @@ export const toInputs = (form: Omit<AppForm, "name" | "domain">): Inputs => ({
   memory: form.memory,
   shared: form.shared.join(" "),
   release: form.release,
+  directory: form.directory,
+  paths: form.paths.join(" "),
+  buildEnv: form.buildEnv,
   backup: form.backup,
 });
 export const words = (text: string) => text.split(/[\s,]+/).filter(Boolean);
@@ -76,10 +89,11 @@ export type SettingsProps = {
 
 /** Settings that apply to this language, in the order of the page. */
 export function settingsFor(type: AppType, language: Language): TextKey[] {
-  if (type === "static") return ["version", "build", "package", "start"];
+  if (type === "static") return ["version", "build", "package", "start", "directory"];
   return [
     ...(language === "other" ? [] : (["version"] as const)),
     ...(["build", "package", "start", "health", "release", "memory", "port", "shared"] as const),
+    ...(["directory", "paths"] as const),
   ];
 }
 
@@ -153,6 +167,16 @@ export function Setting({ field, ...props }: SettingsProps & { field: TextKey })
       return input(
         "Perintah sebelum versi baru aktif",
         `Opsional, dijalankan sekali pada setiap deployment, misalnya ${RELEASE[type]}. Jika gagal, deployment dibatalkan.`,
+      );
+    case "directory":
+      return input(
+        "Folder aplikasi di repositori",
+        "Build berjalan dan berkas diambil dari folder ini. Kosongkan jika dari folder utama.",
+      );
+    case "paths":
+      return input(
+        "Bagian domain untuk aplikasi ini",
+        "Untuk domain yang dipakai bersama aplikasi lain, misalnya /api. Kosongkan jika aplikasi ini menjawab seluruh domain.",
       );
     case "memory":
       return input("Batas RAM", "Misalnya 256M atau 1G.");

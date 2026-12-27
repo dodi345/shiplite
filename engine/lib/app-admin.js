@@ -5,19 +5,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { releaseApp } from "./databases.js";
-import { APP_LOCK_WAIT_MS, validateCaddy, withAppLock } from "./deploy.js";
+import { APP_LOCK_WAIT_MS, withAppLock } from "./deploy.js";
 import { pruneAppDns } from "./dns.js";
 import { listeningPorts } from "./doctor.js";
 import { DeployError } from "./errors.js";
 import { authorizedKeyLine, generateAppKey, hostKeyValue, updateAuthorizedKeys, withKeysLock, withoutAppKey } from "./keys.js";
 import { isService, ManifestError, NAME_RE, parseManifest, suffixProblems } from "./manifest.js";
 import { detectIp, PANEL_NAME, readPanelState } from "./panel.js";
-import { appPaths, appsByRepo, createAppAccount, isRegistered, listAppNames, originProblem, readActiveManifest, reservedPort, unmaskUserManager } from "./registry.js";
+import { appPaths, appsByRepo, createAppAccount, isRegistered, listAppNames, originProblem, passOnSetup, readActiveManifest, readAppOrigin, readSetupRecord, reservedPort, unmaskUserManager } from "./registry.js";
 import { runtimeOf } from "./runtime.js";
 import { installedFull } from "./runtime-install.js";
+import { syncSites } from "./sites.js";
 import { manifestConflicts } from "./space-domains.js";
 import { checkDiskQuota, remeasureDisk } from "./space-units.js";
-import { appsHere, inSpace, keepSpace, leftoverSpace, MAIN_SPACE, ownerOf, requireActive, requireSpace, spaceOf } from "./spaces.js";
+import { appsHere, connectionSpace, inSpace, keepSpace, leftoverSpace, MAIN_SPACE, ownerOf, requireActive, requireSpace, spaceOf } from "./spaces.js";
 import { must } from "./system.js";
 import { installedWorkers, workerUnit } from "./workers.js";
 
@@ -30,15 +31,25 @@ import { installedWorkers, workerUnit } from "./workers.js";
 const CALLER_WORKFLOW = new URL("../templates/caller-workflow.yml", import.meta.url);
 
 /**
- * Isi .github/workflows/deploy.yml untuk repositori yang branch utamanya `branch`. Nama branch ditulis sebagai teks YAML
- * berkutip tunggal, dan karakter pola filter GitHub di dalamnya di-escape supaya dicocokkan apa adanya.
+ * Teks untuk filter GitHub (`branches`, `paths`), di antara kutip tunggal YAML. Karakter pola di dalamnya di-escape supaya
+ * dicocokkan apa adanya.
+ * @param {string} text
+ * @param {string} what sebutan di pesan galat, mis. "nama branch"
+ * @returns {string} tanpa kutip di luarnya
+ */
+export function filterText(text, what) {
+  // "${{" dibaca GitHub sebagai ekspresi di mana pun dalam workflow, juga di dalam kutipan.
+  if (text === "" || text.includes("${{") || /[\p{Cc}\u2028\u2029]/u.test(text)) throw new DeployError(`${what} tidak valid`);
+  return text.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''");
+}
+
+/**
+ * Isi .github/workflows/deploy.yml untuk repositori yang branch utamanya `branch`.
  * @param {string} branch
  * @returns {string}
  */
 export function callerWorkflow(branch) {
-  // "${{" dibaca GitHub sebagai ekspresi di mana pun dalam workflow, juga di dalam kutipan.
-  if (branch === "" || branch.includes("${{") || /[\p{Cc}\u2028\u2029]/u.test(branch)) throw new DeployError("nama branch tidak valid");
-  const quoted = branch.replace(/[*?+[!\\]/g, "\\$&").replaceAll("'", "''");
+  const quoted = filterText(branch, "nama branch");
   // Komentar di awal templat hanya untuk yang menyalinnya dari repo Shiplite.
   const template = fs.readFileSync(CALLER_WORKFLOW, "utf8").replace(/^(?:#.*\n)+/, "");
   return template.replace("{branch}", () => quoted);
@@ -98,15 +109,18 @@ export function suggestPort(ctx) {
 }
 
 /**
- * One repository serves one app; the caller holds the authorized_keys lock when it is going to write the result.
+ * A repository serves the apps of one space, and only one of them can use deploy.json; the others have files of their own
+ * (separate). The caller holds the authorized_keys lock when it is going to write the result.
  * @param {PlatformPaths} paths
  * @param {string} name
  * @param {import("./registry.js").AppRepo} repo
  * @param {{ terminal?: boolean }} [opts] terminal: name the other app also when it is in another space than `paths`
  */
 export function checkRepoFree(paths, name, repo, { terminal = false } = {}) {
-  const owner = appsByRepo(paths).get(repo.id);
-  if (owner === undefined || owner === name) return;
+  const space = isRegistered(paths, name) ? ownerOf(paths, name) : connectionSpace(paths);
+  const others = (appsByRepo(paths).get(repo.id) ?? []).filter((app) => app !== name);
+  const owner = others.find((app) => ownerOf(paths, app) !== space) ?? (repo.separate ? undefined : others.find((app) => !readAppOrigin(paths, app).repo?.separate));
+  if (owner === undefined) return;
   const named = terminal || appsHere(paths).includes(owner);
   throw new DeployError(`repositori ${repo.fullName} sudah dipakai ${named ? `aplikasi "${owner}"` : "di server ini"}`);
 }
@@ -306,10 +320,10 @@ async function removeUnlocked(ctx, name, opts) {
   if (name === PANEL_NAME) leaveAdminGroup(sys, app.user);
   fs.rmSync(app.dropInDir, { recursive: true, force: true });
   must(sys.run, "systemctl", ["daemon-reload"]);
-  fs.rmSync(app.site, { force: true });
-  validateCaddy({ paths, sys }, app.site);
-  must(sys.run, "systemctl", ["reload", "caddy"]);
+  await syncSites(ctx, name, "removed");
   const aside = asideDir(paths, name);
+  const { repo } = readAppOrigin(paths, name);
+  const setup = repo === null ? null : readSetupRecord(paths, name, repo.id);
   // Masih di dalam kunci authorized_keys: pendaftaran atau ganti key untuk nama ini menunggu sampai selesai.
   await updateAuthorizedKeys(ctx, (text) => withoutAppKey(text, name), {
     written: () => {
@@ -326,6 +340,7 @@ async function removeUnlocked(ctx, name, opts) {
         }
         sys.run("userdel", [app.user]);
       }
+      if (repo !== null && setup !== null) passOnSetup(paths, repo, setup);
     },
   });
   // Menghapus data bisa lama, jadi dikerjakan sesudah kunci authorized_keys lepas.

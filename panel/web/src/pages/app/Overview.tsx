@@ -4,6 +4,8 @@ import type { AppDetail, AppMetrics, RangeKey } from "../../api";
 import { LineChart, niceMax, RangePicker, useRemote } from "../../chart";
 import { ago, bytes, isService, langLabel, limitBytes, sentence, uptimeText } from "../../format";
 import { openFailure, runningBuild } from "../../lib/deployments";
+import { partnersOf } from "../../lib/repo-apps";
+import { useOverview } from "../../overview";
 import { useSession } from "../../session";
 import { Card, Empty, Notice, Pill } from "../../ui/controls";
 import { Explanation } from "../../ui/explanation";
@@ -153,7 +155,18 @@ export function OverviewTab({
   );
 }
 
+/** A domain, or the parts of it that this app answers. */
+const SiteLinks = ({ domain, paths }: { domain: string; paths: string[] }) =>
+  (paths.length > 0 ? paths : [""]).map((path) => (
+    <a key={path} href={`https://${domain}${path}`} target="_blank" rel="noreferrer">
+      {domain}
+      {path}
+      <span className="sr-only"> (tab baru)</span>
+    </a>
+  ));
+
 function Facts({ app }: { app: AppDetail }) {
+  const partners = partnersOf(app, useOverview().data?.apps ?? []);
   const { healthCheck: health, unit, lastCheck: check } = app;
   const since = Date.parse(unit?.since ?? "");
   const backup = backupResult([app]);
@@ -171,13 +184,22 @@ function Facts({ app }: { app: AppDetail }) {
           <dd className="app-lines">
             {app.domains.length === 0 && "Belum ada"}
             {app.domains.map((domain) => (
-              <a key={domain} href={`https://${domain}`} target="_blank" rel="noreferrer">
-                {domain}
-                <span className="sr-only"> (tab baru)</span>
-              </a>
+              <SiteLinks key={domain} domain={domain} paths={app.paths ?? []} />
             ))}
           </dd>
         </div>
+        {partners.length > 0 && (
+          <div>
+            <dt>Satu repositori dengan</dt>
+            <dd className="app-lines">
+              {partners.map(({ name }) => (
+                <Link key={name} to={`/apps/${name}`}>
+                  {name}
+                </Link>
+              ))}
+            </dd>
+          </div>
+        )}
         {app.workers.length > 0 && (
           <div>
             <dt>Worker</dt>

@@ -38,7 +38,7 @@ const FRAMEWORKS = /** @type {const} */ ([
 
 /** @typedef {(typeof LANGUAGES)[number]} Language */
 /** @typedef {(typeof FRAMEWORKS)[number]} Framework */
-/** @typedef {{ id: number, fullName: string }} AppRepo */
+/** @typedef {{ id: number, fullName: string, separate?: boolean }} AppRepo separate: the app has its own files beside those of other apps (repo-files.js) */
 /** @typedef {{ language: Language | null, framework: Framework | null, repo: AppRepo | null }} AppOrigin */
 
 /**
@@ -372,9 +372,9 @@ const oneOf = (list, value) => list.find((item) => item === value) ?? null;
 
 /** @param {any} value @returns {AppRepo | null} */
 function appRepo(value) {
-  const { id, fullName } = value ?? {};
+  const { id, fullName, separate } = value ?? {};
   if (!Number.isSafeInteger(id) || id <= 0) return null;
-  return typeof fullName === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(fullName) ? { id, fullName } : null;
+  return typeof fullName === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(fullName) ? { id, fullName, ...(separate === true ? { separate } : {}) } : null;
 }
 
 /**
@@ -488,7 +488,28 @@ export function hasAgentAccess(sys, user) {
  * @param {{ from: string, to: string, unlink: boolean }} move unlink: forget the repository
  */
 export function writeMove(paths, name, { from, to, unlink }) {
-  updateRegistration(paths, name, { space: to, moving_from: from, ...(unlink ? { repo: null } : {}) });
+  updateRegistration(paths, name, { space: to, moving_from: from, shared_domains: undefined, ...(unlink ? { repo: null } : {}) });
+}
+
+/**
+ * Domains of other apps that root let this app answer a part of (`domain-share`). Apps of one repository need no permission.
+ * @param {PlatformPaths} paths
+ * @param {string} name
+ * @returns {string[]}
+ */
+export function sharedDomains(paths, name) {
+  try {
+    const { shared_domains: domains } = JSON.parse(fs.readFileSync(appPaths(paths, name).registration, "utf8"));
+    return Array.isArray(domains) ? domains.filter((domain) => typeof domain === "string") : [];
+  } catch {
+    return []; // not registered, or broken
+  }
+}
+
+/** @param {PlatformPaths} paths @param {string} name @param {string} domain already checked @param {boolean} allowed */
+export function writeSharedDomain(paths, name, domain, allowed) {
+  const others = sharedDomains(paths, name).filter((other) => other !== domain);
+  updateRegistration(paths, name, { shared_domains: allowed ? [...others, domain] : others });
 }
 
 /** @param {PlatformPaths} paths @param {string} name */
@@ -504,13 +525,13 @@ export function movingFrom(paths, name) {
   }
 }
 
-/** Apps by repository id. @param {PlatformPaths} paths @returns {Map<number, string>} */
+/** Apps by repository id, in the order of listAppNames. @param {PlatformPaths} paths @returns {Map<number, string[]>} */
 export function appsByRepo(paths) {
-  /** @type {Map<number, string>} */
+  /** @type {Map<number, string[]>} */
   const apps = new Map();
   for (const name of listAppNames(paths)) {
     const { repo } = readAppOrigin(paths, name);
-    if (repo !== null) apps.set(repo.id, name);
+    if (repo !== null) apps.set(repo.id, [...(apps.get(repo.id) ?? []), name]);
   }
   return apps;
 }
@@ -547,3 +568,30 @@ export function readSetupRecord(paths, name, repo) {
 
 /** @param {PlatformPaths} paths @param {string} name @param {SetupRecord} record */
 export const writeSetupRecord = (paths, name, record) => updateRegistration(paths, name, { github_setup: record });
+
+/**
+ * What the setups of a repository know together: apps that share it also share its setup branch and most secrets.
+ * @param {PlatformPaths} paths
+ * @param {string} name counts too when it is not bound yet
+ * @param {number} repo
+ * @returns {Pick<SetupRecord, "commits" | "stored">}
+ */
+export function sharedSetup(paths, name, repo) {
+  const records = [...new Set([name, ...(appsByRepo(paths).get(repo) ?? [])])].map((app) => readSetupRecord(paths, app, repo));
+  return { commits: [...new Set(records.flatMap(({ commits }) => commits))], stored: [...new Set(records.flatMap(({ stored }) => stored))] };
+}
+
+/**
+ * An app that leaves a repository tells one that stays what it did there: otherwise that looks like the work of others.
+ * @param {PlatformPaths} paths
+ * @param {AppRepo} repo
+ * @param {SetupRecord} record of the app that left
+ */
+export function passOnSetup(paths, repo, record) {
+  const [heir] = appsByRepo(paths).get(repo.id) ?? [];
+  if (heir === undefined) return;
+  const now = readSetupRecord(paths, heir, repo.id);
+  // Its own key went with it.
+  const stored = record.stored.filter((secret) => !secret.startsWith("DEPLOY_SSH_KEY"));
+  writeSetupRecord(paths, heir, { ...now, commits: [...new Set([...now.commits, ...record.commits])], stored: [...new Set([...now.stored, ...stored])] });
+}

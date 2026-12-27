@@ -1,0 +1,25 @@
+# Satu aplikasi dari repositori yang berisi beberapa aplikasi. Salin ke .github/workflows/deploy-{name}.yml, satu berkas
+# untuk setiap aplikasi, dengan berkas deployment di .shiplite/{name}.json.
+# Ganti {branch} dengan branch utama repo, {folder} dengan folder aplikasinya, {name} dengan nama aplikasi, dan {NAME}
+# dengan nama itu dalam huruf besar dengan "_" sebagai pengganti "-", mis. toko-web menjadi TOKO_WEB.
+# Tanpa blok `paths`, setiap push ke branch utama men-deploy aplikasi ini.
+name: Deploy {name}
+
+on:
+  push:
+    branches: ['{branch}']
+    paths:
+      - '{folder}/**'
+      - '.shiplite/{name}.json'
+      - '.github/workflows/deploy-{name}.yml'
+
+jobs:
+  deploy:
+    uses: dodi345/shiplite/.github/workflows/deploy.yml@v0
+    with:
+      app: '{name}'
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY_{NAME} }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}

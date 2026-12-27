@@ -1,6 +1,13 @@
 import type { Deployment, Inspection, RepoRef } from "../../api";
 import type { DomainDns } from "../../lib/dns-words";
-import { type AppForm, defaultsFor, domainsOf, isLanguage, sameAsFile } from "../../lib/manifest";
+import {
+  type AppForm,
+  defaultsFor,
+  domainsOf,
+  FOLDER,
+  isLanguage,
+  sameAsFile,
+} from "../../lib/manifest";
 import type { SentSetup } from "../../lib/repo-setup";
 
 // Aplikasi yang sudah terdaftar tetapi belum pernah di-deploy: server belum menyimpan deploy.json-nya, jadi isiannya
@@ -25,12 +32,15 @@ export const setupPath = (app: string, step?: Step) =>
 export const MANUAL_PATH = "/apps/new?manual=1";
 export const repoPath = (id: number) => `/apps/new?repo=${id}`;
 
+/** `folder` = the one of the app in the repository ("" = the root). The server does not know it. */
+export type ChosenRepo = RepoRef & { folder?: string };
+
 export type Draft = {
   form: AppForm | null;
   /** DNS modes stored on the server for the domains in `form`. A domain left out is not known in this browser. */
   dns: DomainDns[];
   /** The repository chosen for this app; null = connected by hand. */
-  repo: RepoRef | null;
+  repo: ChosenRepo | null;
   /** The setup last started from this browser; null = none, or not certain. */
   sent: SentSetup | null;
   /** Since when a merged pull request (`of`) waits for its build, in ms. */
@@ -66,6 +76,9 @@ export function sameOwner(): (act: () => void) => void {
     }
   };
 }
+/** Names the owner of now in keys of other things that are remembered while an app is added. */
+export const draftScope = (): string =>
+  owner?.shared ? `${owner.space ?? ""}:${encodeURIComponent(owner.username)}` : "";
 /** The key of 0.5, still used by a server with one space. */
 const oldKey = (app: string) => `panel-new-app:${app}`;
 /** On a shared server another space or account can have an app of the same name. */
@@ -88,22 +101,29 @@ function formOf(value: unknown, app: string): AppForm | null {
   if (!isLanguage(language)) return null;
   const usual = defaultsFor(language);
   if (value.type !== usual.type) return null;
-  const form = { base: null, locked: false, ...value, language } as AppForm;
+  // Drafts from before 0.9 know no folder.
+  const form = { ...FOLDER, base: null, locked: false, ...value, language } as unknown as AppForm;
   if (form.base !== null && !isRecord(form.base)) return null;
   const texts = (list: unknown) => Array.isArray(list) && list.every((v) => typeof v === "string");
   const sound = Object.entries({ ...usual, domain: "" }).every(([key, example]) => {
     const mine = form[key as keyof AppForm];
     if (key === "base") return true;
+    if (key === "buildEnv") return isRecord(mine);
     if (key === "port") return mine === null || Number.isInteger(mine);
     return Array.isArray(example) ? texts(mine) : typeof mine === typeof example;
   });
   return sound ? form : null;
 }
 
-function repoOf(value: unknown): RepoRef | null {
+function repoOf(value: unknown): ChosenRepo | null {
   if (!isRecord(value) || !Number.isInteger(value.id) || typeof value.fullName !== "string")
     return null;
-  return { id: Number(value.id), fullName: value.fullName };
+  return {
+    id: Number(value.id),
+    fullName: value.fullName,
+    ...(value.separate === true && { separate: true }),
+    ...(typeof value.folder === "string" && { folder: value.folder }),
+  };
 }
 
 /** Only for the domains in the form: other modes would describe another app. Once there was one, without a list. */
@@ -197,7 +217,7 @@ export function endDraft(app: string, inspection: Inspection | null): void {
 export function startDraft(
   form: AppForm,
   dns: DomainDns[] = [],
-  repo: RepoRef | null = null,
+  repo: ChosenRepo | null = null,
 ): () => void {
   const mine = sameOwner();
   const old = readDraft(form.name);
@@ -228,8 +248,9 @@ const update = (app: string, change: Partial<Draft>) =>
   write(app, { ...(readDraft(app) ?? EMPTY), ...change });
 
 /** Isian yang diubah setelah aplikasi terdaftar. */
-export const saveForm = (form: AppForm, dns: DomainDns[] = [], repo: RepoRef | null = null) =>
+export const saveForm = (form: AppForm, dns: DomainDns[] = [], repo: ChosenRepo | null = null) =>
   update(form.name, { form, dns, repo, step: repo ? "database" : 2 });
+export const saveRepo = (app: string, repo: ChosenRepo) => update(app, { repo });
 export const saveStep = (app: string, step: SavedStep) => update(app, { step });
 
 export const saveSent = (app: string, sent: SentSetup | null) => update(app, { sent });

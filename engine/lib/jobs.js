@@ -80,6 +80,8 @@ const EXEC_LOG_MS = 24 * 3_600_000;
 const START_GRACE_MS = 10_000;
 const EXEC_LIMIT_SEC = 600;
 const MAX_COMMAND = 2000;
+/** Folders and files that start a deployment of one app in a repository with several. */
+const MAX_WATCH = 50;
 const MAX_ERROR = 2000;
 const TIMED_OUT = "melewati batas waktu";
 const TERMINATED = "dihentikan sebelum selesai (server dimatikan atau layanannya dihentikan)";
@@ -452,7 +454,12 @@ const KINDS = {
     noPanel: true,
     limitSec: 300,
     github: true,
-    args: (args) => fields(args, { repo: "number", manifest: "object" }),
+    args: (args) => {
+      const { separate, watch, ...rest } = args ?? {};
+      if (separate !== undefined && typeof separate !== "boolean") throw new DeployError("args.separate harus true atau false");
+      if (watch !== undefined && !(Array.isArray(watch) && watch.length <= MAX_WATCH && watch.every((item) => typeof item === "string" && item.length <= 300))) throw new DeployError("args.watch tidak valid");
+      return { ...fields(rest, { repo: "number", manifest: "object" }), ...(separate === undefined ? {} : { separate }), ...(watch === undefined ? {} : { watch }) };
+    },
     // Its commands only query the system or create a key, so their output stays out of the log.
     run: ({ ctx, sys, app, job }) =>
       setupRepo({ ctx: { ...ctx, sys: { ...ctx.sys, run: sys.run } }, opened: (repo) => auditRepo(sys, job, repo) }, app, job.args),
@@ -576,7 +583,7 @@ async function runRemove({ ctx, sys, app, job }) {
   if (!removeSecrets || repo === null) return;
   // The app is gone and its key revoked, so secrets left behind are useless.
   try {
-    const { deleted, kept } = await removeRepoSecrets(ctx, repo, stored, (found, names) => auditRepo(sys, job, found, `menghapus secret ${names.join(", ")} di `));
+    const { deleted, kept } = await removeRepoSecrets(ctx, app, repo, stored, (found, names) => auditRepo(sys, job, found, `menghapus secret ${names.join(", ")} di `));
     ctx.sys.log(deleted.length > 0 ? `✓ Secret ${deleted.join(", ")} di ${repo.fullName} dihapus` : `Tidak ada secret DEPLOY_* yang dihapus di ${repo.fullName}.`);
     if (kept.length > 0) ctx.sys.log(`! Secret ${kept.join(", ")} di ${repo.fullName} dibiarkan, karena tidak diisi oleh Shiplite atau kini dipakai aplikasi lain`);
   } catch (error) {

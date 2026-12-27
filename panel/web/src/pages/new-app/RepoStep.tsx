@@ -205,7 +205,7 @@ function Repositories({ app }: { app: GithubStatus["app"] }) {
   );
 }
 
-function Row({ repo: { id, fullName, private: isPrivate, pushedAt, app } }: { repo: Repo }) {
+function Row({ repo: { id, fullName, private: isPrivate, pushedAt, apps } }: { repo: Repo }) {
   const [owner, name] = fullName.split("/");
   const title = (
     <>
@@ -217,11 +217,7 @@ function Row({ repo: { id, fullName, private: isPrivate, pushedAt, app } }: { re
     <li>
       <div>
         <div className="connection-name">
-          {app === null ? (
-            <RowLink to={repoPath(id)}>{title}</RowLink>
-          ) : (
-            <span className="n">{title}</span>
-          )}
+          <RowLink to={repoPath(id)}>{title}</RowLink>
           {isPrivate && <Pill status="off">Privat</Pill>}
         </div>
         <span className="dim sm-t">
@@ -229,14 +225,20 @@ function Row({ repo: { id, fullName, private: isPrivate, pushedAt, app } }: { re
         </span>
       </div>
       {/* Only shows that the row can be chosen: the link in the name covers the whole row. */}
-      {app === null && (
+      {apps.length === 0 && (
         <span className="btn sm" aria-hidden="true">
           Pilih
         </span>
       )}
-      {app !== null && (
+      {apps.length > 0 && (
         <span className="sm-t">
-          Dipakai <Link to={`/apps/${app}`}>{app}</Link>
+          Dipakai{" "}
+          {apps.map((app, i) => (
+            <span key={app}>
+              {i > 0 && ", "}
+              <Link to={`/apps/${app}`}>{app}</Link>
+            </span>
+          ))}
         </span>
       )}
     </li>

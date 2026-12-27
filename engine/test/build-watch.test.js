@@ -9,6 +9,7 @@ import { watchBuild, watchBuilds } from "../lib/build-watch.js";
 import { openFailure, readFailures, recordFailure, updateFailures } from "../lib/failures.js";
 import { finishGithub, startGithub } from "../lib/github-admin.js";
 import { appPaths, createAppAccount, readState, writeAppOrigin, writeMove, writeState } from "../lib/registry.js";
+import { appWorkflow } from "../lib/repo-files.js";
 import { createSpace, inSpace, updateSpace } from "../lib/spaces.js";
 import { answer, fakeGithub, fakeInstallation, fakeRepo, SIGNATURE } from "./fixtures/github.js";
 import { createTestEnv, fakeSystem, holdLock } from "./helpers.js";
@@ -126,6 +127,23 @@ function addHistory(minutes, result, name = "toko", sha = "a".repeat(40)) {
 }
 
 describe("the last build", () => {
+  it("apps that share a repository: each has the builds of its own workflow", async () => {
+    await connect();
+    const repo = { id: 7, fullName: "contoh/shop", separate: true };
+    allow(7, "shop");
+    for (const name of ["shop-web", "shop-api"]) {
+      createAppAccount(ctx, name);
+      writeAppOrigin(env.paths, name, { repo });
+    }
+    const workflowOf = (/** @type {string} */ name) => `.github/workflows/deploy-${name}.yml`;
+    github.contents(7).push(Object.fromEntries(["shop-web", "shop-api"].map((name) => [workflowOf(name), appWorkflow("main", name, ["src"])])));
+    const good = addRun(1, { path: workflowOf("shop-web") });
+    const bad = addFailed(2, { path: workflowOf("shop-api") });
+    assert.deepEqual(await look(), FINE);
+    assert.deepEqual([stored("shop-web").build?.id, stored("shop-web").entries.length], [good.id, 0]);
+    assert.deepEqual([stored("shop-api").build?.id, stored("shop-api").entries.map(({ run }) => run?.id)], [bad.id, [bad.id]]);
+  });
+
   it("two requests per space and one per app; the workflow is only read for a run that is new", async () => {
     await connect();
     for (const [name, repo] of /** @type {[string, number][]} */ ([["toko", 7], ["blog", 8], ["kantor", 9]])) {

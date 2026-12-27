@@ -64,7 +64,14 @@ function inspect(repo: Record<string, string>, fullName = "contoh/Toko_Online"):
   const files: Record<string, string> = {};
   for (const path of filesToRead(tree)) if (repo[path] !== undefined) files[path] = repo[path];
   const found = detect({ tree, files, catalog: CATALOG });
-  return { ...found, repo: { id: 7, fullName }, branch: "main", commit: "a".repeat(40) };
+  const several = { apps: [], more: [], servedBy: null, files: [] };
+  return {
+    ...found,
+    ...several,
+    repo: { id: 7, fullName },
+    branch: "main",
+    commit: "a".repeat(40),
+  };
 }
 
 const npm = (extra: object) => json({ scripts: { build: "x build" }, ...extra });
@@ -443,7 +450,8 @@ describe("setup job", () => {
         source,
       )?.[1];
     const text = `${reason}`
-      .replace(/\$\{linkCommand\(app, repo\)\}/, () => `${command}`)
+      .replace(/\$\{linkCommand\(app, repo, separate\)\}/, () => `${command}`)
+      .replace(/\$\{separate \? " --separate" : ""\}/, "")
       .replace(/\$\{theirs\.join\(", "\)\}/, "DEPLOY_HOST, DEPLOY_SSH_KEY")
       .replaceAll(/\$\{repo\.fullName\}/g, "contoh/toko")
       .replaceAll(/\$\{app\}/g, "toko")
@@ -453,6 +461,11 @@ describe("setup job", () => {
       secrets: "DEPLOY_HOST, DEPLOY_SSH_KEY",
       command: "sudo shiplite github-link toko contoh/toko",
     });
+    // The app has files of its own beside other apps: without the word, the command would link it wrongly.
+    expect(command).toMatch(/\$\{separate \? " --separate" : ""\}\\n/);
+    expect(secretsRefusal(text.replace("contoh/toko\n", "contoh/toko --separate\n"))?.command).toBe(
+      "sudo shiplite github-link toko contoh/toko --separate",
+    );
     expect(secretsRefusal("GitHub tidak menjawab")).toBeNull();
     expect(secretsRefusal(null)).toBeNull();
   });

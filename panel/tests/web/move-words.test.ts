@@ -60,6 +60,14 @@ describe("what a move changes", () => {
     expect(engine).toMatch(/pengelola server menjalankan: sudo shiplite github-link \$\{app\}/);
     expect(engine).not.toContain("pilih repositorinya");
   });
+  it("does not advise to connect a repository again that other apps keep in the old space", () => {
+    const text = effects({ repo: "unlinked", repoShared: true });
+    expect(text).toMatch(
+      /terlepas.*aplikasi lain di ruang Utama.*Deployment dari GitHub tetap berjalan/,
+    );
+    expect(text).not.toContain("github-link");
+    expect(moveOutcome(plan({ repo: "unlinked", repoShared: true })).unlinked).toBe(false);
+  });
   it("warns that the old repository and key still reach the app and its data", () => {
     for (const repo of ["none", "kept", "unlinked"] as const)
       expect(effects({ repo })).toMatch(/repositori lama.*tetap dapat men-deploy.*membaca datanya/);

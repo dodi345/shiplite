@@ -580,8 +580,8 @@ describe("repositories and tokens", () => {
     writeAppOrigin(env.paths, "words", { repo: { id: 7, fullName: "contoh/nama-lama" } });
     github.installations = [fakeInstallation([fakeRepo(7, "contoh/nama.baru"), { ...fakeRepo(8), private: false, pushed_at: null }])];
     assert.deepEqual(await listRepos(ctx), [
-      { id: 7, fullName: "contoh/nama.baru", private: true, pushedAt: "2026-11-24T09:00:00.000Z", app: "words" },
-      { id: 8, fullName: "contoh/repo-8", private: false, pushedAt: null, app: null },
+      { id: 7, fullName: "contoh/nama.baru", private: true, pushedAt: "2026-11-24T09:00:00.000Z", apps: ["words"] },
+      { id: 8, fullName: "contoh/repo-8", private: false, pushedAt: null, apps: [] },
     ]);
     // Date.parse ignores text in parentheses, so the original text must not be passed on.
     github.installations = [fakeInstallation([{ ...fakeRepo(7), pushed_at: "24 Nov 2026 09:00 GMT (<img src=x>)" }])];

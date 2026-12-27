@@ -1,0 +1,7 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "vite build" },
+  "devDependencies": { "vite": "7.2.6" }
+}

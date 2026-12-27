@@ -875,6 +875,19 @@ td p.sm-t {
 .stacked tbody tr:first-child {
   border: 0;
 }
+.stacked tr.group {
+  display: block;
+  padding-bottom: 0;
+}
+.stacked tr.group > th {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.stacked tr.group + .grouped {
+  padding-top: 8px;
+  border-top: 0;
+}
 .stacked td {
   grid-column: 1 / -1;
   padding: 0;
@@ -1954,6 +1967,21 @@ dialog[open]::backdrop,
 
 /* ---- Aplikasi (Apps, AppDetail, pages/app) dan log pekerjaan (ui/job-log) --------------------- */
 
+/* Rows that belong together, under the name of their repository. */
+.table .group > th {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  padding: 14px var(--edge, 22px) 4px;
+  color: var(--ink2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.table .group + .grouped > td {
+  border-top: 0;
+}
+
 /* Bentuk daftar tidak punya judul kolom: yang kosong disembunyikan, angka RAM diberi satuannya. */
 .apps.stacked td:has(.apps-none),
 .apps:not(.stacked) .apps-unit {
@@ -2384,6 +2412,78 @@ dialog[open]::backdrop,
   margin-top: 8px;
   color: var(--ink2);
   font-size: 13.5px;
+}
+/* The apps found in one repository. */
+.new-app {
+  display: flex;
+  flex: 1 1 240px;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+label.new-app {
+  cursor: pointer;
+}
+.new-app-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.new-app-name > span {
+  display: block;
+}
+.new-app-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.new-routes {
+  display: grid;
+  gap: 1px;
+  margin: 18px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.new-routes > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  justify-content: space-between;
+  padding: 9px 14px;
+}
+.new-routes > div + div {
+  border-top: 1px solid var(--line);
+}
+.new-routes dt {
+  color: var(--ink2);
+  overflow-wrap: anywhere;
+}
+.new-routes dt > strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.new-routes dd {
+  margin: 0;
+  font-weight: 500;
+}
+.new-build {
+  margin: 22px 0 0;
+  padding: 0;
+  border: 0;
+}
+.new-build > legend {
+  padding: 0;
+  font-weight: 500;
+}
+.new-suggest {
+  height: auto;
+  margin-top: 8px;
+  padding-block: 7px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .new-action > .alert {
   margin-top: 10px;

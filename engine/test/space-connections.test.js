@@ -583,16 +583,16 @@ describe("GitHub per space", () => {
     writeAppOrigin(env.paths, "words", { repo: { id: 7, fullName: "contoh/words" } });
     const own = inSpace(ctx, budi);
     const nameless = (/** @type {Error} */ e) => e instanceof DeployError && /contoh\/words sudah dipakai/.test(e.message) && !e.message.includes('"words"');
-    await assert.rejects(repoForNewApp(own, "kasir", 7), nameless);
+    await assert.rejects(repoForNewApp(own, "kasir", { id: 7 }), nameless);
     await assert.rejects(registerApp(own, "kasir", { space: budi, origin: { repo: { id: 7, fullName: "contoh/words" } } }), nameless);
-    assert.deepEqual((await listRepos(own)).map((repo) => repo.app), [null]);
-    assert.deepEqual((await listRepos(ctx)).map((repo) => repo.app), ["words"]);
+    assert.deepEqual((await listRepos(own)).map((repo) => repo.apps), [[]]);
+    assert.deepEqual((await listRepos(ctx)).map((repo) => repo.apps), [["words"]]);
     createAppAccount(ctx, "kasir", { reservedPort: 4501, space: budi });
     const job = await startJob(ctx, { type: "github-setup", target: "kasir", space: budi, actor: "budi", args: { repo: 7, manifest: nodeManifest("kasir", { port: 4501 }) } });
     const done = await runJob(ctx, job.id);
     assert.ok(done.status === "failed" && nameless(new DeployError(done.error ?? "")), done.error ?? "");
     // Within the space and in the terminal it is named.
-    await assert.rejects(repoForNewApp(ctx, "lain", 7), /sudah dipakai aplikasi "words"/);
+    await assert.rejects(repoForNewApp(ctx, "lain", { id: 7 }), /sudah dipakai aplikasi "words"/);
     await assert.rejects(linkRepo(ctx, "kasir", "contoh/words"), /sudah dipakai aplikasi "words"/);
   });
 

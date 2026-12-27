@@ -9,7 +9,20 @@
 /** @typedef {{ path: string, size: number }} RepoFile */
 /** @typedef {{ code: string, text: string }} Warning */
 /** @typedef {{ language: Language, framework: Framework | null, reason: string, manifest: Record<string, any>, warnings: Warning[] }} Proposal */
-/** @typedef {Proposal & { built: string[] }} Guess built: every file and folder that the proposed build writes, except node_modules and vendor */
+/**
+ * @typedef {Proposal & { built: string[], workspace?: Record<string, any> }} Guess
+ *   built: every file and folder that the proposed build writes, except node_modules and vendor; workspace: what is
+ *   different in the manifest when the app is a member of a workspace (Repo.member)
+ */
+/**
+ * A folder of a JavaScript workspace: node_modules and the lock file are in the root of the repository, so the app is
+ * built and packaged there.
+ * @typedef {object} Member
+ * @property {string} folder of the app
+ * @property {string[]} shared folders with packages the app may use
+ * @property {string[]} builds folders of the packages to build before the app, in that order
+ * @property {Record<string, unknown>} defaults fields of the package.json in the root that also count for the app
+ */
 
 export const MAX_BYTES = 256 * 1024;
 /** A common Laravel lock file is already larger than MAX_BYTES. */
@@ -91,6 +104,7 @@ export const phpRoot = (files) => PHP_PUBLIC.find((dir) => files.has(`${dir}/ind
  * @property {Record<string, string>} scripts
  * @property {Catalog} catalog
  * @property {Date} now
+ * @property {Member | null} member null = the paths above are those of the whole build
  */
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
@@ -121,8 +135,17 @@ export function strings(...values) {
   return out;
 }
 
-/** @param {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog, now?: Date }} input @returns {Repo} */
-export function readRepo({ tree, files, catalog, now = new Date() }) {
+/** Content of a file that was read; null = missing or too large. @param {Record<string, string>} files @param {string} path */
+export function contentOf(files, path) {
+  const value = own(files, path);
+  // PowerShell writes requirements.txt as UTF-16; read as UTF-8 that leaves NUL and U+FFFD behind.
+  return typeof value === "string" && value.length <= maxBytes(path) ? value.replace(/[\0\uFEFF\uFFFD]/g, "") : null;
+}
+
+/** @typedef {{ tree: RepoFile[], files: Record<string, string>, catalog: Catalog, now?: Date, member?: Member | null }} RepoInput */
+
+/** @param {RepoInput} input @returns {Repo} */
+export function readRepo({ tree, files, catalog, now = new Date(), member = null }) {
   const all = new Set();
   /** @type {RepoFile[]} */
   const entries = [];
@@ -139,12 +162,9 @@ export function readRepo({ tree, files, catalog, now = new Date() }) {
     top.set(slash === -1 ? path : path.slice(0, slash), slash !== -1);
     if (isCandidate(path)) paths.push(path);
   }
-  const text = (/** @type {string} */ path) => {
-    const value = own(files, path);
-    // PowerShell writes requirements.txt as UTF-16; read as UTF-8 that leaves NUL and U+FFFD behind.
-    return typeof value === "string" && value.length <= maxBytes(path) ? value.replace(/[\0\uFEFF\uFFFD]/g, "") : null;
-  };
-  const pkg = parseObject(text("package.json"));
+  const text = (/** @type {string} */ path) => contentOf(files, path);
+  const parsed = parseObject(text("package.json"));
+  const pkg = parsed && member ? { ...member.defaults, ...parsed } : parsed;
   /** @type {Map<string, string[]>} */
   const cache = new Map();
   const lines = (/** @type {string} */ path) => {
@@ -165,12 +185,13 @@ export function readRepo({ tree, files, catalog, now = new Date() }) {
     scripts: strings(own(pkg, "scripts")),
     catalog,
     now,
+    member,
   };
 }
 
 export const MAX_LINES = 20_000;
 /** Patterns only run on lines of ≤ 500 characters, so time stays proportional to file size. @param {string} text */
-const codeLines = (text) => text.split("\n", MAX_LINES).filter((line) => line.length <= 500 && !/^\s*(?:\/\/|#|\*|\/\*)/.test(line));
+export const codeLines = (text) => text.split("\n", MAX_LINES).filter((line) => line.length <= 500 && !/^\s*(?:\/\/|#|\*|\/\*)/.test(line));
 
 /** First match: group 1. @param {string[]} lines @param {RegExp} re @returns {string | null} */
 export function find(lines, re) {

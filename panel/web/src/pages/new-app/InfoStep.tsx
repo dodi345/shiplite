@@ -19,9 +19,11 @@ import {
   needsRuntime,
   PORT_HINT,
   problemsByField,
+  repoFiles,
   suggestName,
   versionsOf,
 } from "../../lib/manifest";
+import { pathsFrom } from "../../lib/repo-apps";
 import { useOverview } from "../../overview";
 import { Card, Field, LangMark, Notice, Spinner } from "../../ui/controls";
 import { useJob } from "../../ui/jobs";
@@ -38,6 +40,7 @@ import {
   toInputs,
   words,
 } from "./AdvancedSettings";
+import { BuildValues, type Neighbour } from "./BuildValues";
 import { DomainModeChoice, ManualNote } from "./DomainMode";
 import { chosenMode } from "./dns-choice";
 import { setupPath } from "./draft";
@@ -63,6 +66,8 @@ const ABOUT_REPO = ["workflow-other", "setup-file-unusual", "tree-truncated"];
 const ORDER: FieldKey[] = [
   "name",
   "domain",
+  "paths",
+  "buildEnv",
   "version",
   "build",
   "package",
@@ -72,6 +77,7 @@ const ORDER: FieldKey[] = [
   "memory",
   "port",
   "shared",
+  "directory",
 ];
 
 /** Shown also when the file in the repository decides. */
@@ -91,6 +97,8 @@ export function InfoStep({
   form: initial,
   dns: initialDns,
   inspection = null,
+  preset = null,
+  neighbours = [],
   busy,
   onDone,
 }: {
@@ -99,6 +107,9 @@ export function InfoStep({
   form: AppForm | null;
   dns: DomainDns[];
   inspection?: Inspection | null;
+  /** Chosen for this app when several were found in the repository. */
+  preset?: { domain: string; paths: string[] } | null;
+  neighbours?: Neighbour[];
   busy: boolean;
   onDone: (form: AppForm, dns: DomainDns[]) => void;
 }) {
@@ -109,7 +120,7 @@ export function InfoStep({
   const [language, setLanguage] = useState<Language>(kept?.language ?? found?.language ?? "node");
   /** null = follow the proposal. */
   const [typedName, setName] = useState<string | null>(registered);
-  const [domain, setDomain] = useState(kept?.domain ?? found?.domain ?? "");
+  const [domain, setDomain] = useState(kept?.domain ?? (found?.domain || preset?.domain || ""));
   /** A domain that is not in it follows its stored mode, or the proposal. */
   const [picked, setPicked] = useState<DomainDns[]>([]);
   /** Yang diubah pengguna, per bahasa: berpindah bahasa dan kembali lagi tidak menghilangkan ketikan. */
@@ -182,13 +193,14 @@ export function InfoStep({
     (found === null || locked
       ? (found?.name ?? "")
       : suggestName(
-          inspection?.repo.fullName ?? "",
+          (inspection?.place?.name || inspection?.repo.fullName) ?? "",
           others.map((app) => app.name),
         ));
   const suggested = useSuggestedPort(found !== null && !locked, name);
   const inputs: Inputs = {
     ...toInputs(start),
     ...(suggested !== null && type !== "static" && { port: String(suggested) }),
+    ...(!kept && !locked && preset && { paths: preset.paths.join(" ") }),
     ...edits[language],
     version: versionFor(language),
   };
@@ -207,10 +219,14 @@ export function InfoStep({
     locked,
     chosen: edits[language]?.version !== undefined,
   });
+  /** Part of a shared domain: shown at the domain, whatever becomes of it. */
+  const isPart =
+    !locked && type !== "static" && Boolean(preset?.paths.length || kept?.paths.length);
   /** Settings that cannot stay folded: empty but required, or with something to do about them. */
   const needed: ReadonlySet<TextKey> = new Set(
     settingsFor(type, language).filter((field) => {
       if (locked) return field === "port";
+      if (field === "paths") return isPart;
       if (found !== null && field === "port") return true;
       if (language === "other") return ["build", "package", "start"].includes(field);
       if (field === "start" && start.start === "") return true;
@@ -258,6 +274,9 @@ export function InfoStep({
     shared: words(inputs.shared),
     backup: inputs.backup,
     release: inputs.release.trim(),
+    directory: inputs.directory.trim(),
+    buildEnv: inputs.buildEnv,
+    paths: type === "static" ? [] : pathsFrom(inputs.paths),
   };
 
   // Nothing is offered to be installed before the version is chosen.
@@ -279,7 +298,8 @@ export function InfoStep({
   const show = (fields: Problems) => {
     const first = ORDER.find((field) => fields[field] !== undefined);
     if (first === undefined) return;
-    if (first !== "name" && first !== "domain" && !needed.has(first as TextKey)) setAdvanced(true);
+    if (!["name", "domain", "buildEnv"].includes(first) && !needed.has(first as TextKey))
+      setAdvanced(true);
     setFocus({ field: first });
   };
 
@@ -323,6 +343,11 @@ export function InfoStep({
   };
 
   const service = type !== "static";
+  const file = repoFiles(name, inspection?.place?.separate).manifest;
+  const buildNames =
+    inspection && language === inspection.language
+      ? inspection.envNames.flatMap(({ name, buildTime }) => (buildTime ? [name] : []))
+      : [];
   const versions = runtimes && needsRuntime(type) ? versionsOf(language, runtimes) : [];
 
   const settings = {
@@ -376,7 +401,7 @@ export function InfoStep({
         <TopHints items={placed.filter(({ field }) => field === null)} />
         {locked && (
           <p className="new-note">
-            Repositori ini sudah memiliki deploy.json, dan berkas itu dipakai apa adanya. Untuk
+            Repositori ini sudah memiliki {file}, dan berkas itu dipakai apa adanya. Untuk
             mengubahnya, sunting berkasnya di repositori.
           </p>
         )}
@@ -457,7 +482,7 @@ export function InfoStep({
             locked
               ? undefined
               : service
-                ? "Opsional. Tanpa domain, aplikasi tetap berjalan tetapi belum dapat dibuka dari internet. Domain dapat ditambahkan kemudian di deploy.json."
+                ? "Opsional. Tanpa domain, aplikasi tetap berjalan tetapi belum dapat dibuka dari internet. Domain dapat ditambahkan kemudian di berkas deployment."
                 : "Alamat tempat situs ini dibuka."
           }
         >
@@ -491,14 +516,24 @@ export function InfoStep({
           ))}
         {modes.length > 1 && modes.some(({ option }) => option !== null) && <ManualNote ip={ip} />}
 
+        {isPart && <Setting {...settings} field="paths" />}
+        {!locked && (
+          <BuildValues
+            names={buildNames}
+            values={inputs.buildEnv}
+            problems={problems}
+            neighbours={neighbours}
+            onChange={(buildEnv) => settings.onChange({ buildEnv }, "buildEnv")}
+          />
+        )}
         {settingsFor(type, language)
-          .filter((field) => needed.has(field))
+          .filter((field) => needed.has(field) && field !== "paths")
           .map((field) => (
             <Setting key={field} {...settings} field={field} />
           ))}
         {locked && found ? (
           <details>
-            <summary>Lihat isi deploy.json</summary>
+            <summary>Lihat isi {file}</summary>
             <pre className="log-wrap new-file">{manifestText(found)}</pre>
           </details>
         ) : (

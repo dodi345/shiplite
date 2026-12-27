@@ -598,22 +598,26 @@ describe("GitHub", () => {
 
   it("a repository used by an app of another space does not name that app", async () => {
     const panel = makeSharedPanel();
-    const repo = (id: number, app: string | null) => ({
+    const repo = (id: number, apps: string[]) => ({
       id,
       fullName: `budi/repo-${id}`,
       private: false,
       defaultBranch: "main",
       language: null,
       pushedAt: null,
-      app,
+      apps,
     });
-    panel.state.answers["github-repos"] = [repo(1, "kedai"), repo(2, "warta"), repo(3, null)];
+    panel.state.answers["github-repos"] = [
+      repo(1, ["kedai", "warta"]),
+      repo(2, ["warta"]),
+      repo(3, []),
+    ];
     const { status, body } = await panel.send("GET", "/api/github/repos", {}, panel.budi);
     expect(status).toBe(200);
-    expect((body as unknown as { app: string }[]).map(({ app }) => app)).toEqual([
-      "kedai",
-      null,
-      null,
+    expect((body as unknown as { apps: string[] }[]).map(({ apps }) => apps)).toEqual([
+      ["kedai"],
+      [],
+      [],
     ]);
   });
 });

@@ -26,7 +26,8 @@ import { text } from "node:stream/consumers";
 
 const FIXTURE = "../../engine/test/fixtures/github.js";
 const LOGIN = "contoh";
-const WORKFLOW = ".github/workflows/deploy.yml";
+/** Those of Shiplite; a repository can have others, which this test does not run. */
+export const WORKFLOWS = /^\.github\/workflows\/deploy(?:-[a-z0-9-]+)?\.yml$/;
 const SHARED_WORKFLOW = "dodi345/shiplite/.github/workflows/deploy.yml@v0";
 const SHARED_FILE = path.join(import.meta.dirname, "../../.github/workflows/deploy.yml");
 /** GitHub allows 34 characters for the name of an App. */
@@ -58,6 +59,31 @@ export function checkPassedSecrets(passed, shared) {
   for (const [name, { required }] of Object.entries(known)) if (required && !names.includes(name)) refuse(`secret ${name} is required by the called workflow`);
 }
 
+/**
+ * The inputs of a called workflow: what the caller passes, and otherwise its defaults.
+ * @param {Record<string, unknown> | undefined} passed `with` of the calling job @param {any} shared the called workflow
+ * @returns {Record<string, string>}
+ */
+export function passedInputs(passed = {}, shared) {
+  const known = shared.on.workflow_call.inputs ?? {};
+  for (const name of Object.keys(passed)) if (!(name in known)) refuse(`input ${name} is not defined in the called workflow`);
+  return Object.fromEntries(Object.entries(known).map(([name, { default: value }]) => [name, String(passed[name] ?? value ?? "")]));
+}
+
+/**
+ * Whether a push that changes these files starts a workflow with this `paths`. Only the patterns Shiplite writes: a file,
+ * a folder with /** at its end, and a backslash before a special character.
+ * @param {string[] | undefined} paths @param {string[]} changed
+ */
+export function startsFor(paths, changed) {
+  if (paths === undefined) return true;
+  return paths.some((pattern) => {
+    const folder = pattern.endsWith("/**");
+    const plain = (folder ? pattern.slice(0, -2) : pattern).replace(/\\(.)|([*?+[!])/g, (_, escaped, special) => (special ? refuse(`pattern in paths that this test does not know: ${pattern}`) : escaped));
+    return changed.some((file) => (folder ? file.startsWith(plain) : file === plain));
+  });
+}
+
 /** @typedef {{ name: string, startedAt: number, endedAt: number }} StepTime in ms */
 
 /**
@@ -65,14 +91,14 @@ export function checkPassedSecrets(passed, shared) {
  * with ##[error], and *** for the values of secrets. The build machine does not write down with which code a step ended,
  * so that is always 1 here.
  * @param {string} raw what runner.mjs wrote
- * @param {{ steps: any[], times: StepTime[], secrets: Record<string, string>, github: Record<string, string> }} job steps:
+ * @param {{ steps: any[], times: StepTime[], secrets: Record<string, string>, github: Record<string, string>, inputs?: Record<string, string> }} job steps:
  *   of deploy.yml; times: of the steps that ran, in their order
  */
-export function githubLog(raw, { steps, times, secrets, github }) {
+export function githubLog(raw, { steps, times, secrets, github, inputs = {} }) {
   const hidden = Object.values(secrets).flatMap((value) => value.split("\n")).filter((line) => line.trim() !== "").sort((a, b) => b.length - a.length);
   const mask = (/** @type {string} */ line) => hidden.reduce((text, value) => text.replaceAll(value, "***"), line);
   const fill = (/** @type {unknown} */ value) =>
-    String(value).replace(/\$\{\{\s*(\w+)\.([\w.-]+)\s*\}\}/g, (_, area, name) => (area === "secrets" ? secrets[name] : area === "github" ? github[name] : undefined) ?? "");
+    String(value).replace(/\$\{\{\s*(\w+)\.([\w.-]+)\s*\}\}/g, (_, area, name) => ({ secrets, github, inputs })[area]?.[name] ?? "");
   const nameOf = (/** @type {any} */ step) => fill(step.name ?? `Run ${String(step.uses).split("@")[0]}`);
   const start = times[0]?.startedAt ?? Date.now();
   /** @type {string[]} */
@@ -164,31 +190,47 @@ async function createAccount(folder, login, index, others) {
   const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const noteSecrets = () => {
     for (const repo of account) {
-      const value = github.contents(repo.id).secret("DEPLOY_SSH_KEY");
-      // The first line of every ed25519 key is the same, so it identifies nothing.
-      if (value !== null) secret(`SSH key of ${repo.full_name}`, value.split("\n").slice(2).join("\n"));
+      const contents = github.contents(repo.id);
+      for (const name of contents.secrets.keys()) {
+        if (!name.startsWith("DEPLOY_SSH_KEY")) continue;
+        // The first line of every ed25519 key is the same, so it identifies nothing.
+        secret(`${name === "DEPLOY_SSH_KEY" ? "SSH key" : name} of ${repo.full_name}`, contents.secret(name)?.split("\n").slice(2).join("\n") ?? "");
+      }
     }
     for (const token of github.tokens.keys()) secret("installation token", token);
   };
 
-  /** Start the workflow for the newest commit of the default branch, if the repository's own workflow asks for it. @param {import("../../engine/test/fixtures/github.js").FakeRepo} repo @param {string} title */
-  function trigger(repo, title) {
+  /**
+   * Start the workflows of the repository that ask for the newest commit of the default branch.
+   * @param {import("../../engine/test/fixtures/github.js").FakeRepo} repo @param {string} title @param {string[]} changed files of the push
+   * @returns {{ run: number | null, runs: Record<string, number> }} run: the first one; runs: by file name of the workflow
+   */
+  function trigger(repo, title, changed) {
+    const files = github.contents(repo.id).files("main");
+    /** @type {Record<string, number>} */
+    const runs = {};
+    for (const file of Object.keys(files).filter((name) => WORKFLOWS.test(name)).sort()) {
+      const { on, jobs } = parseYaml(files[file] ?? "");
+      if (!on?.push?.branches?.includes("main")) refuse(`${file} does not run for the main branch`);
+      if (!startsFor(on.push.paths, changed)) continue;
+      runs[path.basename(file)] = startRun(repo, title, file, Object.values(jobs)[0]);
+    }
+    return { run: Object.values(runs)[0] ?? null, runs };
+  }
+
+  /** @param {import("../../engine/test/fixtures/github.js").FakeRepo} repo @param {string} title @param {string} file of the workflow @param {any} job */
+  function startRun(repo, title, file, job) {
     const contents = github.contents(repo.id);
-    const files = contents.files("main");
-    const workflow = files[WORKFLOW];
-    if (workflow === undefined) return null;
-    const { on, jobs } = parseYaml(workflow);
-    if (!on?.push?.branches?.includes("main")) refuse(`${WORKFLOW} does not run for the main branch`);
-    const job = Object.values(jobs)[0];
-    if (job.uses !== SHARED_WORKFLOW) refuse(`${WORKFLOW} calls ${job.uses}, expected ${SHARED_WORKFLOW}`);
+    if (job.uses !== SHARED_WORKFLOW) refuse(`${file} calls ${job.uses}, expected ${SHARED_WORKFLOW}`);
     checkPassedSecrets(job.secrets, shared);
+    const inputs = passedInputs(job.with, shared);
     lastRun += 1;
     const sha = contents.refs.get("main") ?? "";
     const at = now();
     const url = `https://github.com/${repo.full_name}/actions/runs/${lastRun}`;
     const run = {
-      id: lastRun, run_attempt: 1, head_branch: "main", head_sha: sha, head_commit: { id: sha, message: title, timestamp: at }, event: "push", path: WORKFLOW,
-      status: "queued", conclusion: null, run_started_at: at, created_at: at, updated_at: at, html_url: url, head_repository: { id: repo.id }, title, passes: job.secrets,
+      id: lastRun, run_attempt: 1, head_branch: "main", head_sha: sha, head_commit: { id: sha, message: title, timestamp: at }, event: "push", path: file,
+      status: "queued", conclusion: null, run_started_at: at, created_at: at, updated_at: at, html_url: url, head_repository: { id: repo.id }, title, passes: job.secrets, inputs,
     };
     contents.runs.push(run);
     // GitHub counts jobs apart from runs.
@@ -269,7 +311,7 @@ async function createAccount(folder, login, index, others) {
     push({ repo: name, files, title }) {
       const repo = repoOf(name);
       const sha = github.contents(repo.id).push(files);
-      return { run: trigger(repo, title), sha };
+      return { ...trigger(repo, title, Object.keys(files)), sha };
     },
     /** The owner deletes the secrets of a repository. GitHub starts its workflow all the same, with empty values. */
     "forget-secrets"({ repo: name }) {
@@ -287,7 +329,7 @@ async function createAccount(folder, login, index, others) {
       const proposed = contents.files(pull.head.ref);
       const changed = Object.keys({ ...before, ...proposed }).filter((file) => before[file] !== proposed[file]);
       contents.merge(pull, now());
-      return { changed: changed.sort(), run: trigger(repo, `${pull.title} (#${pull.number})`) };
+      return { changed: changed.sort(), ...trigger(repo, `${pull.title} (#${pull.number})`, changed) };
     },
     state() {
       return {
@@ -337,7 +379,7 @@ async function createAccount(folder, login, index, others) {
       const files = [...contents.flat(contents.commits.get(run.head_sha)?.tree ?? "")].map(([file, { mode, sha }]) => ({
         path: file, mode, content: contents.blobs.get(sha)?.toString("base64") ?? "",
       }));
-      return { id: run.id, repository: repo.full_name, sha: run.head_sha, title: run.title, files, secrets };
+      return { id: run.id, repository: repo.full_name, sha: run.head_sha, title: run.title, files, secrets, inputs: run.inputs };
     },
     /** Told when a step has ended. */
     step({ id, name, conclusion }) {
@@ -354,7 +396,7 @@ async function createAccount(folder, login, index, others) {
       const file = path.join(folder, `run-${id}.log`);
       const { secrets: values, times } = work.get(id) ?? refuse(`run ${id} was not handed out`);
       if (fs.existsSync(file)) {
-        const log = githubLog(fs.readFileSync(file, "utf8"), { steps: shared.jobs.deploy.steps, times, secrets: values, github: { sha: run.head_sha, repository: repo.full_name } });
+        const log = githubLog(fs.readFileSync(file, "utf8"), { steps: shared.jobs.deploy.steps, times, secrets: values, github: { sha: run.head_sha, repository: repo.full_name }, inputs: run.inputs });
         contents.logs.set(job.id, Buffer.from(log));
       }
       const at = now();

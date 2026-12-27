@@ -1,0 +1,6 @@
+{
+  "name": "@catalog/harga",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./index.js"
+}

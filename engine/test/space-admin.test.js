@@ -14,7 +14,7 @@ import { deploy } from "../lib/deploy.js";
 import { modeSpaces, readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { writeDnsConfig } from "../lib/dns.js";
 import { runJob } from "../lib/jobs.js";
-import { appPaths, createAppAccount, isRegistered, readAppOrigin, readSetupRecord, readState, writeAppOrigin, writeSetupRecord } from "../lib/registry.js";
+import { appPaths, createAppAccount, isRegistered, readAppOrigin, readSetupRecord, readState, writeAppOrigin, writeSharedDomain, writeSetupRecord } from "../lib/registry.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { moveApp, planMove } from "../lib/space-admin.js";
 import { allowDomain } from "../lib/space-domains.js";
@@ -228,6 +228,25 @@ describe("moving an app", () => {
     assert.equal(ownerOf(env.paths, "toko"), budi);
   });
 
+  it("an app leaves a repository that others in its old space use; what it did there is still known as ours", async () => {
+    const repo = { id: 7, fullName: "contoh/shop", separate: true };
+    for (const [i, name] of ["shop-web", "shop-api"].entries()) {
+      await ship(name, budi, { port: 4301 + i, domains: [`${name}.example.org`] });
+      writeAppOrigin(env.paths, name, { repo });
+      writeSetupRecord(env.paths, name, { repo: 7, commits: [name], secretsAt: null, stored: ["DEPLOY_HOST", `DEPLOY_SSH_KEY_${i}`], mayReplace: false });
+    }
+    connectGithub(sari);
+    const { fetch } = githubWith([fakeRepo(7, "contoh/shop")]);
+    const { repo: state, repoShared, notes } = await plan("shop-web", sari, { fetch });
+    assert.deepEqual([state, repoShared], ["unlinked", true]);
+    assert.ok(notes.some((note) => /dipakai aplikasi lain di ruang asal/.test(note)));
+    await move("shop-web", sari, { fetch });
+    assert.equal(readAppOrigin(env.paths, "shop-web").repo, null);
+    const left = readSetupRecord(env.paths, "shop-api", 7);
+    assert.deepEqual([left.commits, left.stored], [["shop-api", "shop-web"], ["DEPLOY_HOST", "DEPLOY_SSH_KEY_1"]]);
+    assert.equal((await plan("shop-api", sari, { fetch })).repo, "kept", "it is the only one now");
+  });
+
   it("the repository link is kept only when the target's GitHub App can open it; its secrets are not touched", async () => {
     const repo = { id: 7, fullName: "contoh/toko" };
     const setup = { repo: 7, commits: ["abc"], secretsAt: "2026-11-24T09:00:00Z", stored: ["DEPLOY_KEY"], mayReplace: false };
@@ -255,7 +274,8 @@ describe("moving an app", () => {
     connectGithub(budi);
     const closed = githubWith([fakeRepo(8, "contoh/lain")]);
     const suspended = fakeGithub({ now: () => new Date("2026-11-24T10:00:00.000Z"), installations: [fakeInstallation([fakeRepo(7, "contoh/toko")], { suspended_at: "2026-11-24T09:00:00Z" })] });
-    assert.equal((await plan("toko", "main")).repo, "unlinked");
+    const loose = await plan("toko", "main");
+    assert.deepEqual([loose.repo, loose.repoShared], ["unlinked", false]);
     assert.equal((await plan("toko", budi, { fetch: suspended.fetch })).repo, "unlinked");
     // Nor is a broken file an answer.
     const { githubConfig } = spacePaths(env.paths, budi);
@@ -595,6 +615,19 @@ describe("moving an app", () => {
     const { job } = await run(response.data.id, { options: { runHook: (_cmd, args) => void (args.includes("du") && fs.writeFileSync(file, text)) } });
     assert.match(String(job.error), /domain toko\.example\.com tidak dapat dipakai/);
     assert.equal(ownerOf(env.paths, "toko"), budi);
+  });
+
+  it("an app that shares a domain stays until the domain is separated; the answer does not name the other app", async () => {
+    await ship("shop-web", "main", { port: 4311, domains: ["shop.example.com"] });
+    await ship("shop-api", "main", { port: 4312, domains: [] });
+    writeSharedDomain(env.paths, "shop-api", "shop.example.com", true);
+    await ship("shop-api", "main", { port: 4312, domains: ["shop.example.com"], paths: ["/api"] });
+    for (const name of ["shop-web", "shop-api"]) {
+      await assert.rejects(plan(name, budi), (/** @type {Error} */ error) => {
+        assert.equal(error.message, "domain shop.example.com dipakai bersama aplikasi lain di ruang asalnya; pisahkan domainnya dahulu");
+        return true;
+      });
+    }
   });
 
   it("a manager can allow the domain first when its parent stays behind; then both spaces can deploy", async () => {

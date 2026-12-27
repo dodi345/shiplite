@@ -678,6 +678,58 @@ jobs:
           sudo tail -n 60 /var/log/shiplite/setup.log || true
           sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
 
+  monorepo-test:
+    name: Several apps in one repository (fake GitHub, four example repositories)
+    needs: [engine, panel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PACKAGE: release-out/shiplite.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+
+      # Its containers stand in for GitHub's build machines. Nothing from this job is cached: they see deploy keys.
+      - name: Start building the image of the build machine
+        run: docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner > "$RUNNER_TEMP/image.txt" 2>&1 &
+
+      - name: Build the release package and start a new server
+        run: |
+          bash release/build.sh
+          bash release/test-server.sh start
+
+      # RFC 5737 address: the test adds it to the loopback interface, so deploys never leave this machine.
+      - name: Install Shiplite and the panel
+        shell: bash release/test-server.sh run {0}
+        run: |
+          sudo apt-get update -q
+          sudo bash release/shiplite-install.sh --file "$PACKAGE" install --runtime node:24
+          sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 \
+            | sed -uE 's/[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}/****-****/g'
+
+      # Outside, because it needs docker. The test finds it through the socket in this folder.
+      - name: Start the build machine
+        run: |
+          docker build -q -t shiplite-e2e-runner --build-context keys=engine/lib release/e2e/runner || { cat "$RUNNER_TEMP/image.txt"; exit 1; }
+          mkdir "$RUNNER_TEMP/github"
+          E2E_PARALLEL=3 bash release/test-server.sh build-machine shiplite-e2e-runner "$RUNNER_TEMP/github" > "$RUNNER_TEMP/build-machine.txt" 2>&1 &
+
+      - name: End-to-end test of repositories with several apps
+        shell: bash release/test-server.sh run {0}
+        run: E2E_RUNNER_EXTERNAL="$RUNNER_TEMP/github" bash release/e2e-monorepo.sh
+
+      - name: Diagnosis of the installation
+        if: failure()
+        shell: bash release/test-server.sh run {0}
+        run: |
+          sudo tail -n 60 /var/log/shiplite/setup.log || true
+          sudo journalctl -u caddy -u ssh --no-pager -n 60 | sed -E 's/((code|state)=)[^&" ]+/\1***/g' || true
+
   database-test:
     name: Databases (PostgreSQL, MariaDB and MySQL, from the panel to the app)
     needs: [engine, panel, minio]
@@ -770,7 +822,7 @@ jobs:
       fail-fast: false
       matrix:
         # 0.5: before spaces. 0.6.1: the last one without databases. The last one: the newest release before VERSION, with databases and their backups.
-        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.7.0-rc.4]
+        from: [v0.5.0-rc.3, v0.6.0-rc.1, v0.6.1-rc.1, v0.8.0-rc.2]
     steps:
       - uses: actions/checkout@v7
 

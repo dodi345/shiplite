@@ -22,6 +22,7 @@ import { readDnsModes, setDnsMode } from "../lib/dns-modes.js";
 import { PANEL_ENV_KEYS } from "../lib/envfile.js";
 import { updateFailures } from "../lib/failures.js";
 import { appPaths, createAppAccount, writeAppOrigin } from "../lib/registry.js";
+import { sharedSiteFile } from "../lib/sites.js";
 import { DEFAULT_RETENTION } from "../lib/retention.js";
 import { S3Error } from "../lib/s3.js";
 import { fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
@@ -720,6 +721,16 @@ describe("sambungan dan domain", () => {
         assert.deepEqual(first, ready);
         assert.equal(second.state, "failed");
         assert.match(second.reason, /tidak sah/);
+      });
+
+      it("a domain of several apps has its own file, so the time counts from there", async () => {
+        const app = addApp("words", nodeManifest("words", { domains: ["words.example.com", "shop.example.com"], paths: ["/api"] }));
+        activated(app.current, 30);
+        loaded(sharedSiteFile(env.paths, "words.example.com"), 11);
+        const states = async () => (await certificates("words", { port: 1 })).map((/** @type {any} */ d) => d.state);
+        assert.deepEqual(await states(), ["failed", "waiting"], "the other domain is not known to Caddy yet");
+        loaded(sharedSiteFile(env.paths, "shop.example.com"), 11);
+        assert.deepEqual(await states(), ["failed", "failed"]);
       });
 
       it("the reason tells a missing certificate from a Caddy that does not answer, without addresses", async () => {

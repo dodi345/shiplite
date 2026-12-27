@@ -34,13 +34,14 @@ import {
   readState,
   writeState,
 } from "./registry.js";
-import { renderCaddySite, renderSystemdDropIn } from "./render.js";
+import { renderSystemdDropIn } from "./render.js";
 import { runtimeHome, runtimeLabel, runtimeOf, serviceArgv } from "./runtime.js";
 import { cutText } from "./safe-text.js";
-import { foreignConflicts, manifestConflicts } from "./space-domains.js";
+import { syncSites, writeOrRemove } from "./sites.js";
+import { manifestConflicts } from "./space-domains.js";
 import { memoryWarning, measureSoon, requireDiskRoom, writeAppSpace } from "./space-units.js";
-import { inFrozenSpace, inSpaceOf, knownFrozen, ownerOf, readSpaces, requireActive, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
-import { CommandError, must } from "./system.js";
+import { inFrozenSpace, inSpaceOf, knownFrozen, ownerOf, requireActive, spaceOf, STOPPED_BY_FREEZE } from "./spaces.js";
+import { must } from "./system.js";
 import { journalEnd, startFacts, startLines } from "./unit-start.js";
 import {
   applyWorkers,
@@ -155,21 +156,6 @@ function readOrNull(file) {
   } catch {
     return null;
   }
-}
-
-/**
- * @param {string} file
- * @param {string | null} content null = hapus
- */
-export function writeOrRemove(file, content) {
-  if (content === null) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, file);
 }
 
 /**
@@ -841,50 +827,6 @@ async function waitAnswering(ctx, manifest) {
   throw new DeployError(`${url} tidak menjawab dalam ${Math.round(timeoutMs / 1000)} detik`);
 }
 
-/** One space on this server? No, when nobody can say. @param {PlatformPaths} paths */
-function isSingleSpace(paths) {
-  try {
-    return readSpaces(paths).length === 1;
-  } catch (error) {
-    if (error instanceof DeployError) return false;
-    throw error;
-  }
-}
-
-/**
- * Let Caddy check the config of all sites. Its answer can be about the site of any app on the server, and the error goes
- * to a log that the members of one space read: with several spaces it has only the lines about the site of this app, and
- * all of the answer goes to the journal.
- * @param {{ paths: PlatformPaths, sys: System }} ctx
- * @param {string} site the file of this app
- */
-export function validateCaddy({ paths, sys }, site) {
-  const args = ["validate", "--config", paths.caddyfile, "--adapter", "caddyfile"];
-  if (isSingleSpace(paths)) {
-    must(sys.run, "caddy", args);
-    return;
-  }
-  const { status, stdout, stderr } = sys.run("caddy", args);
-  if (status === 0) return;
-  const answer = (stderr || stdout).trim();
-  sys.run("logger", ["-t", "shiplite"], { input: `[caddy] ${path.basename(site, ".caddy")}: caddy validate (${status})\n${answer}\n` });
-  const own = answer.split("\n").filter((line) => line.includes(site) && !line.replaceAll(site, "").includes(paths.caddySites));
-  throw new CommandError(
-    `caddy validate gagal (kode ${status})${own.length > 0 ? `:\n${own.join("\n").slice(-800)}` : "; Caddy tidak menyebut situs aplikasi ini, jadi hubungi pengelola server (journalctl -t shiplite)"}`,
-  );
-}
-
-/**
- * Tulis config Caddy app, validasi seluruh config, lalu reload Caddy tanpa downtime.
- * @param {{ paths: PlatformPaths, sys: System, app: AppPaths }} ctx
- * @param {string | null} site null = tanpa situs
- */
-export function applyCaddy({ paths, sys, app }, site) {
-  writeOrRemove(app.site, site);
-  validateCaddy({ paths, sys }, app.site);
-  must(sys.run, "systemctl", ["reload", "caddy"]);
-}
-
 /**
  * Jadikan release aktif: symlink current, systemd (node/python), health check, Caddy.
  * @param {DeployOptions & { app: AppPaths, name: string, facts?: SeenFacts }} ctx
@@ -919,7 +861,7 @@ async function activate(ctx, manifest, release) {
   }
   // The health check took a while.
   requireActive(paths, spaceOf(paths, ctx.name));
-  applyCaddy(ctx, renderCaddySite(manifest, app.current));
+  await syncSites(ctx, ctx.name, "live");
   await applyWorkers(ctx, manifest);
 }
 
@@ -1046,11 +988,8 @@ async function restore(ctx, before, failed) {
     if (before.release === null || !frozen) return;
     for (const worker of Object.keys(before.workers)) sys.run("systemctl", ["enable", "--quiet", workerUnit(name, worker)]);
   });
-  await attempt("caddy", () => {
-    writeOrRemove(app.site, before.site);
-    validateCaddy(ctx, app.site);
-    must(sys.run, "systemctl", ["reload", "caddy"]);
-  });
+  // Not the old text: another app on the same domain may have been deployed since.
+  await attempt("caddy", () => syncSites(ctx, name, "live", before.site));
   sys.log(before.release === null ? "[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)" : `[deploy] dikembalikan ke release ${before.release}`);
 }
 
@@ -1332,8 +1271,8 @@ export async function rollback(opts) {
     checkOldRelease(path.join(app.releases, target.release), target.release);
     // A release from before 0.6.1 ran without the PHP packages, so nothing says that they are there.
     if (manifest.type === "php") checkRuntime(paths, sys, manifest);
-    // Another space may have taken a domain or the port since. Within the space the health check and Caddy decide, as before.
-    const taken = [...suffixProblems(manifest.domains), ...foreignConflicts(ctx.paths, manifest)];
+    // Another space may have taken a domain or the port since, or another app of this space the domain or a part of it.
+    const taken = [...suffixProblems(manifest.domains), ...manifestConflicts(ctx.paths, manifest)];
     if (taken.length > 0) throw new DeployError(`rollback ditolak:\n  - ${taken.join("\n  - ")}`);
     // Before activate(): what fails here has not touched the running version, so that one is not restarted.
     try {

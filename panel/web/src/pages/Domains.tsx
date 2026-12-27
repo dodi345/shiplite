@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   type Cert,
@@ -17,6 +17,7 @@ import {
   type DomainDns,
   knownZones,
   manualDomains,
+  oncePerDomain,
   outsideText,
   syncResult,
 } from "../lib/dns-words";
@@ -37,7 +38,7 @@ import { useServerAddress } from "./domains/use-server-address";
 
 type Configured = Extract<DnsStatus, { configured: true }>;
 type State = DnsZone["domains"][number]["state"] | "outside";
-type Row = { domain: string; app: string; state: State; reason: string | null };
+type Row = { domain: string; apps: string[]; state: State; reason: string | null };
 
 const STATES: Record<State, [Status, string]> = {
   ok: ["ok", "Terhubung"],
@@ -233,10 +234,10 @@ function DomainTable({
 }) {
   const certs = useOverview().data?.certs ?? [];
   const certOf = (domain: string): Cert | undefined => certs.find((c) => c.domain === domain);
-  const rows: Row[] = [
+  const rows: Row[] = oncePerDomain([
     ...status.zones.flatMap(({ domains }) => domains),
     ...status.outside.map((item) => ({ ...item, state: "outside" as const, reason: null })),
-  ];
+  ]);
   const columns: Column<Row>[] = [
     {
       label: "Domain",
@@ -246,7 +247,16 @@ function DomainTable({
         </a>
       ),
     },
-    { label: "Aplikasi", cell: ({ app }) => <Link to={`/apps/${app}`}>{app}</Link> },
+    {
+      label: "Aplikasi",
+      cell: ({ apps }) =>
+        apps.map((app, i) => (
+          <Fragment key={app}>
+            {i > 0 && ", "}
+            <Link to={`/apps/${app}`}>{app}</Link>
+          </Fragment>
+        )),
+    },
     {
       label: "Status DNS",
       cell: (row) => {

@@ -13,7 +13,9 @@ import {
   rollbackApp,
 } from "../../api";
 import { githubReady } from "../../lib/github-problem";
+import { addressOf, sharingWith } from "../../lib/repo-apps";
 import { waitForPanel } from "../../lib/restart";
+import { joinWords } from "../../lib/runtime-rules";
 import { useOverview } from "../../overview";
 import { type ToastInput, useToast } from "../../toast";
 import { Field } from "../../ui/controls";
@@ -30,7 +32,7 @@ export const versionTitle = (ref: Pick<ReleaseRef, "sha" | "title">) =>
   ref.title || `Versi ${ref.sha.slice(0, 7)}`;
 
 export const siteUrl = (app: AppInfo): string | null =>
-  app.current && app.domains[0] ? `https://${app.domains[0]}` : null;
+  app.current && app.domains[0] ? `https://${addressOf(app)}` : null;
 
 /** Aksi yang mematikan panel: koneksi yang putus berarti panel sedang berhenti. Penolakan dari panel tetap dilempar. */
 async function stoppingPanel(action: () => Promise<unknown>): Promise<void> {
@@ -213,6 +215,20 @@ export function useGithubFor({ repo }: Pick<AppInfo, "repo">): boolean | null {
 }
 
 /** Dialog Hapus aplikasi; penghapusannya berjalan sebagai proses di server. */
+/** What happens to the addresses that this app shares with others. */
+export function sharedAfterRemoval(app: AppInfo, apps: AppInfo[]): string {
+  const others = app.current ? sharingWith(app, apps) : [];
+  if (others.length === 0) return "";
+  const names = joinWords(others.map(({ name }) => name));
+  if (!app.paths?.length)
+    return ` ${names} tetap menjawab bagiannya di domain yang sama, dan alamat lainnya menampilkan 404.`;
+  const main = others.find(({ paths }) => !paths?.length);
+  const own = joinWords(app.paths.map((path) => `${app.domains[0]}${path}`));
+  return main
+    ? ` Setelah itu ${own} dijawab oleh ${main.name}.`
+    : ` Setelah itu ${own} menampilkan 404.`;
+}
+
 export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () => void }) {
   const { name } = app;
   const [typed, setTyped] = useState("");
@@ -223,6 +239,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
   const navigate = useNavigate();
   const connected = useGithubFor(app);
   const databases = useDatabasesOf(name);
+  const { data: overview } = useOverview();
   const choices = [
     {
       value: false,
@@ -245,7 +262,7 @@ export function RemoveAppDialog({ app, onClose }: { app: AppInfo; onClose: () =>
         app.current
           ? "Aplikasi dihentikan, domainnya dilepas, dan kunci deployment dicabut."
           : "Aplikasi dihapus dari daftar dan kunci deployment dicabut."
-      } Cadangan yang sudah tersimpan tidak ikut dihapus.${keptDatabases(databases.data, databases.error !== null)}`}
+      } Cadangan yang sudah tersimpan tidak ikut dihapus.${sharedAfterRemoval(app, overview?.apps ?? [])}${keptDatabases(databases.data, databases.error !== null)}`}
       action={purge ? "Hapus aplikasi dan data" : "Hapus aplikasi"}
       danger
       code

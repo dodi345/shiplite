@@ -23,6 +23,10 @@ export function moveEffects(
     `Anggota ruang ${from} yang bukan anggota ruang ${to} tidak lagi dapat membukanya.`,
     plan.repo === "kept" && "Repositori GitHub tetap terhubung.",
     plan.repo === "unlinked" &&
+      plan.repoShared &&
+      `Hubungan dengan repositori GitHub terlepas, karena repositori itu juga dipakai aplikasi lain di ruang ${from}. Deployment dari GitHub tetap berjalan.`,
+    plan.repo === "unlinked" &&
+      !plan.repoShared &&
       `Hubungan dengan repositori GitHub terlepas. Untuk menyambungkannya lagi setelah pindah, hubungkan GitHub di ruang ${to}, lalu pengelola server menjalankan ${linkCommand(app, undefined)}.`,
     manual.length > 0 &&
       `DNS ${joinWords(manual)} menjadi manual, karena zonanya tidak ada di Cloudflare ruang ${to}.`,
@@ -33,7 +37,7 @@ export function moveEffects(
       ? "Aplikasi dimulai ulang satu kali."
       : "Domain yang sudah dipilih di panel tidak ikut. Pilih lagi setelah pindah.",
     "Kunci deployment lama tetap berlaku. Siapa pun yang memegang repositori lama atau kunci itu tetap dapat men-deploy aplikasi ini dan membaca datanya. Sebaiknya ganti kunci setelah pindah.",
-  ].filter((text) => text !== false);
+  ].filter((text) => typeof text === "string");
 }
 
 /** What the engine says when the plan has `diskOk` false. */
@@ -89,11 +93,11 @@ export function finishState(answer: unknown): { problem: string | null } | null 
 
 // ---- After the move ---------------------------------------------------------------------------
 
-/** What the page of the app needs to know after the move; it is mounted again in the other space. */
+/** What the page of the app needs to know after the move (`unlinked` = and it can be linked again); it is mounted again in the other space. */
 export type MoveOutcome = { unlinked: boolean; manual: boolean };
 
-export const moveOutcome = ({ repo, domains }: MovePlan): MoveOutcome => ({
-  unlinked: repo === "unlinked",
+export const moveOutcome = ({ repo, repoShared, domains }: MovePlan): MoveOutcome => ({
+  unlinked: repo === "unlinked" && !repoShared,
   manual: domains.some(({ mode }) => mode === "manual"),
 });
 

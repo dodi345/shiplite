@@ -1,6 +1,7 @@
 import type { AppInfo, Failure, FailureAction } from "../api";
 import { dateTime, langLabel } from "../format";
 import { repositoryOf } from "./inspection";
+import { repoFiles } from "./manifest";
 
 // The engine explains a failure and names the kind of place where it is solved; the panel turns that into one button.
 // The address is made here from the kind and the data of the app. Nothing from a log is ever in it.
@@ -37,15 +38,20 @@ function repositoryAddress(app: AppInfo): string | null {
 }
 
 /** The editor on the branch that was built, or the file on the default branch. */
-function manifestAddress(repository: string | null, branch: string | null): string | null {
+function manifestAddress(
+  { name, repo }: AppInfo,
+  repository: string | null,
+  branch: string | null,
+): string | null {
   if (repository === null) return null;
+  const file = repoFiles(name, repo?.separate).manifest;
   const parts = branch?.split("/") ?? [];
   const usable =
     parts.length > 0 &&
     parts.every((part) => !["", ".", ".."].includes(part) && !/\p{Surrogate}/u.test(part));
   return usable
-    ? `${repository}/edit/${parts.map(encodeURIComponent).join("/")}/deploy.json`
-    : `${repository}/blob/HEAD/deploy.json`;
+    ? `${repository}/edit/${parts.map(encodeURIComponent).join("/")}/${file}`
+    : `${repository}/blob/HEAD/${file}`;
 }
 
 /** The log page shows the version that runs: nothing before the first one, and only the workers of that version. */
@@ -75,7 +81,7 @@ export function failureAction(
   const places: Record<FailureAction["kind"], Place> = {
     "edit-manifest": {
       label: "Ubah di GitHub",
-      href: manifestAddress(repository, branch),
+      href: manifestAddress(app, repository, branch),
     },
     "open-run": {
       label: "Buka build di GitHub",

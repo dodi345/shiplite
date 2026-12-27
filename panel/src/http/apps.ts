@@ -50,6 +50,8 @@ const registerSchema = z.object({
             .string()
             .max(200)
             .regex(/^[\w.-]+\/[\w.-]+$/),
+          /** The app gets files of its own beside other apps of the repository. */
+          separate: z.boolean().optional(),
         })
         .nullish(),
     })

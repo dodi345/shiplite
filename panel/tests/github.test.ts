@@ -398,7 +398,7 @@ describe("return from GitHub", () => {
 
 describe("repositories", () => {
   const REPO = { id: 42, fullName: "budi/toko" };
-  const INSPECTION = {
+  const PROPOSAL = {
     language: "node",
     framework: "express",
     reason: "Express, dari package.json",
@@ -406,9 +406,24 @@ describe("repositories", () => {
     warnings: [{ code: "no-lockfile", text: "Tidak ada berkas kunci." }],
     envNames: [{ name: "DATABASE_URL", buildTime: false }],
     existing: { deployJson: null, deployJsonProblems: [], workflow: false },
-    repo: REPO,
-    branch: "main",
-    commit: "a".repeat(40),
+  };
+  /** As engines before 0.9 send it. */
+  const OLD_INSPECTION = { ...PROPOSAL, repo: REPO, branch: "main", commit: "a".repeat(40) };
+  const INSPECTION = {
+    ...OLD_INSPECTION,
+    apps: [
+      {
+        ...PROPOSAL,
+        directory: "apps/api",
+        name: "toko-api",
+        role: "backend",
+        paths: ["/api"],
+        watch: ["packages/ui"],
+      },
+    ],
+    more: ["apps/lain"],
+    servedBy: "web",
+    files: [{ name: "toko-web", manifest: { name: "toko-web" }, problems: [], workflow: true }],
   };
   const PROGRESS = {
     pull: {
@@ -428,7 +443,7 @@ describe("repositories", () => {
     ...REPO,
     private: true,
     pushedAt: "2026-12-22T00:00:00Z",
-    app: null,
+    apps: ["toko-api", "toko-web"],
   };
 
   it.each([
@@ -442,6 +457,27 @@ describe("repositories", () => {
     expect(panel.state.calls).toEqual([{ ...request, actor: "admin" }]);
     expect(panel.audits()).toEqual([]);
     expect((await panel.send("GET", path, undefined, "palsu")).status).toBe(401);
+  });
+
+  it("an engine from before several apps per repository still answers", async () => {
+    const panel = githubPanel();
+    const { apps: _, ...repo } = LISTED;
+    panel.state.answers["github-repos"] = [
+      { ...repo, app: null },
+      { ...repo, app: "toko" },
+    ];
+    expect((await panel.send("GET", "/api/github/repos")).body).toEqual([
+      { ...repo, apps: [] },
+      { ...repo, apps: ["toko"] },
+    ]);
+    panel.state.answers["github-inspect"] = OLD_INSPECTION;
+    expect((await panel.send("GET", "/api/github/repos/42")).body).toEqual({
+      ...OLD_INSPECTION,
+      apps: [],
+      more: [],
+      servedBy: null,
+      files: [],
+    });
   });
 
   describe("progress of the setup", () => {
@@ -718,6 +754,9 @@ describe("repositories", () => {
       { repo: 0, manifest },
       { repo: 42, manifest: [] },
       { repo: 42 },
+      { repo: 42, manifest, separate: "ya" },
+      { repo: 42, manifest, separate: true, watch: "apps/api" },
+      { repo: 42, manifest, separate: true, watch: Array(51).fill("a") },
     ])
       expect((await panel.send("POST", "/api/apps/toko/github", { ...bad, code })).status).toBe(
         400,
@@ -744,17 +783,29 @@ describe("repositories", () => {
     ]);
   });
 
+  it("an app beside others: what deploys it goes with the job", async () => {
+    const panel = githubPanel();
+    panel.state.answers["job-start"] = jobView({ type: "github-setup", target: "toko-api" });
+    const own = { separate: true, watch: ["apps/api", "packages/ui"] };
+    const body = { repo: 42, manifest: { name: "toko-api" }, ...own, code: panel.code() };
+    expect((await panel.send("POST", "/api/apps/toko-api/github", body)).status).toBe(200);
+    expect(panel.state.calls).toMatchObject([
+      { op: "job-start", args: { repo: 42, manifest: { name: "toko-api" }, ...own } },
+    ]);
+  });
+
   it("registering through GitHub: without a key, with the origin of the app", async () => {
     const panel = githubPanel();
     const answer = { name: "toko", port: 4500 };
     panel.state.answers["app-register"] = { ...answer, privateKey: "-----BEGIN rahasia" };
-    const origin = { language: "node", framework: "express", repo: REPO };
+    const origin = { language: "node", framework: "express", repo: { ...REPO, separate: true } };
     const code = panel.code();
     for (const bad of [
       { language: 5 },
       { language: "Node JS" },
       { language: "node", repo: { id: 0, fullName: "budi/toko" } },
       { language: "node", repo: { id: 42, fullName: "budi" } },
+      { language: "node", repo: { ...REPO, separate: 1 } },
     ])
       expect(
         (await panel.send("POST", "/api/apps", { name: "toko", key: false, origin: bad, code }))

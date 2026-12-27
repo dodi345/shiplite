@@ -276,6 +276,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     framework: null,
     repo: null,
     domains: [`${name}.example.com`],
+    paths: [],
     port: 4300 as number | null,
     health: "/" as string | null,
     memoryLimit: "300M" as string | null,
@@ -302,6 +303,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
     runtime: null,
     language: null,
     domains: [],
+    paths: [],
     port: null,
     health: null,
     memoryLimit: null,
@@ -577,6 +579,10 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       repo: { id: 42, fullName: "budi/kedai" },
       branch: "main",
       commit: null,
+      apps: [],
+      more: [],
+      servedBy: null,
+      files: [],
     }),
     "github-start": forSpace({
       action: "https://github.com/settings/apps/new",
@@ -668,6 +674,7 @@ export function makeSharedPanel(overrides: Partial<PanelDeps> = {}) {
       checkMove(request, request.to);
       return {
         repo: "none",
+        repoShared: false,
         domains: [],
         backups: "none",
         diskOk: true,

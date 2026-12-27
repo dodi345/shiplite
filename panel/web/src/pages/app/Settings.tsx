@@ -5,6 +5,7 @@ import { bytes, isService, langLabel, limitBytes } from "../../format";
 import { githubReady } from "../../lib/github-problem";
 import { repositoryOf } from "../../lib/inspection";
 import { findRunning } from "../../lib/job-watch";
+import { repoFiles } from "../../lib/manifest";
 import { Card, Notice } from "../../ui/controls";
 import { DeploySecrets, RotateKeyDialog } from "../../ui/deploy-key";
 import { useJob } from "../../ui/jobs";
@@ -170,8 +171,8 @@ function Manifest({ app }: { app: AppDetail }) {
             "Mengikuti versi Shiplite yang terpasang di server."
           ) : (
             <>
-              Diubah melalui berkas <code>deploy.json</code> di repositori, dan berlaku pada
-              deployment berikutnya.
+              Diubah melalui berkas <code>{repoFiles(app.name, app.repo?.separate).manifest}</code>{" "}
+              di repositori, dan berlaku pada deployment berikutnya.
             </>
           )}
         </span>

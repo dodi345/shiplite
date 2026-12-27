@@ -2,12 +2,21 @@ import { useState } from "react";
 import { Link } from "react-router";
 import type { DnsStatus } from "../../api";
 import { IconExternal } from "../../icons";
-import { autoOption, checkWords, type DomainDns, knownZones, zoneOf } from "../../lib/dns-words";
+import {
+  autoOption,
+  checkWords,
+  type DomainDns,
+  knownZones,
+  oncePerDomain,
+  zoneOf,
+} from "../../lib/dns-words";
+import { joinWords } from "../../lib/runtime-rules";
 import { Card, Pill } from "../../ui/controls";
 import { ManualRecord } from "./ManualRecord";
 import { useDomainCheck } from "./use-domain-check";
 
 type Item = { domain: string; app: string };
+type Line = { domain: string; apps: string[] };
 
 /** Domains whose record the user makes. Only an open entry is checked; a single one starts open. */
 export function ManualDomains({
@@ -27,11 +36,12 @@ export function ManualDomains({
       text="Catatan DNS domain berikut Anda buat sendiri di penyedia domain. Shiplite tidak mengubahnya."
     >
       <ul className="dns-list">
-        {items.map((item) => (
+        {oncePerDomain(items).map(({ domain, apps }, _, lines) => (
           <ManualDomain
-            key={item.domain}
-            {...item}
-            startOpen={items.length === 1}
+            key={domain}
+            domain={domain}
+            apps={apps}
+            startOpen={lines.length === 1}
             dns={dns}
             ip={ip}
             onMode={onMode}
@@ -44,12 +54,12 @@ export function ManualDomains({
 
 function ManualDomain({
   domain,
-  app,
+  apps,
   startOpen,
   dns,
   ip,
   onMode,
-}: Item & {
+}: Line & {
   startOpen: boolean;
   dns: DnsStatus;
   ip: string | null;
@@ -64,11 +74,11 @@ function ManualDomain({
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>
           <span className="n">{domain}</span>
-          <span className="dim">{app}</span>
+          <span className="dim">{joinWords(apps)}</span>
           {!open && words && <Pill status={words.status}>{words.label}</Pill>}
         </summary>
         {open && (
-          <OpenDomain domain={domain} app={app} dns={dns} ip={ip} onMode={onMode} check={check} />
+          <OpenDomain domain={domain} apps={apps} dns={dns} ip={ip} onMode={onMode} check={check} />
         )}
       </details>
     </li>
@@ -77,12 +87,12 @@ function ManualDomain({
 
 function OpenDomain({
   domain,
-  app,
+  apps,
   dns,
   ip,
   onMode,
   check,
-}: Item & {
+}: Line & {
   dns: DnsStatus;
   ip: string | null;
   onMode: (change: DomainDns) => void;
@@ -113,9 +123,11 @@ function OpenDomain({
         <IconExternal />
         Buka situs<span className="sr-only"> {domain} (tab baru)</span>
       </a>
-      <Link className="btn" to={`/apps/${app}`}>
-        Buka aplikasi
-      </Link>
+      {apps.map((app) => (
+        <Link key={app} className="btn" to={`/apps/${app}`}>
+          {apps.length === 1 ? "Buka aplikasi" : `Buka ${app}`}
+        </Link>
+      ))}
       {auto.state !== "off" && (
         <button type="button" className="btn" onClick={() => onMode({ domain, mode: "auto" })}>
           Ubah ke otomatis<span className="sr-only"> {domain}</span>

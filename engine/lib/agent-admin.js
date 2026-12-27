@@ -88,7 +88,7 @@ async function deployKey(ctx, { name, privateKey, hostKey, port }) {
 const repoText = ({ id, fullName }) => `repositori ${id} ${fullName}`;
 
 /**
- * App origin from the panel. Only the repository id is used; the rest is asked from GitHub.
+ * App origin from the panel. Only the repository id and `separate` are used; the rest is asked from GitHub.
  * @param {AgentContext} ctx
  * @param {string} name
  * @param {unknown} input
@@ -100,7 +100,7 @@ async function originOf(ctx, name, input) {
   const { language, framework, repo = null } = /** @type {Record<string, any>} */ (input);
   // registerApp checks language and framework.
   if (repo === null) return { origin: { language, framework, repo: null }, audit: "" };
-  const { repo: found, free } = await repoForNewApp(ctx, name, repo.id);
+  const { repo: found, free } = await repoForNewApp(ctx, name, repo);
   const audit = `: ${repoText(found)}${free ? "" : ", belum dihubungkan karena sudah memiliki secret DEPLOY_*"}`;
   return { origin: { language, framework, repo: free ? found : null }, audit };
 }

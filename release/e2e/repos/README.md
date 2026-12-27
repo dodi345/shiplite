@@ -1,4 +1,4 @@
-# Example projects for release/e2e-github.sh and e2e-database.sh
+# Example projects for release/e2e-github.sh, e2e-database.sh and e2e-monorepo.sh
 
 The test turns each folder into a repository, as a user would have it before connecting it to Shiplite: a common starter
 project without `deploy.json`. Versions are pinned with lock files. Nothing here is part of the release package.
@@ -13,6 +13,7 @@ project without `deploy.json`. Versions are pinned with lock files. Nothing here
 | `node-postgres/`, `laravel-mysql/` | for `release/e2e-database.sh`, written for this test. `laravel-mysql/` only has the files that differ from a new Laravel 12, which the test fetches like the ones below; its lock files are those of `laravel-12/` | the licence of this repository |
 | `laravel/` (13), `laravel-12/`, `laravel-10/` | only the two lock files, made for this test, and for Laravel 10 `routes/web.php` with one more route. The project itself ([laravel/laravel](https://github.com/laravel/laravel), MIT) is fetched by commit id while the test runs | the lock files: the licence of this repository; `routes/web.php`: MIT, from Laravel |
 | `codeigniter/` | the lock file, made for this test, and two files with one more route. The project itself ([codeigniter4/appstarter](https://github.com/codeigniter4/appstarter)) is fetched the same way | the lock file: the licence of this repository; the two files: MIT |
+| `monorepo/` | for `release/e2e-monorepo.sh`, written for this test: `shop/` (Next.js and Laravel), `kasir/` (Flask that serves a Vite build), `catalog/` (npm workspace with a shared library) and `notes/` (Go and Vite). `shop/api/` only has `routes/web.php`; Laravel 13 is fetched and its lock files are those of `laravel/`. The other lock files were made for this test | the licence of this repository |
 
 Dependencies are not included; they are downloaded during the test under their own licences.
 

@@ -21,6 +21,7 @@ import { DeployError } from "./errors.js";
 import { PANEL_NAME, panelDomains, readPanelState } from "./panel.js";
 import { appPaths, readActiveManifest } from "./registry.js";
 import { domainClash } from "./space-domains.js";
+import { sharedSiteFile } from "./sites.js";
 import { appsHere, connectionSpace, inSpaceOf } from "./spaces.js";
 import { must } from "./system.js";
 
@@ -252,14 +253,17 @@ export async function appCertificates({ paths, sys, caddyTls }, name) {
   const domains = isPanel ? panelDomains(paths) : (readActiveManifest(paths, name)?.domains ?? []);
   // Both are replaced by every deployment and rollback; the site, which tells Caddy about the domains, comes last, after
   // the health check. Not there = not yet.
-  const times = [app.current, isPanel ? paths.panelSite : app.site].map((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs);
-  const isNew = times[1] === undefined || sys.now().getTime() - Math.max(...times.map((time) => time ?? 0)) < CERTIFICATE_MS;
+  const timeOf = (/** @type {string} */ file) => fs.lstatSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  const isNew = (/** @type {string} */ domain) => {
+    const site = isPanel ? timeOf(paths.panelSite) : (timeOf(sharedSiteFile(paths, domain)) ?? timeOf(app.site));
+    return site === undefined || sys.now().getTime() - Math.max(site, timeOf(app.current) ?? 0) < CERTIFICATE_MS;
+  };
   const states = await Promise.all(domains.map((domain) => certificateState(domain, { timeoutMs: APP_CERTIFICATES_MS, ...caddyTls })));
   return {
     domains: domains.map((domain, i) => {
       const state = states[i] ?? "down";
       if (state === "ok") return { domain, state: "ready", reason: null };
-      return isNew ? { domain, state: "waiting", reason: null } : { domain, state: "failed", reason: CERTIFICATE_REASONS[state] };
+      return isNew(domain) ? { domain, state: "waiting", reason: null } : { domain, state: "failed", reason: CERTIFICATE_REASONS[state] };
     }),
   };
 }

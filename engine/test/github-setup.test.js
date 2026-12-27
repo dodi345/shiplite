@@ -7,13 +7,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { handleRequest } from "../lib/agent.js";
-import { callerWorkflow, sshPort } from "../lib/app-admin.js";
+import { callerWorkflow, checkRepoFree, sshPort } from "../lib/app-admin.js";
 import { main } from "../lib/cli.js";
 import { addAppKey, generateAppKey, keepOnlyAppKey } from "../lib/keys.js";
 import { finishGithub, startGithub } from "../lib/github-admin.js";
 import { inspectRepo, removeRepoSecrets, repoProgress } from "../lib/github-setup.js";
 import { readJob, runJob, startJob } from "../lib/jobs.js";
 import { appPaths, createAppAccount, isRegistered, readAppOrigin, writeAppOrigin } from "../lib/registry.js";
+import { createSpace, inSpace } from "../lib/spaces.js";
 import { answer, fakeGithub, fakeInstallation, fakeRepo } from "./fixtures/github.js";
 import { createTestEnv, fakeSystem, holdLock, nodeManifest } from "./helpers.js";
 
@@ -1027,7 +1028,7 @@ describe("key rotation and app removal", () => {
     github.hook = () => undefined;
     register("lain", 4501);
     writeAppOrigin(env.paths, "lain", { repo: { id: REPO, fullName: NAME } });
-    assert.deepEqual(await removeRepoSecrets(ctx, { id: REPO, fullName: NAME }, [...THREE, "DEPLOY_PORT"]), { deleted: [], kept: ["DEPLOY_SSH_KEY", "DEPLOY_HOST", "DEPLOY_HOST_KEY", "DEPLOY_PORT"] });
+    assert.deepEqual(await removeRepoSecrets(ctx, "words", { id: REPO, fullName: NAME }, [...THREE, "DEPLOY_PORT"]), { deleted: [], kept: ["DEPLOY_SSH_KEY", "DEPLOY_HOST", "DEPLOY_HOST_KEY", "DEPLOY_PORT"] });
     writeAppOrigin(env.paths, "lain", { repo: null });
 
     // Nothing there to delete: the log does not claim a deletion.
@@ -1122,9 +1123,259 @@ describe("github-inspect", () => {
     assert.deepEqual(["index.php", "koneksi.php", "lain.php"].map(read), [1, 1, 0]);
   });
 
+  const blobsRead = () => github.requests.filter(({ path: url }) => url.includes("/git/blobs/")).map(({ path: url }) => url.split("/").at(-1));
+  const next = (/** @type {string} */ folder) => ({ [`${folder}/package.json`]: JSON.stringify({ scripts: { build: "next build" }, dependencies: { next: "16" } }), [`${folder}/package-lock.json`]: "{}" });
+
+  it("one app: the same answer as before, with three empty fields", async () => {
+    const data = await inspectRepo(ctx, REPO);
+    assert.deepEqual([data.apps, data.more, data.servedBy], [[], [], null]);
+    const empty = await inspectRepo(ctx, 8);
+    assert.deepEqual([empty.apps, empty.more, empty.servedBy], [[], [], null]);
+  });
+
+  it("frontend and backend in folders: both are proposed, named after the repository, and the root no longer warns", async () => {
+    repo().push({
+      "package.json": null, "src/index.js": null, ...next("apps/web"),
+      "apps/api/composer.json": JSON.stringify({ require: { "slim/slim": "^4" } }), "apps/api/composer.lock": JSON.stringify({ packages: [{ name: "example/image", require: { "ext-imagick": "*" } }], pad: "a".repeat(400 * 1024) }),
+      "apps/api/public/index.php": "<?php\ninclude 'x.php';\n", "my app/package.json": "{}",
+    });
+    const { data, error } = await call({ op: "github-inspect", repo: REPO });
+    assert.equal(error, undefined);
+    assert.deepEqual(data.apps.map((/** @type {any} */ app) => [app.directory, app.name, app.role, app.language, app.framework, app.paths, app.manifest.directory]), [
+      ["apps/api", "words-api", "backend", "php", null, ["/api"], "apps/api"],
+      ["apps/web", "words-web", "frontend", "node", "next", [], "apps/web"],
+    ]);
+    assert.ok(data.apps[0].warnings.some((/** @type {any} */ { code }) => code === "php-extension"), "composer.lock of a folder may be large too");
+    assert.deepEqual([data.language, data.more, data.servedBy], ["other", [], null]);
+    assert.deepEqual(data.warnings.map((/** @type {any} */ { code }) => code), ["folder-name"]);
+    assert.match(data.warnings[0].text, /my app/);
+  });
+
+  it("a workspace is recognised from pnpm-workspace.yaml in the root", async () => {
+    repo().push({ "package.json": "{}", "src/index.js": null, "pnpm-lock.yaml": "x", "pnpm-workspace.yaml": "packages:\n  - apps/*\n", ...next("apps/web"), "apps/web/package-lock.json": null });
+    const { apps } = await inspectRepo(ctx, REPO);
+    assert.deepEqual(apps.map(({ manifest }) => manifest.build), ["pnpm install --frozen-lockfile && pnpm --filter ./apps/web build && rm -rf apps/web/.next/cache"]);
+  });
+
+  it("at most 20 files of each folder and of six folders; the others are named", async () => {
+    /** @type {Record<string, string>} */
+    const files = {};
+    for (let i = 0; i < 8; i += 1) for (const name of ["package.json", ...Array.from({ length: 30 }, (_, j) => `cmd/p${j}/main.go`), ...["next", "astro", "nuxt", "svelte", "vite"].flatMap((tool) => ["ts", "mts", "js", "mjs", "cjs"].map((ext) => `${tool}.config.${ext}`))]) files[`app${i}/${name}`] = `{"name":"${i}-${name}"}`;
+    repo().push(files);
+    const { more } = await inspectRepo(ctx, REPO);
+    assert.deepEqual(more, ["app6", "app7"]);
+    assert.ok(blobsRead().length > 100 && blobsRead().length <= 7 * 20, String(blobsRead().length));
+  });
+
+  it("a file that GitHub answers oddly only affects its own folder; an outage is reported", async () => {
+    repo().push({ "package.json": null, "src/index.js": null, ...next("web"), "api/package.json": JSON.stringify({ scripts: { start: "node a.js" }, dependencies: { express: "5" } }) });
+    const sha = repo().flat(repo().commits.get(repo().refs.get("main") ?? "")?.tree ?? "").get("api/package.json")?.sha ?? "";
+    for (const reply of [() => answer(200, { encoding: "none", content: "" }), () => answer(404, { message: "Not Found" })]) {
+      github.hook = ({ path: url }) => (url.endsWith(sha) ? reply() : undefined);
+      const { apps } = await inspectRepo(ctx, REPO);
+      assert.deepEqual(apps.map(({ directory, role }) => [directory, role]), [["api", "library"], ["web", "frontend"]]);
+    }
+    github.hook = ({ path: url }) => (url.endsWith(sha) ? answer(502, {}) : undefined);
+    await assert.rejects(inspectRepo(ctx, REPO), /bermasalah/);
+  });
+
+  it("deployment files of apps that share the repository: content, problems, and whether the workflow is there", async () => {
+    const own = (/** @type {string} */ name) => JSON.stringify({ ...MANIFEST, name });
+    repo().push({
+      ".shiplite/shop-web.json": own("shop-web"), ".github/workflows/deploy-shop-web.yml": "name: x\n", ".shiplite/shop-api.json": own("other"),
+      ".shiplite/broken.json": "{", ".shiplite/list.json": "[]", ".shiplite/Bad.json": own("bad"), ".shiplite/sub/deep.json": own("deep"), ".shiplite/readme.md": "x",
+    });
+    const { data, error } = await call({ op: "github-inspect", repo: REPO });
+    assert.equal(error, undefined);
+    const byName = Object.fromEntries(data.files.map((/** @type {any} */ file) => [file.name, file]));
+    assert.deepEqual(Object.keys(byName).sort(), ["broken", "list", "shop-api", "shop-web"]);
+    assert.deepEqual(byName["shop-web"], { name: "shop-web", manifest: { ...MANIFEST, name: "shop-web" }, problems: [], workflow: true });
+    assert.equal(byName["shop-api"].workflow, false);
+    assert.match(byName["shop-api"].problems[0], /name: harus "shop-api"/);
+    for (const name of ["broken", "list"]) {
+      assert.equal(byName[name].manifest, null, name);
+      assert.match(byName[name].problems.join(), new RegExp(`\\.shiplite/${name}\\.json`));
+    }
+  });
+
+  it("at most 20 of those files are read, and none that is a link", async () => {
+    /** @type {Record<string, any>} */
+    const files = { ".shiplite/a-link.json": { ...repo().blob("/etc/shadow"), mode: "120000" } };
+    for (let i = 10; i < 40; i += 1) files[`.shiplite/app-${i}.json`] = JSON.stringify({ ...MANIFEST, name: `app-${i}` });
+    repo().push(files);
+    const { files: found } = await inspectRepo(ctx, REPO);
+    assert.equal(found.length, 20);
+    assert.equal(found.find(({ name }) => name === "a-link")?.manifest ?? null, null);
+    assert.ok(!blobsRead().includes(files[".shiplite/a-link.json"].sha));
+    assert.deepEqual((await inspectRepo(ctx, 8)).files, []);
+  });
+
   it("an id that is not a number, and a repository that is not allowed, are rejected", async () => {
     for (const id of [undefined, null, "7", 0, -1, 1.5, [7], { id: 7 }]) assert.equal((await call({ op: "github-inspect", repo: id })).ok, false, String(id));
     assert.match(String((await call({ op: "github-inspect", repo: 99 })).error), /belum diizinkan/);
+  });
+});
+
+describe("several apps in one repository", () => {
+  const WEB = nodeManifest("shop-web", { port: 4500, domains: ["shop.example.com"], directory: "web" });
+  const API = nodeManifest("shop-api", { port: 4501, domains: ["shop.example.com"], paths: ["/api"], directory: "api" });
+  const filesOf = (/** @type {string} */ name) => [`.github/workflows/deploy-${name}.yml`, `.shiplite/${name}.json`];
+  const [WEB_KEY, API_KEY] = ["DEPLOY_SSH_KEY_SHOP_WEB", "DEPLOY_SSH_KEY_SHOP_API"];
+  const setupApp = (/** @type {any} */ manifest, more = {}) => job({ type: "github-setup", target: manifest.name, args: { repo: REPO, manifest, separate: true, watch: [manifest.directory], ...more } });
+  const registerBoth = () => {
+    register("shop-web", 4500);
+    register("shop-api", 4501);
+  };
+  const bound = (/** @type {string} */ name) => readAppOrigin(env.paths, name).repo;
+  /** Merge the open pull request. */
+  function merge() {
+    const [pull] = repo().pulls.filter(({ state }) => state === "open");
+    repo().refs.set("main", /** @type {string} */ (repo().refs.get(BRANCH)));
+    Object.assign(pull, { state: "closed", merged_at: fake.sys.now().toISOString(), merge_commit_sha: repo().refs.get("main") });
+  }
+
+  it("each has its own files and key; the second one adds to the open pull request and takes nothing out of it", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    const first = repo().secret(WEB_KEY);
+    ok(await setupApp(API));
+    const files = repo().files(BRANCH);
+    assert.deepEqual(Object.keys(files).sort(), [...filesOf("shop-web"), ...filesOf("shop-api"), "package.json", "src/index.js"].sort());
+    assert.deepEqual(JSON.parse(files[".shiplite/shop-web.json"] ?? ""), WEB);
+    assert.match(files[".github/workflows/deploy-shop-api.yml"] ?? "", /- 'api\/\*\*'[^]*DEPLOY_SSH_KEY_SHOP_API/);
+    assert.deepEqual(secretNames(), ["DEPLOY_HOST", "DEPLOY_HOST_KEY", API_KEY, WEB_KEY]);
+    assert.equal(repo().secret(WEB_KEY), first, "the key of the other app is as it was");
+    assert.deepEqual([bound("shop-web"), bound("shop-api")], Array(2).fill({ id: REPO, fullName: NAME, separate: true }));
+    const [pull, ...others] = repo().pulls;
+    assert.deepEqual(others, []);
+    for (const file of [...filesOf("shop-web"), ...filesOf("shop-api"), "**shop-web**, **shop-api**"]) assert.ok(pull.body.includes(file), file);
+    assert.match(pull.body, /semua aplikasi itu langsung di-deploy/);
+
+    const commits = repo().commits.size;
+    ok(await setupApp(WEB));
+    assert.equal(repo().commits.size, commits, "nothing changed, so no commit");
+    ok(await setupApp({ ...WEB, build: "npm run other" }));
+    assert.deepEqual(JSON.parse(repo().files(BRANCH)[".shiplite/shop-api.json"] ?? ""), API);
+  });
+
+  it("the pull request is merged before the second app: a new one with only its files, although a workflow with paths is there", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    merge();
+    ok(await setupApp(API));
+    assert.deepEqual(repo().pulls.map(({ state }) => state), ["closed", "open"]);
+    assert.ok(!repo().pulls[1].body.includes("shop-web"));
+    assert.deepEqual(Object.keys(repo().files(BRANCH)).sort(), [...filesOf("shop-web"), ...filesOf("shop-api"), "package.json", "src/index.js"].sort());
+  });
+
+  it("the pull request was closed: the files of the other app do not come back", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    Object.assign(repo().pulls[0], { state: "closed" });
+    ok(await setupApp(API));
+    assert.deepEqual(Object.keys(repo().files(BRANCH)).sort(), [...filesOf("shop-api"), "package.json", "src/index.js"].sort());
+  });
+
+  it("deploy.json that the owner has for something else is not looked at", async () => {
+    repo().push({ "deploy.json": "{ mine }\n", "src/index.js": "// code\n" });
+    registerBoth();
+    ok(await setupApp(WEB));
+    assert.equal(repo().files(BRANCH)["deploy.json"], "{ mine }\n");
+    assert.ok(!repo().pulls[0].body.includes("`deploy.json`"));
+  });
+
+  it("a workflow with paths that also starts elsewhere is refused before anything changes", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    merge();
+    const file = ".github/workflows/deploy-shop-web.yml";
+    const text = repo().files("main")[file] ?? "";
+    for (const changed of [text.replace("\njobs:", "  pull_request:\n\njobs:"), text.replace("    paths:", "    tags: ['*']\n    paths:")]) {
+      assert.notEqual(changed, text);
+      repo().push({ ...repo().files("main"), [file]: changed });
+      refused(await setupApp(API), /tidak hanya berjalan saat push ke branch utama/);
+      assert.deepEqual(allowed("shop-api"), []);
+    }
+  });
+
+  it("one app with deploy.json and others beside it; a second one with deploy.json, and an app of another space, are refused", async () => {
+    register();
+    register("shop-api", 4501);
+    ok(await setup());
+    ok(await setupApp(API));
+    assert.deepEqual(Object.keys(repo().files(BRANCH)).sort(), [WORKFLOW, "deploy.json", ...filesOf("shop-api"), "package.json", "src/index.js"].sort());
+    assert.deepEqual(secretNames(), ["DEPLOY_HOST", "DEPLOY_HOST_KEY", "DEPLOY_SSH_KEY", API_KEY]);
+    register("lain", 4502);
+    refused(await job({ type: "github-setup", target: "lain", args: { repo: REPO, manifest: nodeManifest("lain", { port: 4502 }) } }), /sudah dipakai aplikasi "words"/);
+    const { id } = await createSpace(ctx, { name: "Budi", limits: null });
+    createAppAccount(ctx, "asing", { reservedPort: 4503, space: id });
+    assert.throws(() => checkRepoFree(inSpace(ctx, id).paths, "asing", { id: REPO, fullName: NAME, separate: true }), { message: `repositori ${NAME} sudah dipakai di server ini` });
+  });
+
+  it("app-register: a second app is bound at once, because the secrets there are ours", async () => {
+    const ask = (/** @type {string} */ name, /** @type {number} */ port, /** @type {any} */ repository) => call({ op: "app-register", name, port, key: false, origin: { repo: repository } });
+    assert.equal((await ask("shop-web", 4500, { id: REPO, separate: true })).error, undefined);
+    ok(await setupApp(WEB));
+    assert.equal((await ask("shop-api", 4501, { id: REPO, separate: true })).error, undefined);
+    assert.deepEqual(bound("shop-api"), { id: REPO, fullName: NAME, separate: true });
+    assert.match((await ask("shop-two", 4502, { id: REPO, separate: "yes" })).error ?? "", /separate harus true atau false/);
+    assert.deepEqual((await call({ op: "github-repos" })).data.map((/** @type {any} */ item) => item.apps), [["shop-api", "shop-web"], []]);
+  });
+
+  it("removal: only the key of that app goes while another one stays; the last one takes the rest", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    writeAppOrigin(env.paths, "shop-api", { repo: { id: REPO, fullName: NAME, separate: true } }); // bound, but its setup was not run
+    const remove = (/** @type {string} */ name) => job({ type: "app-remove", target: name, args: { purge: true, removeSecrets: true } });
+    const { log } = await remove("shop-web");
+    assert.match(log, /✓ Secret DEPLOY_SSH_KEY_SHOP_WEB di/);
+    assert.deepEqual(secretNames(), ["DEPLOY_HOST", "DEPLOY_HOST_KEY"]);
+    ok(await setupApp(API)); // what the removed app stored and committed is still known as ours
+    ok(await remove("shop-api"));
+    assert.deepEqual(secretNames(), []);
+  });
+
+  it("a new key for one app leaves that of the other", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    ok(await setupApp(API));
+    const [web, api, line] = [repo().secret(WEB_KEY), repo().secret(API_KEY), allowed("shop-web")];
+    assert.equal((await call({ op: "app-rotate-key", name: "shop-api" })).error, undefined);
+    assert.equal(repo().secret(WEB_KEY), web);
+    assert.notEqual(repo().secret(API_KEY), api);
+    assert.deepEqual(allowed("shop-web"), line);
+  });
+
+  it("progress: each app has the runs of its own workflow, and before its setup not the pull request of the other", async () => {
+    registerBoth();
+    ok(await setupApp(WEB));
+    writeAppOrigin(env.paths, "shop-api", { repo: { id: REPO, fullName: NAME, separate: true } });
+    assert.equal((await repoProgress(ctx, "shop-web")).pull?.state, "open");
+    assert.deepEqual(await repoProgress(ctx, "shop-api"), { pull: null, run: null });
+    ok(await setupApp(API));
+    merge();
+    github.requests.length = 0;
+    for (const name of ["shop-web", "shop-api"]) assert.equal((await repoProgress(ctx, name)).pull?.state, "merged");
+    assert.deepEqual(github.requests.map(({ path: url }) => /workflows\/(.*)\/runs/.exec(url)?.[1]).filter(Boolean), ["deploy-shop-web.yml", "deploy-shop-api.yml"]);
+  });
+
+  it("two setups at the same time wait for each other", async () => {
+    registerBoth();
+    const sleep = (/** @type {number} */ ms) => new Promise((done) => setTimeout(done, ms / 100));
+    ctx = { ...ctx, sys: { ...ctx.sys, sleep } };
+    for (const result of await Promise.all([setupApp(WEB), setupApp(API)])) ok(result);
+    assert.equal(repo().pulls.length, 1);
+    for (const file of [...filesOf("shop-web"), ...filesOf("shop-api")]) assert.ok(repo().files(BRANCH)[file], file);
+  });
+
+  it("github-link --separate, and register --rotate-key names the secret of the app", async () => {
+    registerBoth();
+    assert.equal(await main(["github-link", "shop-web", NAME, "--separate"], ctx), 0);
+    assert.deepEqual(bound("shop-web"), { id: REPO, fullName: NAME, separate: true });
+    assert.equal(await main(["github-link", "shop-web", NAME], ctx), 0);
+    assert.equal(bound("shop-web")?.separate, true, "it stays as it is bound");
+    await main(["register", "shop-web", "--rotate-key"], ctx);
+    assert.match(fake.logs.at(-1) ?? "", /^DEPLOY_SSH_KEY_SHOP_WEB = /m);
   });
 });
 

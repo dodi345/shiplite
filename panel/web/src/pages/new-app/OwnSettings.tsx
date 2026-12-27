@@ -10,12 +10,15 @@ import { RepoFile } from "./ConnectStep";
 /** The deploy.json in the repository is in use, and says something else than what was filled in here (`form`). */
 export function OwnSettings({
   form,
+  file,
   repo,
   branch,
   onDrop,
   onReturn,
 }: {
   form: AppForm;
+  /** Its path in the repository. */
+  file: string;
   repo: string;
   branch: string;
   /** The user's own version is no longer needed. */
@@ -30,8 +33,8 @@ export function OwnSettings({
       title="Pengaturan di repositori berbeda dari isian Anda"
       text={
         <span role="status">
-          Yang dipakai adalah deploy.json di branch {branch}. Untuk mengubahnya, sunting berkas itu
-          di GitHub. Perubahannya berlaku setelah deployment berikutnya.
+          Yang dipakai adalah {file} di branch {branch}. Untuk mengubahnya, sunting berkas itu di
+          GitHub. Perubahannya berlaku setelah deployment berikutnya.
         </span>
       }
       footer={
@@ -39,14 +42,14 @@ export function OwnSettings({
           <button type="button" className="btn sm" onClick={onDrop}>
             Buang isian saya
           </button>
-          <Outside className="btn sm" href={`https://github.com/${repo}/edit/${path}/deploy.json`}>
-            Sunting deploy.json di GitHub
+          <Outside className="btn sm" href={`https://github.com/${repo}/edit/${path}/${file}`}>
+            Sunting {file} di GitHub
           </Outside>
         </>
       }
     >
       <RepoFile
-        name="deploy.json Anda"
+        name={`${file} Anda`}
         place="Isian ini hanya tersimpan di peramban ini. Salin jika masih diperlukan."
         text={manifestText(form)}
       />

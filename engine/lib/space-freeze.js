@@ -21,7 +21,7 @@ import { isSqlite } from "./app-files.js";
 import { backupPlan, readBackupConfig, runSpaceBackup, withBackupLock } from "./backup.js";
 import { readDatabases } from "./databases.js";
 import { pruneInterrupted, removeDatabase, sharedOfSpace } from "./db-admin.js";
-import { applyCaddy, restartUnlocked, withAppLock, writeOrRemove } from "./deploy.js";
+import { restartUnlocked, withAppLock } from "./deploy.js";
 import { freeSpaceModes } from "./dns-modes.js";
 import { appComment } from "./dns.js";
 import { checkEnvFile } from "./envfile.js";
@@ -31,7 +31,7 @@ import { oneLine } from "./github.js";
 import { LockBusyError, lockHolder } from "./lock.js";
 import { isService } from "./manifest.js";
 import { appPaths, isRegistered, listAppNames, movingFrom, readActiveManifest, readAppOrigin, readSetupRecord } from "./registry.js";
-import { renderCaddySite, renderFrozenSite } from "./render.js";
+import { syncSites } from "./sites.js";
 import { trySyncSpaceUnits, unitsInSlice } from "./space-units.js";
 import {
   appsOf,
@@ -249,34 +249,17 @@ function unitState(sys, unit) {
 }
 
 /**
- * Replace the site of an app. When Caddy does not take it, the old one is put back: a file it refuses would stop every
- * later change of any site.
- * @param {Context} ctx
- * @param {AppPaths} app
- * @param {string | null} site
- */
-function putSite({ paths, sys }, app, site) {
-  const before = fs.existsSync(app.site) ? fs.readFileSync(app.site, "utf8") : null;
-  try {
-    applyCaddy({ paths, sys, app }, site);
-  } catch (error) {
-    writeOrRemove(app.site, before);
-    throw error;
-  }
-}
-
-/**
  * Give an app back its units at boot and its site, without starting anything. The caller holds the lock of the app.
  * @param {Context} ctx
  * @param {string} name
  * @param {Units} units
  */
-export function thawApp(ctx, name, units) {
+export async function thawApp(ctx, name, units) {
   for (const [unit, { enabled }] of Object.entries(units)) if (enabled) must(ctx.sys.run, "systemctl", ["enable", "--quiet", unit]);
   const app = appPaths(ctx.paths, name);
   const manifest = readActiveManifest(ctx.paths, name);
   // Unreadable: a deployment writes the site.
-  if (manifest !== null) putSite(ctx, app, renderCaddySite(manifest, app.current));
+  if (manifest !== null) await syncSites(ctx, name, "live");
 }
 
 // ---- Freeze -------------------------------------------------------------------------------
@@ -339,7 +322,7 @@ function stopAll({ paths, sys }, id, unknown) {
  * @param {string} name
  * @throws {SiteError} only the page is not there
  */
-function stopApp(ctx, id, name) {
+async function stopApp(ctx, id, name) {
   const { paths, sys } = ctx;
   const app = appPaths(paths, name);
   const record = readRecord(paths, id) ?? { complete: false, apps: {} };
@@ -372,7 +355,7 @@ function stopApp(ctx, id, name) {
   if (failed.length > 0) throw new DeployError(failed.join("; "));
   // Without a readable deploy.json its domains are unknown; then nothing is served at all.
   try {
-    putSite(ctx, app, manifest === null ? null : renderFrozenSite(manifest));
+    await syncSites(ctx, name, "frozen");
   } catch (error) {
     throw new SiteError(messageOf(error));
   }
@@ -505,7 +488,7 @@ export async function unfreezeSpace(ctx, id, opts = {}) {
       if (units === null) continue; // it was never stopped, or has its state back
       try {
         await withAppLock({ ...hidden, space: id }, name, "space", WAIT_MS, async () => {
-          thawApp(hidden, name, units);
+          await thawApp(hidden, name, units);
           const problem = await startAgain(hidden, name, units).then(() => null, messageOf);
           forgetStopped(paths, id, name);
           if (problem === null) return sys.log(`✓ ${name} dicairkan`);
@@ -667,7 +650,7 @@ async function removeOne({ sys }, hidden, id, name, { audit }) {
   if (dnsLeft) sys.log(`! Record DNS aplikasi ${name} belum dihapus. Jika tidak dipakai server lain, hapus sendiri di akun Cloudflare ruang ini: record dengan komentar "${appComment(name)}".`);
   if (repo === null || stored.length === 0) return;
   try {
-    await removeRepoSecrets(own, repo, stored, audit);
+    await removeRepoSecrets(own, name, repo, stored, audit);
   } catch (error) {
     hidden.sys.log(`${name}: ${messageOf(error)}`);
     sys.log(`! Secret DEPLOY_* di repositori aplikasi ${name} tidak dapat dihapus. Kuncinya sudah tidak berlaku; hapus secret itu di GitHub.`);

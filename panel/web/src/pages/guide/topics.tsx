@@ -104,6 +104,10 @@ export const TOPICS: Topic[] = [
           </li>
         </ol>
         <p>Setelah itu, setiap push ke branch utama memasang versi baru secara otomatis.</p>
+        <p>
+          Jika repositori berisi beberapa aplikasi, misalnya frontend dan backend, baca{" "}
+          <Link to="/guide/several-apps">Frontend dan backend dalam satu repositori</Link>.
+        </p>
         <h2>Tanpa menghubungkan GitHub</h2>
         <p>
           Di halaman yang sama, pilih <strong>Isi manual</strong>. Panel menampilkan secret dan dua
@@ -124,6 +128,80 @@ export const TOPICS: Topic[] = [
           Aplikasi harus menerima koneksi di <code>127.0.0.1</code>, pada port dari variabel{" "}
           <code>PORT</code> yang diisi otomatis oleh Shiplite.
         </p>
+      </>
+    ),
+  },
+  {
+    id: "several-apps",
+    title: "Frontend dan backend dalam satu repositori",
+    text: "Beberapa folder aplikasi, satu domain, dan satu pull request.",
+    body: (
+      <>
+        <p>
+          Setiap folder menjadi aplikasi sendiri, dengan variabel, log, database, dan deployment
+          masing-masing. Bahasanya boleh berbeda, misalnya Next.js dengan Laravel, atau React dengan
+          FastAPI.
+        </p>
+        <h2>Menambahkannya</h2>
+        <ol className="numbered">
+          <li>
+            Pilih repositorinya di <Link to="/apps/new">Tambah aplikasi</Link>, lalu centang
+            aplikasi yang ingin dijalankan. Folder yang hanya berisi pustaka tidak perlu dicentang.
+          </li>
+          <li>Pilih satu domain untuk semuanya, atau domain sendiri-sendiri.</li>
+          <li>
+            Siapkan aplikasinya satu per satu. Berkas untuk semuanya masuk ke satu pull request.
+          </li>
+          <li>Gabungkan pull request itu di GitHub setelah aplikasi terakhir disiapkan.</li>
+        </ol>
+        <p>
+          Berkasnya adalah <code>.shiplite/nama-aplikasi.json</code> dan{" "}
+          <code>.github/workflows/deploy-nama-aplikasi.yml</code>. Push yang hanya mengubah frontend
+          tidak men-deploy backend, dan sebaliknya.
+        </p>
+        <h2>Satu domain</h2>
+        <p>
+          Backend menjawab bagian tertentu, misalnya <code>/api</code>, dan frontend menjawab
+          selebihnya. Alamat diteruskan utuh, jadi rute di backend juga harus diawali{" "}
+          <code>/api</code>. Bagiannya diubah melalui <code>paths</code> di berkas deployment.
+        </p>
+        <p>
+          Pembagian ini bukan pembatas akses. Backend tetap harus memeriksa sendiri siapa yang boleh
+          memanggilnya.
+        </p>
+        <h2>Domain sendiri-sendiri</h2>
+        <p>
+          Peramban hanya mengizinkan frontend memanggil domain lain jika backend menyetujuinya
+          (CORS). Atur di kode backend. Contoh untuk Laravel, di <code>config/cors.php</code>:
+        </p>
+        <pre className="log-wrap">{`'paths' => ['api/*', 'sanctum/csrf-cookie'],
+'allowed_origins' => ['https://toko.example.com'],
+'supports_credentials' => true,`}</pre>
+        <p>Contoh untuk Express:</p>
+        <pre className="log-wrap">{`app.use(cors({ origin: "https://toko.example.com", credentials: true }));`}</pre>
+        <h2>Alamat backend untuk frontend</h2>
+        <p>
+          Kode yang berjalan di peramban memakai alamat publik, misalnya{" "}
+          <code>NEXT_PUBLIC_API_URL</code> atau <code>VITE_API_URL</code>. Isi di{" "}
+          <strong>Nilai saat build</strong>; nilainya tersimpan terbuka di repositori. Kode yang
+          berjalan di server dapat memanggil backend langsung di{" "}
+          <code>http://127.0.0.1:port-backend</code> melalui variabel biasa.
+        </p>
+        <h2>Yang perlu diketahui</h2>
+        <ul>
+          <li>
+            Frontend dan backend tidak terbit pada saat yang sama. Saat mengubah bentuk data, buat
+            backend menerima bentuk lama dan baru untuk sementara.
+          </li>
+          <li>
+            Jika build frontend memanggil API, build itu gagal selama backend belum berjalan.
+            Jalankan ulang build-nya di tab Actions setelah backend hidup.
+          </li>
+          <li>Pengembalian versi hanya berlaku untuk satu aplikasi.</li>
+          <li>
+            Setiap aplikasi memakai RAM sendiri, kecuali situs statis seperti hasil build Vite.
+          </li>
+        </ul>
       </>
     ),
   },

@@ -34,6 +34,25 @@ lengkapnya (worker, header, pengalihan, dan lainnya) ada di [referensi engine](.
 hasilnya ke server melalui SSH dengan kunci khusus untuk setiap aplikasi. Untuk mengenali aplikasi, server hanya membaca
 daftar berkas dan beberapa berkas kecil melalui API GitHub.
 
+## Beberapa aplikasi dalam satu repositori
+
+Jika repositori berisi beberapa aplikasi, misalnya Next.js di satu folder dan Laravel di folder lain, **Tambah aplikasi**
+menampilkan semuanya. Yang dikenali adalah isi folder, bukan namanya, paling dalam tiga tingkat. Centang yang ingin dijalankan.
+
+- **Setiap aplikasi berdiri sendiri**: bahasa, versi, variabel, batas RAM, riwayat, dan tombol kembali ke versi sebelumnya
+  terpisah. Aplikasi hanya di-deploy jika foldernya berubah, atau folder bersama yang dipakainya.
+- **Satu domain untuk frontend dan backend.** Backend menjawab bagian alamat yang Anda tentukan, misalnya `/api`; frontend menjawab
+  sisanya. Awalan itu tidak dibuang, jadi backend menerima `/api/produk`, bukan `/produk`. Domain terpisah juga dapat dipakai. Aplikasi yang tidak
+  terhubung dengan repositori yang sama perlu diizinkan dahulu di server: `sudo shiplite domain-share <nama> <domain>`.
+- **Frontend statis yang disajikan oleh backend** cukup menjadi satu aplikasi. Panel menanyakannya jika susunan itu terlihat.
+- **Variabel diisi per aplikasi.** Alamat backend diusulkan untuk nama yang cocok: alamat di dalam server untuk `API_URL`, alamat
+  domain untuk `NEXT_PUBLIC_API_URL` atau `VITE_API_URL`. Variabel yang terakhir dibaca saat build, jadi nilainya tersimpan di
+  berkas deployment di repositori dan **tidak boleh berisi rahasia**.
+- **Satu pull request untuk semuanya**, berisi `.shiplite/<nama>.json` dan `.github/workflows/deploy-<nama>.yml` per aplikasi.
+
+Yang perlu diketahui: frontend dan backend tidak terbit pada saat yang sama. Jika keduanya berubah sekaligus, backend sebaiknya
+tetap menerima permintaan dari frontend versi lama.
+
 ## Cara manual, tanpa menghubungkan GitHub
 
 1. **Aplikasi › Tambah aplikasi › Isi manual.** Pilih bahasa, isi nama dan domain, periksa **Pengaturan lanjutan**, lalu

@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { Fragment, type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router";
 
 export type Column<Row> = {
@@ -63,12 +63,15 @@ export function Table<Row>({
   columns,
   rows,
   rowKey,
+  groupOf,
   className,
 }: {
   label: string;
   columns: Column<Row>[];
   rows: Row[];
   rowKey: (row: Row) => string | number;
+  /** Title above the rows that belong together; they must follow each other. null = the row stands alone. */
+  groupOf?: (row: Row) => string | null;
   /** "apps": daftar aplikasi, dengan tombol di pojok kanan atas entri dalam bentuk daftar. */
   className?: string;
 }) {
@@ -84,19 +87,33 @@ export function Table<Row>({
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <tr key={rowKey(row)}>
-            {columns.map(({ label: text, kind, cell }, index) => (
-              <td
-                key={text}
-                data-l={index === 0 || kind === "actions" ? undefined : text}
-                className={kind === "actions" ? "end" : kind}
-              >
-                {kind === "actions" ? <div className="acts">{cell(row)}</div> : cell(row)}
-              </td>
-            ))}
-          </tr>
-        ))}
+        {rows.map((row, i) => {
+          const group = groupOf?.(row) ?? null;
+          const before = rows[i - 1];
+          const isFirst = group !== null && (!before || groupOf?.(before) !== group);
+          return (
+            <Fragment key={rowKey(row)}>
+              {isFirst && (
+                <tr className="group">
+                  <th colSpan={columns.length} scope="colgroup">
+                    {group}
+                  </th>
+                </tr>
+              )}
+              <tr className={group === null ? undefined : "grouped"}>
+                {columns.map(({ label: text, kind, cell }, index) => (
+                  <td
+                    key={text}
+                    data-l={index === 0 || kind === "actions" ? undefined : text}
+                    className={kind === "actions" ? "end" : kind}
+                  >
+                    {kind === "actions" ? <div className="acts">{cell(row)}</div> : cell(row)}
+                  </td>
+                ))}
+              </tr>
+            </Fragment>
+          );
+        })}
       </tbody>
     </TableBox>
   );

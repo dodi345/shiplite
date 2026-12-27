@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseManifest } from "../lib/manifest.js";
 import { renderPanelGlobal, renderPanelSite } from "../lib/panel.js";
-import { renderCaddySite, renderFrozenSite } from "../lib/render.js";
+import { renderCaddySite, renderFrozenShared, renderFrozenSite, renderSharedSite } from "../lib/render.js";
 import { realRun } from "../lib/system.js";
 import { nodeManifest } from "./helpers.js";
 
@@ -73,6 +73,20 @@ describe("Caddyfile valid menurut Caddy", { skip: hasDocker ? false : "Docker ti
     const result = validate({
       "words.caddy": renderCaddySite(api, "/srv/apps/words/current"),
       "situs.caddy": renderCaddySite(site, "/srv/apps/situs/current"),
+    });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  it("a domain of several apps: main app with a process, static, frozen, and none", () => {
+    const app = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ more) => ({ manifest: parseManifest(more.type ? { name, ...more } : nodeManifest(name, more)), currentDir: `/srv/apps/${name}/current` });
+    const parts = (/** @type {string} */ domain) => [app("api", { domains: [domain], paths: ["/api", "/uploads"] }), app("files", { domains: [domain], paths: ["/files"], port: 4303 })];
+    const site = { type: "static", domains: ["b.example.com"], package: ["dist"], root: "dist", clean_urls: true, immutable: ["/_astro/*"], headers: { "X-Frame-Options": "DENY" }, redirects: [{ from: "/old", to: "/new", status: 301 }], not_found: { "/id/": "id/404.html", "/": "404.html" } };
+    const result = validate({
+      "_shared-a.caddy": renderSharedSite("a.example.com", [...parts("a.example.com"), app("web", { domains: ["a.example.com"] })]),
+      "_shared-b.caddy": renderSharedSite("b.example.com", [...parts("b.example.com"), app("site", site)]),
+      "_shared-c.caddy": renderSharedSite("c.example.com", parts("c.example.com")),
+      "_shared-d.caddy": renderFrozenShared("d.example.com", parts("d.example.com").map(({ manifest }) => manifest)),
+      "web.caddy": renderCaddySite({ ...parseManifest(nodeManifest("web", { domains: ["www.a.example.com", "a.example.com"], redirect_www: true })), domains: ["www.a.example.com"] }, "/x"),
     });
     assert.equal(result.status, 0, result.stderr);
   });

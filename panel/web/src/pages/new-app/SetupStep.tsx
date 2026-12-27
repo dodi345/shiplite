@@ -14,7 +14,15 @@ import { ActionProblem } from "../../lib/action-problem";
 import { githubBlocked } from "../../lib/github-problem";
 import { jobEnd } from "../../lib/job-result";
 import { findRunning } from "../../lib/job-watch";
-import { type AppForm, buildManifest, manifestText, workflowFor } from "../../lib/manifest";
+import {
+  type AppForm,
+  appWorkflowFor,
+  buildManifest,
+  manifestText,
+  repoFiles,
+  workflowFor,
+} from "../../lib/manifest";
+import { watchOf } from "../../lib/repo-apps";
 import {
   latestSetup,
   type SetupPlan,
@@ -40,7 +48,7 @@ const REUSED = "Penyiapan ini aman diulang.";
 const ASK: Record<SetupPlan, (repo: string) => Words> = {
   create: (repo) => ({
     title: "Buat pull request?",
-    text: `Secret deployment disimpan di ${repo}, lalu pull request dibuat. ${REUSED}`,
+    text: `Secret deployment disimpan di ${repo}, lalu berkasnya dikirim sebagai pull request. ${REUSED}`,
     action: "Buat pull request",
   }),
   secrets: (repo) => ({
@@ -55,7 +63,7 @@ const ASK: Record<SetupPlan, (repo: string) => Words> = {
   }),
   update: (repo) => ({
     title: "Perbarui pull request?",
-    text: `deploy.json di pull request yang masih terbuka di ${repo} diganti dengan yang tampil di halaman ini.`,
+    text: `Berkas deployment di pull request yang masih terbuka di ${repo} diganti dengan yang tampil di halaman ini.`,
     action: "Perbarui pull request",
   }),
   unknown: (repo) => ASK.update(repo),
@@ -66,7 +74,7 @@ const ASK: Record<SetupPlan, (repo: string) => Words> = {
   }),
   merged: (repo) => ({
     title: "Ulangi penyiapan repositori?",
-    text: `Secret deployment di ${repo} disimpan lagi. deploy.json dan deploy.yml tidak diubah.`,
+    text: `Secret deployment di ${repo} disimpan lagi. Kedua berkas di repositori tidak diubah.`,
     action: "Ulangi penyiapan",
   }),
   ready: (repo) => ASK.retry(repo),
@@ -85,6 +93,7 @@ export function SetupStep({
   form,
   differs,
   repository,
+  next,
   onEnded,
   onDone,
 }: {
@@ -97,6 +106,8 @@ export function SetupStep({
   /** The file in the repository says something else than what was filled in here, which has to be read first. */
   differs: boolean;
   repository: InspectionState;
+  /** The app that is added after this one, from the same repository. */
+  next: string | null;
   /** The setup ended, with any result: what is known about the repository and the app is old. */
   onEnded: () => void;
   onDone: () => void;
@@ -188,12 +199,23 @@ export function SetupStep({
       );
     const plan = setupPlan({ job, sent, manifest, pull: pull?.state ?? null, inspection });
     const { fullName } = repo;
+    const forward = next === null ? "Lihat kemajuan" : `Lanjut ke ${next}`;
+    const own = repo.separate
+      ? { separate: true, watch: watchOf(inspection, form.directory) }
+      : undefined;
     return (
       <>
-        {!(plan === "merged" && differs) && <PlanNotice plan={plan} branch={inspection.branch} />}
+        {!(plan === "merged" && differs) && (
+          <PlanNotice
+            plan={plan}
+            branch={inspection.branch}
+            file={repoFiles(app, repo.separate).manifest}
+          />
+        )}
         <Files
           plan={plan}
-          repo={fullName}
+          repo={repo}
+          app={app}
           form={form}
           inspection={inspection}
           checking={repository.loading}
@@ -209,7 +231,7 @@ export function SetupStep({
                 {ASK[plan](fullName).action}
               </button>
               <button type="button" className="btn go" onClick={onDone}>
-                Lihat kemajuan
+                {forward}
               </button>
             </>
           ) : (
@@ -218,7 +240,7 @@ export function SetupStep({
               <>
                 {(plan === "update" || plan === "unknown") && (
                   <button type="button" className="btn" onClick={onDone}>
-                    Lihat kemajuan
+                    {forward}
                   </button>
                 )}
                 <button type="button" className="btn go" onClick={() => setAsking(true)}>
@@ -240,7 +262,7 @@ export function SetupStep({
                 const latest = await getProgress(app, true).catch(() => null);
                 if (latest?.pull?.state === "merged") return progress.reload();
               }
-              const body = { repo: repo.id, manifest: buildManifest(form), code };
+              const body = { repo: repo.id, manifest: buildManifest(form), ...own, code };
               // Until the server names the job, it is not known what the pull request holds.
               mine(() => saveSent(app, null));
               try {
@@ -311,7 +333,7 @@ function Unread({ title, error, onRetry }: { title: string; error: string; onRet
 }
 
 /** Why the primary button is what it is, when the last setup alone does not tell. */
-function PlanNotice({ plan, branch }: { plan: SetupPlan; branch: string }) {
+function PlanNotice({ plan, branch, file }: { plan: SetupPlan; branch: string; file: string }) {
   const notices: Partial<Record<SetupPlan, { status: Status; title: string; text: string }>> = {
     reopen: {
       status: "warn",
@@ -331,7 +353,7 @@ function PlanNotice({ plan, branch }: { plan: SetupPlan; branch: string }) {
     merged: {
       status: "ok",
       title: `Kedua berkas sudah ada di branch ${branch}`,
-      text: "Mulai sekarang, pengaturan aplikasi diubah di deploy.json pada repositori dan berlaku setelah push berikutnya.",
+      text: `Mulai sekarang, pengaturan aplikasi diubah di ${file} pada repositori dan berlaku setelah push berikutnya.`,
     },
   };
   const notice = notices[plan];
@@ -347,19 +369,23 @@ function PlanNotice({ plan, branch }: { plan: SetupPlan; branch: string }) {
 
 function Files({
   plan,
-  repo,
+  repo: { fullName: repo, separate },
+  app,
   form,
-  inspection: { branch, existing, envNames, warnings },
+  inspection,
   checking,
   onCheck,
 }: {
   plan: SetupPlan;
-  repo: string;
+  repo: RepoRef;
+  app: string;
   form: AppForm;
   inspection: Inspection;
   checking: boolean;
   onCheck: () => void;
 }) {
+  const { branch, existing, envNames, warnings } = inspection;
+  const files = repoFiles(app, separate);
   const present = "Sudah ada di repositori dan tidak diubah.";
   const foreign = warnings.find(({ code }) => code === "workflow-other");
   const store = (
@@ -380,8 +406,11 @@ function Files({
           <>{store}. Kedua berkas sudah ada, jadi pull request tidak diperlukan.</>
         ) : (
           <>
-            {store}, lalu membuat satu pull request. Kode di branch {branch} baru berubah setelah
-            Anda menggabungkannya.
+            {store}, lalu{" "}
+            {separate
+              ? "mengirim kedua berkas ini dalam satu pull request bersama aplikasi lain dari repositori ini"
+              : "membuat satu pull request"}
+            . Kode di branch {branch} baru berubah setelah Anda menggabungkannya.
           </>
         )
       }
@@ -402,27 +431,33 @@ function Files({
         </div>
       )}
       <RepoFile
-        name="deploy.json"
+        name={files.manifest}
         place={existing.deployJson ? present : "Cara membangun dan menjalankan aplikasi."}
         text={manifestText(form)}
       />
       {existing.workflow ? (
         <div className="sec">
           <div>
-            <h3>deploy.yml</h3>
+            <h3>{files.workflow}</h3>
             <span className="dim">{present}</span>
           </div>
         </div>
       ) : (
         <RepoFile
-          name="deploy.yml"
+          name={files.workflow}
           place="Menjalankan build di GitHub, lalu mengirim hasilnya ke server."
-          text={workflowFor(branch)}
+          text={
+            separate
+              ? appWorkflowFor(branch, app, watchOf(inspection, form.directory))
+              : workflowFor(branch)
+          }
         />
       )}
       {form.type === "static" && (
         <BuildVariables
-          names={envNames.flatMap(({ name, buildTime }) => (buildTime ? [name] : []))}
+          names={envNames.flatMap(({ name, buildTime }) =>
+            buildTime && form.buildEnv[name] === undefined ? [name] : [],
+          )}
         />
       )}
     </Card>
