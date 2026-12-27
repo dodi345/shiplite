@@ -158,4 +158,4 @@
 - [x] **Step 2: `e2e-upgrade.sh`** dari `v0.8.0-rc.2`: naik, buat domain bersama, kembali ke 0.8 (aplikasi tetap menjawab), naik lagi, lalu deploy berhasil.
 - [x] **Step 3: README, catatan rilis, dan versi `0.9.0-rc.1`**, termasuk batas jalan kembali.
 - [x] **Step 4: Review menyeluruh** oleh peninjau baru dan tinjauan keamanan; temuan penting diperbaiki dengan tes lebih dahulu.
-- [ ] **Step 5:** Semua pemeriksaan CI secara lokal, satu commit di `main`, push, lalu CI di GitHub hijau.
+- [x] **Step 5:** Semua pemeriksaan CI secara lokal, satu commit di `main`, push, lalu CI di GitHub hijau.
