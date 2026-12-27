@@ -48,7 +48,6 @@ import { GithubReturnPage } from "./pages/GithubReturn";
 import { GuidePage, GuideTopicPage } from "./pages/Guide";
 import { ActiveSpacePages, ManagerPages, MenuPages, SpacePages } from "./pages/guards";
 import { LoginPage } from "./pages/Login";
-import { MorePage } from "./pages/More";
 import { NewAppPage } from "./pages/NewApp";
 import { NotFoundPage } from "./pages/NotFound";
 import { askToLeave } from "./pages/new-app/key-guard";
@@ -330,10 +329,11 @@ function App() {
                     path="/settings/:tab?"
                     element={<SettingsPage onDoorsChanged={refreshSession} onLogout={askLogout} />}
                   />
-                  <Route path="/more" element={<MorePage onLogout={askLogout} />} />
                   <Route path="/guide" element={<GuidePage />} />
                   <Route path="/guide/:topic" element={<GuideTopicPage />} />
                   <Route path="/docs" element={<Navigate to="/guide" replace />} />
+                  {/* The page of a phone up to 0.9, before the drawer. */}
+                  <Route path="/more" element={<Navigate to="/" replace />} />
                   {/* Alamat 0.3: masih ada di pesan notifikasi lama dan bookmark. */}
                   <Route path="/alerts" element={<Navigate to="/activity" replace />} />
                   <Route path="/audit" element={<Navigate to="/activity/history" replace />} />

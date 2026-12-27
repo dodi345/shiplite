@@ -65,6 +65,7 @@ export const IconSun = icon(
 );
 export const IconMoon = icon("M20 14.5A8 8 0 119.5 4a6.5 6.5 0 0010.5 10.5z");
 export const IconSystem = icon("M3 5h18v11H3zM9 20h6M12 16v4");
+export const IconMenu = icon("M4 7h16M4 12h16M4 17h16");
 export const IconClose = icon("M6 6l12 12M18 6L6 18");
 export const IconExternal = icon("M14 5h5v5M19 5l-8 8M10 6H5v13h13v-5");
 export const IconRestart = icon("M20 11a8 8 0 10-2.3 6.3M20 5v6h-6");

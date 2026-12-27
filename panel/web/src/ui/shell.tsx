@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType } from "react-router";
 import {
   IconAccount,
@@ -10,6 +10,7 @@ import {
   IconDomain,
   IconGuide,
   IconLogout,
+  IconMenu,
   IconRuntime,
   IconServer,
   IconSettings,
@@ -21,10 +22,11 @@ import { type MenuItem, menuFor } from "../lib/space";
 import { useOverview } from "../overview";
 import { useSession } from "../session";
 import { Notice } from "./controls";
+import { Drawer } from "./drawer";
 import { SpaceSwitcher } from "./space-switcher";
 import { ThemeButton } from "./theme";
 
-// Kerangka semua halaman: sidebar di layar lebar; bilah atas dan bilah menu bawah di bawah 860 px.
+// Kerangka semua halaman: sidebar di layar lebar; di bawah 860 px bilah atas dengan tombol yang membuka sidebar itu.
 
 const ICONS: Record<string, typeof IconApps> = {
   "/": IconApps,
@@ -40,24 +42,6 @@ const ICONS: Record<string, typeof IconApps> = {
   "/settings": IconSettings,
   "/guide": IconGuide,
 };
-/** Icon of a menu entry; a member's settings are only their account. */
-export const menuIcon = ({ to, group }: Pick<MenuItem, "to" | "group">) =>
-  to === "/settings" && group === "own" ? IconAccount : (ICONS[to] ?? IconSettings);
-
-type Entry = Pick<MenuItem, "to" | "label"> & { Icon: typeof IconApps };
-const MORE: Entry = { to: "/more", label: "Lainnya", Icon: IconSettings };
-
-const BAR = 4;
-/** Not in the bar: Aktivitas, which shows the open alerts, must keep its place there. */
-const NOT_IN_BAR = "/databases";
-/** Entries of the bar on a phone; the others are on the Lainnya page. Without a space: all of them if they fit. */
-export function splitMenu(items: MenuItem[]): { bar: MenuItem[]; more: MenuItem[] } {
-  const main = items.filter(({ group, to }) => group === "main" && to !== NOT_IN_BAR);
-  const bar =
-    main.length > 0 ? main.slice(0, BAR) : items.length <= BAR ? items : items.slice(0, 1);
-  return { bar, more: items.filter((item) => !bar.includes(item)) };
-}
-
 const STALE_MS = 25_000;
 
 /** Active menu for an address: /apps/toko/env → "/", /connections/storage → "/connections". */
@@ -83,48 +67,28 @@ export function Shell({ onLogout, children }: { onLogout: () => void; children: 
   /** Satu permintaan yang gagal belum perlu diberitahukan; yang berikutnya 15 detik kemudian. */
   const stale = error !== null && (updatedAt === null || Date.now() - updatedAt > STALE_MS);
   const alerts = data?.openAlerts.length ?? 0;
-  const items = menuFor(session);
-  const { bar, more } = splitMenu(items);
-  const pages = items.filter(({ group }) => group === "main");
-  const others = items.filter(({ group }) => group !== "main");
-  const heading = session.role === "manager" ? "Server" : "Lainnya";
-  const mark = (entry: Entry, active: boolean) => (
-    <MenuLink key={entry.to} entry={entry} active={active} alerts={alerts} />
-  );
-  const link = (item: MenuItem) => mark({ ...item, Icon: menuIcon(item) }, item.to === section);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const side = { section, alerts, onLogout };
 
   return (
     <div className="shell">
       <aside className="side">
-        <Link to="/" className="brand">
-          <img src="/icon.svg" alt="" />
-          Shiplite
-        </Link>
-        <SpaceSwitcher />
-        {pages.length > 0 && <nav aria-label="Menu utama">{pages.map(link)}</nav>}
-        <h2>{heading}</h2>
-        <nav aria-label={heading}>{others.map(link)}</nav>
-        <div className="who">
-          <Link to="/settings/account" title="Akun">
-            <span className="face" aria-hidden="true">
-              {session.username.slice(0, 1).toUpperCase()}
-            </span>
-            <strong className="cut">{session.username}</strong>
-          </Link>
-          <ThemeButton />
-          <button
-            type="button"
-            className="btn icon"
-            aria-label="Keluar"
-            title="Keluar"
-            onClick={onLogout}
-          >
-            <IconLogout />
-          </button>
-        </div>
+        <Side {...side} />
       </aside>
       <div>
         <header className="top">
+          <button
+            type="button"
+            className="btn icon"
+            aria-label={alerts > 0 ? `Buka menu, ${alerts} peringatan aktif` : "Buka menu"}
+            aria-haspopup="dialog"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(true)}
+          >
+            <IconMenu />
+            {alerts > 0 && <i aria-hidden="true" />}
+          </button>
           {/* Beside the switcher only the logo is shown. */}
           <Link to="/" className="brand" aria-label="Shiplite">
             <img src="/icon.svg" alt="" />
@@ -179,28 +143,74 @@ export function Shell({ onLogout, children }: { onLogout: () => void; children: 
           {children}
         </main>
       </div>
-      <nav className="tabbar" aria-label="Menu utama">
-        {bar.map(link)}
-        {more.length > 0 &&
-          mark(MORE, section === MORE.to || more.some(({ to }) => to === section))}
-      </nav>
+      {menuOpen && (
+        <Drawer onClose={closeMenu}>
+          <Side {...side} />
+        </Drawer>
+      )}
     </div>
   );
 }
 
-function MenuLink({ entry, active, alerts }: { entry: Entry; active: boolean; alerts: number }) {
-  const { to, label, Icon } = entry;
+/** What is in the sidebar, also when a phone shows it as a drawer. */
+function Side({
+  section,
+  alerts,
+  onLogout,
+}: {
+  section: string;
+  alerts: number;
+  onLogout: () => void;
+}) {
+  const { session } = useSession();
+  const items = menuFor(session);
+  const pages = items.filter(({ group }) => group === "main");
+  const others = items.filter(({ group }) => group !== "main");
+  const heading = session.role === "manager" ? "Server" : "Lainnya";
+  const link = ({ to, label, group }: MenuItem) => {
+    const Icon = to === "/settings" && group === "own" ? IconAccount : (ICONS[to] ?? IconSettings);
+    return (
+      <Link key={to} to={to} aria-current={to === section ? "page" : undefined}>
+        <Icon />
+        {label}
+        {to === "/activity" && alerts > 0 && (
+          <b>
+            {alerts}
+            <span className="sr-only"> peringatan aktif</span>
+          </b>
+        )}
+      </Link>
+    );
+  };
   return (
-    <Link to={to} aria-current={active ? "page" : undefined}>
-      <Icon />
-      {label}
-      {to === "/activity" && alerts > 0 && (
-        <b>
-          {alerts}
-          <span className="sr-only"> peringatan aktif</span>
-        </b>
-      )}
-    </Link>
+    <>
+      <Link to="/" className="brand">
+        <img src="/icon.svg" alt="" />
+        Shiplite
+      </Link>
+      <SpaceSwitcher />
+      {pages.length > 0 && <nav aria-label="Menu utama">{pages.map(link)}</nav>}
+      <h2>{heading}</h2>
+      <nav aria-label={heading}>{others.map(link)}</nav>
+      <div className="who">
+        <Link to="/settings/account" title="Akun">
+          <span className="face" aria-hidden="true">
+            {session.username.slice(0, 1).toUpperCase()}
+          </span>
+          <strong className="cut">{session.username}</strong>
+        </Link>
+        <ThemeButton />
+        <button
+          type="button"
+          className="btn icon"
+          aria-label="Keluar"
+          title="Keluar"
+          onClick={onLogout}
+        >
+          <IconLogout />
+        </button>
+      </div>
+    </>
   );
 }
 

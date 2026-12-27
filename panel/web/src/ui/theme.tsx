@@ -9,7 +9,7 @@ const THEMES: { choice: ThemeChoice; label: string; Icon: typeof IconSun }[] = [
   { choice: "system", label: "Ikuti sistem", Icon: IconSystem },
 ];
 
-/** Tombol pilihan tema: di kaki sidebar, dan di bilah atas pada HP. */
+/** Tombol pilihan tema: di kaki sidebar, dan di bilah atas pada layar sempit. */
 export function ThemeButton() {
   const current = useSyncExternalStore(subscribeTheme, readTheme);
   const shown = THEMES.find(({ choice }) => choice === current) ?? { label: "", Icon: IconSystem };

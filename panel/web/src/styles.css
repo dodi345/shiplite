@@ -302,7 +302,7 @@ main:focus {
 .side nav a[aria-current] .icon {
   color: var(--accent);
 }
-:is(.side, .tabbar) a b {
+.side nav a b {
   display: grid;
   place-items: center;
   min-width: 20px;
@@ -356,7 +356,7 @@ main:focus {
   overflow-wrap: anywhere;
 }
 .top,
-.tabbar {
+.side .x {
   display: none;
 }
 .shell main {
@@ -1625,7 +1625,7 @@ dialog::backdrop {
   .shell {
     display: block;
   }
-  .side {
+  .shell > .side {
     display: none;
   }
   .top {
@@ -1636,7 +1636,7 @@ dialog::backdrop {
     align-items: center;
     justify-content: space-between;
     height: 56px;
-    padding: 0 6px 0 16px;
+    padding: 0 6px;
     background: var(--card);
     border-bottom: 1px solid var(--line);
   }
@@ -1659,51 +1659,31 @@ dialog::backdrop {
     background: none;
     box-shadow: none;
   }
-  .tabbar {
-    position: fixed;
-    inset: auto 0 0;
-    z-index: 7;
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    padding-bottom: env(safe-area-inset-bottom);
-    background: var(--card);
-    border-top: 1px solid var(--line);
-  }
-  .tabbar a {
+  .top > .btn {
     position: relative;
-    display: grid;
-    gap: 3px;
-    justify-items: center;
-    padding: 9px 2px 8px;
-    color: var(--ink2);
-    font-size: 12px;
-    font-weight: 500;
   }
-  .tabbar a:hover {
-    text-decoration: none;
-  }
-  .tabbar a:focus-visible {
-    outline-offset: -3px;
-  }
-  .tabbar a[aria-current] {
-    color: var(--ink);
-  }
-  .tabbar a[aria-current] .icon {
-    color: var(--accent);
-  }
-  .tabbar a b {
+  .top > .btn i {
     position: absolute;
-    top: 4px;
-    left: calc(50% + 6px);
-    min-width: 17px;
-    height: 17px;
-    margin: 0;
-    padding: 0 4px;
-    font-size: 11px;
+    top: 9px;
+    right: 8px;
+    width: 8px;
+    height: 8px;
+    border: 2px solid var(--card);
+    border-radius: 50%;
+    background: var(--warn);
+    box-sizing: content-box;
+  }
+  .side nav a {
+    min-height: 44px;
+  }
+  .side .x {
+    position: absolute;
+    top: 12px;
+    right: 8px;
+    display: inline-flex;
   }
   .shell main {
-    padding: 20px 16px 110px;
+    padding: 20px 16px calc(40px + env(safe-area-inset-bottom));
   }
 
   .btn {
@@ -1807,6 +1787,23 @@ dialog::backdrop {
     border-width: 1px 0 0;
     border-radius: 16px 16px 0 0;
   }
+  /* The sidebar of a wide screen, over the page. */
+  .drawer {
+    width: min(300px, calc(100vw - 56px));
+    height: 100dvh;
+    max-height: none;
+    margin: 0 auto 0 0;
+    border-width: 0 1px 0 0;
+    border-radius: 0;
+    background: var(--side);
+  }
+  .drawer .side {
+    position: relative;
+    height: auto;
+    min-height: 100%;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom));
+    border: 0;
+  }
   .dlg {
     padding: 22px 18px calc(18px + env(safe-area-inset-bottom));
   }
@@ -1822,14 +1819,14 @@ dialog::backdrop {
 
   .job,
   .toaster {
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    bottom: calc(16px + env(safe-area-inset-bottom));
   }
   .job {
     right: 16px;
     left: 16px;
   }
   body:has(.job:not(:empty)) .toaster {
-    bottom: calc(150px + env(safe-area-inset-bottom));
+    bottom: calc(90px + env(safe-area-inset-bottom));
   }
 }
 
@@ -1847,6 +1844,9 @@ dialog[open]::backdrop,
   dialog[open] {
     animation-name: rise;
   }
+  .drawer[open] {
+    animation-name: slide;
+  }
 }
 @keyframes pop {
   from {
@@ -1858,6 +1858,11 @@ dialog[open]::backdrop,
   from {
     opacity: 0;
     transform: translateY(24px);
+  }
+}
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
   }
 }
 @keyframes fade {

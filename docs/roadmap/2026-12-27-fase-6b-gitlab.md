@@ -1,6 +1,6 @@
 # Shiplite Fase 6b: Hubungkan GitLab (rancangan teknis)
 
-Status: **menunggu persetujuan pemilik.** Belum ada kode yang diubah. Isinya dicocokkan dengan kode `v0.8.0-rc.2` dan dokumentasi GitLab
+Status: **disetujui, lalu ditunda pemilik 2026-12-28.** Belum ada kode yang diubah; pembuktian di akun GitLab belum dimulai. Isinya dicocokkan dengan kode `v0.8.0-rc.2` dan dokumentasi GitLab
 per 2026-12-27; belum ada yang dicoba di akun GitLab. Rilis sasaran: `v0.10.0`, setelah Fase 6a (`v0.9.0`).
 
 ## Tujuan
@@ -156,7 +156,9 @@ Memerlukan akun GitLab percobaan dan proyek kosong. Semua fakta GitLab di atas b
 4. Blok `include` di awal `.gitlab-ci.yml` yang sudah ada tidak mengubah pekerjaan lain, dan pekerjaan Shiplite menunggu tesnya. Tahap `.post` tidak
    berjalan jika tidak ada pekerjaan lain, jadi pemilihan tahapnya harus diuji.
 5. `resource_group` dapat diatur setelah deployment pertama.
-6. Ukuran image, waktu mengunduhnya di runner gratis, dan menit yang terpakai untuk aplikasi kecil.
+6. Ukuran image, waktu mengunduhnya di runner gratis, dan menit yang terpakai untuk aplikasi kecil. *Diukur di laptop 2026-12-28:* 225 MB
+   terkompresi dengan Node 24, Python 3.12, Composer, dan alat kompilasi, tanpa PHP. PHP dipasang saat diperlukan dalam 36 detik, dan Node versi lain
+   dalam 9 detik.
 7. Nama izin dan tautan pembuatan token di halaman GitLab yang sekarang.
 
 ## Pengujian dan selesai kalau

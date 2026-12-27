@@ -26,7 +26,7 @@ import { OverviewProvider } from "../../web/src/overview";
 import { appStatus, isRunning } from "../../web/src/pages/app/status";
 import { ActiveSpacePages, MenuPages, SpacePages } from "../../web/src/pages/guards";
 import { SessionProvider } from "../../web/src/session";
-import { Shell, splitMenu } from "../../web/src/ui/shell";
+import { Shell } from "../../web/src/ui/shell";
 
 // Reads the theme from the browser.
 vi.mock("../../web/src/ui/theme", () => ({ ThemeButton: () => null }));
@@ -99,12 +99,6 @@ describe("menuFor", () => {
       "Panduan",
     ]);
     expect(labels(manager, "main")).toContain("Pemakaian");
-  });
-
-  it("the bar of a phone keeps Aktivitas, which shows the alerts; Database is on the Lainnya page", () => {
-    const { bar, more } = splitMenu(menuFor(session()));
-    expect(bar.map(({ label }) => label)).toEqual(["Aplikasi", "Domain", "Cadangan", "Aktivitas"]);
-    expect(more[0]?.label).toBe("Database");
   });
 
   it("an account without a space gets no pages of a space", () => {
@@ -363,6 +357,13 @@ describe("the frame of every page", () => {
     expect(html).toMatch(
       /<a[^>]*class="brand"[^>]*aria-label="Shiplite"|<a[^>]*aria-label="Shiplite"[^>]*class="brand"/,
     );
+  });
+
+  it("a phone has a button for the sidebar, and no second menu", () => {
+    const html = frame(session());
+    expect(html).toMatch(/<button[^>]*aria-label="Buka menu"[^>]*aria-expanded="false"/);
+    expect(html.match(/<nav /g)).toHaveLength(2);
+    expect(html).not.toContain("/more");
   });
 
   it("a frozen space says so once on every page", () => {

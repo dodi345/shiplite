@@ -130,7 +130,8 @@ export function Menu({
               </button>
             ))}
           </div>,
-          document.body,
+          // Behind an open dialog nothing can be clicked, so its menus belong in it.
+          button.current?.closest("dialog") ?? document.body,
         )}
     </>
   );

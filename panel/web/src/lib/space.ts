@@ -6,43 +6,39 @@ import type { Session, SpaceName } from "../api";
 export type MenuItem = {
   to: string;
   label: string;
-  /** Explains the entry on the Lainnya page of a phone. */
-  text: string;
   /** main = the active space; server = for managers; own = what a member has besides their space. */
   group: "main" | "server" | "own";
 };
 type Entry = Omit<MenuItem, "group">;
 
 const SPACE_PAGES: Entry[] = [
-  { to: "/", label: "Aplikasi", text: "Daftar aplikasi dan keadaannya" },
-  { to: "/domains", label: "Domain", text: "Alamat aplikasi" },
-  { to: "/databases", label: "Database", text: "PostgreSQL dan MySQL untuk aplikasi" },
-  { to: "/backups", label: "Cadangan", text: "Salinan data aplikasi dan database" },
-  { to: "/activity", label: "Aktivitas", text: "Peringatan, proses, dan riwayat" },
+  { to: "/", label: "Aplikasi" },
+  { to: "/domains", label: "Domain" },
+  { to: "/databases", label: "Database" },
+  { to: "/backups", label: "Cadangan" },
+  { to: "/activity", label: "Aktivitas" },
 ];
 const CONNECTIONS: Entry = {
   to: "/connections",
   label: "Sambungan",
-  text: "GitHub, Cloudflare, penyimpanan, dan notifikasi",
 };
-const USAGE: Entry = { to: "/usage", label: "Pemakaian", text: "RAM, CPU, dan disk" };
-const SPACES: Entry = { to: "/spaces", label: "Ruang", text: "Anggota, jatah, dan pemakaian" };
+const USAGE: Entry = { to: "/usage", label: "Pemakaian" };
+const SPACES: Entry = { to: "/spaces", label: "Ruang" };
 const SERVER: Entry[] = [
-  { to: "/server", label: "Kondisi server", text: "RAM, disk, dan pemeriksaan" },
-  { to: "/runtimes", label: "Runtime", text: "Node, PHP, dan Python" },
+  { to: "/server", label: "Kondisi server" },
+  { to: "/runtimes", label: "Runtime" },
 ];
 const SETTINGS: Entry = {
   to: "/settings",
   label: "Pengaturan",
-  text: "Akun, akses panel, ringkasan harian, dan pengguna",
 };
-const ACCOUNT: Entry = { to: "/settings", label: "Akun", text: "Akun yang sedang Anda gunakan" };
-const GUIDE: Entry = { to: "/guide", label: "Panduan", text: "Cara menggunakan panel ini" };
+const ACCOUNT: Entry = { to: "/settings", label: "Akun" };
+const GUIDE: Entry = { to: "/guide", label: "Panduan" };
 
 const inGroup = (group: MenuItem["group"], entries: Entry[]): MenuItem[] =>
   entries.map((entry) => ({ ...entry, group }));
 
-/** Entries in the order they are shown. Which of them are in the bar of a phone: splitMenu in ui/shell.tsx. */
+/** Entries in the order they are shown. */
 export function menuFor({
   role,
   shared,
