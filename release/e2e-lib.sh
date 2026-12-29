@@ -251,7 +251,7 @@ find_old_php() {
   if [[ "$output" != *"✓ Layanan caddy aktif"* ]]; then fail "shiplite check did not check the server: $output"; fi
   if [[ "$output" == *"PHP aplikasi: tidak dapat diperiksa"* ]]; then fail "shiplite check could not look at PHP: $output"; fi
   # shellcheck disable=SC2034 # read by the scripts that call this
-  OLD_PHP="$(sed -nE 's/.* App ([^ ]+) masih memakai PHP lama.*/\1/p' <<< "$output" | paste -sd' ')"
+  OLD_PHP="$(sed -nE 's/.* (App|Aplikasi) ([^ ]+) masih memakai PHP lama.*/\2/p' <<< "$output" | paste -sd' ')"
 }
 
 # Makes dpkg believe that an older patch of a PHP version is installed, so that the packages in the repository are newer.
