@@ -1,90 +1,96 @@
 # Shiplite engine
 
-Deploy banyak app ke **satu VM kecil** tanpa Docker dan tanpa dashboard: **Caddy** (HTTPS otomatis) +
-**systemd** + satu file **`deploy.json`** per repo. Build selalu di GitHub Actions, jadi RAM server hanya
-dipakai aplikasi (Caddy ~15 MB).
+Shiplite engine men-deploy banyak aplikasi ke **satu server kecil** tanpa Docker dan tanpa dasbor. Komponennya adalah
+**Caddy** (HTTPS otomatis), **systemd**, dan satu berkas **`deploy.json`** di setiap repositori. Build selalu dijalankan di
+GitHub Actions, sehingga RAM server hanya digunakan oleh aplikasi (Caddy menggunakan sekitar 15 MB).
 
-Menambah project = tulis `deploy.json`, daftarkan sekali di server, lalu `git push`. Tidak ada config
-vhost, unit systemd, atau sertifikat yang ditulis tangan.
+Untuk menambahkan aplikasi, tulis `deploy.json`, daftarkan aplikasi satu kali di server, lalu jalankan `git push`. Anda tidak
+perlu menulis konfigurasi vhost, unit systemd, atau sertifikat secara manual.
 
 ```
-git push ──► GitHub Actions: build → tar.gz ──SSH (key khusus app)──► server: shiplite-deploy
-                                                                          │
-   releases/<waktu>-<sha>  ◄── ekstrak, cek deploy.json, sambungkan shared/ ─┘
-   current ──► release baru → systemd app@<nama> restart → health check
-                           → /etc/caddy/sites/<nama>.caddy → caddy validate → reload
-   gagal di langkah mana pun → kembali ke release sebelumnya, job GitHub merah
+git push ──► GitHub Actions: build → tar.gz ──SSH (kunci khusus aplikasi)──► server: shiplite-deploy
+                                                                                          │
+   releases/<waktu>-<sha>  ◄── ekstrak, periksa deploy.json, hubungkan shared/ ───────────┘
+   current ──► rilis baru → systemd app@<nama> dimulai ulang → health check
+                          → /etc/caddy/sites/<nama>.caddy → caddy validate → reload
+   gagal pada langkah mana pun → kembali ke rilis sebelumnya, job GitHub berstatus gagal
 ```
 
 ## Isi server
 
 | Lokasi | Isi |
 |---|---|
-| `/srv/apps/<nama>/releases/` | 3 release terakhir (+ release sebelumnya untuk rollback) |
-| `/srv/apps/<nama>/current` | symlink ke release aktif |
-| `/srv/apps/<nama>/shared/.env` | env app (root, 600); dibaca systemd, **tidak pernah lewat GitHub** |
-| `/srv/apps/<nama>/shared/<folder>` | data yang bertahan antar deploy (mis. `data/` SQLite), milik user `app-<nama>` |
-| `/srv/apps/<nama>/state.json` | versi aktif, sebelumnya, riwayat deploy (root, 600; dibaca `shiplite list --json`) |
+| `/srv/apps/<nama>/releases/` | 3 rilis terakhir (ditambah rilis sebelumnya untuk rollback) |
+| `/srv/apps/<nama>/current` | symlink ke rilis aktif |
+| `/srv/apps/<nama>/shared/.env` | variabel aplikasi (root, 600); dibaca oleh systemd dan **tidak pernah dikirim melalui GitHub** |
+| `/srv/apps/<nama>/shared/<folder>` | data yang dipertahankan antardeployment (misalnya `data/` untuk SQLite), milik pengguna `app-<nama>` |
+| `/srv/apps/<nama>/state.json` | versi aktif, versi sebelumnya, dan riwayat deployment (root, 600; dibaca oleh `shiplite list --json`) |
 | `/etc/caddy/sites/<nama>.caddy` | vhost, dibuat otomatis dari `deploy.json` |
-| `/run/caddy/admin.sock` | admin API Caddy, hanya untuk user caddy (`systemctl reload caddy`); port 2019 tertutup |
-| `/etc/systemd/system/app@.service` | template service semua app yang jalan sebagai service (node, python, php, binary) |
-| `/etc/systemd/system/app-worker@.service` | template proses pendamping (`workers`) |
-| `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk pintu tunnel panel; jalan hanya kalau pintunya terbuka. Port loopback-nya (461 situs Caddy, 462 metrics) di bawah 1024, jadi tidak bisa direbut app |
-| `/opt/runtimes/node/<versi>/` | Node untuk app; versi mayor = symlink ke versi lengkap. PHP dan Python dipasang dari apt (bagian 11) |
-| `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent`, `shiplite-job` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` = alias `shiplite` |
-| `/usr/local/lib/shiplite/` | Shiplite terpasang: `bin/`, `lib/`, `vendor/` (pustaka yang disalin, lihat [vendor/README.md](vendor/README.md)), `VERSION` + `COMMIT` (`shiplite version`), bundle panel `panel/` |
-| `/var/lib/shiplite/src/<versi>/` | paket rilis yang dibuka installer (sumber `install.sh`) |
-| `/etc/shiplite/setup.json` | runtime yang dipilih pemilik (root, 600), dikelola `shiplite runtime` |
-| `/etc/shiplite/bootstrap.conf` | pilihan bootstrap terakhir (root, 600), jadi default kalau bootstrap diulang |
-| `/var/log/shiplite/setup.log` | log lengkap bootstrap/install (root, 600) |
-| `/etc/shiplite/dns.json` | token API Cloudflare + IP server ini (root, 600), dari `shiplite dns-setup` |
-| `/etc/shiplite/dns-modes.json` | mode DNS per domain, `auto` atau `manual` (root, 600), dari `shiplite dns-manual` dan `dns-auto` |
-| `/etc/shiplite/dns-mode-spaces.json` | hanya ada jika server memiliki beberapa ruang: ruang pemilik mode DNS sebuah domain; tanpa catatan = ruang utama, `null` = tidak ada pemiliknya; `waiting` = pilihan ruang lain untuk domain yang sama (root, 600) |
+| `/run/caddy/admin.sock` | API admin Caddy, hanya untuk pengguna caddy (`systemctl reload caddy`); port 2019 tertutup |
+| `/etc/systemd/system/app@.service` | templat layanan untuk semua aplikasi yang berjalan sebagai layanan (node, python, php, binary) |
+| `/etc/systemd/system/app-worker@.service` | templat proses pendamping (`workers`) |
+| `/etc/systemd/system/shiplite-tunnel.service` | cloudflared untuk akses panel melalui tunnel; hanya berjalan jika akses tersebut diaktifkan. Port loopback yang digunakannya (461 untuk situs Caddy, 462 untuk metrics) berada di bawah 1024, sehingga tidak dapat diambil oleh aplikasi |
+| `/opt/runtimes/node/<versi>/` | Node untuk aplikasi; versi mayor berupa symlink ke versi lengkap. PHP dan Python dipasang dari apt (bagian 11) |
+| `/usr/local/bin/shiplite`, `shiplite-deploy`, `shiplite-deploy-ssh`, `shiplite-agent`, `shiplite-job` | perintah platform (symlink ke `/usr/local/lib/shiplite/bin/`); `app` adalah alias `shiplite` |
+| `/usr/local/lib/shiplite/` | Shiplite yang terpasang: `bin/`, `lib/`, `vendor/` (pustaka yang disalin, lihat [vendor/README.md](vendor/README.md)), `VERSION` dan `COMMIT` (`shiplite version`), serta bundel panel `panel/` |
+| `/var/lib/shiplite/src/<versi>/` | paket rilis yang dibuka oleh installer (sumber `install.sh`) |
+| `/etc/shiplite/setup.json` | runtime yang dipilih pemilik (root, 600), dikelola oleh `shiplite runtime` |
+| `/etc/shiplite/bootstrap.conf` | pilihan bootstrap terakhir (root, 600), menjadi nilai bawaan jika bootstrap diulang |
+| `/var/log/shiplite/setup.log` | log lengkap bootstrap dan pemasangan (root, 600) |
+| `/etc/shiplite/dns.json` | token API Cloudflare dan alamat IP server ini (root, 600), dari `shiplite dns-setup` |
+| `/etc/shiplite/dns-modes.json` | mode DNS setiap domain, `auto` atau `manual` (root, 600), dari `shiplite dns-manual` dan `dns-auto` |
+| `/etc/shiplite/dns-mode-spaces.json` | hanya ada jika server memiliki beberapa ruang: ruang pemilik mode DNS sebuah domain. Tanpa catatan berarti ruang utama, `null` berarti tidak ada pemiliknya, dan `waiting` memuat pilihan ruang lain untuk domain yang sama (root, 600) |
 | `/etc/shiplite/backup.json` | penyimpanan cadangan dan kredensialnya (root, 600), dari `shiplite backup-setup` |
-| `/etc/shiplite/backup-kept.json` | hanya ada setelah penyimpanan diputuskan dari panel: kunci publik, `.env` ikut, retensi, endpoint, dan region, tanpa kredensial (root, 600) |
-| `/etc/shiplite/databases.json` | daftar database ruang utama beserta alamat dan kata sandinya (root, 600); belum ada = belum ada database |
+| `/etc/shiplite/backup-kept.json` | hanya ada setelah penyimpanan diputuskan dari panel: kunci publik, penyertaan `.env`, retensi, endpoint, dan region, tanpa kredensial (root, 600) |
+| `/etc/shiplite/databases.json` | daftar database ruang utama beserta alamat dan kata sandinya (root, 600); jika berkas ini belum ada, belum ada database |
 | `/etc/shiplite/github.json` | GitHub App milik pengguna beserta kuncinya (root, 600), dari panel |
-| `/var/lib/shiplite/github-pending.json` | hash `state` yang menunggu GitHub kembali, paling lama satu jam (root, 600) |
-| `/etc/shiplite/spaces.json` | daftar ruang: nama, jatah, izin domain, dan keadaan beku (root, 600); belum ada = hanya ruang utama |
-| `/etc/shiplite/spaces/<id ruang>/` | sambungan satu ruang: `github.json`, `dns.json`, `backup.json`, `databases.json` (root, 700); ruang utama memakai berkas di atas |
-| `/var/lib/shiplite/spaces/<id ruang>/` | catatan satu ruang, misalnya hasil backup terakhirnya (root, 700) |
+| `/var/lib/shiplite/github-pending.json` | hash `state` yang menunggu pengguna kembali dari GitHub, paling lama satu jam (root, 600) |
+| `/etc/shiplite/spaces.json` | daftar ruang: nama, jatah, izin domain, dan status pembekuan (root, 600); jika berkas ini belum ada, hanya ada ruang utama |
+| `/etc/shiplite/spaces/<id ruang>/` | sambungan satu ruang: `github.json`, `dns.json`, `backup.json`, `databases.json` (root, 700); ruang utama menggunakan berkas di atas |
+| `/var/lib/shiplite/spaces/<id ruang>/` | catatan satu ruang, misalnya hasil pencadangan terakhirnya (root, 700) |
 | `/etc/systemd/system/shiplite-<id ruang>.slice` | batas RAM, CPU, dan proses satu ruang (bagian 12) |
 
-## 1. Server baru (sekali, sebagai root)
+## 1. Server baru (satu kali, sebagai root)
 
-Ubuntu 24.04 x86_64, setelah install ulang:
+Jalankan perintah berikut di Ubuntu 24.04 x86_64 yang baru dipasang ulang:
 
 ```bash
-curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh \
-  | sudo bash -s -- --version v0.8.0-rc.2
+curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.9.0-rc.2/shiplite-install.sh \
+  | sudo bash -s -- --version v0.9.0-rc.2
 ```
 
-Versinya disebut di dua tempat, di sini dan di perintah lain di dokumen ini: alamat `latest` di GitHub hanya menunjuk rilis
-penuh, bukan rilis uji (`-rc.N`), dan rilis penuh terakhir jauh lebih lama.
+Nomor versi dicantumkan di dua tempat, yaitu pada perintah di atas dan pada perintah lain di dokumen ini, karena alamat
+`latest` di GitHub hanya menunjuk ke rilis penuh, bukan rilis uji (`-rc.N`), dan rilis penuh terakhir jauh lebih lama.
 
-Tanpa perintah, installer memilih sendiri: `bootstrap` di server baru (atau bootstrap yang terputus, supaya
-dilanjutkan), `install` (update) kalau Shiplite sudah terpasang. Lewat `sudo`, user yang menjalankan jadi user harian
-(harus sudah punya password atau key SSH). Dari root langsung, pakai `--user <nama>` untuk membuat user harian dan
-mematikan login root. Perintah eksplisit tetap bisa: `sudo bash shiplite-install.sh bootstrap --user <nama-user>`.
-Di akhir bootstrap, panel sudah terpasang di alamat tunnel `https://<acak>.trycloudflare.com` dan installer mencetak
-alamat itu beserta kode setup admin pertama dan jalan cadangan lewat SSH (`sudo shiplite panel-setup-code`). Alamat
-tunnel bisa berganti; lihat lagi dengan `sudo shiplite panel-url`. Kalau tunnel tidak bisa dipakai, pintu IP
-(`https://<ip-server>`) dibuka sebagai gantinya.
+Jika dijalankan tanpa perintah, installer memilih secara otomatis: `bootstrap` pada server baru (atau untuk melanjutkan
+bootstrap yang terputus), dan `install` (pembaruan) jika Shiplite sudah terpasang.
 
-Installer mengunduh paket rilis (`shiplite.tar.gz`) dan `SHA256SUMS` dari rilis yang sama, berhenti kalau checksum
-tidak cocok, membuka paket ke `/var/lib/shiplite/src/<versi>/`, lalu menjalankan `bootstrap.sh` dari situ. Opsi
-sesudah `bootstrap` diteruskan apa adanya. Rilis tertentu: `--version v0.1.0`; paket yang sudah diunduh:
-`--file shiplite.tar.gz` (dengan `SHA256SUMS` di folder yang sama). Server tidak butuh git dan tidak pernah build.
+- **Melalui `sudo`:** pengguna yang menjalankannya menjadi pengguna harian. Pengguna tersebut harus sudah memiliki kata sandi
+  atau kunci SSH.
+- **Langsung sebagai root:** gunakan `--user <nama>` untuk membuat pengguna harian dan menonaktifkan login root.
+- **Dengan perintah eksplisit:** cara ini tetap dapat digunakan, yaitu
+  `sudo bash shiplite-install.sh bootstrap --user <nama-user>`.
 
-Dari terminal, `bootstrap.sh` menampilkan menu (panah, spasi, enter) untuk **bahasa**, **swap**, dan
-**pengamanan**, lalu ringkasan dan `Lanjut? [Y/n]`. Hanya pilihan yang belum diberikan lewat opsi yang
+Pada akhir bootstrap, panel sudah terpasang di alamat tunnel `https://<acak>.trycloudflare.com`. Installer mencetak alamat
+tersebut beserta kode setup admin pertama dan akses cadangan melalui SSH (`sudo shiplite panel-setup-code`). Alamat tunnel
+dapat berubah. Untuk melihat alamat terbaru, jalankan `sudo shiplite panel-url`. Jika tunnel tidak dapat digunakan, akses
+melalui alamat IP (`https://<ip-server>`) dibuka sebagai gantinya.
+
+Installer mengunduh paket rilis (`shiplite.tar.gz`) dan `SHA256SUMS` dari rilis yang sama, lalu berhenti jika checksum tidak
+cocok. Setelah itu, installer membuka paket ke `/var/lib/shiplite/src/<versi>/` dan menjalankan `bootstrap.sh` dari folder
+tersebut. Opsi setelah `bootstrap` diteruskan tanpa perubahan. Untuk memasang rilis tertentu, gunakan `--version v0.1.0`. Untuk
+paket yang sudah diunduh, gunakan `--file shiplite.tar.gz` (dengan `SHA256SUMS` di folder yang sama). Server tidak memerlukan
+git dan tidak pernah menjalankan build.
+
+Jika dijalankan dari terminal, `bootstrap.sh` menampilkan menu (tombol panah, spasi, dan enter) untuk **bahasa**, **swap**, dan
+**pengamanan**, lalu menampilkan ringkasan dan `Lanjut? [Y/n]`. Hanya pilihan yang belum diberikan melalui opsi yang
 ditanyakan:
 
 ```
   Shiplite 0.1.0
   Setup server baru · Ubuntu 24.04 · 1 CPU · 1 GB RAM
 
-  Bahasa untuk app                 ↑↓ pindah · spasi pilih · enter lanjut
+  Bahasa untuk aplikasi            ↑↓ pindah · spasi pilih · enter lanjut
   › [ ] Node     24
     [x] PHP      8.6
     [ ] Python   3.12
@@ -93,243 +99,264 @@ ditanyakan:
   ── Ringkasan ─────────────────────────────────
     Bahasa      PHP 8.6
     Swap        1G
-    SSH         key saja (key root disalin ke admin)
+    SSH         kunci SSH saja · root tidak dapat login · kunci disalin ke admin
     Keamanan    ufw · fail2ban · update otomatis
     Zona waktu  Asia/Jakarta
 
   Lanjut? [Y/n]
 
   ✓ Update sistem                      42s
-  ✓ User admin (sudo, key SSH)           1s
+  ✓ Pengguna admin (sudo, kunci SSH)     1s
   ⠹ Memasang PHP 8.6…
 ```
 
-Output apt dan installer masuk ke `/var/log/shiplite/setup.log`, tidak ke layar. Langkah gagal
-menampilkan 20 baris terakhir log dan path-nya. Tanpa terminal (stdin bukan TTY, mis. cloud-init) atau dengan
-`--yes`: **tidak ada pertanyaan** (pakai default, ringkasan tetap dicetak; di terminal, user yang belum punya
-password tetap diminta membuatnya). `NO_COLOR` hanya mengganti tampilan jadi teks biasa tanpa warna, animasi, dan
-menu pilihan; di terminal, "Lanjut?" tetap ditanyakan.
+Keluaran apt dan installer dicatat di `/var/log/shiplite/setup.log`, bukan ditampilkan di layar. Jika sebuah langkah gagal,
+20 baris terakhir log dan path berkasnya ditampilkan.
 
-| Opsi | Nilai | Default | Keterangan |
+Tanpa terminal (stdin bukan TTY, misalnya cloud-init) atau dengan `--yes`, **tidak ada pertanyaan yang diajukan**. Nilai bawaan
+digunakan dan ringkasan tetap dicetak. Di terminal, pengguna yang belum memiliki kata sandi tetap diminta membuatnya.
+`NO_COLOR` hanya mengubah tampilan menjadi teks biasa tanpa warna, animasi, dan menu pilihan. Di terminal, pertanyaan "Lanjut?"
+tetap diajukan.
+
+| Opsi | Nilai | Bawaan | Keterangan |
 |---|---|---|---|
-| `--user` | nama user | wajib | user harian (sudo). `root` ditolak |
-| `--runtime` | `bahasa:versi,...` atau `none` | `node:24,python:3.12` | mis. `node:24,php:8.6`. Go ditulis `go` (tidak memasang apa pun, hanya dicatat) |
-| `--swap` | `2G`, `512M`, atau `none` | saran dari RAM | RAM ≤ 1 GB → 1G; lebih → akar RAM dalam GB, dibulatkan (2 GB → 1G, 4 GB → 2G). Dilewati kalau server sudah punya swap |
-| `--ssh-password` | `yes` / `no` | `yes` | `no` = login SSH hanya dengan key (dianjurkan untuk produksi) |
+| `--user` | nama pengguna | pengguna yang menjalankan `sudo` | pengguna harian (sudo). `root` ditolak. Jika dijalankan langsung sebagai root tanpa opsi ini, pengguna harian tidak dibuat dan login root tidak diubah |
+| `--runtime` | `bahasa:versi,...` atau `none` | `node:24,python:3.12` | misalnya `node:24,php:8.6`. Go ditulis `go` (tidak memasang apa pun, hanya dicatat) |
+| `--swap` | `2G`, `512M`, atau `none` | disarankan berdasarkan RAM | RAM ≤ 1 GB → 1G; lebih dari itu → akar kuadrat RAM dalam GB, dibulatkan (2 GB → 1G, 4 GB → 2G). Dilewati jika server sudah memiliki swap |
+| `--ssh-password` | `yes` / `no` | `yes` | `no` berarti login SSH hanya dapat dilakukan dengan kunci (dianjurkan untuk produksi) |
 | `--firewall` | `yes` / `no` | `yes` | ufw: SSH, 80, 443 |
 | `--fail2ban` | `yes` / `no` | `yes` | |
-| `--auto-updates` | `yes` / `no` | `yes` | update keamanan otomatis |
-| `--timezone` | nama zona atau `keep` | `Asia/Jakarta` | `keep` = tidak diubah |
-| `--yes` | | | tanpa pertanyaan; yang tidak diberikan = default |
+| `--auto-updates` | `yes` / `no` | `yes` | pembaruan keamanan otomatis |
+| `--timezone` | nama zona atau `keep` | `Asia/Jakarta` | `keep` berarti zona waktu tidak diubah |
+| `--yes` | | | tanpa pertanyaan; opsi yang tidak diberikan menggunakan nilai bawaan |
 
-Langkah yang tidak dipilih tidak disentuh (yang sudah ada tidak dicopot). Contoh otomatis:
+Bagian yang tidak dipilih tidak diubah, dan komponen yang sudah ada tidak dihapus. Contoh pemasangan otomatis:
 
 ```bash
 sudo bash shiplite-install.sh bootstrap --user admin --runtime node:24,php:8.6 \
   --swap none --ssh-password no --yes
 ```
 
-Selalu, apa pun pilihannya:
-- update sistem, user sudo, SSH tanpa login root;
-- batas log 200 MB;
-- `install.sh`: Caddy dari repo resmi, **Node 24 dari NodeSource untuk platform sendiri** (platform ditulis dalam
-  Node; terpisah dari runtime app), user `deploy`, perintah `shiplite` (alias `app`).
+Langkah berikut selalu dilakukan, apa pun pilihan Anda:
+- pembaruan sistem, pembuatan pengguna sudo, dan SSH tanpa login root;
+- pembatasan log hingga 200 MB;
+- `install.sh`: Caddy dari repositori resmi, **Node 24 dari NodeSource untuk platform itu sendiri** (platform ditulis dalam
+  Node; terpisah dari runtime aplikasi), pengguna `deploy`, dan perintah `shiplite` (alias `app`).
 
 **Keamanan bootstrap:**
-- `--user root` ditolak. User yang sudah ada sebagai akun sistem (UID < 1000, atau shell `nologin`/`false`) juga
-  ditolak, sebelum apa pun diubah.
-- Key SSH dari `root` dan `ubuntu` disalin ke user **hanya kalau user belum punya key yang bisa dipakai**; key
-  yang dicabut pemilik tidak kembali saat bootstrap diulang. Key ber-`command=` (bawaan cloud-init) tidak pernah
-  disalin.
-- `--ssh-password no` butuh key (key ber-`command=` tidak dihitung). Tanpa key, bootstrap berhenti di
-  **pemeriksaan awal**, sebelum update sistem, user, SSH, atau pengamanan disentuh, supaya tidak terkunci.
-  Konfigurasi SSH dicek `sshd -t` dulu; gagal = dikembalikan dan SSH tidak di-restart.
-- ufw membuka **setiap port yang benar-benar didengarkan sshd** (bukan hanya 22) sebelum diaktifkan.
-- Swap hanya dibuat kalau belum ada swap; swap milik orang lain tidak diubah atau dihapus.
-- Password sudo hanya diminta lewat terminal (tidak ada opsi password di baris perintah). Tanpa terminal dan
-  user belum punya password: berhenti di pemeriksaan awal yang sama.
-- Satu-satunya perubahan sebelum pemeriksaan awal: kalau user sudah ada dan belum punya key yang bisa dipakai, key
-  dari `root`/`ubuntu` disalin ke user itu (supaya hitungan key benar).
+- `--user root` ditolak. Pengguna yang sudah ada sebagai akun sistem (UID < 1000, atau shell `nologin`/`false`) juga ditolak
+  sebelum ada perubahan apa pun.
+- Kunci SSH dari `root` dan `ubuntu` disalin ke pengguna **hanya jika pengguna tersebut belum memiliki kunci yang dapat
+  digunakan**. Kunci yang telah dicabut pemilik tidak dikembalikan saat bootstrap diulang. Kunci dengan `command=` (bawaan
+  cloud-init) tidak pernah disalin.
+- `--ssh-password no` memerlukan kunci (kunci dengan `command=` tidak dihitung). Tanpa kunci, bootstrap berhenti pada
+  **pemeriksaan awal**, sebelum mengubah sistem, pengguna, SSH, atau pengamanan, agar Anda tidak kehilangan akses ke server.
+  Konfigurasi SSH diperiksa terlebih dahulu dengan `sshd -t`. Jika pemeriksaan gagal, konfigurasi dikembalikan dan SSH tidak
+  dimulai ulang.
+- ufw membuka **setiap port yang benar-benar didengarkan oleh sshd** (bukan hanya 22) sebelum diaktifkan.
+- Swap hanya dibuat jika belum ada. Swap yang tidak dibuat oleh Shiplite tidak diubah atau dihapus.
+- Kata sandi sudo hanya diminta melalui terminal (tidak ada opsi kata sandi pada baris perintah). Jika tidak ada terminal dan
+  pengguna belum memiliki kata sandi, bootstrap berhenti pada pemeriksaan awal yang sama.
+- Hanya ada satu perubahan sebelum pemeriksaan awal: jika pengguna sudah ada dan belum memiliki kunci yang dapat digunakan,
+  kunci dari `root`/`ubuntu` disalin ke pengguna tersebut (agar jumlah kunci dihitung dengan benar).
 
-**Sebelum menutup sesi root:** tes `ssh <nama-user>@<ip>` lalu `sudo -v` dari terminal lain.
+**Sebelum menutup sesi root:** uji `ssh <nama-user>@<ip>`, lalu `sudo -v`, dari terminal lain.
 
 ### Server produksi tanpa bootstrap
 
-Server yang sudah punya user, firewall, dan aturan sendiri cukup memasang platformnya:
+Pada server yang sudah memiliki pengguna, firewall, dan aturannya sendiri, cukup pasang platformnya:
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh
-sudo bash shiplite-install.sh --version v0.8.0-rc.2 install --runtime node:24,php:8.6
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.9.0-rc.2/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.9.0-rc.2 install --runtime node:24,php:8.6
 ```
 
-- `--runtime` hanya **menambah** runtime, tidak pernah mencopot. Tanpa `--runtime`, yang dipasang = isi
-  `setup.json` (server lama tanpa `setup.json` dianggap `node:24,python:3.12`).
-- `install.sh` tidak bertanya apa pun.
-- **Butuh server khusus:** platform memegang Caddy, port 80/443, dan `/etc/caddy/Caddyfile`. Kalau ada program
-  selain caddy (nginx, Apache) di :80/:443, `install.sh` berhenti dengan pesan jelas dan tidak mengubah apa pun.
-  Hidup berdampingan dengan web server lain tidak didukung.
+- `--runtime` hanya **menambahkan** runtime dan tidak pernah menghapusnya. Tanpa `--runtime`, runtime yang dipasang sesuai
+  dengan isi `setup.json` (server lama tanpa `setup.json` dianggap menggunakan `node:24,python:3.12`).
+- `install.sh` tidak mengajukan pertanyaan apa pun.
+- **Memerlukan server khusus:** platform mengelola Caddy, port 80/443, dan `/etc/caddy/Caddyfile`. Jika ada program selain
+  caddy (nginx, Apache) di :80/:443, `install.sh` berhenti dengan pesan yang jelas dan tidak mengubah apa pun. Penggunaan
+  bersama web server lain tidak didukung.
 
-Cloudflare (sekali, opsional; tanpa Cloudflare record DNS dibuat sendiri, lihat **Domain manual** di bagian 10):
+Hubungkan Cloudflare satu kali. Langkah ini opsional. Tanpa Cloudflare, Anda membuat catatan DNS secara manual (lihat
+**Domain manual** di bagian 10):
 
-1. SSL/TLS: **Full (strict)**.
-2. Buat token API Cloudflare, lalu `sudo shiplite dns-setup` (bagian 10). Sejak itu record DNS setiap domain di
-   `deploy.json` dibuat otomatis saat deploy; tidak ada record yang diisi tangan.
+1. Atur SSL/TLS ke **Full (strict)**.
+2. Buat token API Cloudflare, lalu jalankan `sudo shiplite dns-setup` (bagian 10). Setelah itu, catatan DNS untuk setiap domain
+   di `deploy.json` dibuat otomatis saat deployment, dan tidak ada catatan yang perlu diisi secara manual.
 
-## 2. Menambah project
+## 2. Menambahkan aplikasi
 
-Kalau GitHub terhubung di panel (**Sambungan › GitHub**), langkah a sampai d dikerjakan panel: **Aplikasi › Tambah
-aplikasi**. Di bawah ini cara manualnya, dari terminal.
+Jika GitHub terhubung di panel (**Sambungan › GitHub**), langkah a sampai d dikerjakan oleh panel melalui **Aplikasi › Tambah
+aplikasi**. Berikut cara manualnya melalui terminal.
 
-**a. Di repo project, tambahkan `deploy.json`.** Contoh ada di `templates/deploy.node.json`,
+**a. Tambahkan `deploy.json` di repositori aplikasi.** Contohnya tersedia di `templates/deploy.node.json`,
 `templates/deploy.python.json`, `templates/deploy.php.json`, `templates/deploy.binary.json` (Go),
 `templates/deploy.rust.json`, `templates/deploy.bun.json`, dan `templates/deploy.static.json`.
 
-**b. Di repo project, tambahkan workflow.** Salin `templates/caller-workflow.yml` ke
-`.github/workflows/deploy.yml`, atau tambahkan job-nya ke workflow CI yang sudah ada dengan
-`needs: <job-test>`. Ganti `{branch}` di templat dengan branch utama repo (mis. `main`).
+**b. Tambahkan workflow di repositori aplikasi.** Salin `templates/caller-workflow.yml` ke
+`.github/workflows/deploy.yml`, atau tambahkan job di dalamnya ke workflow CI yang sudah ada dengan
+`needs: <job-test>`. Ganti `{branch}` di templat dengan branch utama repositori (misalnya `main`).
 
-Templat memanggil workflow bersama di tag `v0`, yang hanya dipindahkan saat rilis penuh. Repo lama yang memanggil
-`@main` tetap berjalan.
+Templat tersebut memanggil workflow bersama pada tag `v0`, yang hanya dipindahkan saat rilis penuh. Repositori lama yang
+memanggil `@main` tetap berfungsi.
 
-**c. Di server, daftarkan app:**
+**c. Daftarkan aplikasi di server:**
 
 ```bash
-sudo shiplite runtime add php 8.6  # kalau bahasa/versi app belum terpasang (bagian 11)
-sudo shiplite register <nama>      # mencetak DEPLOY_HOST, DEPLOY_HOST_KEY, DEPLOY_SSH_KEY (sekali saja)
-sudo shiplite env <nama>           # isi .env di editor (nano)
+sudo shiplite runtime add php 8.6  # jika bahasa atau versi untuk aplikasi belum terpasang (bagian 11)
+sudo shiplite register <nama>      # mencetak DEPLOY_HOST, DEPLOY_HOST_KEY, DEPLOY_SSH_KEY (hanya satu kali)
+sudo shiplite env <nama>           # mengisi .env di editor (nano)
 ```
 
-**d. Di GitHub, isi tiga secret** yang dicetak tadi: repo → Settings → Secrets and variables → Actions.
-Kalau SSH server tidak memakai port 22, isi juga `DEPLOY_PORT`.
+**d. Isi tiga secret di GitHub** dengan nilai yang dicetak pada langkah sebelumnya: buka repositori → Settings → Secrets and
+variables → Actions. Jika SSH di server tidak menggunakan port 22, isi juga `DEPLOY_PORT`.
 
-**e. Push ke branch utama.** Kalau Cloudflare terhubung, record DNS domain di `deploy.json` dibuat otomatis saat deploy
-(bagian 10). Kalau tidak, buat sendiri record `A` ke IP server.
+**e. Push ke branch utama.** Jika Cloudflare terhubung, catatan DNS untuk domain di `deploy.json` dibuat otomatis saat
+deployment (bagian 10). Jika tidak, buat catatan `A` ke alamat IP server secara manual.
 
-Kalau memakai **domain baru** (bukan `*.example.com`) lewat Cloudflare:
+Jika Anda menggunakan **domain baru** (bukan `*.example.com`) melalui Cloudflare:
 
-1. Tambahkan domain itu di Cloudflare (ganti nameserver di registrar).
-2. Set **SSL/TLS = Full (strict)**. Deploy ditolak kalau masih "Flexible" atau "Off" (redirect loop).
-3. Kalau token DNS dibatasi per zone, tambahkan zone baru itu ke token. Token *All zones* tidak perlu diubah.
-4. Tulis domain itu di `deploy.json`, lalu push. Record `origin.<domain>` dan CNAME-nya dibuat otomatis. Selama
-   nameserver belum aktif, deploy memberi peringatan dan Caddy terus mencoba menerbitkan sertifikat.
+1. Tambahkan domain tersebut di Cloudflare (ganti nameserver di registrar).
+2. Atur **SSL/TLS = Full (strict)**. Deployment ditolak jika pengaturannya masih "Flexible" atau "Off" (redirect loop).
+3. Jika token DNS dibatasi per zona, tambahkan zona baru tersebut ke token. Token *All zones* tidak perlu diubah.
+4. Tulis domain tersebut di `deploy.json`, lalu push. Catatan `origin.<domain>` dan CNAME untuk domain tersebut dibuat otomatis.
+   Selama nameserver belum aktif, deployment menampilkan peringatan dan Caddy terus mencoba menerbitkan sertifikat.
 
 ## 3. `deploy.json`
 
 | Field | Tipe | Wajib | Isi |
 |---|---|---|---|
-| `name` | semua | ✓ | sama dengan `sudo shiplite register <nama>` (huruf kecil, angka, `-`) |
-| `type` | semua | ✓ | `"node"`, `"python"`, `"php"`, `"binary"` (service), atau `"static"` (file statis) |
-| `domains` | semua | ✓ | daftar domain; sertifikat HTTPS otomatis |
-| `redirect_www` | semua | | `true` = `www.x` dialihkan ke `x` (keduanya harus ada di `domains`) |
-| `node` | semua | node: ✓ | versi mayor Node untuk build di GitHub dan menjalankan app node (`/opt/runtimes/node/<mayor>/bin/node`), mis. `"24"`. Harus terpasang (`shiplite runtime`, bagian 11) |
-| `python` | python | ✓ | versi Python **sama dengan di server**, mis. `"3.12"`. Dipakai untuk build di GitHub dan menjalankan app (`/usr/bin/python3.12`) |
-| `php` | php | ✓ | versi PHP: `"8.3"`, `"8.4"`, `"8.5"`, atau `"8.6"`. Dipakai untuk `composer install` di GitHub dan menjalankan app. Harus terpasang (bagian 11) |
-| `go` | binary | | versi Go untuk build di GitHub saja (`setup-go`), mis. `"1.27"`. Tidak ada runtime di server |
-| `rust` | binary | | versi Rust untuk build di GitHub saja (`rustup`), mis. `"1.100"` |
-| `bun` | binary | | versi Bun untuk build di GitHub saja, mis. `"1.5"`. Paling banyak satu dari `go`, `rust`, `bun` |
-| `build` | semua | | perintah build di GitHub, mis. `"npm ci && npm run build && npm prune --omit=dev"` |
-| `build_env` | semua | | variabel untuk `build`, mis. `{"VITE_API_URL": "https://api.toko.com"}`. Terbaca di repositori dan di halaman, jadi nama yang tampak seperti rahasia ditolak, mis. yang memuat `SECRET`, `PASSWORD`, `TOKEN`, atau `PRIVATE`, dan `DATABASE_URL` |
-| `directory` | semua | | folder aplikasi di repositori, mis. `"apps/web"`. `build` berjalan di sana, dan `package` relatif terhadapnya. Hanya dibaca di GitHub |
-| `package` | semua | ✓ | path hasil build yang dikirim ke server (`deploy.json` selalu ikut) |
-| `port` | service | ✓ | port app di `127.0.0.1` (unik per server, 1024–65535) |
-| `start` | service | ✓ (php: lihat `root`) | node: `["node", "<file>", ...]`; python: `["python", "-m", "<modul>", ...]` atau `["python", "<file>.py", ...]`; php mode start: `["php", "<file>", ...]`; binary: `["./<program>", ...]`. Relatif ke folder release |
-| `root` | php | tepat satu dari `root`/`start` | folder publik, yaitu folder berisi `index.php`: mis. `"public"`, atau `"."` untuk folder utama (mode root) |
-| `path_param` | php | | hanya dengan `root`: nama parameter yang berisi alamat yang dikunjungi, mis. `"url"` (lihat **App PHP**) |
-| `php_ini` | php | | **folder** di paket berisi `*.ini` tambahan, mis. `"config/php"` |
-| `paths` | service | | bagian domain yang dijawab app ini, mis. `["/api"]`; sisanya milik app lain dengan domain yang sama (lihat **Domain bersama**) |
-| `workers` | service | | proses pendamping (antrian, jadwal), maks 5: `{ "queue": { "start": [...], "memory": "128M" } }` |
-| `release` | service | | perintah sekali per deploy sebelum versi baru aktif, mis. migrasi (batas 10 menit) |
-| `health` | service | | path health check (default `/`); harus 2xx/3xx dalam 60 detik |
-| `shared` | service | | folder data yang bertahan antar deploy, mis. `["data"]` atau `["public/uploads"]` (lihat **Folder data**) |
-| `memory` | service | | batas RAM systemd, default `"300M"` |
-| `required_env` | service | | variabel `.env` yang wajib terisi; kosong = deploy ditolak sebelum restart |
-| `backup` | service | | file/folder di dalam `shared` yang ikut backup off-site, mis. `["data/app.db"]`. File SQLite, juga yang ada di dalam folder itu, disnapshot dengan aman walau app sedang menulis |
-| `root` | static | | folder berisi `index.html` (default `.`) |
-| `spa` | static | | `true` = path tak dikenal → `index.html` |
-| `clean_urls` | static | | `true` = `/card` menyajikan `card.html` (atau `card/index.html`) |
-| `not_found` | static | | halaman 404 relatif ke `root`: `"404.html"`, atau per awalan `{"/id/": "id/404.html", "/": "404.html"}`. Status tetap 404 |
-| `headers` | static | | header untuk semua respons, mis. CSP dan header keamanan |
-| `file_headers` | static | | header untuk path tertentu, mis. `{"/kartu.vcf": {"Content-Type": "text/vcard; charset=utf-8"}}` |
-| `immutable` | static | | pola path yang di-cache setahun, mis. `["/_astro/*"]`. Selain itu selalu `Cache-Control: no-cache` (dicek ulang, 304 kalau sama), supaya pengunjung langsung dapat versi baru |
-| `redirects` | static | | daftar `{ "from": "/cv.pdf", "to": "/cv-en.pdf", "status": 301 }`, dievaluasi berurutan. Syarat opsional `"when": { "cookie": "lang=id" }` atau `"when": { "header": "Accept-Language", "prefix": "id" }` |
+| `name` | semua | ✓ | sama dengan nama pada `sudo shiplite register <nama>` (huruf kecil, angka, `-`) |
+| `type` | semua | ✓ | `"node"`, `"python"`, `"php"`, `"binary"` (layanan), atau `"static"` (berkas statis) |
+| `domains` | semua | ✓ | daftar domain; sertifikat HTTPS dibuat otomatis |
+| `redirect_www` | semua | | `true` berarti `www.x` dialihkan ke `x` (keduanya harus ada di `domains`) |
+| `node` | semua | node: ✓ | versi mayor Node untuk build di GitHub dan untuk menjalankan aplikasi node (`/opt/runtimes/node/<mayor>/bin/node`), misalnya `"24"`. Harus terpasang (`shiplite runtime`, bagian 11) |
+| `python` | python | ✓ | versi Python yang **sama dengan versi di server**, misalnya `"3.12"`. Digunakan untuk build di GitHub dan untuk menjalankan aplikasi (`/usr/bin/python3.12`) |
+| `php` | php | ✓ | versi PHP: `"8.3"`, `"8.4"`, `"8.5"`, atau `"8.6"`. Digunakan untuk `composer install` di GitHub dan untuk menjalankan aplikasi. Harus terpasang (bagian 11) |
+| `go` | binary | | versi Go, hanya untuk build di GitHub (`setup-go`), misalnya `"1.27"`. Tidak ada runtime di server |
+| `rust` | binary | | versi Rust, hanya untuk build di GitHub (`rustup`), misalnya `"1.100"` |
+| `bun` | binary | | versi Bun, hanya untuk build di GitHub, misalnya `"1.5"`. Paling banyak satu dari `go`, `rust`, `bun` |
+| `build` | semua | | perintah build di GitHub, misalnya `"npm ci && npm run build && npm prune --omit=dev"` |
+| `build_env` | semua | | variabel untuk `build`, misalnya `{"VITE_API_URL": "https://api.toko.com"}`. Nilainya dapat dibaca di repositori dan di halaman, sehingga nama yang tampak seperti rahasia ditolak, misalnya yang memuat `SECRET`, `PASSWORD`, `TOKEN`, atau `PRIVATE`, dan `DATABASE_URL` |
+| `directory` | semua | | folder aplikasi di repositori, misalnya `"apps/web"`. `build` dijalankan di folder tersebut, dan `package` relatif terhadapnya. Hanya dibaca di GitHub |
+| `package` | semua | ✓ | path hasil build yang dikirim ke server (`deploy.json` selalu disertakan) |
+| `port` | layanan | ✓ | port aplikasi di `127.0.0.1` (unik di setiap server, 1024–65535) |
+| `start` | layanan | ✓ (php: lihat `root`) | node: `["node", "<file>", ...]`; python: `["python", "-m", "<modul>", ...]` atau `["python", "<file>.py", ...]`; php dalam mode start: `["php", "<file>", ...]`; binary: `["./<program>", ...]`. Relatif terhadap folder rilis |
+| `root` | php | tepat satu dari `root`/`start` | folder publik, yaitu folder yang berisi `index.php`: misalnya `"public"`, atau `"."` untuk folder utama (mode root) |
+| `path_param` | php | | hanya dengan `root`: nama parameter yang berisi alamat yang dikunjungi, misalnya `"url"` (lihat **Aplikasi PHP**) |
+| `php_ini` | php | | **folder** di dalam paket yang berisi `*.ini` tambahan, misalnya `"config/php"` |
+| `paths` | layanan | | bagian domain yang dijawab oleh aplikasi ini, misalnya `["/api"]`; bagian lainnya dijawab oleh aplikasi lain dengan domain yang sama (lihat **Domain bersama**) |
+| `workers` | layanan | | proses pendamping (antrean, jadwal), paling banyak 5: `{ "queue": { "start": [...], "memory": "128M" } }` |
+| `release` | layanan | | perintah yang dijalankan satu kali pada setiap deployment sebelum versi baru aktif, misalnya migrasi (batas 10 menit) |
+| `health` | layanan | | path health check (bawaan `/`); harus menjawab 2xx/3xx dalam 60 detik |
+| `shared` | layanan | | folder data yang dipertahankan antardeployment, misalnya `["data"]` atau `["public/uploads"]` (lihat **Folder data**) |
+| `memory` | layanan | | batas RAM systemd, bawaan `"300M"` |
+| `required_env` | layanan | | variabel `.env` yang wajib diisi; jika kosong, deployment ditolak sebelum aplikasi dimulai ulang |
+| `backup` | layanan | | berkas atau folder di dalam `shared` yang disertakan dalam cadangan di luar server, misalnya `["data/app.db"]`. Snapshot berkas SQLite, termasuk yang berada di dalam folder tersebut, dibuat dengan aman meskipun aplikasi sedang menulis |
+| `root` | static | | folder yang berisi `index.html` (bawaan `.`) |
+| `spa` | static | | `true` berarti path yang tidak dikenal dijawab dengan `index.html` |
+| `clean_urls` | static | | `true` berarti `/card` menyajikan `card.html` (atau `card/index.html`) |
+| `not_found` | static | | halaman 404 relatif terhadap `root`: `"404.html"`, atau per awalan `{"/id/": "id/404.html", "/": "404.html"}`. Status tetap 404 |
+| `headers` | static | | header untuk semua respons, misalnya CSP dan header keamanan |
+| `file_headers` | static | | header untuk path tertentu, misalnya `{"/kartu.vcf": {"Content-Type": "text/vcard; charset=utf-8"}}` |
+| `immutable` | static | | pola path yang disimpan di cache selama setahun, misalnya `["/_astro/*"]`. Path lainnya selalu menggunakan `Cache-Control: no-cache` (diperiksa ulang, 304 jika sama), agar pengunjung langsung mendapatkan versi baru |
+| `redirects` | static | | daftar `{ "from": "/cv.pdf", "to": "/cv-en.pdf", "status": 301 }`, dievaluasi secara berurutan. Syarat opsional: `"when": { "cookie": "lang=id" }` atau `"when": { "header": "Accept-Language", "prefix": "id" }` |
 
-Semua nilai divalidasi ketat (tanpa kutip, kurung kurawal, atau baris baru), jadi `deploy.json` tidak bisa
-menyisipkan config Caddy lain. `Cache-Control` diatur platform lewat `immutable`.
+Semua nilai divalidasi secara ketat (tanpa tanda kutip, kurung kurawal, atau baris baru), sehingga `deploy.json` tidak dapat
+menyisipkan konfigurasi Caddy lain. `Cache-Control` diatur oleh platform melalui `immutable`.
 
-**Beberapa app dalam satu repositori.** Setiap app memiliki berkas deployment `.shiplite/<nama>.json` dengan field yang sama,
-workflow `.github/workflows/deploy-<nama>.yml` yang memanggil `deploy.yml` dengan `app: <nama>`, dan secret
-`DEPLOY_SSH_KEY_<NAMA>` (huruf besar, `-` menjadi `_`). `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, dan `DEPLOY_PORT` dipakai bersama.
-`paths` di workflow menentukan perubahan folder mana yang men-deploy app itu. App di `deploy.json` boleh ada bersamanya.
+**Beberapa aplikasi dalam satu repositori.** Setiap aplikasi memiliki berkas deployment `.shiplite/<nama>.json` dengan field
+yang sama, workflow `.github/workflows/deploy-<nama>.yml` yang memanggil `deploy.yml` dengan `app: <nama>`, dan secret
+`DEPLOY_SSH_KEY_<NAMA>` (huruf besar, `-` menjadi `_`). `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, dan `DEPLOY_PORT` digunakan bersama.
+`paths` di workflow menentukan folder yang perubahannya memicu deployment aplikasi tersebut. Aplikasi di `deploy.json` boleh
+ada bersamanya.
 
-**Domain bersama.** Beberapa app boleh menyebut domain yang sama jika paling banyak satu di antaranya tanpa `paths`, dan tidak ada
-awalan yang sama atau bertumpuk. `/api` mencakup `/api` dan `/api/…`, tetapi bukan `/apiary`. Awalan tidak dibuang sebelum permintaan
-sampai ke app. Berbagi domain hanya boleh di dalam satu ruang, dan hanya untuk app dari repositori GitHub yang sama. App lain perlu
-diizinkan sekali: `sudo shiplite domain-share <nama> <domain>`. Alamat yang tidak dimiliki app mana pun dijawab 404.
+**Domain bersama.** Beberapa aplikasi boleh mencantumkan domain yang sama jika paling banyak satu di antaranya tanpa `paths`,
+dan tidak ada awalan yang sama atau bertumpuk. `/api` mencakup `/api` dan `/api/…`, tetapi tidak mencakup `/apiary`. Awalan
+tidak dihapus sebelum permintaan diteruskan ke aplikasi. Domain hanya boleh digunakan bersama di dalam satu ruang, dan hanya
+oleh aplikasi dari repositori GitHub yang sama. Aplikasi lain perlu diizinkan satu kali:
+`sudo shiplite domain-share <nama> <domain>`. Alamat yang tidak dimiliki aplikasi mana pun dijawab 404.
 
-App service (node, python, php, binary) berjalan dengan `WorkingDirectory` = folder release, sebagai user `app-<nama>`, dengan env dari
-`shared/.env`. App hanya bisa menulis ke `shared/` (dan `/tmp` pribadinya), dan harus listen di
-`127.0.0.1:<port>`; Caddy yang melayani publik. Saat server menyala, app dan worker menunggu PostgreSQL, MySQL, MariaDB, atau
-Redis yang terpasang di server yang sama dari paket Ubuntu menyala lebih dahulu.
+Aplikasi yang berjalan sebagai layanan (node, python, php, binary) menggunakan folder rilis sebagai `WorkingDirectory`,
+berjalan sebagai pengguna `app-<nama>`, dan menerima variabel dari `shared/.env`. Aplikasi hanya dapat menulis ke `shared/`
+(dan `/tmp` pribadinya), dan harus mendengarkan di `127.0.0.1:<port>`. Permintaan dari publik dilayani oleh Caddy. Saat server
+dinyalakan, aplikasi dan worker menunggu hingga PostgreSQL, MySQL, MariaDB, atau Redis yang terpasang di server yang sama dari
+paket Ubuntu aktif terlebih dahulu.
 
-**Isolasi antaraplikasi.** Di dalam service, worker, `release`, dan perintah sekali jalan, `/srv/apps` hanya berisi
+**Isolasi antaraplikasi.** Di dalam layanan, worker, `release`, dan perintah yang dijalankan satu kali, `/srv/apps` hanya berisi
 folder aplikasi itu sendiri, dan proses milik pengguna lain tidak terlihat. Aplikasi yang membaca folder aplikasi lain
-mendapat galat "tidak ada" (`ENOENT`). Aplikasi dan worker yang sudah berjalan mendapatkan aturan ini saat dimulai ulang.
+mendapatkan galat "tidak ada" (`ENOENT`). Aturan ini berlaku bagi aplikasi dan worker yang sudah berjalan saat keduanya dimulai
+ulang.
 
-Isolasi berbasis *mount namespace* saja tidak cukup: aplikasi dapat membuka `/proc/<pid>/root` proses lain miliknya
-(worker, `release`, `exec`) dan membacanya sesudah proses itu selesai, saat kernel melepas *mount*-nya satu per satu. Karena
-itu isinya ditutup juga dengan izin berkas: folder `releases/` aplikasi **service** menjadi `root:app-<nama>` tanpa hak bagi
-user lain, jadi kode aplikasi lain tidak terbaca walau pandangan host tercapai. Folder **situs statis** tetap terbaca
-(isinya memang publik; Caddy menyajikannya). Jika aplikasi berubah dari service menjadi situs statis, kode service di release
-lama yang masih disimpan untuk rollback ikut terbaca oleh aplikasi lain, sampai release itu terhapus oleh deploy berikutnya.
-Selain itu user aplikasi tidak boleh memiliki `systemd --user`:
-`user@<uid>.service` di-*mask*, jadi walau aplikasi mengaktifkan *linger* lewat bus sistem, logind menolak menyalakannya,
-sehingga aplikasi tidak dapat menjalankan proses di luar isolasinya.
+Isolasi berbasis *mount namespace* saja tidak cukup. Aplikasi dapat membuka `/proc/<pid>/root` milik prosesnya yang lain
+(worker, `release`, `exec`) dan membacanya setelah proses tersebut selesai, saat kernel melepas *mount*-nya satu per satu.
+Karena itu, isinya juga dilindungi dengan izin berkas:
 
-Yang **masih** dapat dilakukan aplikasi: menghubungi port aplikasi lain di `127.0.0.1` (jadi aplikasi tetap harus memeriksa
-penggunanya sendiri), dan membaca nama, domain, serta port semua aplikasi dari berkas sistem (`/etc/caddy/sites`,
-`/etc/systemd/system`). Lewat `/proc/<pid>/root` proses miliknya
-yang sudah selesai, aplikasi juga dapat membaca `app.json` aplikasi lain (nama, repositori GitHub, dan ruangnya; tanpa
-rahasia) serta isi situs statis, tetapi bukan kode service, data, atau variabelnya.
+- Folder `releases/` milik aplikasi bertipe **layanan** menjadi `root:app-<nama>` tanpa hak bagi pengguna lain, sehingga kode
+  aplikasi lain tidak dapat dibaca meskipun tampilan sistem berkas host dapat dijangkau.
+- Folder **situs statis** tetap dapat dibaca (isinya memang publik dan disajikan oleh Caddy).
+- Jika aplikasi berubah dari layanan menjadi situs statis, kode layanan di rilis lama yang masih disimpan untuk rollback juga
+  dapat dibaca oleh aplikasi lain, sampai rilis tersebut terhapus oleh deployment berikutnya.
 
-Proses yang membuka data aplikasi untuk backup, pemulihan, dan deployment berjalan sebagai user aplikasi itu dengan
-pandangan yang lebih sempit: root menyiapkan *mount namespace* dengan root sistem berkas sendiri (`unshare`, `pivot_root`),
-lalu melepas haknya (`setpriv`). Yang ada di dalamnya hanya program sistem, `/etc`, folder aplikasi itu, dan folder kerja
-backup-nya. Jika pandangan itu tidak dapat disiapkan, misalnya di kontainer
-tanpa hak *mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo shiplite check` menyebutkannya).
+Selain itu, pengguna aplikasi tidak boleh memiliki `systemd --user`. `user@<uid>.service` di-*mask*, sehingga logind menolak
+menjalankannya meskipun aplikasi mengaktifkan *linger* melalui bus sistem. Dengan demikian, aplikasi tidak dapat menjalankan
+proses di luar isolasinya.
 
-**Jatah per ruang.** Service, worker, `release`, dan perintah sekali jalan milik satu ruang berada dalam satu *slice* systemd,
-`shiplite-<id ruang>.slice`. Bobot CPU setiap ruang sama, dan satu ruang paling banyak memiliki 512 proses dan *thread*
-(ruang utama tanpa jatah tidak dibatasi selama belum ada ruang lain). Jatah
-RAM dan swap hanya ada jika diatur; jika habis, sistem menghentikan satu aplikasi di ruang itu, lalu memulainya ulang. Angka
-jatah yang diubah langsung berlaku, tetapi aplikasi baru masuk ke *slice* saat dimulai ulang. Panel berada di luar semua
-*slice* itu. Disk hanya diukur: setiap malam, sebelum dan sesudah deployment dan pemulihan, serta sesudah aplikasi dihapus.
-Database buatan Shiplite yang diimpor, disalin, dipulihkan, atau dihapus juga membuat ruangnya diukur lagi, jika ruang itu
-memiliki jatah atau pernah diukur.
-Pengukuran sesudah deployment dan perubahan database berjalan di latar belakang, jadi GitHub Action tidak menunggunya. Mulai 100% dari jatah, deployment, pemulihan, impor, aplikasi baru, dan database baru ditolak, sedangkan mulai ulang, rollback, penghapusan, dan perubahan
-variabel tetap dapat dilakukan. Yang dihitung adalah folder aplikasi di `/srv/apps` dan database buatan
-Shiplite di ruang itu, termasuk database sebelumnya yang masih disimpan. Jika layanan database tidak menjawab, dipakai ukuran
-terakhir yang diketahui. `/tmp` dan `/var/tmp` milik setiap aplikasi serta database di layanan lain tidak dihitung. Jatah paling kecil 128 MB RAM dan 100 MB disk, dan paling besar sama dengan kapasitas server.
-`sudo shiplite space sync` menulis ulang semua *slice* tanpa memulai ulang aplikasi; hal yang sama dikerjakan setiap malam.
+Aplikasi **masih** dapat melakukan hal berikut:
 
-**`PORT`.** App service mendapat env `PORT` = `port` di `deploy.json`, juga di perintah `release` dan
-`shiplite exec`, jadi app yang membaca `PORT` tidak perlu `.env`. Alamatnya tetap harus `127.0.0.1` (mis. Bun:
-`hostname: "127.0.0.1"`). Worker dan situs statis tidak mendapat `PORT`. `PORT` di `shared/.env` menang atas
-nilai dari `deploy.json`, termasuk `PORT=` kosong; kalau health check lalu gagal, pesannya menyebut itu. App yang
-sudah jalan sejak sebelum 0.5 mendapat `PORT` di deploy berikutnya; `shiplite exec` langsung sesudah pembaruan.
+- menghubungi port aplikasi lain di `127.0.0.1` (sehingga setiap aplikasi tetap harus memeriksa penggunanya sendiri);
+- membaca nama, domain, dan port semua aplikasi dari berkas sistem (`/etc/caddy/sites`, `/etc/systemd/system`);
+- melalui `/proc/<pid>/root` milik prosesnya yang sudah selesai, membaca `app.json` aplikasi lain (nama, repositori GitHub, dan
+  ruangnya; tanpa rahasia) serta isi situs statis, tetapi bukan kode layanan, data, atau variabelnya.
 
-**Folder data (`shared`).** Kode app di server hanya dapat dibaca. Semua yang ditulis app saat berjalan, seperti unggahan
-dan berkas SQLite, harus berada di folder `shared`.
+Proses yang membuka data aplikasi untuk pencadangan, pemulihan, dan deployment berjalan sebagai pengguna aplikasi tersebut
+dengan tampilan sistem berkas yang lebih sempit: root menyiapkan *mount namespace* dengan root sistem berkas tersendiri
+(`unshare`, `pivot_root`), lalu melepas haknya (`setpriv`). Di dalamnya hanya terdapat program sistem, `/etc`, folder aplikasi
+tersebut, dan folder kerja pencadangannya. Jika tampilan tersebut tidak dapat disiapkan, misalnya di kontainer tanpa hak
+*mount*, pekerjaannya gagal dan tidak ada berkas yang dibuka (`sudo shiplite check` melaporkannya).
 
-- Paling banyak 10 folder, masing-masing paling dalam tiga tingkat: `"data"`, `"public/uploads"`. Namanya tanpa titik, dan
-  satu folder tidak boleh memuat folder lain di daftar yang sama.
-- Folder itu boleh juga ada di `package`, asalkan kosong. Subfolder dan berkas penanda kecil seperti `.gitkeep`,
-  `.gitignore`, `.htaccess`, atau `index.html` boleh ada di dalamnya; subfoldernya ikut dibuat di server. Jika ada berkas
-  lain, deploy ditolak dan pesannya menyebut berkas itu.
-- Folder baru di dalam folder `shared` versi yang sedang aktif ditolak, mis. `data` diganti menjadi `data/uploads`. Pakai
-  tetap folder luarnya.
+**Jatah per ruang.** Layanan, worker, `release`, dan perintah yang dijalankan satu kali milik satu ruang berada dalam satu
+*slice* systemd, yaitu `shiplite-<id ruang>.slice`.
 
-**App Python.** Server tidak menjalankan pip atau venv. Dependency dipasang saat build di GitHub ke
-folder `vendor/` di paket, dengan Python versi yang sama dengan server:
+- **CPU dan proses:** bobot CPU setiap ruang sama, dan satu ruang paling banyak memiliki 512 proses dan *thread* (ruang utama
+  tanpa jatah tidak dibatasi selama belum ada ruang lain).
+- **RAM dan swap:** jatah hanya ada jika diatur. Jika jatah habis, sistem menghentikan satu aplikasi di ruang tersebut, lalu
+  memulainya ulang. Perubahan angka jatah langsung berlaku, tetapi aplikasi masuk ke *slice* hanya setelah dimulai
+  ulang. Panel berada di luar semua *slice* tersebut.
+- **Disk:** pemakaian disk hanya diukur, yaitu setiap malam, sebelum dan setelah deployment dan pemulihan, serta setelah
+  aplikasi dihapus. Jika database buatan Shiplite diimpor, disalin, dipulihkan, atau dihapus, ruangnya juga diukur kembali
+  apabila ruang tersebut memiliki jatah atau pernah diukur. Pengukuran setelah deployment dan perubahan database berjalan di
+  latar belakang, sehingga GitHub Actions tidak menunggunya.
+- **Jika pemakaian disk mencapai 100% dari jatah:** deployment, pemulihan, impor, aplikasi baru, dan database baru ditolak.
+  Mulai ulang, rollback, penghapusan, dan perubahan variabel tetap dapat dilakukan.
+- **Yang dihitung dalam jatah disk:** folder aplikasi di `/srv/apps` dan database buatan Shiplite di ruang tersebut, termasuk
+  database sebelumnya yang masih disimpan. Jika layanan database tidak menjawab, ukuran terakhir yang diketahui digunakan.
+  `/tmp` dan `/var/tmp` milik setiap aplikasi serta database di layanan lain tidak dihitung.
+- **Batas jatah:** paling kecil 128 MB RAM dan 100 MB disk, dan paling besar sama dengan kapasitas server.
+
+`sudo shiplite space sync` menulis ulang semua *slice* tanpa memulai ulang aplikasi. Hal yang sama dilakukan setiap malam.
+
+**`PORT`.** Aplikasi bertipe layanan menerima variabel `PORT` dengan nilai `port` di `deploy.json`, juga pada perintah `release`
+dan `shiplite exec`, sehingga aplikasi yang membaca `PORT` tidak memerlukan `.env`. Alamatnya tetap harus `127.0.0.1` (misalnya
+Bun: `hostname: "127.0.0.1"`). Worker dan situs statis tidak menerima `PORT`. Nilai `PORT` di `shared/.env` diutamakan daripada
+nilai dari `deploy.json`, termasuk `PORT=` yang kosong. Jika health check kemudian gagal, pesannya menyebutkan hal tersebut.
+Aplikasi yang sudah berjalan sejak sebelum 0.5 menerima `PORT` pada deployment berikutnya, sedangkan `shiplite exec`
+menerimanya langsung setelah pembaruan.
+
+**Folder data (`shared`).** Kode aplikasi di server hanya dapat dibaca. Semua yang ditulis aplikasi saat berjalan, seperti
+unggahan dan berkas SQLite, harus berada di folder `shared`.
+
+- Paling banyak 10 folder, masing-masing paling dalam tiga tingkat: `"data"`, `"public/uploads"`. Nama folder tidak boleh
+  mengandung titik, dan satu folder tidak boleh memuat folder lain dalam daftar yang sama.
+- Folder tersebut juga boleh ada di `package`, asalkan kosong. Subfolder dan berkas penanda kecil seperti `.gitkeep`,
+  `.gitignore`, `.htaccess`, atau `index.html` boleh ada di dalamnya, dan subfoldernya juga dibuat di server. Jika ada berkas
+  lain, deployment ditolak dan pesannya menyebutkan berkas tersebut.
+- Folder baru di dalam folder `shared` milik versi yang sedang aktif ditolak, misalnya jika `data` diganti menjadi
+  `data/uploads`. Tetap gunakan folder luarnya.
+
+**Aplikasi Python.** Server tidak menjalankan pip atau venv. Dependensi dipasang saat build di GitHub ke folder `vendor/` di
+dalam paket, dengan versi Python yang sama dengan versi di server:
 
 ```json
 "build": "python -m pip install --no-cache-dir --target vendor \".[server]\"",
@@ -337,26 +364,31 @@ folder `vendor/` di paket, dengan Python versi yang sama dengan server:
 "start": ["python", "-m", "gunicorn", "--workers", "2", "--bind", "127.0.0.1:4700", "contoh.wsgi:app"]
 ```
 
-- Project dengan `pyproject.toml` ikut terpasang ke `vendor/` (seperti di atas). Tanpa `pyproject.toml`:
+- Proyek dengan `pyproject.toml` ikut dipasang ke `vendor/` (seperti contoh di atas). Tanpa `pyproject.toml`, gunakan
   `pip install --target vendor -r requirements.txt`, lalu tambahkan folder kode ke `package`.
-- Service dijalankan dengan `/usr/bin/python<versi>` dan `PYTHONPATH=vendor` (plus `PYTHONUNBUFFERED=1`, tanpa
-  file `.pyc`, dan `MALLOC_ARENA_MAX=2` supaya server ber-thread tidak menimbun RAM; bisa ditimpa di `.env`).
-  Folder release ikut di `sys.path` lewat `-m`.
-- Versi Python di server dicek sebelum restart; beda versi = deploy ditolak (wheel seperti Pillow/numpy hanya
-  cocok untuk versi Python tempat ia dipasang). Runner GitHub `ubuntu-24.04` x86_64 sama dengan server.
-- Bind ke `127.0.0.1` dengan port yang sama dengan `port`. `sudo shiplite exec <nama> python -m ...` memakai
-  Python dan `vendor/` yang sama.
+- Layanan dijalankan dengan `/usr/bin/python<versi>` dan `PYTHONPATH=vendor`, ditambah `PYTHONUNBUFFERED=1`, tanpa berkas `.pyc`,
+  dan dengan `MALLOC_ARENA_MAX=2` agar server dengan banyak thread tidak menahan RAM secara berlebihan. Nilai tersebut dapat
+  diganti di `.env`. Folder rilis disertakan dalam `sys.path` melalui `-m`.
+- Versi Python di server diperiksa sebelum aplikasi dimulai ulang. Jika versinya berbeda, deployment ditolak (wheel seperti
+  Pillow/numpy hanya cocok untuk versi Python yang digunakan saat pemasangannya). Runner GitHub `ubuntu-24.04` x86_64 sama
+  dengan server.
+- Lakukan bind ke `127.0.0.1` dengan port yang sama dengan `port`. `sudo shiplite exec <nama> python -m ...` menggunakan Python
+  dan `vendor/` yang sama.
 
-**Framework tidak penting bagi platform.** Platform hanya melihat bahasa (runtime yang dipasang) dan cara
-menjalankan (`start`); syaratnya satu: app mendengarkan HTTP di `127.0.0.1:<port>` dan menjawab `health`. Framework
-buatan sendiri jalan sama seperti Next.js, Laravel, atau Flask: Node/Python dengan `start` bebas, PHP dengan front
-controller (mode `root`) atau server HTTP sendiri (mode `start`), dan bahasa yang jadi satu file program (Go, Rust,
-Zig, Deno `compile`, Bun `--compile`) lewat tipe `binary`. Bahasa di luar daftar (Ruby, Java, dll.) belum
-didukung.
+**Platform tidak bergantung pada framework.** Platform hanya memperhatikan bahasa (runtime yang dipasang) dan cara menjalankan
+aplikasi (`start`). Syaratnya hanya satu: aplikasi mendengarkan HTTP di `127.0.0.1:<port>` dan menjawab `health`. Framework
+buatan sendiri berjalan dengan cara yang sama seperti Next.js, Laravel, atau Flask:
 
-**App PHP.** Proyek PHP apa pun, dengan atau tanpa framework. Setiap app memiliki PHP-FPM (program yang menjalankan kode
-PHP) dan Caddy kecil sendiri; Caddy utama tetap memegang domain dan sertifikat. App yang belum di-deploy lagi sejak 0.6.0
-masih berjalan dengan FrankenPHP sampai deploy atau rollback berikutnya. Contoh untuk Laravel:
+- Node/Python dengan `start` yang bebas ditentukan;
+- PHP dengan front controller (mode `root`) atau server HTTP sendiri (mode `start`);
+- bahasa yang menghasilkan satu berkas program (Go, Rust, Zig, Deno `compile`, Bun `--compile`) melalui tipe `binary`.
+
+Bahasa di luar daftar tersebut (Ruby, Java, dan lain-lain) belum didukung.
+
+**Aplikasi PHP.** Semua proyek PHP dapat digunakan, dengan atau tanpa framework. Setiap aplikasi memiliki PHP-FPM (program yang
+menjalankan kode PHP) dan Caddy kecil tersendiri, sedangkan Caddy utama tetap mengelola domain dan sertifikat. Aplikasi yang
+belum di-deploy lagi sejak 0.6.0 masih berjalan dengan FrankenPHP sampai deployment atau rollback berikutnya. Contoh untuk
+Laravel:
 
 ```json
 {
@@ -367,83 +399,89 @@ masih berjalan dengan FrankenPHP sampai deploy atau rollback berikutnya. Contoh 
 }
 ```
 
-- **`root` atau `start`, tepat satu.** Dengan `root`, berkas PHP di folder publik dijalankan, berkas lain dikirim apa
-  adanya, dan alamat lain dijawab `index.php`. Dengan `start`, mis. `["php", "server.php"]`, app adalah server HTTP
-  sendiri (seperti ReactPHP).
-- **`"root": "."`** membuat berkas di `package` dapat dibuka pengunjung, kecuali jenis yang selalu dijawab 404 (di bawah).
-  Lebih aman jika `index.php` berada di folder `public`.
-- **`.htaccess` dan `.user.ini` tidak dibaca.** Mengirim semua alamat ke `index.php` sudah menjadi bawaan. Pindahkan aturan
-  lain, misalnya pengalihan atau kata sandi, ke kode app. Folder kode yang di hosting lama ditutup dengan `.htaccess` dapat
-  dibuka pengunjung di sini; pindahkan ke luar folder publik. Pengecualiannya hanya folder `shared`: jika `.htaccess`
-  menolak semua orang di sana, folder itu tetap ditutup. Alamat yang bagiannya diawali titik dijawab 404, kecuali di bawah
-  `/.well-known/`.
-- **`path_param`** untuk app yang aturan Apache-nya berbunyi `RewriteRule ^(.*)$ index.php?url=$1 [QSA]`: isi
+- **`root` atau `start`, tepat satu.** Dengan `root`, berkas PHP di folder publik dijalankan, berkas lain dikirim tanpa
+  perubahan, dan alamat lain dijawab oleh `index.php`. Dengan `start`, misalnya `["php", "server.php"]`, aplikasi merupakan
+  server HTTP tersendiri (seperti ReactPHP).
+- **`"root": "."`** membuat berkas di `package` dapat dibuka oleh pengunjung, kecuali jenis yang selalu dijawab 404 (dijelaskan
+  di bawah). Akan lebih aman jika `index.php` berada di folder `public`.
+- **`.htaccess` dan `.user.ini` tidak dibaca.** Secara bawaan, semua alamat sudah dikirim ke `index.php`. Pindahkan aturan lain,
+  misalnya pengalihan atau kata sandi, ke kode aplikasi. Folder kode yang ditutup dengan `.htaccess` di hosting lama dapat
+  dibuka oleh pengunjung di sini, sehingga pindahkan folder tersebut ke luar folder publik. Pengecualiannya hanya folder
+  `shared`: jika `.htaccess` menolak semua orang di folder tersebut, folder itu tetap ditutup. Alamat yang salah satu bagiannya
+  diawali titik dijawab 404, kecuali di bawah `/.well-known/`.
+- **`path_param`** digunakan untuk aplikasi dengan aturan Apache `RewriteRule ^(.*)$ index.php?url=$1 [QSA]`. Isi
   `"path_param": "url"`, lalu `index.php` menerima alamatnya di `$_GET["url"]`. `REQUEST_URI` tidak berubah.
-- **Pengaturan bawaan:** galat tidak tampil ke pengunjung, tetapi masuk ke log app. Unggahan paling besar 20 MB per berkas
-  dan 25 MB per permintaan. Ubah lewat `php_ini`, yaitu **folder** di paket; semua `*.ini` di dalamnya dibaca sesudah
-  pengaturan bawaan.
-- **Sesi** yang disimpan PHP di berkas hilang saat app dimulai ulang, juga pada setiap deploy. Supaya pengunjung tetap
-  masuk, simpan sesi di database, Redis, atau folder `shared`.
-- **Permintaan bersamaan** mengikuti `memory`: 6 dengan `300M`, 20 dengan `1G`. Selebihnya menunggu giliran.
-- **`mail()` gagal**, karena server tidak memiliki program pengirim surat. Kirim surat lewat SMTP dengan pustaka seperti
-  PHPMailer atau bawaan framework.
-- **Laravel:** `storage` masuk ke `shared`, dan subfoldernya dibuat saat deploy. `bootstrap/cache` **tidak**: ia dibuat
-  `composer install` saat build dan ikut rilis. Di `build` boleh `route:cache` dan `view:cache`; **jangan** `config:cache`,
-  karena variabelnya ada di server.
-- **Ekstensi** yang selalu ada: bcmath, bz2, curl, gd, gmp, intl, mbstring, mysqli, pdo_mysql, pgsql, pdo_pgsql, sqlite3,
-  pdo_sqlite, redis, igbinary, apcu, opcache, readline, soap, zip, serta dom, simplexml, xmlreader, xmlwriter, dan xsl. Yang
-  sudah menjadi bagian PHP, seperti exif, fileinfo, pcntl, sockets, dan sodium, juga ada. Ekstensi lain, misalnya imagick,
-  ldap, memcached, mongodb, dan ionCube, tidak disediakan.
-- Database (MySQL, PostgreSQL, Redis) tidak dipasang atau dibackup platform. WordPress dan app lain yang mengubah kodenya
-  sendiri belum didukung.
+- **Pengaturan bawaan:** galat tidak ditampilkan kepada pengunjung, tetapi dicatat di log aplikasi. Ukuran unggahan paling besar
+  20 MB per berkas dan 25 MB per permintaan. Ubah pengaturan ini melalui `php_ini`, yaitu **folder** di dalam paket. Semua
+  `*.ini` di dalamnya dibaca setelah pengaturan bawaan.
+- **Sesi** yang disimpan PHP di berkas hilang saat aplikasi dimulai ulang, termasuk pada setiap deployment. Agar pengunjung
+  tetap login, simpan sesi di database, Redis, atau folder `shared`.
+- **Jumlah permintaan bersamaan** mengikuti `memory`: 6 dengan `300M`, 20 dengan `1G`. Permintaan selebihnya menunggu giliran.
+- **`mail()` gagal** karena server tidak memiliki program pengirim surel. Kirim surel melalui SMTP dengan pustaka seperti
+  PHPMailer atau fitur bawaan framework.
+- **Laravel:** `storage` dimasukkan ke `shared`, dan subfoldernya dibuat saat deployment. `bootstrap/cache` **tidak**
+  dimasukkan, karena folder tersebut dibuat oleh `composer install` saat build dan disertakan dalam rilis. Di `build`, Anda
+  boleh menggunakan `route:cache` dan `view:cache`. **Jangan** gunakan `config:cache`, karena variabelnya berada di server.
+- **Ekstensi** yang selalu tersedia: bcmath, bz2, curl, gd, gmp, intl, mbstring, mysqli, pdo_mysql, pgsql, pdo_pgsql, sqlite3,
+  pdo_sqlite, redis, igbinary, apcu, opcache, readline, soap, zip, serta dom, simplexml, xmlreader, xmlwriter, dan xsl.
+  Ekstensi yang sudah menjadi bagian dari PHP, seperti exif, fileinfo, pcntl, sockets, dan sodium, juga tersedia. Ekstensi
+  lain, misalnya imagick, ldap, memcached, mongodb, dan ionCube, tidak disediakan.
+- Database tidak dibuat dari `deploy.json`. MySQL (MariaDB) dan PostgreSQL dibuat melalui halaman **Database** di panel atau
+  `sudo shiplite db`; Redis tidak disediakan. WordPress dan aplikasi lain yang mengubah
+  kodenya sendiri belum didukung.
 
-Berkas yang dibuat Shiplite untuk app itu ada di folder `.shiplite` di setiap rilis: `php-serve` (menjalankan PHP-FPM dan
-Caddy), `php-fpm.conf`, `web.caddy`, dan `php.ini`; dalam mode `start` hanya `php.ini`. Isinya dibuat ulang dari
-`deploy.json`, jadi jangan diubah.
+Berkas yang dibuat Shiplite untuk aplikasi PHP berada di folder `.shiplite` di setiap rilis: `php-serve` (menjalankan PHP-FPM
+dan Caddy), `php-fpm.conf`, `web.caddy`, dan `php.ini`. Dalam mode `start`, hanya ada `php.ini`. Isinya dibuat ulang dari
+`deploy.json`, sehingga jangan diubah.
 
-**Folder data yang dapat dibuka pengunjung (PHP).** Ini bergantung pada letak folder publiknya (`root`):
+**Folder data yang dapat dibuka pengunjung (PHP).** Aturannya bergantung pada letak folder publik (`root`):
 
-- **Proyek dengan folder publik sendiri** (`public`, `web`, atau `webroot`): folder data di dalamnya dapat dibuka pengunjung,
-  kecuali namanya menunjukkan data pribadi, misalnya `backup` atau `private`.
-- **Proyek yang folder publiknya adalah folder utama**, atau folder lain seperti `src` atau `htdocs`: folder data tertutup,
-  kecuali namanya menunjukkan isi untuk pengunjung, misalnya `uploads` atau `foto`. Contohnya, `data` dijawab 404.
+- **Proyek dengan folder publik tersendiri** (`public`, `web`, atau `webroot`): folder data di dalamnya dapat dibuka oleh
+  pengunjung, kecuali jika namanya menunjukkan data pribadi, misalnya `backup` atau `private`.
+- **Proyek yang folder publiknya adalah folder utama**, atau folder lain seperti `src` atau `htdocs`: folder data ditutup,
+  kecuali jika namanya menunjukkan isi untuk pengunjung, misalnya `uploads` atau `foto`. Sebagai contoh, `data` dijawab 404.
 
-Folder data yang ditautkan dari folder publik dinilai dari nama aslinya, bukan nama tautannya. Karena itu `public/storage` di
-Laravel, yang menunjuk ke `storage/app/public`, dibuka.
+Folder data yang ditautkan dari folder publik dinilai berdasarkan nama aslinya, bukan nama tautannya. Karena itu,
+`public/storage` di Laravel, yang menunjuk ke `storage/app/public`, dapat dibuka.
 
-Persisnya, kata-kata di seluruh jalur folder data diperiksa berurutan, mis. `public/foto_siswa`:
+Secara terperinci, kata-kata di seluruh jalur folder data diperiksa secara berurutan, misalnya `public/foto_siswa`:
 
-1. **Ditutup** jika salah satu katanya `private`, `protected`, `secret`, `rahasia`, `backup`, `session`, `database`, `db`,
-   `log`, atau `storage`, juga dengan akhiran `s` seperti `backups`. Pengecualian: `storage` yang diikuti `public`.
-2. **Dibuka** jika salah satu katanya `public`, `web`, `webroot`, `static`, `img`, `file`, `files`, atau `berkas`, atau jika
-   jalurnya memuat `upload`, `unggah`, `image`, `gambar`, `photo`, `foto`, `picture`, `avatar`, `thumb`, `galeri`, `gallery`,
-   `banner`, `video`, `media`, `asset`, `attachment`, `lampiran`, atau `userfiles`.
+1. **Ditutup** jika salah satu katanya adalah `private`, `protected`, `secret`, `rahasia`, `backup`, `session`, `database`,
+   `db`, `log`, atau `storage`, termasuk dengan akhiran `s` seperti `backups`. Pengecualian: `storage` yang diikuti `public`.
+2. **Dibuka** jika salah satu katanya adalah `public`, `web`, `webroot`, `static`, `img`, `file`, `files`, atau `berkas`, atau
+   jika jalurnya memuat `upload`, `unggah`, `image`, `gambar`, `photo`, `foto`, `picture`, `avatar`, `thumb`, `galeri`,
+   `gallery`, `banner`, `video`, `media`, `asset`, `attachment`, `lampiran`, atau `userfiles`.
 3. **Ditutup** jika tidak ada yang cocok.
 
-Folder data juga ditutup jika `.htaccess` di paket menolak semua orang (`Require all denied` atau `Deny from all`), baik di
-folder itu sendiri maupun di folder di atasnya, sampai folder publik. Yang terdekat menentukan. Jika di dalamnya ada bagian
-yang membuka sebagian berkas untuk semua orang, misalnya gambar, `.htaccess` itu tidak menutup folder, dan namanya yang
-menentukan.
+Folder data juga ditutup jika `.htaccess` di dalam paket menolak semua orang (`Require all denied` atau `Deny from all`), baik
+di folder itu sendiri maupun di folder di atasnya, sampai folder publik. Berkas `.htaccess` yang terdekat menentukan hasilnya.
+Jika di dalamnya ada bagian yang membuka sebagian berkas untuk semua orang, misalnya gambar, `.htaccess` tersebut tidak menutup
+folder, dan nama folder yang menentukan.
 
-Log deploy menyebut kedua daftar: `Folder data yang dapat dibuka pengunjung: … Ditutup untuk pengunjung: …`. Berkas di folder
-yang ditutup dijawab 404; app tetap dapat membacanya dan mengirimkannya sendiri sesudah memeriksa penggunanya.
+Log deployment menyebutkan kedua daftar: `Folder data yang dapat dibuka pengunjung: … Ditutup untuk pengunjung: …`. Berkas di
+folder yang ditutup dijawab 404. Aplikasi tetap dapat membacanya dan mengirimkannya sendiri setelah memeriksa penggunanya.
 
-Batas untuk symlink di paket: folder publik yang menunjuk ke luar paket ditolak saat deploy, sedangkan rollback ke versi
-seperti itu tetap berjalan dengan peringatan di log. Lebih dari 200 jalan ke folder data lewat symlink juga ditolak, begitu
-pula symlink yang menuju ratusan ribu berkas.
+Symlink di dalam paket juga dibatasi. Folder publik yang menunjuk ke luar paket ditolak saat deployment, sedangkan rollback ke
+versi seperti itu tetap berjalan dengan peringatan di log. Lebih dari 200 jalur ke folder data melalui symlink juga ditolak,
+begitu pula symlink yang menuju ratusan ribu berkas.
 
 **Berkas yang selalu dijawab 404 (PHP):**
 
-- **Di seluruh folder publik:** basis data SQLite (`.sqlite`, `.sqlite3`, `.db`, `.db3`, beserta `-wal`, `-shm`, dan
-  `-journal`-nya) dan cadangan SQL (`.sql`), juga yang dikompres, kode PHP yang akan terkirim sebagai teks (`.inc`, `.phps`,
-  `.phtml`), salinan semua itu (seperti `config.php.bak`, `config.php~`, `config.php.1`, atau `app.sqlite.old`), serta
-  `deploy.json`. Jika berkasnya tidak ada, alamat itu dijawab app.
-- **Di folder data**, juga yang dibuka: berkas PHP, yang tidak pernah dijalankan lewat alamatnya. Di sana alamat berkas PHP,
-  basis data, dan cadangan SQL dijawab 404 juga jika berkasnya tidak ada.
+- **Di seluruh folder publik:**
+  - database SQLite (`.sqlite`, `.sqlite3`, `.db`, `.db3`, beserta berkas `-wal`, `-shm`, dan `-journal`) dan cadangan SQL
+    (`.sql`), termasuk yang dikompresi;
+  - kode PHP yang akan terkirim sebagai teks (`.inc`, `.phps`, `.phtml`);
+  - salinan semua berkas tersebut (seperti `config.php.bak`, `config.php~`, `config.php.1`, atau `app.sqlite.old`);
+  - `deploy.json`.
 
-Meski begitu, simpan basis data dan cadangannya di luar folder publik.
+  Jika berkasnya tidak ada, alamat tersebut dijawab oleh aplikasi.
+- **Di folder data**, termasuk yang dibuka: berkas PHP, yang tidak pernah dijalankan melalui alamatnya. Di folder data, alamat
+  berkas PHP, database, dan cadangan SQL dijawab 404 meskipun berkasnya tidak ada.
 
-**App binary.** Go, Rust, Zig, atau program apa pun yang dibangun di GitHub (`templates/deploy.binary.json`):
+Meskipun demikian, simpan database dan cadangannya di luar folder publik.
+
+**Aplikasi binary.** Tipe ini digunakan untuk Go, Rust, Zig, atau program apa pun yang dibangun di GitHub
+(`templates/deploy.binary.json`):
 
 ```json
 "build": "CGO_ENABLED=0 go build -o api ./cmd/api",
@@ -451,27 +489,28 @@ Meski begitu, simpan basis data dan cadangannya di luar folder publik.
 "start": ["./api", "--port", "4900"]
 ```
 
-- `start[0]` = file program di paket: harus ada, **executable untuk semua user**, dan tidak boleh menunjuk ke luar
-  folder release. Release milik root, jadi user app hanya mendapat izin "lainnya": `chmod 755` di `build` (skrip
-  `#!` juga harus bisa dibaca). Sama untuk program `workers` dan `release`.
-- Tidak ada runtime di server. Runner GitHub `ubuntu-24.04` x86_64 = arsitektur server (hanya x86_64).
-- `"go"`, `"rust"`, atau `"bun"` (opsional, paling banyak satu) menyiapkan alat itu untuk build di GitHub; lainnya
-  memakai alat bawaan runner atau langkah `build` sendiri. Server tidak butuh satu pun.
-- Rust: `templates/deploy.rust.json`; sesuaikan nama program dengan `Cargo.toml`. `--locked` meminta `Cargo.lock`
-  ikut di repo. Berkas `rust-toolchain.toml` di repo
-  menang atas versi di `deploy.json`.
-- Bun: `templates/deploy.bun.json`. Pakai `--target=bun-linux-x64-baseline`, karena prosesor VPS murah belum tentu
-  punya AVX2. Satu program Bun sekitar 150 MB per rilis.
-- `sudo shiplite exec api ./api ...` (atau path lain yang berisi `/`) menjalankan file di release; perintah biasa seperti
-  `ls` tetap dari sistem.
+- `start[0]` adalah berkas program di dalam paket. Berkas tersebut harus ada, **dapat dieksekusi oleh semua pengguna**, dan tidak
+  boleh menunjuk ke luar folder rilis. Rilis dimiliki oleh root, sehingga pengguna aplikasi hanya mendapatkan izin "lainnya":
+  jalankan `chmod 755` di `build` (skrip `#!` juga harus dapat dibaca). Ketentuan yang sama berlaku untuk program `workers` dan
+  `release`.
+- Tidak ada runtime di server. Arsitektur runner GitHub `ubuntu-24.04` x86_64 sama dengan arsitektur server (hanya x86_64).
+- `"go"`, `"rust"`, atau `"bun"` (opsional, paling banyak satu) menyiapkan alat tersebut untuk build di GitHub. Bahasa lainnya
+  menggunakan alat bawaan runner atau langkah `build` tersendiri. Server tidak memerlukan satu pun dari alat tersebut.
+- Rust: gunakan `templates/deploy.rust.json` dan sesuaikan nama program dengan `Cargo.toml`. `--locked` mengharuskan
+  `Cargo.lock` disertakan di repositori. Berkas `rust-toolchain.toml` di repositori diutamakan daripada versi di `deploy.json`.
+- Bun: gunakan `templates/deploy.bun.json` dengan `--target=bun-linux-x64-baseline`, karena prosesor VPS murah belum tentu
+  memiliki AVX2. Satu program Bun berukuran sekitar 150 MB per rilis.
+- `sudo shiplite exec api ./api ...` (atau path lain yang berisi `/`) menjalankan berkas di dalam rilis. Perintah biasa seperti
+  `ls` tetap berasal dari sistem.
 
-**pnpm dan Bun sebagai pengelola paket.** Kalau repo punya `pnpm-lock.yaml`, workflow menyiapkan pnpm (versi dari
-`packageManager` di `package.json`, selain itu seri 10). Kalau repo punya `bun.lock`, Bun disiapkan (versi dari `bun`,
-selain itu 1.x). Berlaku untuk semua tipe; app Node tetap dijalankan dengan Node. Keduanya ditaruh di akhir `PATH`
-langkah build, jadi yang dipasang `build` sendiri tetap menang. Kalau pemasangannya gagal padahal hanya ditebak dari
-lockfile, workflow memberi peringatan dan build tetap dijalankan.
+**pnpm dan Bun sebagai pengelola paket.** Jika repositori memiliki `pnpm-lock.yaml`, workflow menyiapkan pnpm (versi dari
+`packageManager` di `package.json`, atau seri 10 jika tidak ditentukan). Jika repositori memiliki `bun.lock`, workflow
+menyiapkan Bun (versi dari `bun`, atau 1.x jika tidak ditentukan). Hal ini berlaku untuk semua tipe, dan aplikasi Node tetap
+dijalankan dengan Node. Keduanya ditempatkan di akhir `PATH` pada langkah build, sehingga versi yang dipasang oleh `build` tetap
+diutamakan. Jika pemasangannya gagal padahal kebutuhannya hanya diperkirakan dari lockfile, workflow menampilkan peringatan dan
+build tetap dijalankan.
 
-**`workers` dan `release`.** Berlaku untuk semua tipe service. Contoh Laravel:
+**`workers` dan `release`.** Keduanya berlaku untuk semua tipe layanan. Contoh untuk Laravel:
 
 ```json
 "release": ["php", "artisan", "migrate", "--force"],
@@ -481,75 +520,84 @@ lockfile, workflow memberi peringatan dan build tetap dijalankan.
 }
 ```
 
-- **`workers`:** maks 5 per app; nama diawali huruf kecil, berisi huruf kecil/angka/`-`, maks 21 karakter. Tiap
-  worker adalah unit systemd sendiri (`app-worker@<app>:<nama>`) dengan user, sandbox, `.env`, dan folder release
-  yang sama dengan app, tanpa port dan di luar Caddy. Jadwal = worker yang terus jalan (`schedule:work`,
-  `node-cron`), bukan timer.
-- **`release`:** dijalankan **sekali per deploy** di folder release baru, sebagai user app dengan env app,
-  **sebelum** versi baru aktif (versi lama masih melayani). Batas 10 menit. Gagal atau lewat batas = deploy
-  dibatalkan, release baru dihapus, app dan worker lama tetap jalan; outputnya ada di log GitHub Actions.
-- **Migrasi tidak ikut dibatalkan oleh rollback.** Perubahan database dari `release` harus tetap cocok dengan
-  versi sebelumnya.
-- Urutan deploy: paket → DNS (record baru ditunggu, bagian 10) → `release` → ganti `current` + restart app + health check → restart worker (tiap
-  worker harus tetap `active` 10 detik). Worker gagal = deploy gagal dan app **dan** worker kembali ke release
-  sebelumnya. Worker yang dihapus dari `deploy.json` dihentikan saat deploy.
-- `rollback`, `restart`, `status`, dan `remove` ikut mengurus worker. Log worker: `sudo shiplite logs <app> --worker <w>`.
-  `sudo shiplite exec <app> php ...` memakai PHP CLI versi app.
-- **PHP CLI** (`"php"` di `start`, worker, `release`, `exec`) = `/usr/bin/php<versi>`, mis. `/usr/bin/php8.4`. `PHP_BINARY`
-  berisi path yang sama, karena Laravel dan Symfony menjalankan proses anak lewat `PHP_BINARY`.
-- **Baris cron buatan sendiri** yang memakai `/opt/runtimes/php/<versi>/php` (path sampai 0.6.0) berhenti bekerja sesudah
-  FrankenPHP dihapus. Ganti dengan `/usr/bin/php<versi>`, atau lebih baik jadikan `workers`: worker memakai pengguna,
-  variabel, dan versi app itu.
-- Entry file `start`, `workers.<n>`, dan `release` dicek ada di paket sebelum apa pun berjalan.
+- **`workers`:** paling banyak 5 per aplikasi. Nama worker diawali huruf kecil, berisi huruf kecil, angka, atau `-`, dan paling
+  panjang 21 karakter. Setiap worker merupakan unit systemd tersendiri (`app-worker@<app>:<nama>`) dengan pengguna, sandbox,
+  `.env`, dan folder rilis yang sama dengan aplikasi, tanpa port dan di luar Caddy. Jadwal dijalankan sebagai worker yang terus
+  berjalan (`schedule:work`, `node-cron`), bukan sebagai timer.
+- **`release`:** dijalankan **satu kali pada setiap deployment** di folder rilis baru, sebagai pengguna aplikasi dengan variabel
+  aplikasi, **sebelum** versi baru aktif (versi lama masih melayani permintaan). Batas waktunya 10 menit. Jika perintah gagal
+  atau melewati batas waktu, deployment dibatalkan, rilis baru dihapus, serta aplikasi dan worker lama tetap berjalan.
+  Keluarannya tersedia di log GitHub Actions.
+- **Migrasi tidak ikut dibatalkan oleh rollback.** Perubahan database dari `release` harus tetap kompatibel dengan versi
+  sebelumnya.
+- **Urutan deployment:** paket → DNS (catatan baru ditunggu, bagian 10) → `release` → penggantian `current`, mulai ulang
+  aplikasi, dan health check → mulai ulang worker (setiap worker harus tetap `active` selama 10 detik). Jika worker gagal,
+  deployment gagal, lalu aplikasi **dan** worker kembali ke rilis sebelumnya. Worker yang dihapus dari `deploy.json` dihentikan
+  saat deployment.
+- `rollback`, `restart`, `status`, dan `remove` juga menangani worker. Untuk melihat log worker, jalankan
+  `sudo shiplite logs <app> --worker <w>`. `sudo shiplite exec <app> php ...` menggunakan PHP CLI dengan versi yang sama dengan
+  aplikasi.
+- **PHP CLI** (`"php"` di `start`, worker, `release`, `exec`) adalah `/usr/bin/php<versi>`, misalnya `/usr/bin/php8.4`.
+  `PHP_BINARY` berisi path yang sama, karena Laravel dan Symfony menjalankan proses anak melalui `PHP_BINARY`.
+- **Baris cron yang Anda buat sendiri** dan menggunakan `/opt/runtimes/php/<versi>/php` (path hingga 0.6.0) tidak lagi berfungsi
+  setelah FrankenPHP dihapus. Ganti dengan `/usr/bin/php<versi>`, atau sebaiknya jadikan `workers`, karena worker menggunakan
+  pengguna, variabel, dan versi aplikasi tersebut.
+- Berkas utama pada `start`, `workers.<n>`, dan `release` diperiksa keberadaannya di dalam paket sebelum proses apa pun
+  dijalankan.
 
-## 4. Perintah `shiplite` (di server; `app` tetap jalan sebagai alias)
+## 4. Perintah `shiplite` (di server; `app` tetap berfungsi sebagai alias)
 
 ```
-sudo shiplite list [--json]          semua app: status, port, versi, repositori, domain (--json untuk panel monitoring)
-sudo shiplite status <nama>          detail + health check + riwayat deploy
+sudo shiplite list [--json]          semua aplikasi: status, port, versi, repositori, domain (--json untuk panel
+                                     pemantauan)
+sudo shiplite status <nama>          detail, health check, dan riwayat deployment
 sudo shiplite explain <nama>         mengapa deployment terakhir gagal, di GitHub atau di server: penyebab, langkah
                                      perbaikan, dan bukti dari log. Jika penyebabnya tidak tercatat, yang ditampilkan
                                      adalah pesan dari riwayat. Hanya membaca yang sudah tercatat; kode keluar 0
-                                     kalau tidak ada masalah, 1 kalau ada
+                                     jika tidak ada masalah, 1 jika ada
 sudo shiplite logs <nama> [-f]       log aplikasi
 sudo shiplite env <nama> [--keys]    ubah .env (--keys: nama variabel saja, tanpa nilai)
-sudo shiplite exec <nama> <cmd...>   jalankan perintah sebagai user app, dengan .env + folder release
-                                     (mis. perintah admin/migrasi; jangan jalankan app sebagai root langsung)
-sudo shiplite restart <nama>         restart + health check (setelah .env diubah); worker ikut
+sudo shiplite exec <nama> <cmd...>   jalankan perintah sebagai pengguna Linux milik aplikasi, dengan .env dan folder
+                                     release (misalnya perintah admin atau migrasi; jangan menjalankan aplikasi
+                                     langsung sebagai root)
+sudo shiplite restart <nama>         mulai ulang dan health check (setelah .env diubah), termasuk worker
 sudo shiplite logs <nama> --worker <w>   log satu worker
 sudo shiplite runtime list|add|update|remove   runtime bahasa per versi (bagian 11)
-sudo shiplite rollback <nama>        kembali ke release sebelumnya (app dan worker)
-sudo shiplite env-set <nama> <VAR>   isi/ganti satu variabel (nilai dari stdin, tidak tampil di layar/history)
+sudo shiplite rollback <nama>        kembali ke release sebelumnya (aplikasi dan worker)
+sudo shiplite env-set <nama> <VAR>   isi atau ganti satu variabel (nilai dari stdin, tidak tampil di layar atau history)
 sudo shiplite env-unset <nama> <VAR> hapus satu variabel
-sudo shiplite agent-access <nama>    izinkan app ini memakai agent (untuk panel monitoring)
+sudo shiplite agent-access <nama>    izinkan aplikasi ini menggunakan agent (untuk panel pemantauan)
 sudo shiplite panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>] [--access-team <tim> --access-aud <aud> | --no-access]
-                                     pasang/perbarui panel dari paket terpasang; tanpa opsi: pintu tersimpan di
-                                     /etc/shiplite/panel.json dipakai, IP publik dideteksi ulang. Access aktif = pintu
-                                     IP dan tunnel ditutup. Server baru: panel di alamat tunnel, pintu IP kalau
-                                     tunnel tidak bisa dipakai (SHIPLITE_PANEL_TUNNEL=off = langsung pintu IP;
-                                     SHIPLITE_PANEL_IP_TLS=internal = sertifikat CA lokal Caddy, hanya untuk uji)
-sudo shiplite panel-ip on|off        buka/tutup pintu IP panel; `on` tetap bisa walau Access aktif (darurat)
-sudo shiplite panel-tunnel on|off    buka/tutup pintu tunnel panel (quick tunnel Cloudflare, alamat bisa berganti)
-sudo shiplite panel-url [--motd]     alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris saja)
-sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) + alamat membukanya
+                                     pasang atau perbarui panel dari paket terpasang. Tanpa opsi, jalur akses yang
+                                     tersimpan di /etc/shiplite/panel.json digunakan dan IP publik dideteksi ulang.
+                                     Jika Access aktif, akses melalui alamat IP dan tunnel ditutup. Pada server baru,
+                                     panel dibuka di alamat tunnel, atau di alamat IP jika tunnel tidak dapat digunakan
+                                     (SHIPLITE_PANEL_TUNNEL=off: langsung melalui alamat IP;
+                                     SHIPLITE_PANEL_IP_TLS=internal: sertifikat CA lokal Caddy, hanya untuk pengujian)
+sudo shiplite panel-ip on|off        buka atau tutup akses panel melalui alamat IP; `on` tetap dapat digunakan meskipun
+                                     Access aktif (akses darurat)
+sudo shiplite panel-tunnel on|off    buka atau tutup akses panel melalui tunnel (quick tunnel Cloudflare, alamat dapat
+                                     berganti)
+sudo shiplite panel-url [--motd]     alamat panel yang terbuka dan akses cadangan melalui SSH (--motd: satu baris saja)
+sudo shiplite panel-setup-code       kode setup admin pertama panel (sekali pakai, 60 menit) dan alamat membukanya
 sudo shiplite panel-user add <nama> [manager | member <ruang>]   kode setup untuk pengguna panel baru
-sudo shiplite panel-user reset <nama>        kode untuk mengatur ulang password + 2FA pengguna itu
+sudo shiplite panel-user reset <nama>        kode untuk mengatur ulang kata sandi dan 2FA pengguna tersebut
 sudo shiplite check                kesehatan server (layanan, sertifikat dan tunnel panel, port, firewall,
                                      IP publik, disk, RAM, pembaruan otomatis); hanya membaca, kode keluar 1
-                                     kalau ada ✗
+                                     jika ada ✗
 sudo shiplite version                versi Shiplite yang terpasang
-sudo shiplite register <nama> --rotate-key   key deploy baru (key lama langsung tidak berlaku)
-sudo shiplite remove <nama> [--purge]        cabut app (--purge: termasuk data)
-sudo shiplite backup-setup | backup-now [nama] | backup-status       backup off-site ke R2 (bagian 7)
+sudo shiplite register <nama> --rotate-key   kunci deployment baru (kunci lama langsung tidak berlaku)
+sudo shiplite remove <nama> [--purge]        hapus aplikasi (--purge: termasuk data)
+sudo shiplite backup-setup | backup-now [nama] | backup-status       cadangan di luar server, ke R2 (bagian 7)
 sudo shiplite backup-list <nama> | backup-verify <nama> | backup-restore <nama>
-sudo shiplite dns-setup [--ip <ipv4>]        token Cloudflare + IP server ini (bagian 10)
-sudo shiplite dns-status                     origin tiap zone + status record setiap domain app
-sudo shiplite dns-sync [nama]                terapkan DNS app yang sudah di-deploy (ambil alih record A lama)
-sudo shiplite dns-origin [--force]           pindahkan trafik ke server ini (cutover saat pindah VM)
-sudo shiplite dns-manual <domain>            DNS domain ini diatur sendiri; dns-auto <domain> mengembalikannya
+sudo shiplite dns-setup [--ip <ipv4>]        token Cloudflare dan IP server ini (bagian 10)
+sudo shiplite dns-status                     origin setiap zone dan status catatan DNS setiap domain aplikasi
+sudo shiplite dns-sync [nama]                terapkan DNS aplikasi yang sudah di-deploy (ambil alih catatan A lama)
+sudo shiplite dns-origin [--force]           alihkan trafik ke server ini (cutover saat pindah server)
+sudo shiplite dns-manual <domain>            DNS domain ini Anda atur secara manual; dns-auto <domain> mengembalikannya
 sudo shiplite space list | add | rename | limit | freeze | unfreeze | move | remove | sync   ruang (bagian 12)
 sudo shiplite db install <postgres|mariadb> [--force] | uninstall <postgres|mariadb>   layanan database
-sudo shiplite db tools 17|18|clean           alat cadangan untuk PostgreSQL 17 atau 18 di layanan lain (bagian 7)
+sudo shiplite db tools 17|18|clean           alat pencadangan untuk PostgreSQL 17 atau 18 di layanan lain (bagian 7)
 sudo shiplite db list | create <nama> [--engine postgres|mariadb] | test <nama> | show <nama> [--show-password]
 sudo shiplite db connect <nama> [--tls off|verify|unverified] [--ca <berkas>] [--force]   alamat dari stdin
 sudo shiplite db link <nama> <aplikasi> [--url <VARIABEL>] [--db] [--replace] | unlink <nama> <aplikasi> [--keep-variables]
@@ -563,701 +611,783 @@ sudo shiplite db remove <nama> [--without-backup | --forget]   (--forget: yang g
 
 ## 5. Keamanan
 
-- **Satu key deploy per app.** Di `authorized_keys`, key itu dibatasi `restrict,command="shiplite-deploy-ssh <nama>"`, sehingga
-  hanya bisa mengirim `deploy <sha>` untuk app itu: tanpa shell, tanpa forwarding. Key bocor = hanya
-  app itu yang bisa di-deploy ulang, dan `--rotate-key` langsung mencabutnya.
-- **User `deploy`:** tanpa password, dan hanya boleh `sudo /usr/local/bin/shiplite-deploy`.
-- **`shiplite-deploy` memvalidasi `deploy.json` secara ketat** sebelum apa pun ditulis ke Caddy atau systemd (domain, port,
-  argumen start tanpa karakter khusus), dan menolak domain atau port yang dipakai app lain. `paths` tidak cukup
-  untuk masuk ke domain app lain: keduanya harus dari repositori yang sama, atau diizinkan root (`domain-share`).
-- **Paket hanya boleh berisi berkas biasa, folder, dan symlink, dengan nama UTF-8.** Yang lain (node perangkat, FIFO,
-  socket) ditolak sebelum isinya dibaca; node perangkat, FIFO, dan socket juga saat rollback ke release lama. Bit
-  setuid/setgid dibuang, dan `deploy.json` harus berkas biasa (paling besar 1 MB). Tanpa ini, paket bisa membawa node
-  perangkat yang membuka disk server.
-- **Service app memakai pengamanan systemd:** `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, `PrivateDevices`
-  (hanya perangkat semu seperti `/dev/null`, `/dev/urandom`, `/dev/shm`), tanpa bus sistem (`/run/dbus`), dan tulis hanya
-  ke `shared/`.
-- **Aplikasi hanya melihat foldernya sendiri** (`TemporaryFileSystem=/srv/apps`) dan prosesnya sendiri
-  (`ProtectProc=invisible`), juga di worker, `release`, dan perintah sekali jalan.
-- **Perintah sekali jalan** (`release`, `shiplite exec`, Perintah di panel) memakai `NoNewPrivileges` dan
-  `PrivateDevices`, tanpa `/run/dbus` dan `/run/user`: `sudo`, `crontab`, `loginctl`, dan `systemd-run --user` tidak bisa
-  dipakai di sana. Untuk jadwal, pakai `workers`. `remove` juga menghapus crontab dan linger user app yang tertinggal
-  dari versi lama.
-- **IP pengunjung tidak bisa dipalsukan.** Caddy hanya memercayai `CF-Connecting-IP`/`X-Forwarded-For` dari rentang
-  IP Cloudflare (`caddy/Caddyfile`), lalu mengirim IP asli ke app node sebagai `X-Real-IP` (selalu ditimpa). Pakai
-  header itu untuk pembatas percobaan login.
-- **Rahasia hanya di `shared/.env` di server.** `shiplite env --keys` dan pesan error tidak pernah menampilkan nilainya.
-- **Situs statis tidak bisa menyajikan file di luar paketnya.** Caddy mengikuti symlink, jadi deploy situs
-  statis ditolak kalau paketnya berisi symlink yang menunjuk ke luar release (dicek dengan path asli, termasuk
-  symlink berantai lewat `..`) atau symlink rusak. Tanpa ini, paket bisa menyajikan file apa pun yang bisa dibaca
-  user `caddy`, termasuk private key TLS semua domain.
-- **DNS otomatis hanya menyentuh record miliknya.** Platform hanya mengubah atau menghapus record yang
-  kolom comment-nya persis `shiplite: origin` atau `shiplite: app <nama>` (penanda dari sebelum ganti nama ke Shiplite
-  juga dikenali dan tidak pernah diganti, supaya kembali ke engine lama tetap bisa; penanda baru hanya untuk record
-  yang dibuat). Record email dan
-  verifikasi (MX, TXT, DKIM) tidak pernah disentuh. Satu-satunya pengecualian: record A manual yang isinya sama
-  dengan IP origin diambil alih menjadi CNAME (satu request batch, tanpa jeda).
-- **Token Cloudflare hanya di server** (`/etc/shiplite/dns.json`, root 600), tidak pernah lewat GitHub dan
-  disamarkan dari pesan error. **Output deploy tidak pernah memuat IP server atau isi record** (output itu masuk
-  log GitHub Actions); IP hanya tampil di `dns-setup`, `dns-status`, dan `dns-origin` di terminal server.
-- **Hanya server yang menjadi origin aktif yang boleh menghapus record DNS.** `remove` atau deploy di server lama
-  setelah pindah VM tidak bisa mematikan domain yang sedang dilayani server baru.
+- **Setiap aplikasi memiliki satu kunci deployment.** Di `authorized_keys`, kunci tersebut dibatasi dengan
+  `restrict,command="shiplite-deploy-ssh <nama>"`, sehingga hanya dapat mengirim `deploy <sha>` untuk aplikasi itu, tanpa
+  shell dan tanpa forwarding. Jika kunci bocor, hanya aplikasi itu yang dapat di-deploy ulang, dan `--rotate-key` langsung
+  mencabut kunci tersebut.
+- **Pengguna `deploy`** tidak memiliki kata sandi dan hanya diizinkan menjalankan `sudo /usr/local/bin/shiplite-deploy`.
+- **`shiplite-deploy` memvalidasi `deploy.json` secara ketat** sebelum menulis apa pun ke Caddy atau systemd (domain, port,
+  argumen start tanpa karakter khusus), dan menolak domain atau port yang digunakan aplikasi lain. `paths` saja tidak cukup
+  untuk menggunakan domain aplikasi lain: kedua aplikasi harus berasal dari repositori yang sama, atau diizinkan oleh root
+  (`domain-share`).
+- **Paket hanya boleh berisi berkas biasa, folder, dan symlink, dengan nama UTF-8.** Jenis lain (node perangkat, FIFO,
+  socket) ditolak sebelum isinya dibaca. Node perangkat, FIFO, dan socket juga ditolak saat rollback ke release lama. Bit
+  setuid/setgid dihapus, dan `deploy.json` harus berupa berkas biasa (paling besar 1 MB). Tanpa pembatasan ini, paket dapat
+  membawa node perangkat yang membuka akses ke disk server.
+- **Layanan aplikasi menggunakan pengamanan systemd:** `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, dan
+  `PrivateDevices` (hanya perangkat semu seperti `/dev/null`, `/dev/urandom`, `/dev/shm`). Layanan tidak memiliki akses ke bus
+  sistem (`/run/dbus`) dan hanya dapat menulis ke `shared/`.
+- **Aplikasi hanya dapat melihat foldernya sendiri** (`TemporaryFileSystem=/srv/apps`) dan prosesnya sendiri
+  (`ProtectProc=invisible`). Hal ini juga berlaku untuk worker, `release`, dan perintah sekali jalan.
+- **Perintah sekali jalan** (`release`, `shiplite exec`, Perintah di panel) menggunakan `NoNewPrivileges` dan
+  `PrivateDevices`, tanpa `/run/dbus` dan `/run/user`. Karena itu, `sudo`, `crontab`, `loginctl`, dan `systemd-run --user`
+  tidak dapat digunakan di sana. Untuk jadwal, gunakan `workers`. `remove` juga menghapus crontab dan linger milik pengguna
+  Linux aplikasi yang tertinggal dari versi lama.
+- **IP pengunjung tidak dapat dipalsukan.** Caddy hanya memercayai `CF-Connecting-IP`/`X-Forwarded-For` dari rentang
+  IP Cloudflare (`caddy/Caddyfile`), lalu mengirim IP asli ke aplikasi node sebagai `X-Real-IP` (selalu ditimpa). Gunakan
+  header tersebut untuk membatasi percobaan login.
+- **Data rahasia hanya disimpan di `shared/.env` di server.** `shiplite env --keys` dan pesan kesalahan tidak pernah
+  menampilkan nilainya.
+- **Situs statis tidak dapat menyajikan berkas di luar paketnya.** Caddy mengikuti symlink. Karena itu, deployment situs
+  statis ditolak jika paketnya berisi symlink yang rusak atau yang menunjuk ke luar release. Pemeriksaan menggunakan path
+  asli, termasuk untuk symlink berantai melalui `..`. Tanpa pemeriksaan ini, paket dapat menyajikan berkas apa pun yang dapat
+  dibaca pengguna `caddy`, termasuk kunci privat TLS semua domain.
+- **DNS otomatis hanya mengubah catatan DNS miliknya.** Platform hanya mengubah atau menghapus catatan DNS yang kolom
+  comment-nya persis `shiplite: origin` atau `shiplite: app <nama>`. Penanda dari masa sebelum nama platform diganti menjadi
+  Shiplite juga dikenali dan tidak pernah diganti, agar Anda tetap dapat kembali ke engine lama; penanda baru hanya digunakan
+  untuk catatan DNS yang dibuat. Catatan DNS untuk email dan verifikasi (MX, TXT, DKIM) tidak pernah diubah. Satu-satunya
+  pengecualian adalah catatan A manual yang isinya sama dengan IP origin: catatan tersebut diambil alih menjadi CNAME (dalam
+  satu permintaan batch, tanpa jeda).
+- **Token Cloudflare hanya disimpan di server** (`/etc/shiplite/dns.json`, root 600), tidak pernah dikirim melalui GitHub,
+  dan disamarkan dalam pesan kesalahan. **Output deployment tidak pernah memuat IP server atau isi catatan DNS**, karena
+  output tersebut masuk ke log GitHub Actions. IP hanya ditampilkan oleh `dns-setup`, `dns-status`, dan `dns-origin` di
+  terminal server.
+- **Hanya server yang menjadi origin aktif yang boleh menghapus catatan DNS.** Setelah pindah server, `remove` atau deployment
+  di server lama tidak dapat memutus domain yang sedang dilayani server baru.
 
 ## 6. Agent (untuk panel)
 
-Panel ([panel](../panel)) tidak jalan sebagai root. Aksinya lewat **agent**, yang punya dua socket. Keduanya diaktifkan
-systemd per permintaan, jadi tidak ada proses yang jalan saat idle:
+Panel ([panel](../panel)) tidak berjalan sebagai root. Tindakannya dilakukan melalui **agent**, yang memiliki dua socket.
+Keduanya diaktifkan oleh systemd untuk setiap permintaan, sehingga tidak ada proses yang berjalan saat tidak ada permintaan:
 
-| Socket | Siapa | Operasi |
+| Socket | Pihak yang diizinkan | Operasi |
 |---|---|---|
-| `/run/shiplite/agent.sock` (`root:platform-agent`, 660; `shiplite-agent.socket`) | app yang diberi `sudo shiplite agent-access <nama>` | operasi dasar, tanpa perubahan env app `panel` |
+| `/run/shiplite/agent.sock` (`root:platform-agent`, 660; `shiplite-agent.socket`) | aplikasi yang diberi `sudo shiplite agent-access <nama>` | operasi dasar, tanpa perubahan variabel aplikasi `panel` |
 | `/run/shiplite/admin.sock` (`root:platform-admin`, 660; `shiplite-admin.socket`) | hanya panel; `panel-deploy` yang memasukkannya ke grup, `agent-access` tidak pernah | operasi dasar dan operasi admin |
 
 - **Operasi dasar:** `list`, `status`, `logs`, `restart`, `rollback`, `env-keys` (nama variabel saja), `env-set`,
-  `env-unset`, lalu lima operasi pintu masuk panel: `panel-doors` (status pintu: IP, domain, Access, tunnel,
-  `dnsAuto`), `panel-domain` (`domain`: teks atau `null`), `panel-access` (`off: true`, atau `teamDomain` + `aud`),
-  serta `panel-ip` dan `panel-tunnel` (`open`: true/false). Keempat yang mengubah dicatat ke journald dengan nama
-  pelakunya dan mengembalikan status pintu terbaru. Aturan pengunci: Access aktif menolak ganti domain (juga dari
-  terminal) serta buka pintu IP dan tunnel dari panel, dan panel tidak bisa menutup pintu terakhir. `panel-tunnel`
-  tidak menunggu alamat tunnel. `logs` menerima `worker` (nama worker di manifest aktif).
+  `env-unset`, dan lima operasi jalur akses panel:
+  - `panel-doors`: status jalur akses (IP, domain, Access, tunnel, `dnsAuto`);
+  - `panel-domain` (`domain`: teks atau `null`);
+  - `panel-access` (`off: true`, atau `teamDomain` dan `aud`);
+  - `panel-ip` dan `panel-tunnel` (`open`: true/false).
+
+  Keempat operasi yang mengubah jalur akses dicatat ke journald dengan nama pelakunya dan mengembalikan status jalur akses
+  terbaru. Selama Access aktif, penggantian domain ditolak (juga dari terminal), begitu pula pembukaan akses melalui alamat IP
+  dan tunnel dari panel. Panel juga tidak dapat menutup jalur akses terakhir. `panel-tunnel` tidak menunggu alamat tunnel.
+  `logs` menerima `worker` (nama worker di manifest aktif).
 - **Operasi admin** (`lib/agent-admin.js`): `app-register`, `app-rotate-key`, `manifest-check`, `env-set-many`, `checks`,
   `version`, `dns-status`, `dns-setup`, `dns-origin-plan`, `dns-test`, `dns-disconnect`, `domain-mode`, `domain-check`,
-  `app-certificates` (apakah Caddy sudah memiliki sertifikat untuk setiap domain app),
-  `app-build` (tanyakan build terakhir satu app ke GitHub sekarang; jika GitHub tidak dapat ditanya, jawabannya yang
-  terakhir tercatat; `refused` = GitHub menolak, lalu panel mengirim `ask: false` selama 60 detik supaya GitHub tidak
-  ditanya lagi), `builds-watch` (hal yang sama untuk semua app terhubung; dipanggil monitor panel setiap 5 menit),
-  `github-start`, `github-finish`, `github-status`, `github-repos`, `github-inspect`, `github-runs`,
-  `github-disconnect`, `backup-status`, `backup-list`, `backup-header`, `backup-setup`, `backup-test`, `backup-disconnect`, `runtime-list`, `job-start`, `job-list`, `job-get`,
-  `job-stop`. Di socket lama jawabannya "operasi tidak dikenal". `dns-disconnect` menjadikan semua domain otomatis manual
-  tanpa mengubah record. Memutuskan DNS atau penyimpanan ditolak selama ada pekerjaan yang memakai kredensialnya. Deploy
-  bukan pekerjaan: `dns-disconnect` selagi domain baru pertama kali di-deploy dapat melewatkan domain itu; setelah
-  deploy selesai, tandai sendiri dengan `sudo shiplite dns-manual <domain>`.
-  `job-start` menyalakan pekerjaan panjang (hapus app, penyiapan repositori GitHub, perintah, sinkron DNS, pencadangan,
-  pemulihan, runtime)
-  di unit systemd sendiri; catatan dan lognya di `/var/lib/shiplite/jobs`, dan log perintah app dibuang setelah 24 jam.
-- **Ruang:** setiap permintaan panel menyebut ruang yang boleh dijangkaunya (`spaces`: daftar id, atau `"*"` untuk urusan
-  server). App di luar ruang itu dijawab seperti app yang tidak ada. Permintaan tanpa `spaces` hanya diterima selama server
-  memiliki satu ruang. Di `agent.sock`, ruangnya adalah ruang app pemanggil, dikenali dari user-nya; begitu ada ruang kedua, app
-  itu tidak dapat lagi memakai operasi `panel-*`.
-  Operasinya: `space-list`, `space-create`, `space-update`, `space-limits`, `space-domain-allow`, `space-domain-disallow`
-  (hanya pengelola), `space-usage`, dan `space-move-plan`. Pekerjaannya: `space-freeze`, `space-unfreeze`, `space-remove`,
-  dan `app-move`.
-- **Batas untuk app `panel`:** tidak bisa didaftarkan, diganti key-nya, dihapus, dijalankan perintahnya, atau dipulihkan
-  dari cadangan lewat agent. Env-nya hanya bisa diubah lewat socket admin, dan hanya untuk notifikasi (`PANEL_ENV_KEYS` di
-  `lib/envfile.js`).
-- Tidak ada operasi yang mengembalikan nilai env. Private key deploy hanya dikirim sekali, di jawaban `app-register` dan
-  `app-rotate-key`. Penggantian key untuk app yang terhubung dengan repositori GitHub, dan pekerjaan `github-setup`,
-  menyimpan key barunya langsung sebagai secret di repositori itu tanpa mengirimnya ke panel.
-- **Repositori GitHub** (`lib/github-setup.js`): pekerjaan `github-setup` hanya dapat menambah `deploy.json` dan
-  `.github/workflows/deploy.yml` lewat satu pull request dari branch `shiplite/setup`, dan mengisi secret `DEPLOY_SSH_KEY`,
-  `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, `DEPLOY_PORT`. Satu repositori untuk satu app. Shiplite mencatat secret yang disimpannya
-  sendiri. Secret lain dengan nama itu, termasuk yang ditambahkan pemiliknya setelah app terhubung, tidak ditimpa dan tidak
-  dihapus: `github-setup` dan `app-rotate-key` menolak (`DEPLOY_PORT` cukup dibiarkan) sampai diizinkan dari terminal dengan
-  `sudo shiplite github-link <nama> <pemilik/repo>`. `deploy.json` tidak diusulkan jika repositori itu sudah memiliki
-  workflow yang memakai Shiplite dan pemicunya bukan hanya push ke branch utama, karena `build` di dalamnya dapat berjalan
-  sebelum pull request digabungkan.
-- **Sambungan GitHub** (`lib/github-admin.js`): hanya satu App per ruang. `github-start` dan `github-finish` menolak selama App lain
-  masih terhubung, dan `github-finish` menolak App yang bukan milik organisasi yang diminta.
-- **`env-set` / `env-unset` dengan `"restart": true`, dan `env-set-many` (beberapa nilai, satu restart):** app langsung di-restart + health check.
-  Kalau gagal, isi `.env` lama dipasang kembali persis dan app di-restart lagi, jadi salah ketik dari panel tidak
-  membuat app mati (termasuk env panel itu sendiri). Hasilnya di `restart: { ok, skipped, reverted, error }`; app yang
-  belum pernah di-deploy tidak di-restart (`ok: true, skipped: true`).
-- **`list` / `status`:** per app: tipe, versi runtime, bahasa, framework, repositori GitHub, nama worker, domain, port, versi aktif dan sebelumnya, hasil deploy terakhir
-  (`lastDeploy`, termasuk yang gagal/rollback), dan properti systemd (status, RAM, jumlah restart otomatis). Hanya di socket
-  admin: `failure` (penjelasan kegagalan yang belum teratasi, tanpa baris log) dan `build` (build terakhir di GitHub);
-  `status` juga memuat `failures`, yaitu semua kegagalan yang tercatat beserta buktinya, terbaru lebih dahulu.
-- **Siapa yang boleh:** hanya anggota grup di tabel; app lain ditolak di level socket.
-- **Audit:** setiap perubahan lewat kedua socket tercatat di journald dengan pelakunya, tanpa nilai rahasia:
-  `journalctl -t shiplite-agent`. Baris GitHub menyebut App (ID, slug, pemilik) dan repositori (ID, nama). Pekerjaan mencatat
-  nama repositorinya di `journalctl -t shiplite-job`, dan `github-link` dari terminal di `journalctl -t shiplite`.
+  `app-certificates`, `app-build`, `builds-watch`, `github-start`, `github-finish`, `github-status`, `github-repos`,
+  `github-inspect`, `github-runs`, `github-disconnect`, `backup-status`, `backup-list`, `backup-header`, `backup-setup`,
+  `backup-test`, `backup-disconnect`, `runtime-list`, `job-start`, `job-list`, `job-get`, `job-stop`. Di socket lama,
+  jawabannya "operasi tidak dikenal".
+  - `app-certificates` memeriksa apakah Caddy sudah memiliki sertifikat untuk setiap domain aplikasi.
+  - `app-build` langsung menanyakan build terakhir satu aplikasi ke GitHub. Jika GitHub tidak dapat ditanya, jawabannya adalah
+    build yang terakhir tercatat. `refused` berarti GitHub menolak permintaan; panel lalu mengirim `ask: false` selama 60
+    detik agar GitHub tidak ditanya lagi.
+  - `builds-watch` melakukan hal yang sama untuk semua aplikasi yang terhubung, dan dipanggil oleh pemantau panel setiap 5
+    menit.
+  - `dns-disconnect` menjadikan semua domain otomatis manual tanpa mengubah catatan DNS.
+  - `job-start` memulai pekerjaan panjang (penghapusan aplikasi, penyiapan repositori GitHub, perintah, sinkronisasi DNS,
+    pencadangan, pemulihan, runtime) di unit systemd tersendiri. Catatan dan lognya disimpan di `/var/lib/shiplite/jobs`, dan
+    log perintah aplikasi dihapus setelah 24 jam.
 
-## 7. Backup off-site (Cloudflare R2)
+  Pemutusan DNS atau penyimpanan ditolak selama ada pekerjaan yang menggunakan kredensialnya. Deployment tidak termasuk
+  pekerjaan. Karena itu, `dns-disconnect` dapat melewatkan domain baru yang sedang di-deploy untuk pertama kali. Setelah
+  deployment selesai, tandai domain tersebut secara manual dengan `sudo shiplite dns-manual <domain>`.
+- **Ruang:** setiap permintaan panel menyebutkan ruang yang boleh dijangkaunya (`spaces`: daftar id, atau `"*"` untuk urusan
+  server). Aplikasi di luar ruang tersebut dijawab seperti aplikasi yang tidak ada. Permintaan tanpa `spaces` hanya diterima
+  selama server memiliki satu ruang. Di `agent.sock`, ruangnya adalah ruang aplikasi pemanggil, yang dikenali dari pengguna
+  Linux-nya. Setelah ada ruang kedua, aplikasi tersebut tidak dapat lagi menggunakan operasi `panel-*`.
+  Operasinya adalah `space-list`, `space-create`, `space-update`, `space-limits`, `space-domain-allow`,
+  `space-domain-disallow` (hanya pengelola), `space-usage`, dan `space-move-plan`. Pekerjaannya adalah `space-freeze`,
+  `space-unfreeze`, `space-remove`, dan `app-move`.
+- **Batas untuk aplikasi `panel`:** melalui agent, aplikasi ini tidak dapat didaftarkan, diganti kuncinya, dihapus, dijalankan
+  perintahnya, atau dipulihkan dari cadangan. Variabelnya hanya dapat diubah melalui socket admin, dan hanya untuk notifikasi
+  (`PANEL_ENV_KEYS` di `lib/envfile.js`).
+- **Nilai rahasia:** tidak ada operasi yang mengembalikan nilai variabel. Pengecualiannya adalah `db-reveal`, yang menampilkan
+  alamat dan kata sandi satu database. Kunci privat deployment hanya dikirim satu kali,
+  dalam jawaban `app-register` dan `app-rotate-key`. Untuk aplikasi yang terhubung dengan repositori GitHub, penggantian kunci
+  dan pekerjaan `github-setup` menyimpan kunci barunya langsung sebagai secret di repositori tersebut tanpa mengirimkannya ke
+  panel.
+- **Repositori GitHub** (`lib/github-setup.js`): pekerjaan `github-setup` hanya dapat menambahkan `deploy.json` dan
+  `.github/workflows/deploy.yml` melalui satu pull request dari branch `shiplite/setup`, serta mengisi secret `DEPLOY_SSH_KEY`,
+  `DEPLOY_HOST`, `DEPLOY_HOST_KEY`, dan `DEPLOY_PORT`. Satu repositori hanya untuk satu aplikasi. Shiplite mencatat secret yang
+  disimpannya. Secret lain dengan nama yang sama, termasuk yang ditambahkan pemiliknya setelah aplikasi terhubung, tidak
+  ditimpa dan tidak dihapus: `github-setup` dan `app-rotate-key` menolak (khusus `DEPLOY_PORT`, secret tersebut dibiarkan)
+  sampai diizinkan dari terminal dengan `sudo shiplite github-link <nama> <pemilik/repo>`. `deploy.json` tidak diusulkan jika
+  repositori sudah memiliki workflow yang menggunakan Shiplite dan pemicunya bukan hanya push ke branch utama, karena `build`
+  di dalamnya dapat berjalan sebelum pull request digabungkan.
+- **Sambungan GitHub** (`lib/github-admin.js`): setiap ruang hanya dapat memiliki satu App. `github-start` dan `github-finish`
+  menolak selama App lain masih terhubung, dan `github-finish` menolak App yang bukan milik organisasi yang diminta.
+- **`env-set` / `env-unset` dengan `"restart": true`, dan `env-set-many` (beberapa nilai, satu kali mulai ulang):** aplikasi
+  langsung dimulai ulang, lalu menjalani health check. Jika gagal, isi `.env` lama dikembalikan persis seperti semula dan
+  aplikasi dimulai ulang sekali lagi. Dengan demikian, salah ketik di panel tidak membuat aplikasi berhenti berjalan (termasuk
+  untuk variabel panel itu sendiri). Hasilnya tersedia di `restart: { ok, skipped, reverted, error }`. Aplikasi yang belum
+  pernah di-deploy tidak dimulai ulang (`ok: true, skipped: true`).
+- **`list` / `status`:** untuk setiap aplikasi, jawabannya memuat tipe, versi runtime, bahasa, framework, repositori GitHub,
+  nama worker, domain, port, versi aktif dan sebelumnya, hasil deployment terakhir (`lastDeploy`, termasuk yang gagal atau
+  mengalami rollback), dan properti systemd (status, RAM, jumlah mulai ulang otomatis). Hanya di socket admin: `failure`
+  (penjelasan kegagalan yang belum teratasi, tanpa baris log) dan `build` (build terakhir di GitHub). Di socket yang sama,
+  `status` juga memuat `failures`, yaitu semua kegagalan yang tercatat beserta buktinya, dengan urutan terbaru lebih dahulu.
+- **Pihak yang diizinkan:** hanya anggota grup yang tercantum di tabel. Aplikasi lain ditolak di tingkat socket.
+- **Audit:** setiap perubahan melalui kedua socket dicatat di journald beserta pelakunya, tanpa nilai rahasia:
+  `journalctl -t shiplite-agent`. Baris GitHub menyebutkan App (ID, slug, pemilik) dan repositori (ID, nama). Pekerjaan mencatat
+  nama repositorinya di `journalctl -t shiplite-job`, dan `github-link` dari terminal dicatat di `journalctl -t shiplite`.
 
-Penyimpanan lain yang kompatibel dengan S3 (mis. Backblaze B2, AWS S3, MinIO) juga bisa dipakai; aturlah dari panel
-(**Sambungan › Penyimpanan cadangan**), karena di sana region-nya dapat diisi. Contoh di bawah memakai R2.
+## 7. Cadangan di luar server (Cloudflare R2)
 
-Tiap hari jam **03:00 WIB** (timer `shiplite-backup.timer`), setiap app yang punya `backup` di
-`deploy.json` dibackup ke R2:
+Penyimpanan lain yang kompatibel dengan S3 (misalnya Backblaze B2, AWS S3, MinIO) juga dapat digunakan. Atur penyimpanan
+tersebut dari panel (**Sambungan › Penyimpanan cadangan**), karena region-nya dapat diisi di sana. Contoh di bawah ini
+menggunakan R2.
 
-- **Isi:** file dan folder di `backup` (SQLite disnapshot dengan API backup SQLite **sebagai user app**, supaya file
-  `-wal`/`-shm` tidak berubah jadi milik root, lalu dicek `integrity_check`), `.env` app, dan manifest
-  (checksum tiap file, versi yang sedang jalan). Dibaca sebagai user app. Symlink yang keluar dari foldernya dilewati,
-  begitu juga file yang tidak dapat dibaca user app; keduanya dicatat sebagai peringatan. Path di `backup` yang melewati
-  symlink yang **keluar** dari folder `shared` ditolak, juga saat pemulihan; sebutkan folder aslinya. Symlink yang tetap di
-  dalam `shared` diikuti seperti pada 0.5.
-- **SQLite di dalam folder yang tercantum** (`.sqlite`, `.sqlite3`, `.db`, `.db3`) dicari sendiri dan disnapshot dengan cara
-  yang sama, paling banyak 100 basis data dan 5 menit per app. Jika snapshot-nya gagal, berkasnya disalin biasa dan dicatat
-  sebagai peringatan; basis data yang tercantum dengan jalurnya sendiri membuat backup gagal. Tanpa WAL, app menunggu untuk
-  menulis selama basis datanya disalin. Basis data di folder `shared` yang tidak tercantum disebut di peringatan, kecuali yang
-  ada di folder cache, log, dan sesi. Peringatan tampil di halaman Cadangan, dan ringkasan harian menyebut app-nya.
-- **Batas:** arsip diunggah dan diunduh bertahap (bagian 8 MB), sehingga ukurannya hanya dibatasi disk server dan 64 GB per
-  arsip. Backup yang salinannya tidak muat di disk server ditolak sebelum ada yang disalin. Salinan sementaranya memakai dua
-  kali ukuran data (basis data tiga kali) di `/var/tmp`. Sisa unggahan yang terputus dibersihkan pada pencadangan berikutnya,
-  jika sudah lebih tua dari sehari.
-- **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**; isi backup di R2 tidak bisa
-  dibaca dari server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan sekali saat
-  setup dan hanya dipakai untuk restore/verify; simpan di password manager. Dari panel, kunci privat dibuat dan tetap
-  di peramban: agent hanya mengirim 48 byte kepala file (`backup-header`) dan menerima kunci untuk satu file itu.
-- **Satu pencadangan pada satu waktu:** backup malam menunggu backup manual paling lama 30 menit; backup manual ditolak
-  kalau ada yang sedang jalan.
-- **Retensi:** 14 harian, 8 mingguan, 6 bulanan (seperti `restic --keep-daily/weekly/monthly`: yang dihitung
-  hari/minggu/bulan yang punya backup, jadi backup lama tidak terbuang kalau backup sempat berhenti).
-  Backup < 2 hari tidak pernah dihapus. Gagal menghapus (mis. *bucket lock*) hanya dicatat.
-- **Pantauan:** hasil per app di `/var/lib/shiplite/backup-state.json`, dibaca panel lewat agent
-  (peringatan kalau gagal atau terlambat). Log: `journalctl -u shiplite-backup`.
-- **Ruang:** backup malam mengerjakan semua ruang bergantian, masing-masing ke penyimpanan dan dengan kunci publiknya
-  sendiri. Ruang tanpa penyimpanan dilewati; ruang yang gagal tidak menghentikan yang lain, tetapi hasil akhirnya tetap
-  gagal. Yang paling lama tidak selesai dikerjakan lebih dahulu, begitu pula app dan database di dalam satu ruang: satu app
-  yang menghabiskan waktu setiap malam tidak menghalangi cadangan yang lain. `backup-now` dan `dns-sync` tanpa nama app hanya untuk
-  ruang utama, atau ruang di `--space`. Nama objek ruang utama `apps/<app>/…` dan `databases/<id>/…`, ruang lain
-  `spaces/<id ruang>/apps/<app>/…` dan `spaces/<id ruang>/databases/<id>/…`, supaya dua ruang dengan bucket yang sama
-  tidak saling menghapus.
-- **Memulihkan ruang yang sudah dihapus**, atau ruang lain di server baru (id-nya berbeda): salin dulu
-  `spaces/<id lama>/apps/` dan `spaces/<id lama>/databases/` ke `spaces/<id baru>/` di penyimpanan, dan atur penyimpanan
-  ruang baru itu dengan kunci publik yang lama. Aplikasi lalu dipulihkan seperti biasa. Database hanya dari terminal,
-  selalu sebagai database baru, dan layanannya harus sudah terpasang:
+Setiap hari pukul **03:00 WIB** (timer `shiplite-backup.timer`), setiap aplikasi yang memiliki `backup` di `deploy.json`
+dicadangkan ke R2:
+
+- **Isi:** berkas dan folder di `backup`, `.env` aplikasi, dan manifest (checksum setiap berkas dan versi yang sedang
+  berjalan). Semuanya dibaca sebagai pengguna Linux milik aplikasi.
+  - Snapshot SQLite dibuat dengan API backup SQLite **sebagai pengguna Linux milik aplikasi**, agar berkas `-wal`/`-shm` tidak
+    berubah menjadi milik root, lalu diperiksa dengan `integrity_check`.
+  - Symlink yang mengarah ke luar foldernya dilewati, begitu juga berkas yang tidak dapat dibaca pengguna aplikasi. Keduanya
+    dicatat sebagai peringatan.
+  - Path di `backup` yang melewati symlink yang mengarah ke **luar** folder `shared` ditolak, juga saat pemulihan. Cantumkan
+    folder aslinya. Symlink yang tetap berada di dalam `shared` diikuti seperti pada 0.5.
+- **SQLite di dalam folder yang tercantum** (`.sqlite`, `.sqlite3`, `.db`, `.db3`) dicari secara otomatis dan dibuatkan
+  snapshot dengan cara yang sama, paling banyak 100 database dan 5 menit per aplikasi. Jika pembuatan snapshot gagal, berkasnya
+  disalin sebagai berkas biasa dan dicatat sebagai peringatan. Untuk database yang dicantumkan dengan path-nya sendiri,
+  kegagalan tersebut membuat pencadangan gagal. Tanpa WAL, aplikasi harus menunggu untuk menulis selama databasenya disalin.
+  Database di folder `shared` yang tidak tercantum disebutkan dalam peringatan, kecuali yang berada di folder cache, log, dan
+  sesi. Peringatan ditampilkan di halaman Cadangan, dan ringkasan harian menyebutkan aplikasinya.
+- **Batas:** arsip diunggah dan diunduh secara bertahap (bagian 8 MB), sehingga ukurannya hanya dibatasi oleh disk server dan
+  64 GB per arsip. Pencadangan yang salinannya tidak muat di disk server ditolak sebelum ada data yang disalin. Salinan
+  sementaranya memerlukan ruang dua kali ukuran data (untuk database, tiga kali) di `/var/tmp`. Sisa unggahan yang terputus
+  dibersihkan pada pencadangan berikutnya jika sudah berumur lebih dari satu hari.
+- **Enkripsi:** X25519 + AES-256-GCM. Server hanya menyimpan **kunci publik**. Isi cadangan di R2 tidak dapat dibaca dari
+  server maupun oleh siapa pun yang memegang token R2. **Kunci privat** ditampilkan satu kali saat penyiapan dan hanya
+  digunakan untuk pemulihan dan pemeriksaan cadangan. Simpan kunci tersebut di pengelola kata sandi. Jika penyiapan dilakukan
+  dari panel, kunci privat dibuat dan tetap berada di peramban: agent hanya mengirim 48 byte bagian awal berkas
+  (`backup-header`) dan menerima kunci untuk satu berkas tersebut.
+- **Hanya satu pencadangan pada satu waktu:** pencadangan malam menunggu pencadangan manual paling lama 30 menit. Pencadangan
+  manual ditolak jika ada pencadangan yang sedang berjalan.
+- **Retensi:** 14 harian, 8 mingguan, 6 bulanan. Cara penghitungannya seperti `restic --keep-daily/weekly/monthly`: yang
+  dihitung adalah hari, minggu, atau bulan yang memiliki cadangan, sehingga cadangan lama tidak terhapus jika pencadangan
+  sempat berhenti. Cadangan yang berumur kurang dari 2 hari tidak pernah dihapus. Kegagalan menghapus (misalnya karena
+  *bucket lock*) hanya dicatat.
+- **Pemantauan:** hasil setiap aplikasi disimpan di `/var/lib/shiplite/backup-state.json` dan dibaca panel melalui agent. Panel
+  menampilkan peringatan jika pencadangan gagal atau terlambat. Log: `journalctl -u shiplite-backup`.
+- **Ruang:** pencadangan malam memproses semua ruang secara bergantian, masing-masing ke penyimpanan dan dengan kunci publik
+  ruang tersebut. Ruang tanpa penyimpanan dilewati. Ruang yang gagal tidak menghentikan ruang lain, tetapi hasil akhirnya tetap
+  dinyatakan gagal. Ruang yang paling lama tidak selesai diproses didahulukan, begitu pula aplikasi dan database di dalam satu
+  ruang. Dengan demikian, satu aplikasi yang menghabiskan waktu setiap malam tidak menghalangi pencadangan yang lain.
+  `backup-now` dan `dns-sync` tanpa nama aplikasi hanya berlaku untuk ruang utama, atau untuk ruang yang disebutkan dengan
+  `--space`. Nama objek ruang utama adalah `apps/<app>/…` dan `databases/<id>/…`, sedangkan nama objek ruang lain adalah
+  `spaces/<id ruang>/apps/<app>/…` dan `spaces/<id ruang>/databases/<id>/…`, agar dua ruang dengan bucket yang sama tidak
+  saling menghapus cadangan.
+- **Memulihkan ruang yang sudah dihapus**, atau ruang lain di server baru (id-nya berbeda): salin terlebih dahulu
+  `spaces/<id lama>/apps/` dan `spaces/<id lama>/databases/` ke `spaces/<id baru>/` di penyimpanan, lalu atur penyimpanan
+  ruang baru tersebut dengan kunci publik yang lama. Setelah itu, aplikasi dipulihkan seperti biasa. Database hanya dapat
+  dipulihkan dari terminal, selalu sebagai database baru, dan layanannya harus sudah terpasang:
 
   ```bash
   sudo shiplite db backups --found --space <ruang>       # ID, jumlah, waktu terbaru, ukuran; namanya terenkripsi
   sudo shiplite db verify <id> latest --key-file <berkas> --space <ruang>      # menampilkan nama dan versinya
   sudo shiplite db restore <id> latest --as <nama baru> --key-file <berkas> --space <ruang>
-  sudo shiplite db link <nama baru> <aplikasi> --replace   # variabelnya diisi lagi dan aplikasinya dimulai ulang
+  sudo shiplite db link <nama baru> <aplikasi> --replace   # variabelnya diisi kembali dan aplikasinya dimulai ulang
   ```
 
-- **PostgreSQL 17 dan 18 di layanan lain** dicadangkan, diperiksa, dan dipulihkan dengan alat versinya sendiri, dari
-  repositori resmi apt.postgresql.org. Karena menambah sumber paket server, hanya pengelola yang dapat memasangnya, di halaman
-  Database atau dengan `sudo shiplite db tools 17` atau `18`. Yang berubah hanya paket alat itu dan pustaka `libpq5`; tidak
-  ada layanan yang dipasang, dan PostgreSQL 16 tetap dari Ubuntu. Jika pembaruan keamanan otomatis menyala, paket
-  tersebut ikut diperbarui (`/etc/apt/apt.conf.d/52shiplite-postgresql`); perintah yang sama sekali lagi memperbaruinya saat itu
-  juga. Untuk melepasnya: `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu `sudo shiplite db tools clean`,
-  yang mengembalikan `libpq5` ke versi Ubuntu dan menghapus sumber paketnya. Repositori yang sudah Anda tambahkan sendiri
-  dipakai apa adanya dan tidak pernah dihapus. Cadangan dari versi 17 atau 18 tidak dapat dipulihkan ke PostgreSQL yang lebih lama, dan versi di atas 18 ditolak.
+- **PostgreSQL 17 dan 18 di layanan lain** dicadangkan, diperiksa, dan dipulihkan dengan alat sesuai versinya, dari
+  repositori resmi apt.postgresql.org. Karena pemasangan ini menambahkan sumber paket di server, hanya pengelola yang dapat
+  melakukannya, di halaman Database atau dengan `sudo shiplite db tools 17` atau `18`. Yang berubah hanya paket alat tersebut
+  dan pustaka `libpq5`; tidak ada layanan yang dipasang, dan PostgreSQL 16 tetap berasal dari Ubuntu.
+  - Jika pembaruan keamanan otomatis aktif, paket tersebut ikut diperbarui (`/etc/apt/apt.conf.d/52shiplite-postgresql`). Untuk
+    memperbaruinya saat itu juga, jalankan kembali perintah yang sama.
+  - Untuk menghapusnya, jalankan `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu
+    `sudo shiplite db tools clean`, yang mengembalikan `libpq5` ke versi Ubuntu dan menghapus sumber paketnya. Repositori yang
+    sudah Anda tambahkan sendiri digunakan apa adanya dan tidak pernah dihapus.
+  - Cadangan dari versi 17 atau 18 tidak dapat dipulihkan ke PostgreSQL yang lebih lama, dan versi di atas 18 ditolak.
 - **Mengimpor data yang sudah ada** ke database buatan Shiplite, dari berkas atau langsung dari database di server lain:
 
   ```bash
   sudo shiplite db import <nama> <berkas>   # .sql, .sql.gz, atau arsip pg_dump --format=custom
-  sudo shiplite db copy <nama>              # alamat database sumber diketik tanpa tampil, atau dari stdin
+  sudo shiplite db copy <nama>              # alamat database sumber diketik tanpa ditampilkan, atau dibaca dari stdin
   ```
 
-  Isinya dimuat ke database baru, lalu aplikasinya dialihkan dan dimulai ulang. Jika impor gagal, database baru itu dihapus
-  dan aplikasi tetap memakai yang lama. Database sebelumnya disimpan 7 hari (langsung dihapus jika tidak berisi tabel), dan
-  isinya tidak digabungkan dengan data impor. Dari panel, berkas paling besar 100 MB dan selalu dihapus sesudah pekerjaannya
-  selesai; dari terminal ukurannya tidak dibatasi dan berkas Anda tidak dihapus. Impor dan penyalinan dari panel dihentikan
-  jika belum selesai dalam 60 menit, lalu dibersihkan seperti impor lain yang gagal; dari terminal waktunya tidak dibatasi.
-  Selama impor dari terminal berjalan, pekerjaan lain ditolak; jika ada beberapa ruang, pekerjaan berat di semua ruang ikut
-  ditolak. Karena itu, mulailah impor yang besar pada waktu yang sepi.
+  Data dimuat ke database baru, lalu aplikasinya dialihkan ke database tersebut dan dimulai ulang. Jika impor gagal, database
+  baru itu dihapus dan aplikasi tetap menggunakan database yang lama. Database sebelumnya disimpan selama 7 hari (langsung
+  dihapus jika tidak berisi tabel), dan isinya tidak digabungkan dengan data impor.
 
-  Jenis database tidak diubah: ekspor MySQL atau MariaDB hanya ke MariaDB, dan ekspor PostgreSQL hanya ke PostgreSQL. Jenis
-  berkas dikenali dari isinya, bukan dari namanya. Yang disesuaikan sendiri: aturan urutan huruf MySQL 8 (`utf8mb4_0900_…`)
-  menjadi `utf8mb4_unicode_520_ci` atau `utf8mb4_bin`, sedangkan pemilik, hak akses, dan perintah tentang server lama
-  dilewati. Isi baris tidak diubah. Urutan dan perbandingan huruf dapat sedikit berbeda dari MySQL 8: misalnya, kolom yang
-  semula membedakan huruf besar dan kecil atau aksen (`_as_cs`) tidak lagi membedakannya, jadi indeks unik di kolom itu dapat
-  menolak dua nilai yang dianggap sama. Impor lalu gagal dengan nomor barisnya. Hasil impor menyebutkan jumlah setiap
-  penyesuaian. Berkas MySQL atau MariaDB tanpa `SET NAMES` harus memakai UTF-8. Nama database lama di dalam view, trigger, dan
-  prosedur hanya disesuaikan untuk berkas dari `mysqldump` dan `mariadb-dump`.
+  Dari panel, ukuran berkas paling besar 100 MB dan berkas selalu dihapus setelah pekerjaannya selesai. Dari terminal, ukurannya
+  tidak dibatasi dan berkas Anda tidak dihapus. Impor dan penyalinan dari panel dihentikan jika belum selesai dalam 60 menit,
+  lalu dibersihkan seperti impor lain yang gagal. Dari terminal, waktunya tidak dibatasi. Selama impor dari terminal berjalan,
+  pekerjaan lain ditolak; jika ada beberapa ruang, pekerjaan berat di semua ruang ikut ditolak. Karena itu, mulailah impor yang
+  besar pada waktu yang sepi.
 
-  Arsip dan database PostgreSQL 17 atau 18 membutuhkan alat versinya (`sudo shiplite db tools 17` atau `18`), sedangkan
-  berkas `.sql` tidak. Ruang disk yang dibutuhkan kira-kira dua kali isi berkas sesudah dibuka, ditambah catatan transaksi
+  Jenis database tidak diubah: ekspor MySQL atau MariaDB hanya dapat diimpor ke MariaDB, dan ekspor PostgreSQL hanya ke
+  PostgreSQL. Jenis berkas dikenali dari isinya, bukan dari namanya. Penyesuaian berikut dilakukan secara otomatis: aturan
+  urutan huruf MySQL 8 (`utf8mb4_0900_…`) diubah menjadi `utf8mb4_unicode_520_ci` atau `utf8mb4_bin`, sedangkan pemilik, hak
+  akses, dan perintah tentang server lama dilewati. Isi baris tidak diubah. Urutan dan perbandingan huruf dapat sedikit berbeda
+  dari MySQL 8. Misalnya, kolom yang semula membedakan huruf besar dan kecil atau aksen (`_as_cs`) tidak lagi membedakannya,
+  sehingga indeks unik di kolom tersebut dapat menolak dua nilai yang dianggap sama. Impor lalu gagal dengan menyebutkan nomor
+  barisnya. Hasil impor menyebutkan jumlah setiap penyesuaian. Berkas MySQL atau MariaDB tanpa `SET NAMES` harus menggunakan
+  UTF-8. Nama database lama di dalam view, trigger, dan prosedur hanya disesuaikan untuk berkas dari `mysqldump` dan
+  `mariadb-dump`.
+
+  Arsip dan database PostgreSQL 17 atau 18 membutuhkan alat sesuai versinya (`sudo shiplite db tools 17` atau `18`), sedangkan
+  berkas `.sql` tidak. Ruang disk yang dibutuhkan kira-kira dua kali isi berkas setelah dibuka, ditambah catatan transaksi
   PostgreSQL paling banyak 1 GB dan 200 MB yang tetap kosong. `db copy` juga menyimpan salinan sementara. Berkas
-  impor dijalankan sebagai pengguna database baru itu, tanpa hak lain di server. Perintah program klien seperti `\!`, `\copy`,
-  dan `source` ditolak.
+  impor dijalankan sebagai pengguna database baru tersebut, tanpa hak lain di server. Perintah program klien seperti `\!`,
+  `\copy`, dan `source` ditolak.
 
-**Setup (sekali):** buat bucket R2 (tanpa akses publik) dan API token **Object Read & Write** khusus bucket
-itu, lalu:
+**Penyiapan (satu kali):** buat bucket R2 (tanpa akses publik) dan API token **Object Read & Write** khusus untuk bucket
+tersebut, lalu jalankan:
 
 ```bash
-sudo shiplite backup-setup        # endpoint/account ID, bucket, Access Key ID, Secret (tidak tampil)
-                                  # → tes unggah/daftar/unduh, lalu kunci privat ditampilkan SEKALI
-sudo shiplite backup-now          # backup pertama
+sudo shiplite backup-setup        # endpoint/account ID, bucket, Access Key ID, Secret (tidak ditampilkan)
+                                  # menguji unggah/daftar/unduh, lalu menampilkan kunci privat SATU KALI
+sudo shiplite backup-now          # pencadangan pertama
 sudo shiplite backup-status
 ```
 
-Penyimpanan yang memiliki region, seperti AWS S3, memerlukan `--region <region>` (di panel: isian Region); R2 tidak.
+Penyimpanan yang memiliki region, seperti AWS S3, memerlukan `--region <region>` (di panel: isian Region). R2 tidak
+memerlukannya.
 
-Kredensial disimpan di `/etc/shiplite/backup.json` (root, 600). Ganti kredensial tanpa ganti kunci:
-`sudo shiplite backup-setup --keep-key`. Server baru dengan kunci lama: `--public-key spb-pub-…`.
-Memutuskan penyimpanan dari panel hanya menghapus kredensialnya: backup di bucket tetap ada, backup malam dilewati tanpa
-galat, dan `--keep-key` tetap memakai kunci yang sama.
+Kredensial disimpan di `/etc/shiplite/backup.json` (root, 600). Untuk mengganti kredensial tanpa mengganti kunci, jalankan
+`sudo shiplite backup-setup --keep-key`. Untuk server baru dengan kunci lama, gunakan `--public-key spb-pub-…`. Memutuskan
+penyimpanan dari panel hanya menghapus kredensialnya: cadangan di bucket tetap ada, pencadangan malam dilewati tanpa
+menimbulkan kesalahan, dan `--keep-key` tetap menggunakan kunci yang sama.
 
-**Restore:**
+**Pemulihan:**
 
 ```bash
 sudo shiplite backup-list grammar
-sudo shiplite backup-verify grammar                 # buka + cek checksum + integrity_check, tanpa mengubah apa pun
+sudo shiplite backup-verify grammar                 # buka, periksa checksum dan integrity_check, tanpa mengubah apa pun
 sudo shiplite backup-restore grammar [latest|<file>] [--with-env]
 ```
 
-Restore menghentikan app, memindahkan file lama ke `*.sebelum-restore-<waktu>`, memasang file dari backup,
-lalu menjalankan app lagi dengan health check. Kalau gagal di tengah (disk penuh, izin folder, dsb.), file lama
-dikembalikan ke tempatnya dan app dinyalakan lagi; pesan errornya menyebut kalau ada yang tidak bisa dikembalikan.
-Kunci privat diketik (tidak tampil) atau `--key-file <path>`.
-Restore memegang kunci backup selama data diganti: kalau backup sedang jalan, ia menunggu paling lama 60 detik lalu gagal
-tanpa mengubah apa pun. Backup lama yang memuat symlink keluar dari foldernya (atau hard link, FIFO, dan file perangkat)
-ditolak sebelum app dihentikan. Pemilik dan izin file kembali seperti saat dibackup.
-Backup dari waktu folder `shared` masih berbeda juga ditolak tanpa mengubah data, jika isinya tidak memiliki tempat di versi
-yang aktif. Pesannya menyebut berkasnya dan urutan perintah untuk memulihkannya.
+Pemulihan menghentikan aplikasi, memindahkan berkas lama ke `*.sebelum-restore-<waktu>`, memasang berkas dari cadangan, lalu
+menjalankan kembali aplikasi dengan health check. Jika pemulihan gagal di tengah proses (misalnya karena disk penuh atau izin
+folder), berkas lama dikembalikan ke tempatnya dan aplikasi dijalankan kembali. Pesan kesalahannya menyebutkan jika ada berkas
+yang tidak dapat dikembalikan. Kunci privat diketik (tidak ditampilkan) atau dibaca dengan `--key-file <path>`.
 
-**VM hilang total:** install platform → `sudo shiplite register <nama>` → `sudo shiplite backup-setup --public-key …`
-→ `sudo shiplite backup-restore <nama> --with-env` → pulihkan databasenya (langkah **Database** di **Pindah VM**, bagian 10)
-→ deploy ulang (Re-run job di GitHub).
+Selama data diganti, pemulihan mengunci proses pencadangan. Jika pencadangan sedang berjalan, pemulihan menunggu paling lama
+60 detik, lalu gagal tanpa mengubah apa pun. Cadangan lama yang memuat symlink ke luar foldernya (atau hard link, FIFO, dan
+berkas perangkat) ditolak sebelum aplikasi dihentikan. Pemilik dan izin berkas dikembalikan seperti saat dicadangkan.
+
+Cadangan dari masa ketika folder `shared` masih berbeda juga ditolak tanpa mengubah data, jika isinya tidak memiliki tempat di
+versi yang aktif. Pesannya menyebutkan berkas tersebut dan urutan perintah untuk memulihkannya.
+
+**Jika server hilang sepenuhnya:**
+
+1. Pasang platform di server baru.
+2. Jalankan `sudo shiplite register <nama>`.
+3. Jalankan `sudo shiplite backup-setup --public-key …`.
+4. Jalankan `sudo shiplite backup-restore <nama> --with-env`.
+5. Pulihkan databasenya (langkah **Database** di **Pindah server**, bagian 10).
+6. Jalankan deployment ulang (Re-run job di GitHub).
 
 ## 8. Memperbarui platform
 
 ```bash
-curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.8.0-rc.2/shiplite-install.sh
-sudo bash shiplite-install.sh --version v0.8.0-rc.2 install
+curl -fsSLO https://github.com/dodi345/shiplite/releases/download/v0.9.0-rc.2/shiplite-install.sh
+sudo bash shiplite-install.sh --version v0.9.0-rc.2 install
 sudo shiplite version     # Shiplite <versi> (<commit>)
 ```
 
-Ganti versinya di dua tempat dengan versi yang dituju. Di server baru, gunakan `bootstrap` sebagai pengganti `install`.
+Ganti versi di kedua tempat tersebut dengan versi yang dituju. Di server baru, gunakan `bootstrap` sebagai pengganti
+`install`.
 
-App yang sedang jalan tidak terganggu. Dari 0.3, installer menambah grup `platform-admin`, `shiplite-admin.socket`, dan
-folder pekerjaan; panel lama tetap bekerja lewat `agent.sock` sampai panel dipasang ulang di langkah terakhir.
-`shiplite register panel` ditolak kalau panel sudah terpasang; panel tidak memakai key deploy.
+Aplikasi yang sedang berjalan tidak terganggu. Jika Anda memperbarui dari 0.3, installer menambahkan grup `platform-admin`,
+`shiplite-admin.socket`, dan folder pekerjaan. Panel lama tetap berfungsi melalui `agent.sock` sampai panel dipasang ulang
+pada langkah terakhir. `shiplite register panel` ditolak jika panel sudah terpasang, karena panel tidak menggunakan kunci
+deployment.
 
-**Sesudah memperbarui dari 0.5,** mulai ulang setiap app satu kali: `sudo shiplite restart <nama>`, atau **Mulai ulang** di
-halaman app-nya di panel. App dan worker yang sudah berjalan baru mendapat isolasi folder dan batas ruangnya saat itu.
-`sudo shiplite space list` menyebut app yang belum, juga di server yang tidak dibagi. Di server yang dibagi, halaman
-**Pemakaian** menampilkannya beserta tombolnya. Saat server menyala, app dan worker kini dimulai sesudah database di server
-yang sama (PostgreSQL, MySQL, MariaDB, atau Redis dari paket Ubuntu), kalau ada.
+**Setelah memperbarui dari 0.5,** mulai ulang setiap aplikasi satu kali dengan `sudo shiplite restart <nama>`, atau pilih
+**Mulai ulang** di halaman aplikasi tersebut di panel. Bagi aplikasi dan worker yang sudah berjalan, isolasi folder dan batas
+ruang mulai berlaku setelah dimulai ulang. `sudo shiplite space list` menyebutkan aplikasi yang belum dimulai ulang, termasuk
+di server yang tidak dibagi. Di server yang dibagi, halaman **Pemakaian** menampilkan aplikasi tersebut beserta tombolnya.
+Saat server dinyalakan, aplikasi dan worker kini dimulai setelah database di server yang sama (PostgreSQL, MySQL, MariaDB,
+atau Redis dari paket Ubuntu), jika ada.
 
-**Sesudah memperbarui dari 0.6.0** tidak ada app yang di-restart, dan `deploy.json` tidak perlu diubah. Yang perlu diketahui:
+**Setelah memperbarui dari 0.6.0,** tidak ada aplikasi yang dimulai ulang, dan `deploy.json` tidak perlu diubah. Perhatikan
+hal berikut:
 
-- **App PHP pindah ke PHP-FPM pada deploy atau rollback berikutnya.** Sesudah app terakhir pindah, FrankenPHP di
-  `/opt/runtimes/php` dihapus. Periksa dahulu ekstensi yang dipakai app dan baris cron buatan sendiri (bagian 3).
-- **Langkah terakhir installer memasang paket PHP 8.6** jika server memakainya. Jika gagal, misalnya karena
-  packages.sury.org tidak dapat dihubungi, installer keluar dengan galat, tetapi Shiplite sudah terpasang dan app tetap
-  berjalan. Ulangi dengan `sudo shiplite runtime ensure`; sampai berhasil, deploy app PHP ditolak.
-- **Jika pembaruan otomatis menyala, isinya bertambah:** pembaruan keamanan Ubuntu dan paket PHP (bagian 11).
-- **Sejak pindah, galat PHP tidak lagi tampil di halaman.** Halaman yang gagal menjawab 500, jadi deploy yang dahulu lolos
-  dapat ditolak. Penyebabnya ada di `sudo shiplite logs <nama>`.
+- **Aplikasi PHP beralih ke PHP-FPM pada deployment atau rollback berikutnya.** Setelah aplikasi terakhir beralih, FrankenPHP
+  di `/opt/runtimes/php` dihapus. Sebelum itu, periksa ekstensi yang digunakan aplikasi dan baris cron yang Anda buat sendiri
+  (bagian 3).
+- **Langkah terakhir installer memasang paket PHP 8.6** jika server menggunakannya. Jika langkah ini gagal, misalnya karena
+  packages.sury.org tidak dapat dihubungi, installer berhenti dengan galat. Namun, Shiplite sudah terpasang dan aplikasi tetap
+  berjalan. Ulangi dengan `sudo shiplite runtime ensure`. Sampai langkah ini berhasil, deployment aplikasi PHP ditolak.
+- **Jika pembaruan otomatis aktif, cakupannya bertambah** dengan pembaruan keamanan Ubuntu dan paket PHP (bagian 11).
+- **Setelah aplikasi beralih, galat PHP tidak lagi ditampilkan di halaman.** Halaman yang gagal menjawab dengan kode 500,
+  sehingga deployment yang sebelumnya berhasil dapat ditolak. Penyebabnya tercantum di `sudo shiplite logs <nama>`.
 
-**Sesudah memperbarui dari 0.6.1** tidak ada app yang di-restart, dan tidak ada layanan database yang dipasang sebelum Anda
-memintanya.
+**Setelah memperbarui dari 0.6.1,** tidak ada aplikasi yang dimulai ulang, dan tidak ada layanan database yang dipasang
+sebelum Anda memintanya.
 
-**Cadangan database.** Jika penyimpanan cadangan ruangnya sudah diatur, backup malam memuat database buatan Shiplite dan
-database di server ini yang dihubungkan, juga yang dihubungkan di 0.7.0-rc.2. Database di layanan lain hanya jika dipilih di
-panel. Satu berkas cadangan paling besar 64 GB. PostgreSQL 17 dan 18 di layanan lain memerlukan
-alatnya: `sudo shiplite db tools 17` atau `18` (bagian 7). Memulihkan mengisi database baru lalu mengalihkan aplikasinya; database sebelumnya disimpan 7 hari.
-`db remove` membuat cadangan terakhir lebih dahulu (kecuali `--without-backup`), dan hasilnya dapat dipulihkan dengan
-`db restore <id> --as <nama baru>`. Aplikasi yang terhubung ke database dapat dipindahkan
-ke ruang lain bersama database yang hanya dipakainya (bagian 12, "Memindahkan app").
-**Database kini ikut dihitung dalam jatah disk ruang,** termasuk database sebelumnya yang masih disimpan. Ruang yang hampir
-penuh dapat mencapai 100% sesudah pembaruan, dan deployment berikutnya ditolak. Periksa pemakaiannya, lalu tambah jatahnya
-jika perlu.
-Jika pemulihan gagal di sebuah trigger yang menulis pesan galatnya sendiri, nilai tanpa tanda kutip di pesan itu dapat muncul
-di log pekerjaan ruang yang sama.
+**Cadangan database.** Jika penyimpanan cadangan ruang sudah diatur, pencadangan malam mencakup database buatan Shiplite dan
+database di server ini yang dihubungkan, termasuk yang dihubungkan di 0.7.0-rc.2. Database di layanan lain hanya dicadangkan
+jika dipilih di panel. Ukuran satu berkas cadangan paling besar 64 GB. PostgreSQL 17 dan 18 di layanan lain memerlukan alat
+tersendiri: `sudo shiplite db tools 17` atau `18` (bagian 7).
 
-**Kembali ke 0.7.0-rc.2:** pastikan dahulu tidak ada pekerjaan, backup malam, atau perintah `shiplite` di terminal lain
-(misalnya `db import`, `db copy`, atau `db restore`) yang sedang berjalan. Perintah ini tidak boleh menampilkan apa pun:
+Pemulihan mengisi database baru, lalu mengalihkan aplikasi ke database tersebut. Database sebelumnya disimpan selama 7 hari.
+`db remove` membuat cadangan terakhir terlebih dahulu (kecuali dengan `--without-backup`), dan cadangan itu dapat dipulihkan
+dengan `db restore <id> --as <nama baru>`. Aplikasi yang terhubung ke database dapat dipindahkan ke ruang lain bersama
+database yang hanya digunakan oleh aplikasi tersebut (bagian 12, "Memindahkan aplikasi").
+
+**Database kini ikut dihitung dalam jatah disk ruang,** termasuk database sebelumnya yang masih disimpan. Pemakaian ruang yang
+hampir penuh dapat mencapai 100% setelah pembaruan, dan deployment berikutnya ditolak. Periksa pemakaiannya, lalu tambah
+jatahnya jika perlu.
+
+Jika pemulihan gagal pada sebuah trigger yang menulis pesan galatnya sendiri, nilai tanpa tanda kutip dalam pesan itu dapat
+muncul di log pekerjaan ruang yang sama.
+
+**Kembali ke 0.7.0-rc.2:** pastikan terlebih dahulu bahwa tidak ada pekerjaan, pencadangan malam, atau perintah `shiplite` di
+terminal lain (misalnya `db import`, `db copy`, atau `db restore`) yang sedang berjalan. Perintah berikut tidak boleh
+menampilkan apa pun:
 
 ```bash
 systemctl list-units --no-legend --state=active,activating,deactivating 'shiplite-job-*' shiplite-backup.service; pgrep -af '/usr/local/bin/(shiplite|app) '
 ```
 
-Selesaikan juga pemindahan aplikasi yang terputus dengan menjalankannya sekali lagi, sebelum kembali ke versi mana pun yang
-lebih lama: versi yang belum mengenal pemindahan database dapat menampilkan database aplikasi itu di kedua ruang. Isinya tidak
-terhapus, dan backup malam merapikannya sesudah kembali ke versi ini.
+Sebelum kembali ke versi mana pun yang lebih lama, selesaikan juga pemindahan aplikasi yang terputus dengan menjalankannya
+sekali lagi. Versi yang belum mengenal pemindahan database dapat menampilkan database aplikasi itu di kedua ruang. Isinya
+tidak terhapus, dan pencadangan malam merapikan keadaan ini setelah Anda kembali ke versi ini.
 
-Di sana database tidak dicadangkan, dan menghapus database meninggalkan database sebelumnya di server. Hapus database hanya
-sesudah kembali ke versi ini. Daftar database yang sudah dihapus hilang begitu backup berjalan di rc.2. Cadangannya tetap ada
-di penyimpanan; sesudah kembali ke versi ini, `sudo shiplite db backups --found` menampilkannya.
+Di 0.7.0-rc.2, database tidak dicadangkan, dan penghapusan database meninggalkan database sebelumnya di server. Karena itu,
+hapus database hanya setelah kembali ke versi ini. Daftar database yang sudah dihapus hilang begitu pencadangan berjalan di
+rc.2. Cadangannya tetap ada di penyimpanan. Setelah kembali ke versi ini, `sudo shiplite db backups --found` menampilkannya.
 
-**Kembali ke 0.7.0-rc.3:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti di atas. Berbeda
-dengan rc.2, di sana database tetap dicadangkan. Yang perlu diketahui:
+**Kembali ke 0.7.0-rc.3:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti dijelaskan di atas.
+Berbeda dengan rc.2, database tetap dicadangkan di rc.3. Perhatikan hal berikut:
 
-- **Lepas alat PostgreSQL 17 dan 18 sebelum kembali:** `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu
-  `sudo shiplite db tools clean`. rc.3 tidak mengenal alat itu: cadangan database versi 17 dan 18 gagal di sana, dan tanpa
-  langkah ini sumber paket, aturan prioritas, dan aturan pembaruan otomatisnya tertinggal di server.
-- Berkas SQL yang sudah diunggah tertinggal di `/srv/apps/panel/shared/uploads`. Isinya boleh dihapus sendiri.
+- **Hapus alat PostgreSQL 17 dan 18 sebelum kembali:** jalankan
+  `sudo apt-get remove postgresql-client-17 postgresql-client-18`, lalu `sudo shiplite db tools clean`. rc.3 tidak mengenal
+  alat tersebut, sehingga pencadangan database versi 17 dan 18 gagal di sana. Tanpa langkah ini, sumber paket, aturan
+  prioritas, dan aturan pembaruan otomatisnya juga tertinggal di server.
+- Berkas SQL yang sudah diunggah tertinggal di `/srv/apps/panel/shared/uploads`. Anda dapat menghapus isinya secara manual.
 - Peringatan tentang layanan, koneksi, dan database yang tidak terjangkau tetap terbuka di panel, karena rc.3 tidak
   mengenalnya.
 
-**Kembali ke 0.7.0-rc.4:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti di atas. Aplikasi,
-database, dan riwayat deployment tidak berubah. Yang perlu diketahui:
+**Kembali ke 0.7.0-rc.4:** periksa pekerjaan yang berjalan dan selesaikan pemindahan yang terputus seperti dijelaskan di atas.
+Aplikasi, database, dan riwayat deployment tidak berubah. Perhatikan hal berikut:
 
-- Penjelasan masalah tidak ditampilkan di sana, dan build di GitHub tidak dipantau. Catatannya (`failures.json` di folder setiap
-  aplikasi) dibiarkan, dan ditampilkan lagi sesudah kembali ke versi ini.
-- `sudo shiplite check` bernama `sudo shiplite periksa` di rc.4, dan pilihan perintah `db` memakai nama lama. Lihat
-  `sudo shiplite help` di versi itu.
+- Penjelasan masalah tidak ditampilkan di rc.4, dan build di GitHub tidak dipantau. Catatannya (`failures.json` di folder
+  setiap aplikasi) dibiarkan, dan ditampilkan lagi setelah Anda kembali ke versi ini.
+- `sudo shiplite check` bernama `sudo shiplite periksa` di rc.4, dan opsi perintah `db` menggunakan nama lama. Lihat
+  `sudo shiplite help` di versi tersebut.
 
-**Kembali ke 0.8.0-rc.2:** periksa pekerjaan yang berjalan seperti di atas. Semua app tetap berjalan, juga sesudah server dinyalakan
-ulang, dan domain bersama tetap dijawab. 0.8 tidak mengenal `paths` dan `.shiplite/`, jadi selama di sana:
+**Kembali ke 0.8.0-rc.2:** periksa pekerjaan yang berjalan seperti dijelaskan di atas. Semua aplikasi tetap berjalan, termasuk
+setelah server dinyalakan ulang, dan permintaan ke domain bersama tetap dilayani. Versi 0.8 tidak mengenal `paths` dan
+`.shiplite/`. Karena itu, selama menggunakan versi tersebut:
 
-- **Jangan deploy, kembalikan versi, atau pulihkan app di domain bersama, termasuk app tanpa `paths`.** App dengan `paths` langsung
-  ditolak. App lain di domain itu baru gagal setelah perintah `release`-nya berjalan (mis. migrasi) dan app-nya dimulai ulang; versi
-  sebelumnya lalu dikembalikan, tetapi database yang sudah berubah tidak. Tunda juga push ke repositorinya.
-- Jangan hapus app yang berbagi domain. Lakukan sesudah kembali ke versi ini.
+- **Jangan men-deploy, mengembalikan versi, atau memulihkan aplikasi di domain bersama, termasuk aplikasi tanpa `paths`.**
+  Aplikasi dengan `paths` langsung ditolak. Aplikasi lain di domain itu baru gagal setelah perintah `release` miliknya
+  berjalan (misalnya migrasi) dan aplikasi dimulai ulang. Versi sebelumnya kemudian dikembalikan, tetapi database yang sudah
+  berubah tidak dikembalikan. Tunda juga push ke repositorinya.
+- Jangan menghapus aplikasi yang berbagi domain. Lakukan penghapusan setelah kembali ke versi ini.
 
-**Kembali dari 0.7.0 ke 0.6.1** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. App beserta databasenya
-tetap berjalan, juga sesudah dimulai ulang, dan daftar database masih ada setelah kembali ke 0.7.0. Database tidak
-dicadangkan di 0.6. Jalur ini diuji oleh
-`release/e2e-upgrade.sh`. Selama memakai 0.6.1:
+**Kembali dari 0.7.0 ke 0.6.1:** caranya sama dengan langkah di bawah, dengan versi `v0.6.1-rc.1`. Aplikasi beserta
+databasenya tetap berjalan, termasuk setelah dimulai ulang, dan daftar database masih ada setelah Anda kembali ke 0.7.0.
+Database tidak dicadangkan di 0.6. Jalur ini diuji oleh `release/e2e-upgrade.sh`. Selama menggunakan 0.6.1:
 
-- **Jangan hapus ruang yang masih memiliki database.** 0.6.1 tidak mengenal daftarnya, jadi catatan dan kata sandinya ikut
-  terhapus, sedangkan database dan penggunanya tertinggal di server.
-- Variabel yang diisi database tidak terkunci. Sesudah kembali ke 0.7.0, backup malam menimpa perubahannya.
+- **Jangan menghapus ruang yang masih memiliki database.** 0.6.1 tidak mengenal daftar database, sehingga catatan dan kata
+  sandinya ikut terhapus, sedangkan database dan penggunanya tertinggal di server.
+- Variabel yang diisi oleh database tidak terkunci. Setelah Anda kembali ke 0.7.0, pencadangan malam menimpa perubahannya.
 
 **Kembali dari 0.6.1 ke 0.6.0:**
 
 ```bash
-# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun.
+# 1. Pastikan tidak ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun.
 systemctl list-units --no-legend 'shiplite-job-*'
-# 2. Pasang 0.6.0 dengan menyebut versinya.
+# 2. Pasang 0.6.0 dengan menyebutkan versinya.
 curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.6.0-rc.1/shiplite-install.sh \
   | sudo bash -s -- --version v0.6.0-rc.1 install
-# 3. Periksa.
+# 3. Periksa hasilnya.
 sudo shiplite version
 sudo shiplite check
 ```
 
-App yang sudah memakai PHP-FPM tetap berjalan, juga sesudah dimulai ulang. Jalur 0.6.0 → 0.6.1 → 0.6.0 diuji oleh
-`release/e2e-upgrade.sh`. Selama memakai 0.6.0:
+Aplikasi yang sudah menggunakan PHP-FPM tetap berjalan, termasuk setelah dimulai ulang. Jalur 0.6.0 → 0.6.1 → 0.6.0 diuji oleh
+`release/e2e-upgrade.sh`. Selama menggunakan 0.6.0:
 
-- **App yang memakai `path_param`, atau folder `shared` yang bertingkat, berhuruf besar, atau juga ada di `package`, tidak
-  ikut backup malam, tanpa peringatan.** 0.6.0 tidak dapat membaca `deploy.json`-nya. Deploy dan `restart` app itu juga
-  ditolak.
-- Deploy app dengan PHP 8.3, 8.4, atau 8.5 ditolak, karena 0.6.0 hanya mengenal PHP 8.6.
-- App PHP 8.6 yang di-deploy kembali memakai FrankenPHP. Aturan folder data di bagian 3 tidak berlaku: berkas data di folder
-  publik dapat dibuka siapa saja, dan berkas PHP yang diunggah ke sana dijalankan.
+- **Aplikasi yang menggunakan `path_param`, atau folder `shared` yang bertingkat, berhuruf besar, atau juga ada di `package`,
+  tidak ikut dalam pencadangan malam, tanpa peringatan.** 0.6.0 tidak dapat membaca `deploy.json` milik aplikasi tersebut.
+  Deployment dan `restart` aplikasi itu juga ditolak.
+- Deployment aplikasi dengan PHP 8.3, 8.4, atau 8.5 ditolak, karena 0.6.0 hanya mengenal PHP 8.6.
+- Aplikasi PHP 8.6 kembali menggunakan FrankenPHP setelah di-deploy. Aturan folder data di bagian 3 tidak berlaku: berkas
+  data di folder publik dapat dibuka oleh siapa saja, dan berkas PHP yang diunggah ke sana dijalankan.
 
 **Kembali dari 0.6 ke 0.5:**
 
-Di setiap server, juga dengan satu ruang, jalankan ini sesudah memasang 0.5:
+Di setiap server, termasuk server dengan satu ruang, jalankan perintah berikut setelah memasang 0.5:
 
 ```bash
 sudo chmod 755 /srv/apps/*/releases
 ```
 
-0.6 menutup folder `releases/` milik service dan app yang belum pernah di-deploy, dan 0.5 tidak membukanya lagi. Tanpa
-perintah itu, app tersebut menjawab 403 jika di-deploy sebagai situs statis di 0.5. Situs statis yang sudah berjalan tidak
-terpengaruh. Memasang 0.6 lagi menutup folder service kembali.
+0.6 menutup folder `releases/` milik aplikasi yang berjalan sebagai layanan dan aplikasi yang belum pernah di-deploy,
+sedangkan 0.5 tidak membukanya lagi. Tanpa perintah tersebut, aplikasi itu menjawab dengan kode 403 jika di-deploy sebagai
+situs statis di 0.5. Situs statis yang sudah berjalan tidak terpengaruh. Jika 0.6 dipasang lagi, folder milik layanan ditutup
+kembali.
 
-Batas untuk app PHP dan folder `shared` di atas juga berlaku di 0.5.
+Batasan untuk aplikasi PHP dan folder `shared` di atas juga berlaku di 0.5.
 
-Dengan satu ruang, hanya itu yang perlu dilakukan. Jika ada ruang lain, 0.5 tidak mengenalnya, dan setiap akun panel memiliki
-kuasa penuh atas semua app. Yang paling aman: minta anggotanya menyalin datanya, lalu hapus ruang itu sebelum kembali
-(`sudo shiplite space remove <ruang>`). Jika ruang itu harus tetap ada, bekukan (langkah 2) dan hapus akun anggotanya
-(langkah 3). **Kedua langkah itu tidak mencegah hal berikut:**
+Jika server hanya memiliki satu ruang, tidak ada langkah lain yang perlu dilakukan. Jika ada ruang lain, 0.5 tidak
+mengenalnya, dan setiap akun panel memiliki wewenang penuh atas semua aplikasi. Cara yang paling aman adalah meminta
+anggotanya menyalin datanya, lalu menghapus ruang tersebut sebelum kembali (`sudo shiplite space remove <ruang>`). Jika ruang
+itu harus dipertahankan, bekukan ruang tersebut (langkah 2) dan hapus akun anggotanya (langkah 3). **Kedua langkah itu tidak
+mencegah hal berikut:**
 
-- **Backup malam 0.5 mengirim data app semua ruang, juga yang beku, ke penyimpanan ruang utama, terenkripsi dengan kunci ruang
-  utama.** Isinya juga variabel setiap app (`.env`), kecuali backup `.env` dimatikan. Pemegang kunci itu dapat membukanya.
-  Untuk mencegahnya, simpan `backup.json` di tempat lain sebelum memasang 0.5
-  (langkah 4): tanpa berkas itu 0.5 melewati semua backup, termasuk milik ruang utama.
-- **0.5 memakai token Cloudflare ruang utama untuk domain semua ruang,** saat deploy, sinkron DNS, dan penghapusan app. Tanpa
-  `dns.json` (langkah 4), 0.5 tidak mengubah DNS sama sekali; record yang sudah ada tetap berlaku.
+- **Pencadangan malam 0.5 mengirim data aplikasi dari semua ruang, termasuk ruang yang dibekukan, ke penyimpanan ruang utama,
+  terenkripsi dengan kunci ruang utama.** Isinya juga mencakup variabel setiap aplikasi (`.env`), kecuali jika pencadangan
+  `.env` dinonaktifkan. Pemegang kunci tersebut dapat membukanya. Untuk mencegahnya, simpan `backup.json` di tempat lain
+  sebelum memasang 0.5 (langkah 4). Tanpa berkas itu, 0.5 melewati semua pencadangan, termasuk milik ruang utama.
+- **0.5 menggunakan token Cloudflare ruang utama untuk domain semua ruang,** yaitu saat deployment, sinkronisasi DNS, dan
+  penghapusan aplikasi. Tanpa `dns.json` (langkah 4), 0.5 tidak mengubah DNS sama sekali. Catatan DNS yang sudah ada tetap
+  berlaku.
 
-Yang juga perlu diketahui:
+Perhatikan juga hal berikut:
 
-- **Ruang beku:** app-nya tetap berhenti di 0.5, tetapi restart, rollback, atau deploy dari GitHub, yang diterima lagi oleh
-  0.5, menjalankannya kembali. Sesudah 0.6 terpasang lagi, bekukan ruang itu sekali lagi.
-- **App ruang lain yang dihapus di 0.5 tanpa `--purge`:** sisa datanya dianggap milik ruang utama sesudah 0.6 terpasang lagi.
-  Hapus dengan `--purge`, atau tunggu sampai kembali ke 0.6.
-- **Pesan notifikasi ruang lain yang belum terkirim** (paling lama 24 jam) dikirim 0.5 ke saluran server.
-- **Akun yang dibuat di 0.5** tidak memiliki akses di 0.6 sampai pengelola memberinya. Jika server tidak pernah memiliki
-  ruang kedua, akun itu menjadi pengelola.
+- **Ruang yang dibekukan:** aplikasinya tetap berhenti di 0.5. Namun, 0.5 kembali menerima perintah mulai ulang, rollback, dan
+  deployment dari GitHub, dan ketiganya menjalankan aplikasi itu kembali. Setelah 0.6 terpasang lagi, bekukan ruang tersebut
+  sekali lagi.
+- **Aplikasi ruang lain yang dihapus di 0.5 tanpa `--purge`:** sisa datanya dianggap milik ruang utama setelah 0.6 terpasang
+  lagi. Hapus dengan `--purge`, atau tunggu sampai Anda kembali ke 0.6.
+- **Pesan notifikasi ruang lain yang belum terkirim** (paling lama 24 jam) dikirim oleh 0.5 ke saluran server.
+- **Akun yang dibuat di 0.5** tidak memiliki akses di 0.6 sampai pengelola memberikannya. Jika server tidak pernah memiliki
+  ruang kedua, akun tersebut menjadi pengelola.
 
 ```bash
-# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
-#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+# 1. Pastikan tidak ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Jika ada yang tampil, tunggu
+#    sampai selesai. Perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
 systemctl list-units --no-legend 'shiplite-job-*'
-# 2. Hanya kalau ada ruang selain utama: bekukan satu per satu.
+# 2. Hanya jika ada ruang selain ruang utama: bekukan ruang tersebut satu per satu.
 sudo shiplite space list
 sudo shiplite space freeze <ruang>
-# 3. Hanya kalau ada ruang selain utama: keluarkan anggotanya dari halaman ruangnya di panel, lalu hapus akunnya
-#    (Pengaturan > Pengguna). Akun anggota terakhir sebuah ruang tidak dapat dihapus sebelum ia dikeluarkan.
-# 4. Hanya kalau ada ruang selain utama dan akibat di atas tidak diterima: hentikan backup dan DNS otomatis semua ruang.
+# 3. Hanya jika ada ruang selain ruang utama: keluarkan anggotanya melalui halaman ruang tersebut di panel, lalu hapus
+#    akunnya (Pengaturan > Pengguna). Akun anggota terakhir sebuah ruang tidak dapat dihapus sebelum dikeluarkan.
+# 4. Hanya jika ada ruang selain ruang utama dan akibat di atas tidak dapat diterima: hentikan pencadangan dan DNS
+#    otomatis semua ruang.
 sudo mv /etc/shiplite/backup.json /etc/shiplite/backup.json.simpan
 sudo mv /etc/shiplite/dns.json /etc/shiplite/dns.json.simpan
-# 5. Pasang 0.5. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+# 5. Pasang 0.5. Versinya disebutkan karena `latest` tidak menunjuk ke rilis ini.
 curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.5.0-rc.3/shiplite-install.sh \
   | sudo bash -s -- --version v0.5.0-rc.3 install
-# 6. Periksa, lalu masuk ke panel.
+# 6. Periksa hasilnya, lalu masuk ke panel.
 sudo shiplite version
 sudo shiplite check
 ```
 
-App tidak di-restart. Daftar ruang, sambungan, dan jatahnya tetap tersimpan dan berlaku lagi sesudah 0.6 terpasang. Kalau
-langkah 4 dijalankan, kembalikan kedua berkas itu ke nama semula sesudah 0.6 terpasang. Batas RAM
-yang sudah terpasang tetap berlaku di 0.5. Jalur 0.5 → 0.6 → 0.5 → 0.6, dengan satu ruang dan dengan ruang beku, diuji oleh
+Aplikasi tidak dimulai ulang. Daftar ruang, sambungan, dan jatahnya tetap tersimpan dan berlaku lagi setelah 0.6 terpasang.
+Jika langkah 4 dijalankan, kembalikan kedua berkas tersebut ke nama semula setelah 0.6 terpasang. Batas RAM yang sudah
+terpasang tetap berlaku di 0.5. Jalur 0.5 → 0.6 → 0.5 → 0.6, dengan satu ruang dan dengan ruang yang dibekukan, diuji oleh
 `release/e2e-upgrade.sh`, kecuali langkah 4.
 
 **Kembali dari 0.5 ke 0.4:**
 
-Aplikasi yang sedang berjalan tidak terganggu. Yang dapat berubah atau gagal adalah **deploy berikutnya** di 0.4. Periksa
-tiga hal ini sebelum kembali:
+Aplikasi yang sedang berjalan tidak terganggu. Yang dapat berubah atau gagal adalah **deployment berikutnya** di 0.4. Periksa
+tiga hal berikut sebelum kembali:
 
-- **Domain manual.** Ini hanya berlaku kalau token Cloudflare tersimpan (`/etc/shiplite/dns.json` ada). Versi 0.4 tidak
-  mengenal domain manual, jadi semua domain diatur otomatis. Kalau record `A` buatan Anda mengarah ke server ini, deploy
-  berikutnya menggantinya dengan record `CNAME` yang lewat proxy Cloudflare. Kalau record itu mengarah ke alamat lain, atau
-  domainnya tidak ada di akun Cloudflare Anda, deploy ditolak. Lihat domain manual Anda dengan
-  `sudo cat /etc/shiplite/dns-modes.json`. Kalau ada, simpan dahulu token itu di tempat lain (langkah 2). Tanpa token, 0.4
-  tidak mengubah DNS sama sekali: record yang sudah ada tetap berlaku, tetapi domain baru tidak dibuatkan record.
-- **Aplikasi yang membaca `PORT`,** misalnya hasil contoh Express, Go, dan Rust. Versi 0.4 tidak memberikan `PORT`, jadi
-  aplikasi memakai port bawaannya sendiri dan deploy berikutnya gagal saat pemeriksaan kesehatan; versi yang sedang berjalan
-  dipertahankan. Tulis port-nya di variabel aplikasi sebelum kembali: `sudo shiplite env <nama>`, lalu tambahkan baris
-  `PORT=<port>`. Nomor port ada di `sudo shiplite list`. Baris itu boleh tetap ada sesudah Anda memakai 0.5 lagi.
-- **Aplikasi Rust atau Bun.** Versi 0.4 menolak deploy berikutnya, karena `deploy.json`-nya memuat `rust` atau `bun`.
+- **Domain manual.** Hal ini hanya berlaku jika token Cloudflare tersimpan (`/etc/shiplite/dns.json` ada). Versi 0.4 tidak
+  mengenal domain manual, sehingga semua domain diatur otomatis. Jika catatan `A` buatan Anda mengarah ke server ini,
+  deployment berikutnya menggantinya dengan catatan `CNAME` yang melalui proxy Cloudflare. Jika catatan tersebut mengarah ke
+  alamat lain, atau domainnya tidak ada di akun Cloudflare Anda, deployment ditolak. Lihat domain manual Anda dengan
+  `sudo cat /etc/shiplite/dns-modes.json`. Jika ada, simpan token tersebut di tempat lain terlebih dahulu (langkah 2). Tanpa
+  token, 0.4 tidak mengubah DNS sama sekali: catatan yang sudah ada tetap berlaku, tetapi catatan untuk domain baru tidak
+  dibuat.
+- **Aplikasi yang membaca `PORT`,** misalnya hasil contoh Express, Go, dan Rust. Versi 0.4 tidak memberikan `PORT`, sehingga
+  aplikasi menggunakan port bawaannya sendiri dan deployment berikutnya gagal saat health check. Versi yang sedang berjalan
+  dipertahankan. Sebelum kembali, tulis port tersebut di variabel aplikasi: jalankan `sudo shiplite env <nama>`, lalu
+  tambahkan baris `PORT=<port>`. Nomor port tercantum di `sudo shiplite list`. Baris tersebut boleh dipertahankan setelah
+  Anda menggunakan 0.5 lagi.
+- **Aplikasi Rust atau Bun.** Versi 0.4 menolak deployment berikutnya, karena `deploy.json` aplikasi tersebut memuat `rust`
+  atau `bun`.
 
 ```bash
-# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
-#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+# 1. Pastikan tidak ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Jika ada yang tampil, tunggu
+#    sampai selesai. Perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
 systemctl list-units --no-legend 'shiplite-job-*'
-# 2. Hanya kalau ada domain manual dan token Cloudflare tersimpan: 0.4 tidak boleh menemukan token itu.
+# 2. Hanya jika ada domain manual dan token Cloudflare tersimpan: 0.4 tidak boleh menemukan token tersebut.
 sudo mv /etc/shiplite/dns.json /etc/shiplite/dns.json.simpan
-# 3. Pasang 0.4. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+# 3. Pasang 0.4. Versinya disebutkan karena `latest` tidak menunjuk ke rilis ini.
 curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.4.0-rc.1/shiplite-install.sh \
   | sudo bash -s -- --version v0.4.0-rc.1 install
-# 4. Periksa, lalu masuk ke panel.
+# 4. Periksa hasilnya, lalu masuk ke panel.
 sudo shiplite version
 sudo shiplite check
 ```
 
-App tidak di-restart. Sambungan GitHub (`github.json`) tidak dipakai 0.4, tetapi tetap tersimpan dan berlaku lagi sesudah
-kembali ke 0.5. Kalau langkah 2 dijalankan, kembalikan tokennya sesudah 0.5 terpasang lagi:
+Aplikasi tidak dimulai ulang. Sambungan GitHub (`github.json`) tidak digunakan oleh 0.4, tetapi tetap tersimpan dan berlaku
+lagi setelah Anda kembali ke 0.5. Jika langkah 2 dijalankan, kembalikan tokennya setelah 0.5 terpasang lagi:
 `sudo mv /etc/shiplite/dns.json.simpan /etc/shiplite/dns.json`.
 
 **Kembali dari 0.4 ke 0.3:**
 
 ```bash
-# 1. Tidak boleh ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Kalau ada yang tampil, tunggu
-#    sampai selesai; perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
+# 1. Pastikan tidak ada pekerjaan yang berjalan: perintah ini tidak menampilkan apa pun. Jika ada yang tampil, tunggu
+#    sampai selesai. Perintah aplikasi dapat dihentikan dari panel (Aktivitas > Proses).
 systemctl list-units --no-legend 'shiplite-job-*'
-# 2. Matikan socket admin; 0.3 tidak mengenalnya.
+# 2. Nonaktifkan socket admin, karena 0.3 tidak mengenalnya.
 sudo systemctl disable --now shiplite-admin.socket
-# 3. Pasang 0.3. Versinya disebut, karena `latest` tidak menunjuk ke rilis ini.
+# 3. Pasang 0.3. Versinya disebutkan karena `latest` tidak menunjuk ke rilis ini.
 curl -fsSL https://github.com/dodi345/shiplite/releases/download/v0.3.0-rc.1/shiplite-install.sh \
   | sudo bash -s -- --version v0.3.0-rc.1 install
-# 4. Buang catatan pekerjaan 0.4: 0.3 tidak memakainya, dan log perintah app bisa memuat nilai variabel.
+# 4. Hapus catatan pekerjaan 0.4: 0.3 tidak menggunakannya, dan log perintah aplikasi dapat memuat nilai variabel.
 sudo rm -rf /var/lib/shiplite/jobs
-# 5. Periksa, lalu masuk ke panel.
+# 5. Periksa hasilnya, lalu masuk ke panel.
 sudo shiplite version
 sudo shiplite check
 ```
 
-App tidak di-restart, app yang didaftarkan lewat 0.4 tetap berjalan, dan akun panel tetap berlaku. Untuk kembali ke 0.4,
-pasang dengan menyebut versinya, seperti contoh `v0.4.0-rc.1` di atas (ganti dengan versi yang dituju).
+Aplikasi tidak dimulai ulang, aplikasi yang didaftarkan melalui 0.4 tetap berjalan, dan akun panel tetap berlaku. Untuk
+kembali ke 0.4, lakukan pemasangan dengan menyebutkan versinya, seperti contoh `v0.4.0-rc.1` di atas (ganti dengan versi yang
+dituju).
 
-Template systemd dan config utama Caddy diperbarui, lalu Caddy
-di-reload. cloudflared tidak di-restart, jadi alamat tunnel panel tidak berganti; ia diperbarui bersama paket sistem
-(`sudo apt update && sudo apt upgrade`), karena unattended-upgrades bawaan Ubuntu tidak mencakup repo Cloudflare.
-`install.sh` **tidak bertanya apa pun**: ia membaca `setup.json` dan memastikan runtime di dalamnya
-terpasang (server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan file dibuat).
+Setiap pembaruan juga memperbarui template systemd dan konfigurasi utama Caddy, lalu memuat ulang Caddy. cloudflared tidak
+dimulai ulang, sehingga alamat tunnel panel tidak berubah. cloudflared diperbarui bersama paket sistem
+(`sudo apt update && sudo apt upgrade`), karena unattended-upgrades bawaan Ubuntu tidak mencakup repositori Cloudflare.
+`install.sh` **tidak mengajukan pertanyaan apa pun**. Skrip ini membaca `setup.json` dan memastikan runtime di dalamnya
+terpasang. Server lama tanpa `setup.json` dianggap `node:24,python:3.12`, dan berkas tersebut dibuat.
 
-- App node lama tetap memakai `/usr/bin/node` sampai deploy berikutnya; deploy itu memindahkannya ke
-  `/opt/runtimes/node/<mayor>/bin/node`. App python dan static tidak berubah.
-- Pembaruan PHP datang dari apt, tidak lagi bersama Shiplite (bagian 11).
+- Aplikasi Node lama tetap menggunakan `/usr/bin/node` sampai deployment berikutnya. Deployment tersebut mengalihkannya ke
+  `/opt/runtimes/node/<mayor>/bin/node`. Aplikasi Python dan situs statis tidak berubah.
+- Pembaruan PHP berasal dari apt, tidak lagi disertakan bersama Shiplite (bagian 11).
 
-**Memantau database.** Selama ada database, panel menanyakan keadaannya setiap menit: apakah layanan berjalan, RAM yang
-dipakai, berapa kali prosesnya dihentikan karena RAM habis atau dimulai ulang sendiri (dari jurnal systemd, sejak server
-menyala), jumlah koneksi database buatan Shiplite, dan apakah port database yang dihubungkan terbuka. Port itu hanya dibuka
-lalu ditutup, tanpa masuk. `sudo shiplite check` juga menyebut layanan yang tidak berjalan, serta port 3306, 5432, dan 33060
-yang mendengarkan di semua alamat atau di alamat publik, termasuk milik database yang Anda pasang sendiri atau dari Docker,
-beserta cara menutupnya. Firewall tidak ikut diperiksa, jadi baris itu juga muncul jika firewall sudah menutup portnya. Port di alamat jaringan pribadi disebut sebagai "perlu perhatian", karena banyak penyedia server
-meneruskan IP publik ke alamat itu; alamat jembatan Docker tidak disebut.
+**Memantau database.** Selama ada database, panel memeriksa keadaannya setiap menit:
 
-PostgreSQL yang dipasang Shiplite tetap berjalan jika satu prosesnya dihentikan karena RAM habis, dan dimulai lagi jika seluruh
-layanannya mati (`/etc/systemd/system/postgresql@16-main.service.d/10-shiplite.conf`, ditulis
-ulang setiap pembaruan Shiplite). MariaDB sudah dimulai lagi oleh paketnya. Layanan yang Anda pasang sendiri tidak diubah.
+- apakah layanan berjalan;
+- RAM yang digunakan;
+- berapa kali prosesnya dihentikan karena RAM habis atau dimulai ulang secara otomatis (dari jurnal systemd, sejak server
+  dinyalakan);
+- jumlah koneksi ke database buatan Shiplite;
+- apakah port database yang dihubungkan terbuka. Port tersebut hanya dibuka lalu ditutup, tanpa login.
 
-## 9. Troubleshooting
+`sudo shiplite check` juga menyebutkan layanan yang tidak berjalan, serta port 3306, 5432, dan 33060 yang mendengarkan di
+semua alamat atau di alamat publik, beserta cara menutupnya. Pemeriksaan ini mencakup database yang Anda pasang sendiri atau
+yang berasal dari Docker. Firewall tidak ikut diperiksa, sehingga baris tersebut juga muncul jika firewall sudah menutup
+portnya. Port di alamat jaringan pribadi disebut sebagai "perlu perhatian", karena banyak penyedia server meneruskan IP
+publik ke alamat itu. Alamat bridge Docker tidak disebutkan.
 
-| Gejala | Penyebab / solusi |
+PostgreSQL yang dipasang oleh Shiplite tetap berjalan jika salah satu prosesnya dihentikan karena RAM habis, dan dimulai
+kembali jika seluruh layanannya berhenti (`/etc/systemd/system/postgresql@16-main.service.d/10-shiplite.conf`, ditulis ulang
+pada setiap pembaruan Shiplite). Untuk MariaDB, paketnya sudah mengatur agar layanan dimulai kembali. Layanan yang Anda
+pasang sendiri tidak diubah.
+
+## 9. Pemecahan masalah
+
+| Gejala | Penyebab dan solusi |
 |---|---|
-| Job deploy: `env belum diisi: X` | `sudo shiplite env <nama>`, isi `X`, lalu Re-run job |
-| Job deploy: `crash saat start` | Lihat log yang dicetak di job, atau `sudo shiplite logs <nama>`. Versi lama tetap jalan |
-| Job deploy: `tidak menjawab dalam 60 detik` | Aplikasi tidak mendengarkan di port pada `deploy.json`, atau belum siap sampai batas waktu |
-| Job deploy: `menjawab HTTP 404, bukan 200 sampai 399` (atau kode lain) | Aplikasi berjalan, tetapi path `health` pada `deploy.json` menjawab dengan kesalahan. Kode 5xx: periksa `sudo shiplite logs <nama>` |
-| Job deploy: `berhenti tanpa kesalahan sebelum sehat` | Program pada `start` selesai dan keluar dengan kode 0. Jalankan server yang terus berjalan, bukan skrip |
-| Browser: error 525 (Cloudflare) sesaat setelah deploy pertama | Sertifikat sedang disiapkan; tunggu sekitar satu menit. Jika tetap demikian, lihat baris berikut |
-| Browser: error 525 atau 526 (Cloudflare) | Sertifikat belum terbit. Cek `journalctl -u caddy` dan `sudo shiplite dns-status`. Setelah pindah VM: salin storage sertifikat Caddy dari server lama (bagian 10) |
-| Job deploy: `DNS ditolak: … SSL/TLS masih Flexible` | Ubah SSL/TLS zone itu ke **Full (strict)** di Cloudflare, lalu Re-run job |
-| Job deploy: `DNS ditolak: … zone belum ada di akun Cloudflare` | Tambahkan domainnya di Cloudflare dan ganti nameserver; cek juga token mencakup zone itu |
-| Job deploy: `DNS ditolak: … sudah punya record … yang tidak dibuat platform` | Hapus record itu di Cloudflare (atau ubah jadi CNAME ke `origin.<zone>`), lalu Re-run job. **Di server pengganti saat pindah VM: jangan dihapus**; jalankan `dns-setup` + `dns-sync` di server lama dulu (bagian 10) |
-| Job deploy: `[dns] ⚠ token Cloudflare tidak melihat zone apa pun` | Izin token berubah. Perbaiki token (bagian 10), lalu `sudo shiplite dns-setup` dan `sudo shiplite dns-sync` |
-| Job deploy: `[dns] ⚠ Cloudflare tidak bisa dihubungi …` | App tetap ter-deploy; DNS belum dicek. Jalankan `sudo shiplite dns-sync <nama>` |
-| Job deploy: `[dns] ⚠ origin.<zone> mengarah ke server lain` | Wajar di server pengganti sebelum cutover. Pindahkan trafik: `sudo shiplite dns-origin` |
-| Browser: "too many redirects" | SSL/TLS domain di Cloudflare masih Flexible; ubah ke **Full (strict)** |
-| `Permission denied (publickey)` di job | Secret `DEPLOY_SSH_KEY` salah atau key sudah di-rotate |
-| `Host key verification failed` di job | Server di-install ulang: `sudo shiplite register <nama> --rotate-key` lalu perbarui ketiga secret |
-| Backup: `Penyimpanan menolak … SignatureDoesNotMatch` | Secret Access Key salah; `sudo shiplite backup-setup --keep-key` |
-| Backup: `Penyimpanan menolak … AccessDenied` | Token (mis. token R2) bukan *Object Read & Write* untuk bucket itu |
-| Job deploy: `backup: field tidak dikenal` | Platform di server masih versi lama; perbarui platform dulu (bagian 8) |
-| Job deploy: `type: harus "node", "python", "php", "binary", atau "static"` | Server memakai platform sebelum Shiplite (belum mengenal tipe itu); perbarui platform dulu (bagian 8) |
-| Job deploy: `server belum punya <Bahasa> <versi>. Jalankan: sudo shiplite runtime add …` | Jalankan perintah itu di server, lalu Re-run job. Deploy tidak memasang runtime sendiri |
-| Job deploy: `folder "<x>" ada di paket, padahal itu folder shared (data)` | Repositori atau hasil build berisi berkas di folder data. Hapus berkas yang disebut dari repositori, atau keluarkan foldernya dari `shared` jika app tidak menulis ke sana |
-| Gambar atau berkas unggahan menjawab 404 (PHP) | Foldernya ditutup karena namanya tidak menunjukkan isinya untuk pengunjung; log deploy menyebutnya. Tampilkan berkasnya lewat kode app, atau ganti nama foldernya, mis. menjadi `uploads`, lalu pindahkan sendiri isi folder lama (bagian 3) |
-| Alamat dengan folder yang namanya mengandung `.php` tidak berfungsi (PHP) | Batas yang diketahui: ganti nama folder itu |
-| Unggahan dijawab 411 (PHP) | Pengirimnya tidak menyebut ukuran kiriman, dan isinya lebih dari 1 MB. Kirim dengan header `Content-Length` |
-| Halaman PHP menjawab 500 | Galatnya tidak ditampilkan ke pengunjung. Lihat `sudo shiplite logs <nama>` |
-| Job deploy: `paket hanya boleh berisi berkas biasa, folder, dan symlink` | Ada node perangkat, FIFO, socket, atau nama berkas yang bukan UTF-8 di folder yang disebut `package`; hapus atau ganti namanya di langkah build |
-| Job deploy: `deploy.json di paket harus berkas biasa …` | `deploy.json` di repo berupa symlink atau lebih dari 1 MB; ganti dengan berkas biasa |
-| Job deploy: `file start/workers.<n>/release "<file>" tidak ada di paket` | File itu tidak ikut `package` di `deploy.json`; tambahkan lalu push |
-| Job deploy: `file … "<file>" tidak bisa dijalankan (bukan file executable …)` | App binary: program harus executable (`chmod +x` di build) dan tidak menunjuk ke luar paket |
-| Job deploy: `perintah release gagal (kode N); versi lama tetap jalan` | Lihat output perintah `release` di log job; versi lama tetap jalan. Perbaiki lalu Re-run |
-| `install.sh`: `port 80/443 dipakai …` | Ada program selain caddy (nginx, Apache) di :80/:443. Platform butuh server khusus; hentikan program itu atau pakai server lain |
-| `shiplite runtime ensure`: `! … tercatat tapi tidak terpasang dan tidak didukung lagi; dilewati` | Entri lama di `setup.json`. Hapus: `sudo shiplite runtime remove <bahasa> <versi>` |
-| Job deploy: `deploy.json minta Python 3.x, server …` | Samakan `python` di deploy.json dengan `python3 --version` di server |
+| Job deployment: `env belum diisi: X` | Jalankan `sudo shiplite env <nama>`, isi `X`, lalu jalankan ulang job |
+| Job deployment: `crash saat start` | Lihat log yang ditampilkan di job, atau `sudo shiplite logs <nama>`. Versi lama tetap berjalan |
+| Job deployment: `tidak menjawab dalam 60 detik` | Aplikasi tidak mendengarkan di port pada `deploy.json`, atau belum siap sampai batas waktu |
+| Job deployment: `menjawab HTTP 404, bukan 200 sampai 399` (atau kode lain) | Aplikasi berjalan, tetapi path `health` pada `deploy.json` menjawab dengan kesalahan. Untuk kode 5xx, periksa `sudo shiplite logs <nama>` |
+| Job deployment: `berhenti tanpa kesalahan sebelum sehat` | Program pada `start` selesai dan keluar dengan kode 0. Jalankan server yang terus berjalan, bukan skrip |
+| Peramban: galat 525 (Cloudflare) sesaat setelah deployment pertama | Sertifikat sedang disiapkan. Tunggu sekitar satu menit. Jika galat tetap muncul, lihat baris berikut |
+| Peramban: galat 525 atau 526 (Cloudflare) | Sertifikat belum terbit. Periksa `journalctl -u caddy` dan `sudo shiplite dns-status`. Setelah pindah server, salin penyimpanan sertifikat Caddy dari server lama (bagian 10) |
+| Job deployment: `DNS ditolak: … SSL/TLS masih Flexible` | Ubah SSL/TLS zone tersebut menjadi **Full (strict)** di Cloudflare, lalu jalankan ulang job |
+| Job deployment: `DNS ditolak: … zone belum ada di akun Cloudflare` | Tambahkan domainnya di Cloudflare dan ganti nameserver. Periksa juga apakah token mencakup zone tersebut |
+| Job deployment: `DNS ditolak: … sudah memiliki record … yang tidak dibuat platform` | Hapus catatan DNS tersebut di Cloudflare (atau ubah menjadi CNAME ke `origin.<zone>`), lalu jalankan ulang job. **Di server pengganti saat pindah server, jangan menghapusnya**. Jalankan `dns-setup` dan `dns-sync` di server lama terlebih dahulu (bagian 10) |
+| Job deployment: `[dns] ⚠ token Cloudflare tidak melihat zone apa pun` | Izin token berubah. Perbaiki token (bagian 10), lalu jalankan `sudo shiplite dns-setup` dan `sudo shiplite dns-sync` |
+| Job deployment: `[dns] ⚠ Cloudflare tidak dapat dihubungi …` | Aplikasi tetap di-deploy, tetapi DNS belum diperiksa. Jalankan `sudo shiplite dns-sync <nama>` |
+| Job deployment: `[dns] ⚠ origin.<zone> mengarah ke server lain` | Hal ini wajar di server pengganti sebelum trafik dialihkan. Untuk mengalihkan trafik, jalankan `sudo shiplite dns-origin` |
+| Peramban: "too many redirects" | SSL/TLS domain di Cloudflare masih Flexible. Ubah menjadi **Full (strict)** |
+| `Permission denied (publickey)` di job | Secret `DEPLOY_SSH_KEY` salah atau kunci deployment sudah diganti |
+| `Host key verification failed` di job | Server telah dipasang ulang. Jalankan `sudo shiplite register <nama> --rotate-key`, lalu perbarui ketiga secret |
+| Pencadangan: `Penyimpanan menolak … SignatureDoesNotMatch` | Secret Access Key salah. Jalankan `sudo shiplite backup-setup --keep-key` |
+| Pencadangan: `Penyimpanan menolak … AccessDenied` | Token (misalnya token R2) tidak memiliki izin *Object Read & Write* untuk bucket tersebut |
+| Job deployment: `backup: field tidak dikenal` | Platform di server masih versi lama. Perbarui platform terlebih dahulu (bagian 8) |
+| Job deployment: `type: harus "node", "python", "php", "binary", atau "static"` | Server menggunakan platform sebelum Shiplite yang belum mengenal tipe tersebut. Perbarui platform terlebih dahulu (bagian 8) |
+| Job deployment: `server belum memiliki <Bahasa> <versi>. Jalankan: sudo shiplite runtime add …` | Jalankan perintah tersebut di server, lalu jalankan ulang job. Deployment tidak memasang runtime secara otomatis |
+| Job deployment: `folder "<x>" ada di paket, padahal itu folder shared (data)` | Repositori atau hasil build berisi berkas di folder data. Hapus berkas yang disebutkan dari repositori, atau keluarkan foldernya dari `shared` jika aplikasi tidak menulis ke sana |
+| Gambar atau berkas unggahan menjawab dengan kode 404 (PHP) | Foldernya ditutup karena namanya tidak menunjukkan bahwa isinya ditujukan untuk pengunjung. Log deployment menyebutkan folder tersebut. Tampilkan berkasnya melalui kode aplikasi, atau ganti nama foldernya, misalnya menjadi `uploads`, lalu pindahkan isi folder lama secara manual (bagian 3) |
+| Alamat dengan folder yang namanya mengandung `.php` tidak berfungsi (PHP) | Ini adalah batasan yang diketahui. Ganti nama folder tersebut |
+| Unggahan dijawab dengan kode 411 (PHP) | Pengirim tidak menyebutkan ukuran kiriman, dan isinya lebih dari 1 MB. Kirim dengan header `Content-Length` |
+| Halaman PHP menjawab dengan kode 500 | Galatnya tidak ditampilkan kepada pengunjung. Lihat `sudo shiplite logs <nama>` |
+| Job deployment: `paket hanya boleh berisi berkas biasa, folder, dan symlink` | Ada device node, FIFO, socket, atau nama berkas yang bukan UTF-8 di folder yang disebutkan dalam `package`. Hapus atau ganti namanya pada langkah build |
+| Job deployment: `deploy.json di paket harus berkas biasa …` | `deploy.json` di repositori berupa symlink atau berukuran lebih dari 1 MB. Ganti dengan berkas biasa |
+| Job deployment: `file start/workers.<n>/release "<file>" tidak ada di paket` | Berkas tersebut tidak tercakup dalam `package` di `deploy.json`. Tambahkan, lalu lakukan push |
+| Job deployment: `file … "<file>" tidak dapat dijalankan (bukan file executable …)` | Untuk aplikasi binary, program harus dapat dieksekusi (`chmod +x` saat build) dan tidak menunjuk ke luar paket |
+| Job deployment: `perintah release gagal (kode N); versi lama tetap berjalan` | Lihat keluaran perintah `release` di log job. Versi lama tetap berjalan. Perbaiki penyebabnya, lalu jalankan ulang job |
+| `install.sh`: `port 80/443 dipakai …` | Ada program selain Caddy (nginx, Apache) di :80/:443. Platform memerlukan server khusus. Hentikan program tersebut atau gunakan server lain |
+| `shiplite runtime ensure`: `! … tercatat tetapi tidak terpasang dan tidak didukung lagi; dilewati` | Ada entri lama di `setup.json`. Hapus dengan `sudo shiplite runtime remove <bahasa> <versi>` |
 
 ## 10. DNS Cloudflare otomatis
 
-Setiap deploy memastikan domain di `deploy.json` punya record di Cloudflare. IP server hanya ada di **satu record
-per zone**:
+Setiap deployment memastikan bahwa domain di `deploy.json` memiliki catatan DNS di Cloudflare. IP server hanya tercantum di
+**satu catatan per zone**:
 
 ```
 lajur.example.com    CNAME → origin.example.com   proxied, comment "shiplite: app lajur"
-example.com          CNAME → origin.example.com   (CNAME di apex boleh; Cloudflare meratakannya)
+example.com          CNAME → origin.example.com   (CNAME di apex diperbolehkan; Cloudflare meratakannya)
 origin.example.com   A     → <IP server>                proxied, comment "shiplite: origin"
 ```
 
-**Pemasangan (sekali per server):**
+**Pemasangan (satu kali per server):**
 
-1. Cloudflare → My Profile → API Tokens → Create Token (Custom). Izin: `Zone → Zone: Read`,
-   `Zone → DNS: Edit`, `Zone → Zone Settings: Read`. Zone Resources: pilih zone domain yang
-   dipakai aplikasi Anda saja. Domain baru perlu ditambahkan ke token ini. *All zones from an account* juga bisa, tetapi
-   token itu lalu dapat mengubah DNS semua domain di akun tersebut.
-2. `sudo shiplite dns-setup`: tempel token (tidak tampil), lalu konfirmasi IP publik yang terdeteksi (atau
-   `--ip <ipv4>`). Tidak ada record yang diubah di langkah ini.
-3. `sudo shiplite dns-sync`: record A lama yang diisi tangan untuk app platform diambil alih menjadi CNAME ke origin.
-   Cek hasilnya dengan `sudo shiplite dns-status`.
+1. Di Cloudflare, buka My Profile → API Tokens → Create Token (Custom). Berikan izin `Zone → Zone: Read`, `Zone → DNS: Edit`,
+   dan `Zone → Zone Settings: Read`. Pada Zone Resources, pilih hanya zone domain yang digunakan oleh aplikasi Anda. Domain
+   baru perlu ditambahkan ke token ini. *All zones from an account* juga dapat digunakan, tetapi token tersebut kemudian
+   dapat mengubah DNS semua domain di akun itu.
+2. Jalankan `sudo shiplite dns-setup`, tempelkan token (tidak ditampilkan), lalu konfirmasikan IP publik yang terdeteksi (atau
+   gunakan `--ip <ipv4>`). Tidak ada catatan DNS yang diubah pada langkah ini.
+3. Jalankan `sudo shiplite dns-sync`. Catatan A lama yang dibuat secara manual untuk aplikasi platform diubah menjadi CNAME ke
+   origin dan selanjutnya dikelola oleh platform. Periksa hasilnya dengan `sudo shiplite dns-status`.
 
-Subdomain yang **bukan app platform** tapi dilayani server ini: ubah sekali secara manual menjadi CNAME ke
-`origin.<zone>` tanpa comment. Platform tidak menyentuhnya, tapi subdomain itu ikut pindah saat cutover.
+Untuk subdomain yang **bukan aplikasi platform** tetapi dilayani oleh server ini, ubah catatannya satu kali secara manual
+menjadi CNAME ke `origin.<zone>` tanpa comment. Platform tidak mengubahnya, tetapi subdomain tersebut ikut pindah saat trafik
+dialihkan ke server lain.
 
-**Saat deploy:** bentrok (record buatan orang lain di nama itu, SSL Flexible/Off, zone tidak ada) → deploy
-**ditolak** sebelum app disentuh. Cloudflare tidak bisa dihubungi → deploy **tetap jalan** dengan peringatan;
-ulangi dengan `sudo shiplite dns-sync <nama>`. Domain yang dibuang dari `deploy.json` dihapus record-nya setelah
-deploy berhasil. Rollback tidak memanggil Cloudflare.
+**Saat deployment:**
 
-**Domain baru:** Caddy meminta sertifikat begitu mengenal sebuah domain. Jika saat itu record-nya belum dikenal,
-permintaannya gagal dan baru diulang setelah satu menit. Karena itu, deploy yang membuat atau mengubah record menunggu
-sampai server nama zone di Cloudflare menjawabnya, paling lama 30 detik (hampir satu menit jika server itu tidak
-menjawab); versi lama tetap melayani. Beberapa domain baru ditunggu bersamaan. Domain panel yang baru juga ditunggu;
-pintu yang lama tetap terbuka selama itu. Server itu ditanyai langsung lewat port 53; jika port itu ditutup, proses
-berjalan tanpa menunggu. Resolver publik tidak ditanyai, karena mengingat jawaban "belum ada". Setelah deploy selesai,
-sertifikat pertama biasanya siap dalam beberapa detik; sampai saat itu Cloudflare menampilkan error 525.
+- Jika terjadi bentrokan (catatan pada nama itu dibuat oleh pihak lain, SSL Flexible/Off, atau zone tidak ada), deployment
+  **ditolak** sebelum aplikasi diubah.
+- Jika Cloudflare tidak dapat dihubungi, deployment **tetap berjalan** dengan peringatan. Ulangi pengaturan DNS dengan
+  `sudo shiplite dns-sync <nama>`.
+- Catatan DNS untuk domain yang dihapus dari `deploy.json` dihapus setelah deployment berhasil.
+- Rollback tidak menghubungi Cloudflare.
 
-Record wildcard (`*.<zone>`) menjawab juga untuk domain yang belum dibuat. Jawaban wildcard *DNS only* dikenali dari
-alamatnya dan tidak dianggap sebagai record baru. Jawaban wildcard *Proxied* sama persis dengan jawaban record baru, jadi
-deploy hanya menunggu 5 detik; jika Cloudflare lebih lambat, sertifikat dapat terbit beberapa menit kemudian.
+**Domain baru:** Caddy meminta sertifikat begitu mengenal sebuah domain. Jika saat itu catatan DNS-nya belum dikenal,
+permintaan tersebut gagal dan baru diulang setelah satu menit. Karena itu, deployment yang membuat atau mengubah catatan DNS
+menunggu sampai server nama zone di Cloudflare menjawab catatan tersebut, paling lama 30 detik (hampir satu menit jika server
+itu tidak menjawab). Selama itu, versi lama tetap melayani. Beberapa domain baru ditunggu secara bersamaan. Domain panel yang
+baru juga ditunggu, dan jalur akses yang lama tetap terbuka selama itu. Server nama tersebut dihubungi langsung melalui
+port 53. Jika port itu ditutup, proses berjalan tanpa menunggu. Resolver publik tidak digunakan, karena menyimpan jawaban "belum
+ada". Setelah deployment selesai, sertifikat pertama biasanya siap dalam beberapa detik. Sampai saat itu, Cloudflare
+menampilkan galat 525.
 
-**Domain manual:** `sudo shiplite dns-manual <domain>` untuk domain yang DNS-nya diatur di tempat lain. Buat sendiri
-record `A` ke IP server ini. Domain itu tidak pernah dibaca, dibuat, atau dihapus di Cloudflare, juga setelah zone-nya
-ditambahkan. App yang semua domainnya manual tidak memanggil Cloudflare, kecuali untuk menghapus record domain otomatis
-yang baru dibuang dan saat app dihapus. Mode tetap tersimpan setelah app dihapus; ubah dengan `dns-auto <domain>`.
+Catatan wildcard (`*.<zone>`) juga menjawab untuk domain yang belum dibuat. Jawaban wildcard *DNS only* dikenali dari
+alamatnya dan tidak dianggap sebagai catatan baru. Jawaban wildcard *Proxied* sama persis dengan jawaban catatan baru,
+sehingga deployment hanya menunggu 5 detik. Jika Cloudflare lebih lambat, sertifikat dapat terbit beberapa menit kemudian.
 
-**Pindah VM:**
+**Domain manual:** gunakan `sudo shiplite dns-manual <domain>` untuk domain yang DNS-nya diatur di tempat lain. Buat sendiri
+catatan `A` ke IP server ini. Catatan domain tersebut tidak pernah dibaca, dibuat, atau dihapus di Cloudflare, termasuk
+setelah zone-nya ditambahkan. Aplikasi yang semua domainnya manual tidak menghubungi Cloudflare, kecuali untuk menghapus
+catatan domain otomatis yang baru saja dihapus dari aplikasi dan saat aplikasi dihapus. Mode tetap tersimpan setelah aplikasi
+dihapus. Ubah dengan `dns-auto <domain>`.
 
-0. **Server lama dulu:** `sudo shiplite dns-setup` + `sudo shiplite dns-sync`, lalu pastikan `sudo shiplite dns-status` semuanya
-   `ok`. Kalau langkah ini dilewati, deploy di server baru ditolak karena record A lama. **Jangan** menghapus
-   record itu dari server baru: origin akan dibuat dengan IP baru dan trafik pindah sebelum data dipulihkan.
-1. Server baru: pasang platform, `sudo shiplite dns-setup` (IP baru). Kalau ada domain manual, tandai **sebelum deploy
-   pertama**: `sudo shiplite dns-manual <domain>` untuk tiap domain, atau salin `/etc/shiplite/dns-modes.json` dari server
-   lama (root, 600). Tanpa itu domain tersebut dianggap otomatis. Lalu register + deploy semua app, pulihkan data.
-   Deploy di sini **tidak** memindahkan trafik (origin tidak diubah; muncul peringatan "server lain").
-2. **Database** buatan Shiplite tidak ikut dalam data aplikasi. Kalau server lama masih hidup, hentikan dahulu aplikasi yang
-   menulis ke database itu, lalu buat cadangan terakhir di sana: `sudo shiplite db backup <nama>`. Di server baru,
-   penyimpanan cadangannya harus sudah diatur dengan kunci lama (`sudo shiplite backup-setup --public-key spb-pub-…`,
-   ditambah `--region <region>` untuk penyimpanan seperti AWS S3), lalu:
+**Pindah server:**
+
+0. **Mulai dari server lama.** Jalankan `sudo shiplite dns-setup` dan `sudo shiplite dns-sync`, lalu pastikan semua hasil
+   `sudo shiplite dns-status` adalah `ok`. Jika langkah ini dilewati, deployment di server baru ditolak karena catatan A
+   lama. **Jangan** menghapus catatan tersebut dari server baru: origin akan dibuat dengan IP baru, dan trafik berpindah
+   sebelum data dipulihkan.
+1. Di server baru, pasang platform, lalu jalankan `sudo shiplite dns-setup` (IP baru). Jika ada domain manual, tandai
+   **sebelum deployment pertama**: jalankan `sudo shiplite dns-manual <domain>` untuk setiap domain, atau salin
+   `/etc/shiplite/dns-modes.json` dari server lama (root, 600). Tanpa langkah itu, domain tersebut dianggap otomatis.
+   Kemudian daftarkan dan deploy semua aplikasi, lalu pulihkan datanya. Deployment pada tahap ini **tidak** memindahkan
+   trafik (origin tidak diubah, dan peringatan "server lain" ditampilkan).
+2. **Database** buatan Shiplite tidak termasuk dalam data aplikasi. Jika server lama masih berjalan, hentikan terlebih dahulu
+   aplikasi yang menulis ke database tersebut, lalu buat cadangan terakhir di sana: `sudo shiplite db backup <nama>`. Di
+   server baru, penyimpanan cadangan harus sudah diatur dengan kunci lama
+   (`sudo shiplite backup-setup --public-key spb-pub-…`, ditambah `--region <region>` untuk penyimpanan seperti AWS S3).
+   Kemudian jalankan:
 
    ```bash
    sudo shiplite db backups --found                                    # ID, jumlah, waktu terbaru, dan ukuran
-   sudo shiplite db install <postgres|mariadb>                         # layanan yang dipakai di server lama
-   sudo shiplite db verify <id> latest --key-file <berkas>             # menyebut nama, jenis, dan versinya
+   sudo shiplite db install <postgres|mariadb>                         # layanan yang digunakan di server lama
+   sudo shiplite db verify <id> latest --key-file <berkas>             # menampilkan nama, jenis, dan versinya
    sudo shiplite db restore <id> --as <nama> --key-file <berkas>       # selalu menjadi database baru
-   sudo shiplite db link <nama> <aplikasi> --replace                     # isi ulang variabel, mulai ulang aplikasi
+   sudo shiplite db link <nama> <aplikasi> --replace                     # mengisi ulang variabel dan memulai ulang aplikasi
    ```
 
-   `--found` menampilkan cadangan database yang tidak dikenal server ini, juga milik ruang yang sudah dihapus. Nama database
-   hanya ada di dalam berkas yang terenkripsi, jadi daftar itu hanya memuat ID. Untuk memilih cadangan yang lebih lama, lihat
-   `sudo shiplite db backups <id>` dan tulis nama berkasnya sesudah ID. Untuk ruang selain ruang utama, salin dahulu
-   `spaces/<id lama>/databases/` ke `spaces/<id baru>/databases/` di penyimpanan dan tambahkan `--space <ruang>`. Database
-   hasil pemulihan mendapat ID dan folder cadangan baru; folder lama tidak diubah atau dihapus oleh Shiplite. Panel tidak
-   menampilkan cadangan ini. Database di layanan lain (`db connect`) cukup dihubungkan lagi.
-3. Salin storage sertifikat Caddy dari server lama (`/var/lib/caddy/.local/share/caddy`, milik user `caddy`).
-   Sebelum cutover server baru tidak bisa menerbitkan sertifikat sendiri, karena challenge dijawab server lama.
-4. Cutover: `sudo shiplite dns-origin` di server baru, ketik `PINDAH`. Perintah ini menolak kalau sertifikat domain
-   app belum ada, atau kalau zone itu punya domain app yang belum di-deploy di server ini (`--force` untuk tetap
-   lanjut). Batal pindah: jalankan `sudo shiplite dns-origin` di server lama.
-5. Domain manual dengan record sendiri tidak ikut pindah: ubah record `A`-nya ke IP server baru di penyedia DNS-nya.
+   `--found` menampilkan cadangan database yang tidak dikenal oleh server ini, termasuk milik ruang yang sudah dihapus. Nama
+   database hanya ada di dalam berkas yang terenkripsi, sehingga daftar tersebut hanya memuat ID. Untuk memilih cadangan yang
+   lebih lama, lihat `sudo shiplite db backups <id>` dan tulis nama berkasnya setelah ID. Untuk ruang selain ruang utama,
+   salin terlebih dahulu `spaces/<id lama>/databases/` ke `spaces/<id baru>/databases/` di penyimpanan, lalu tambahkan
+   `--space <ruang>`. Database hasil pemulihan mendapat ID dan folder cadangan baru. Folder lama tidak diubah atau dihapus
+   oleh Shiplite. Panel tidak menampilkan cadangan ini. Database di layanan lain (`db connect`) cukup dihubungkan lagi.
+3. Salin penyimpanan sertifikat Caddy dari server lama (`/var/lib/caddy/.local/share/caddy`, milik pengguna `caddy`). Sebelum
+   trafik dialihkan, server baru tidak dapat menerbitkan sertifikat sendiri, karena challenge dijawab oleh server lama.
+4. Alihkan trafik (cutover): jalankan `sudo shiplite dns-origin` di server baru, lalu ketik `PINDAH`. Perintah ini ditolak
+   jika sertifikat domain aplikasi belum ada, atau jika zone tersebut memiliki domain aplikasi yang belum di-deploy di server
+   ini (gunakan `--force` untuk tetap melanjutkan). Untuk membatalkan pemindahan, jalankan `sudo shiplite dns-origin` di
+   server lama.
+5. Domain manual dengan catatan DNS sendiri tidak ikut pindah. Ubah catatan `A` domain tersebut ke IP server baru di penyedia
+   DNS-nya.
 
 ## 11. Runtime bahasa
 
-Satu server bisa menjalankan app berbagai bahasa **dan versi** sekaligus, mis. PHP 8.3 dan 8.6 berdampingan. Node ada di
-`/opt/runtimes/node/<versi>/`; PHP dan Python dipasang sebagai paket apt. Pilihan pemilik tercatat di
-`/etc/shiplite/setup.json`; `list` menunjukkan mana yang benar-benar terpasang.
+Satu server dapat menjalankan aplikasi dengan berbagai bahasa **dan versi** sekaligus, misalnya PHP 8.3 dan 8.6 secara
+berdampingan. Node tersedia di `/opt/runtimes/node/<versi>/`, sedangkan PHP dan Python dipasang sebagai paket apt. Pilihan
+pemilik tercatat di `/etc/shiplite/setup.json`, dan `list` menunjukkan runtime yang benar-benar terpasang.
 
 ```
-sudo shiplite runtime list                    bahasa, versi lengkap, app pemakai (termasuk release sebelumnya)
-sudo shiplite runtime add <bahasa> <versi>    pasang + catat di setup.json, mis. add php 8.6
-sudo shiplite runtime update <bahasa> <versi> patch terbaru + restart app pemakai satu per satu (Node, PHP)
-sudo shiplite runtime remove <bahasa> <versi> ditolak kalau dipakai release aktif atau sebelumnya
+sudo shiplite runtime list                    bahasa, versi lengkap, aplikasi yang menggunakannya (termasuk rilis sebelumnya)
+sudo shiplite runtime add <bahasa> <versi>    memasang dan mencatat di setup.json, misalnya add php 8.6
+sudo shiplite runtime update <bahasa> <versi> memasang patch terbaru dan memulai ulang aplikasi yang menggunakannya satu per satu (Node, PHP)
+sudo shiplite runtime remove <bahasa> <versi> ditolak jika digunakan oleh rilis aktif atau sebelumnya
 ```
 
 | Bahasa | Versi | Sumber |
 |---|---|---|
-| Node | 22, 24 | tarball resmi nodejs.org, dicek dengan `SHASUMS256.txt` |
+| Node | 22, 24 | tarball resmi nodejs.org, diperiksa dengan `SHASUMS256.txt` |
 | Python | 3.12, 3.13 | 3.12 dari Ubuntu; 3.13 dari PPA resmi Canonical `ppa:canonical-python-maintainers/python-backports` |
 | PHP | 8.3, 8.4, 8.5, 8.6 | paket apt dari [packages.sury.org](https://packages.sury.org/php/), dari pemelihara paket PHP di Debian |
-| Go | | tidak ada runtime; hanya dicatat, program dibangun di GitHub |
+| Go | | tidak memerlukan runtime; hanya dicatat, program dibangun di GitHub |
 
-- Unduhan Node dicek sha256 sebelum dipakai; gagal cek = tidak ada file tersisa dan `setup.json` tidak berubah.
-- Node disimpan di folder versi lengkap (`node/24.24.0/`) dengan symlink mayor (`node/24`), jadi update dan
-  kembali ke versi lama hanya mengganti symlink. `update` yang gagal (app tidak sehat) mengembalikan symlink dan
-  me-restart ulang app yang sudah terlanjur dipindah, lalu keluar dengan error.
-- **Kembali ke versi Node sebelumnya setelah `update` berhasil:** `update` menyimpan satu folder versi sebelumnya.
-  Arahkan symlink ke folder itu (nama relatif, seperti yang dibuat platform), lalu restart tiap app pemakainya
-  (`sudo shiplite runtime list`):
+- Checksum sha256 unduhan Node diperiksa sebelum digunakan. Jika pemeriksaan gagal, tidak ada berkas yang tersisa dan
+  `setup.json` tidak berubah.
+- Node disimpan di folder versi lengkap (`node/24.24.0/`) dengan symlink versi mayor (`node/24`), sehingga pembaruan dan
+  pengembalian ke versi lama hanya mengganti symlink. Jika `update` gagal (aplikasi tidak sehat), symlink dikembalikan dan
+  aplikasi yang sudah telanjur dialihkan dimulai ulang sekali lagi. Perintah tersebut kemudian berhenti dengan galat.
+- **Kembali ke versi Node sebelumnya setelah `update` berhasil:** `update` menyimpan satu folder versi sebelumnya. Arahkan
+  symlink ke folder tersebut (nama relatif, seperti yang dibuat oleh platform), lalu mulai ulang setiap aplikasi yang
+  menggunakannya (`sudo shiplite runtime list`):
 
   ```bash
-  ls -l /opt/runtimes/node/                       # 24 -> 24.24.0, folder sebelumnya mis. 24.23.1
+  ls -l /opt/runtimes/node/                       # 24 -> 24.24.0, folder sebelumnya misalnya 24.23.1
   sudo ln -sfn 24.23.1 /opt/runtimes/node/24
-  sudo shiplite restart <nama>                    # health check; worker ikut di-restart
+  sudo shiplite restart <nama>                    # dengan health check; worker ikut dimulai ulang
   ```
 
-  `install.sh` tidak memindah symlink; `runtime update` berikutnya memindahkannya lagi ke patch terbaru.
-- Deploy **tidak memasang runtime sendiri**; kalau belum ada, pesannya memberi perintah `shiplite runtime add`.
-- `setup.json` mencatat pilihan pemilik. Entri yang tercatat tapi sudah tidak didukung dilewati dengan
-  peringatan `!` beserta cara menghapusnya (`sudo shiplite runtime remove …`); `install.sh` tidak ikut gagal.
+  `install.sh` tidak memindahkan symlink. `runtime update` berikutnya mengarahkannya lagi ke patch terbaru.
+- Deployment **tidak memasang runtime secara otomatis**. Jika runtime belum ada, pesannya mencantumkan perintah
+  `shiplite runtime add`.
+- `setup.json` mencatat pilihan pemilik. Entri yang tercatat tetapi sudah tidak didukung dilewati dengan peringatan `!`
+  beserta cara menghapusnya (`sudo shiplite runtime remove …`). `install.sh` tidak ikut gagal.
 - **Memasang PHP:** `sudo shiplite runtime add php 8.4` memasang PHP-FPM, perintah `php8.4`, dan semua ekstensi di bagian 3.
   Shiplite menambahkan sumber paketnya beserta kuncinya, dan membatasinya: hanya paket PHP dan pustaka PCRE2 (`libpcre2-*`)
-  yang menggantikan paket Ubuntu. needrestart ikut dipasang; ia memulai ulang app dan layanan lain setelah pembaruan otomatis.
-- **Memperbarui PHP sekarang juga:** `sudo shiplite runtime update php 8.4`. App yang masih memakai PHP lama dimulai ulang
-  satu per satu dengan health check, dan yang gagal disebut di akhir. Paket PHP tidak dapat dikembalikan ke versi sebelumnya.
-- **Menghapus PHP:** `sudo shiplite runtime remove php 8.4` hanya menghapus paket versi itu. Sesudah versi PHP yang terakhir
-  dihapus, sumber paketnya tetap ada selama masih ada paket dari sana, dan perintah itu menyebutkannya. `libpcre2-8-0` tidak
-  dikembalikan ke versi Ubuntu, jadi pembaruan keamanannya tetap datang dari sumber itu.
+  yang menggantikan paket Ubuntu. needrestart ikut dipasang untuk memulai ulang aplikasi dan layanan lain setelah pembaruan
+  otomatis.
+- **Memperbarui PHP saat ini juga:** jalankan `sudo shiplite runtime update php 8.4`. Aplikasi yang masih menggunakan PHP
+  lama dimulai ulang satu per satu dengan health check, dan aplikasi yang gagal disebutkan di akhir. Paket PHP tidak dapat
+  dikembalikan ke versi sebelumnya.
+- **Menghapus PHP:** `sudo shiplite runtime remove php 8.4` hanya menghapus paket versi tersebut. Setelah versi PHP yang
+  terakhir dihapus, sumber paketnya tetap ada selama masih ada paket yang berasal dari sana, dan perintah itu menyebutkannya.
+  `libpcre2-8-0` tidak dikembalikan ke versi Ubuntu, sehingga pembaruan keamanannya tetap berasal dari sumber tersebut.
 - **PHP yang Anda pasang sendiri di server** (`php8.*`) diperbarui dari sumber yang sama. `libapache2-mod-php` dapat terhapus
-  oleh pembaruan itu.
-- **Pembaruan keamanan otomatis** memakai unattended-upgrades dari Ubuntu. Jika sudah menyala, installer memastikan dua hal
-  termasuk di dalamnya: pembaruan keamanan Ubuntu, yang tidak disertakan image sebagian penyedia VPS, dan paket PHP. Isinya
-  ada di `/etc/apt/apt.conf.d/52shiplite-upgrades`; berkas milik Ubuntu tidak diubah. Di server itu, paket dapat mulai
-  terpasang sendiri sesudah Shiplite diperbarui.
-  - **Memeriksa:** `sudo shiplite check`. Jika tertulis `Pembaruan keamanan otomatis mati`, atau pembaruan keamanan tidak
-    termasuk, jalankan perintah di baris `perbaiki:`. Untuk `App <nama> masih memakai PHP lama`:
+  oleh pembaruan tersebut.
+- **Pembaruan keamanan otomatis** menggunakan unattended-upgrades dari Ubuntu. Jika fitur ini sudah aktif, installer
+  memastikan dua hal termasuk di dalamnya: pembaruan keamanan Ubuntu, yang tidak disertakan dalam image sebagian penyedia
+  VPS, dan paket PHP. Pengaturannya ada di `/etc/apt/apt.conf.d/52shiplite-upgrades`. Berkas milik Ubuntu tidak diubah. Di
+  server tersebut, paket dapat mulai terpasang secara otomatis setelah Shiplite diperbarui.
+  - **Memeriksa:** jalankan `sudo shiplite check`. Jika tertulis `Pembaruan keamanan otomatis mati`, atau pembaruan keamanan
+    tidak termasuk, jalankan perintah pada baris `perbaiki:`. Untuk `App <nama> masih memakai PHP lama`, jalankan
     `sudo shiplite restart <nama>`.
-  - **Mematikan:** jalankan perintah ini. Installer tidak menyalakannya lagi. Pembaruan keamanan lalu menjadi tugas Anda.
+  - **Menonaktifkan:** jalankan perintah berikut. Installer tidak mengaktifkannya lagi. Setelah itu, pembaruan keamanan
+    menjadi tanggung jawab Anda.
 
     ```bash
     echo 'APT::Periodic::Unattended-Upgrade "0";' | sudo tee /etc/apt/apt.conf.d/99tanpa-pembaruan-otomatis
     ```
 
-    Untuk menyalakannya lagi, hapus berkas itu lebih dahulu. Selama berkas itu ada, perintah di baris `perbaiki:` tidak
-    berpengaruh.
+    Untuk mengaktifkannya lagi, hapus berkas tersebut terlebih dahulu. Selama berkas itu ada, perintah pada baris `perbaiki:`
+    tidak berpengaruh.
 
     ```bash
     sudo rm /etc/apt/apt.conf.d/99tanpa-pembaruan-otomatis
     ```
-- **Python 3.13 dari PPA Canonical:** hapus PPA itu sebelum upgrade rilis Ubuntu (saran Canonical).
-- Node milik platform (NodeSource, `/usr/bin/node`) terpisah dari runtime app dan selalu terpasang.
+- **Python 3.13 dari PPA Canonical:** hapus PPA tersebut sebelum meningkatkan rilis Ubuntu (saran Canonical).
+- Node milik platform (NodeSource, `/usr/bin/node`) terpisah dari runtime aplikasi dan selalu terpasang.
 
 ## 12. Ruang: beberapa orang di satu server
 
-Setiap ruang memiliki app, sambungan GitHub, token Cloudflare, dan penyimpanan cadangan sendiri. Server baru hanya memiliki
-**ruang utama**. Nama app tetap unik di seluruh server. `<ruang>` di bawah ini adalah nama atau id-nya.
+Setiap ruang memiliki aplikasi, sambungan GitHub, token Cloudflare, dan penyimpanan cadangan sendiri. Server baru hanya
+memiliki **ruang utama**. Nama aplikasi tetap unik di seluruh server. `<ruang>` di bawah ini adalah nama atau ID ruang.
 
 ```
-sudo shiplite space list                         ruang, pemakaian, jatah, app, dan app yang perlu dimulai ulang
+sudo shiplite space list                         ruang, pemakaian, jatah, aplikasi, dan aplikasi yang perlu dimulai ulang
 sudo shiplite space add "Toko Budi"              ruang baru, tanpa jatah
 sudo shiplite panel-user add budi member <ruang>   kode untuk anggota baru (panel mengenal ruang baru dalam satu menit)
 sudo shiplite space rename <ruang> <nama>
@@ -1268,86 +1398,97 @@ sudo shiplite space remove <ruang> [--without-backup]
 sudo shiplite space domain allow | disallow <ruang> <domain>
 ```
 
-`--space <ruang>` berlaku untuk `register`, `github-link`, `dns-*`, dan `backup-*`. Tanpa opsi itu, perintah yang menyebut
-app memakai ruang app tersebut, dan yang lain memakai ruang utama; hanya `backup-run` (jadwal malam) yang mengerjakan semua
-ruang. `shiplite list` mendapat kolom **RUANG** jika ada beberapa ruang.
+`--space <ruang>` berlaku untuk `register`, `github-link`, `dns-*`, dan `backup-*`. Tanpa opsi tersebut, perintah yang
+menyebutkan aplikasi menggunakan ruang aplikasi itu, dan perintah lain menggunakan ruang utama. Hanya `backup-run` (jadwal
+malam) yang memproses semua ruang. `shiplite list` menampilkan kolom **RUANG** jika ada beberapa ruang.
 
-- **Jatah** opsional. Cara kerjanya ada di bagian 3 (Jatah per ruang).
-- **Membekukan** adalah rem darurat: semua yang berjalan di ruang itu langsung dihentikan, termasuk perintah dan deploy yang
-  sedang berjalan. Yang harus selesai lebih dahulu hanya pekerjaan lain pada ruang yang sama (bekukan, cairkan, hapus) dan
-  pemindahan app dari atau ke ruang itu; penghapusan ruang lain tidak ditunggu. Sesudah itu app-nya tidak menyala saat boot,
-  situsnya menjawab 503, dan deploy, restart, perintah, serta pemulihan baru ditolak. Data tetap, dan backup malam tetap
-  berjalan. Ruang utama tidak dapat dibekukan atau dihapus.
-  - App yang sedang dikerjakan hal lain sudah berhenti, tetapi langkah terakhirnya menunggu paling lama 10 menit. Jika
-    perintahnya melaporkan belum selesai, bekukan sekali lagi.
-  - Backup yang sedang berjalan diselesaikan. Pemulihan yang sudah mulai mengganti data juga diselesaikan, tetapi app-nya
-    tidak dijalankan.
-  - Deploy yang terhenti dikembalikan ke versi sebelumnya; log deploy juga memuat penyebab aslinya. Perintah `release` yang
-    terhenti dapat meninggalkan database app dalam keadaan setengah berubah.
-  - App yang ruangnya tidak dapat ditentukan (`app.json` rusak) ikut berhenti jika berjalan di ruang itu. Log menyebut
-    namanya; perbaiki, lalu mulai ulang sendiri, karena pencairan tidak menjalankannya.
-- **Mencairkan** menjalankan lagi yang tadinya berjalan, dengan service dan worker dari versi yang aktif. Ditolak selama
-  pemindahan app keluar dari ruang itu belum selesai; jalankan dahulu pemindahan itu sekali lagi.
-- **Memindahkan app** membawa data, variabel, dan key deploy, lalu memulai ulang app itu satu kali. Backup lama tetap di
-  penyimpanan lama; backup berikutnya memakai penyimpanan dan kunci ruang tujuan. Jika GitHub App ruang tujuan tidak dapat
-  membuka repositorinya, hubungannya dilepas. Jika token Cloudflare ruang tujuan tidak melihat zone-nya, domainnya menjadi
-  manual. Izin memakai agent (`agent-access`) dicabut; berikan lagi jika memang diperlukan. Akibatnya ditampilkan sebelum Anda menyetujui.
-  - **Database** yang hanya dipakai app itu ikut pindah: isi, kata sandi, batas koneksi, pilihan cadangan, dan database
-    sebelumnya tidak berubah. Pemindahan ditolak jika database itu juga dipakai app lain (namanya disebut), atau sedang
-    dibuat, dihapus, dipulihkan, atau diganti. Jika nama tampilannya sudah dipakai di ruang tujuan, nama itu diberi angka,
-    misalnya `toko_2`; nama database di servernya tetap. Ukurannya dihitung dalam jatah disk ruang tujuan.
-  - **Cadangan database** yang lama tetap di penyimpanan ruang asal, di `databases/<id>/` (ruang utama) atau
-    `spaces/<id ruang asal>/databases/<id>/`, dan tidak tampil di ruang mana pun. Cadangan itu tampil lagi jika app
-    dipindahkan kembali. Cadangan pertama di ruang tujuan dibuat pada malam berikutnya, jika penyimpanannya sudah diatur.
-  - Pemindahan yang terputus tidak menggandakan atau menghilangkan database. Jalankan pemindahan yang sama sekali lagi, juga
-    sebelum memasang versi yang lebih lama.
-  - App yang dilepas dari sebuah database tetapi masih menyimpan kata sandinya di variabel tetap dapat memakainya sesudah
-    pindah. Selama itu database tersebut, juga yang masa simpannya habis, tidak dihapus dari ruang asal, dan menghapus database
-    atau ruang asalnya ditolak. Nama app-nya hanya ada di log sistem: `journalctl -t shiplite`.
-- **Menghapus ruang** membekukannya, membuat backup terakhir, lalu menghapus app beserta datanya, sambungan, dan log
-  pekerjaannya. Berbeda dengan membekukan, penghapusan ditolak selama pekerjaan panel lain berjalan, kecuali perintah app dan
-  pembekuan di ruang lain. Berkas backup di bucket, repositori, GitHub App, record DNS yang tidak dibuat Shiplite, dan akun
-  panel tidak dihapus.
-  - **Backup terakhir** harus memuat semua berkas di `shared/` dan variabel setiap app. Jika backup gagal atau ada yang tidak
-    termasuk, tidak ada yang dihapus dan ruang itu tetap beku. Yang sering tidak termasuk: folder yang tidak disebut di
-    `backup`, salinan `*.sebelum-restore-*` dari pemulihan, dan variabel jika backup `.env` dimatikan. Lengkapi `backup` atau
-    hapus salinan itu, atau pakai `--without-backup`. Yang dibuat ulang sendiri tidak dihitung: `.frankenphp` dari app PHP
-    sebelum 0.6.1, serta cache, sesi, dan log di `storage/` jika versi yang aktif memiliki berkas `artisan` (Laravel).
-    Database SQLite di folder itu tetap dihitung sebagai data. App tanpa versi aktif tidak mendapat pengecualian.
-  - **Variabel** tidak dapat diubah selama penghapusan berjalan, supaya backup terakhir tetap lengkap.
-  - **Record DNS** yang tidak dapat dihapus, atau yang dibiarkan karena zone-nya mengarah ke server lain, disebut per app di
-    log. Hapus sendiri di Cloudflare jika tidak dipakai server lain.
-  - **Jika terputus,** jalankan sekali lagi. Pesannya di panel menyebut apakah penghapusan sudah dimulai.
-  - **Secret `DEPLOY_*`** dapat tertinggal di repositori jika penghapusan dimatikan tepat setelah sebuah app terhapus. Kuncinya
-    sudah tidak berlaku; hapus sendiri di GitHub.
-- **Batas waktu dari panel:** menghapus ruang 3 jam, atau 12 jam jika ruang itu memiliki database; membekukan, mencairkan,
-  dan memindahkan app 30 menit. Dari terminal tidak ada batas waktu.
-- **Domain** yang sama dengan milik ruang lain, induknya, atau anaknya ditolak saat didaftarkan dan saat deploy: tanpa aturan
-  ini, orang lain dapat memasang halaman palsu di subdomain Anda. Sesama subdomain (`toko.example.com` dan
-  `blog.example.com`) tetap boleh. Pengelola dapat mengizinkan domain di atas atau di bawah domain ruang lain, di halaman
-  ruangnya atau dengan `space domain allow`. Domain yang sama persis tidak dapat dipakai dua ruang. Akhiran umum seperti
-  `co.id`, `web.id`, dan `co.uk` tidak dapat menjadi domain app, juga di server yang tidak dibagi. Daftarnya hanya memuat
-  yang lazim.
-- **Satu database hanya dapat tercatat sekali di server ini,** juga database di layanan lain (`db connect`). Jika penolakannya
-  tidak terduga, pengelola server mencari catatan itu di ruang lain (`db list --space <ruang>`) dan mengeluarkannya
-  dari daftar dengan `db remove <nama> --space <ruang>`; database di layanan lain itu sendiri tidak dihapus.
+- **Jatah** bersifat opsional. Cara kerjanya dijelaskan di bagian 3 (Jatah per ruang).
+- **Membekukan** adalah tindakan darurat: semua yang berjalan di ruang tersebut langsung dihentikan, termasuk perintah dan
+  deployment yang sedang berjalan. Yang harus selesai terlebih dahulu hanya pekerjaan lain pada ruang yang sama (membekukan,
+  mencairkan, menghapus) dan pemindahan aplikasi dari atau ke ruang itu. Penghapusan ruang lain tidak ditunggu. Setelah ruang
+  dibekukan, aplikasinya tidak dimulai saat boot, situsnya menjawab dengan kode 503, dan permintaan baru untuk deployment,
+  mulai ulang, perintah, serta pemulihan ditolak. Data dipertahankan, dan pencadangan malam tetap berjalan. Ruang utama tidak
+  dapat dibekukan atau dihapus.
+  - Aplikasi yang sedang diproses oleh pekerjaan lain sudah berhenti, tetapi langkah terakhir pembekuannya menunggu paling
+    lama 10 menit. Jika perintah melaporkan bahwa pembekuan belum selesai, bekukan sekali lagi.
+  - Pencadangan yang sedang berjalan diselesaikan. Pemulihan yang sudah mulai mengganti data juga diselesaikan, tetapi
+    aplikasinya tidak dijalankan.
+  - Deployment yang terhenti dikembalikan ke versi sebelumnya. Log deployment juga memuat penyebab aslinya. Perintah
+    `release` yang terhenti dapat meninggalkan database aplikasi dalam keadaan yang baru berubah sebagian.
+  - Aplikasi yang ruangnya tidak dapat ditentukan (`app.json` rusak) ikut berhenti jika berjalan di ruang itu. Log menyebutkan
+    namanya. Perbaiki, lalu mulai ulang aplikasi tersebut secara manual, karena pencairan tidak menjalankannya.
+- **Mencairkan** menjalankan kembali semua yang sebelumnya berjalan, dengan layanan dan worker dari versi yang aktif.
+  Pencairan ditolak selama pemindahan aplikasi keluar dari ruang tersebut belum selesai. Jalankan pemindahan itu sekali lagi
+  terlebih dahulu.
+- **Memindahkan aplikasi** membawa data, variabel, dan kunci deployment, lalu memulai ulang aplikasi tersebut satu kali.
+  Cadangan lama tetap berada di penyimpanan lama, sedangkan pencadangan berikutnya menggunakan penyimpanan dan kunci ruang
+  tujuan. Jika GitHub App ruang tujuan tidak dapat membuka repositorinya, hubungan dengan repositori itu dilepas. Jika token
+  Cloudflare ruang tujuan tidak dapat melihat zone-nya, domainnya menjadi manual. Izin untuk menggunakan agent
+  (`agent-access`) dicabut. Berikan lagi jika memang diperlukan. Akibat pemindahan ditampilkan sebelum Anda menyetujuinya.
+  - **Database** yang hanya digunakan oleh aplikasi tersebut ikut pindah: isi, kata sandi, batas koneksi, pilihan cadangan,
+    dan database sebelumnya tidak berubah. Pemindahan ditolak jika database itu juga digunakan oleh aplikasi lain (namanya
+    disebutkan), atau sedang dibuat, dihapus, dipulihkan, atau diganti. Jika nama tampilannya sudah digunakan di ruang
+    tujuan, nama tersebut diberi angka, misalnya `toko_2`. Nama database di servernya tidak berubah. Ukurannya dihitung dalam
+    jatah disk ruang tujuan.
+  - **Cadangan database** yang lama tetap berada di penyimpanan ruang asal, di `databases/<id>/` (ruang utama) atau
+    `spaces/<id ruang asal>/databases/<id>/`, dan tidak ditampilkan di ruang mana pun. Cadangan tersebut ditampilkan lagi
+    jika aplikasi dipindahkan kembali. Cadangan pertama di ruang tujuan dibuat pada malam berikutnya, jika penyimpanannya
+    sudah diatur.
+  - Pemindahan yang terputus tidak menggandakan atau menghilangkan database. Jalankan pemindahan yang sama sekali lagi,
+    termasuk sebelum memasang versi yang lebih lama.
+  - Aplikasi yang dilepas dari sebuah database tetapi masih menyimpan kata sandinya di variabel tetap dapat menggunakan
+    database itu setelah pindah. Selama keadaan itu berlangsung, database tersebut tidak dihapus dari ruang asal, meskipun
+    masa simpannya sudah habis, dan permintaan untuk menghapus database atau ruang asalnya ditolak. Nama aplikasinya hanya
+    tercantum di log sistem: `journalctl -t shiplite`.
+- **Menghapus ruang** membekukan ruang tersebut, membuat cadangan terakhir, lalu menghapus aplikasi beserta datanya,
+  sambungan, dan log pekerjaannya. Berbeda dengan pembekuan, penghapusan ditolak selama pekerjaan panel lain berjalan,
+  kecuali perintah aplikasi dan pembekuan di ruang lain. Berkas cadangan di bucket, repositori, GitHub App, catatan DNS yang
+  tidak dibuat oleh Shiplite, dan akun panel tidak dihapus.
+  - **Cadangan terakhir** harus memuat semua berkas di `shared/` dan variabel setiap aplikasi. Jika pencadangan gagal atau
+    ada yang tidak termasuk, tidak ada yang dihapus dan ruang tersebut tetap beku. Yang sering tidak termasuk adalah folder
+    yang tidak disebutkan di `backup`, salinan `*.sebelum-restore-*` dari pemulihan, dan variabel jika pencadangan `.env`
+    dinonaktifkan. Lengkapi `backup` atau hapus salinan tersebut, atau gunakan `--without-backup`.
+
+    Berkas yang dibuat ulang secara otomatis tidak dihitung, yaitu `.frankenphp` dari aplikasi PHP sebelum 0.6.1, serta
+    cache, sesi, dan log di `storage/` jika versi yang aktif memiliki berkas `artisan` (Laravel). Database SQLite di folder
+    itu tetap dihitung sebagai data. Aplikasi tanpa versi aktif tidak mendapat pengecualian.
+  - **Variabel** tidak dapat diubah selama penghapusan berjalan, agar cadangan terakhir tetap lengkap.
+  - **Catatan DNS** yang tidak dapat dihapus, atau yang dibiarkan karena zone-nya mengarah ke server lain, disebutkan per
+    aplikasi di log. Hapus catatan tersebut secara manual di Cloudflare jika tidak digunakan oleh server lain.
+  - **Jika penghapusan terputus,** jalankan sekali lagi. Pesannya di panel menyebutkan apakah penghapusan sudah dimulai.
+  - **Secret `DEPLOY_*`** dapat tertinggal di repositori jika penghapusan dihentikan tepat setelah sebuah aplikasi terhapus.
+    Kuncinya sudah tidak berlaku. Hapus secret tersebut secara manual di GitHub.
+- **Batas waktu dari panel:** 3 jam untuk menghapus ruang, atau 12 jam jika ruang tersebut memiliki database; 30 menit untuk
+  membekukan, mencairkan, dan memindahkan aplikasi. Dari terminal, tidak ada batas waktu.
+- **Domain** yang sama dengan milik ruang lain, induknya, atau subdomainnya ditolak saat didaftarkan dan saat deployment.
+  Tanpa aturan ini, orang lain dapat memasang halaman palsu di subdomain Anda. Dua subdomain yang setingkat
+  (`toko.example.com` dan `blog.example.com`) tetap diperbolehkan. Pengelola dapat mengizinkan domain di atas atau di bawah
+  domain ruang lain melalui halaman ruang tersebut atau dengan `space domain allow`. Domain yang sama persis tidak dapat
+  digunakan oleh dua ruang. Akhiran umum seperti `co.id`, `web.id`, dan `co.uk` tidak dapat menjadi domain aplikasi, termasuk
+  di server yang tidak dibagi. Daftarnya hanya memuat akhiran yang lazim.
+- **Satu database hanya dapat tercatat satu kali di server ini,** termasuk database di layanan lain (`db connect`). Jika
+  penolakannya tidak terduga, pengelola server mencari catatan tersebut di ruang lain (`db list --space <ruang>`) dan
+  mengeluarkannya dari daftar dengan `db remove <nama> --space <ruang>`. Database di layanan lain itu sendiri tidak dihapus.
 - **Mode DNS** disimpan per ruang, paling banyak 500 domain di setiap ruang. Jika beberapa ruang memilih mode untuk domain
-  yang sama, yang berlaku adalah pilihan ruang yang melayaninya.
-- **Galat `caddy validate`** di log app hanya memuat baris tentang situs app itu; selengkapnya di `journalctl -t shiplite`.
+  yang sama, yang berlaku adalah pilihan ruang yang melayani domain tersebut.
+- **Galat `caddy validate`** di log aplikasi hanya memuat baris tentang situs aplikasi itu. Pesan selengkapnya ada di
+  `journalctl -t shiplite`.
 
-**Batasnya:** root melihat semua ruang; app dapat menghubungi port app lain di `127.0.0.1`; jatah disk diukur, bukan dikunci;
-dan semua ruang memakai satu alamat IP. Selengkapnya di [Berbagi server](../docs/sharing.md).
+**Batasan:** root dapat melihat semua ruang; aplikasi dapat menghubungi port aplikasi lain di `127.0.0.1`; jatah disk diukur,
+tetapi tidak dikunci; dan semua ruang menggunakan satu alamat IP. Penjelasan selengkapnya tersedia di
+[Berbagi server](../docs/sharing.md).
 
-`space freeze`, `unfreeze`, `move`, dan `remove` dari terminal juga tampil di daftar proses panel milik pengelola, dan menahan
-pekerjaan lain seperti jika dijalankan dari panel. `freeze` hanya menahan pekerjaan lain pada ruang yang sama dan pemindahan
-app dari atau ke ruang itu.
+`space freeze`, `unfreeze`, `move`, dan `remove` yang dijalankan dari terminal juga ditampilkan di daftar proses panel milik
+pengelola, dan menahan pekerjaan lain seperti jika dijalankan dari panel. `freeze` hanya menahan pekerjaan lain pada ruang
+yang sama dan pemindahan aplikasi dari atau ke ruang tersebut.
 
 ## Pengembangan
 
 ```bash
-npm test     # node --test: manifest, render, deploy/rollback di folder sementara, CLI, backup
-             # (enkripsi, retensi, snapshot SQLite sungguhan, restore, SigV4 dicocokkan dengan botocore),
-             # validasi Caddyfile + situs statis yang benar-benar disajikan image caddy:2 (kalau Docker ada)
+npm test     # node --test: manifest, render, deployment/rollback di folder sementara, CLI, pencadangan
+             # (enkripsi, retensi, snapshot SQLite yang sebenarnya, pemulihan, SigV4 dicocokkan dengan botocore),
+             # validasi Caddyfile dan situs statis yang benar-benar disajikan oleh image caddy:2 (jika Docker tersedia)
 ```
 
-Tanpa dependency npm. Kode server di `lib/` (ESM + JSDoc), perintah di `bin/`, skrip setup di `setup/`.
+Engine tidak memiliki dependensi npm. Kode server berada di `lib/` (ESM + JSDoc), perintah di `bin/`, dan skrip penyiapan di
+`setup/`.

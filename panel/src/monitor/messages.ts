@@ -76,7 +76,7 @@ export function resolvedText(alert: Omit<Alert, "space">): string {
 export const memberText = (member: string, manager: boolean, space: string, by: string | null) =>
   `${ICON.info} ${member} (${manager ? "pengelola server" : "anggota"}) menjadi anggota ruang ${space}. ${by === null ? "Akun ini baru dibuat." : `Ditambahkan oleh ${by}.`}`;
 export const accountResetText = (username: string, by: string) =>
-  `${ICON.info} Akun ${username} diatur ulang oleh ${by}. Pemegang kode penyiapannya dapat masuk sebagai ${username}. Jika ini tidak diminta, hubungi pengelola server.`;
+  `${ICON.info} Akun ${username} diatur ulang oleh ${by}. Pemegang kode setupnya dapat masuk sebagai ${username}. Jika ini tidak diminta, hubungi pengelola server.`;
 
 export type TunnelNews = "first" | "changed" | "recovered";
 const TUNNEL_NEWS: Record<TunnelNews, string> = {

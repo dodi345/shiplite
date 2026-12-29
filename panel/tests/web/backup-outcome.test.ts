@@ -220,7 +220,7 @@ describe("databaseChangeFailure", () => {
       "kata sandi lama belum dapat dipasang lagi (",
       " tidak dapat ditulis (",
       "Semua aplikasi tetap memakai nilai lama.",
-      " Nilai lama dikembalikan, tapi ",
+      " Nilai lama dikembalikan, tetapi ",
       " tetap tidak sehat: ",
       " sehat lagi.",
       " Aplikasi lain yang belum sehat setelah kembali: ",
@@ -235,19 +235,19 @@ it("teks yang dikenali memang ditulis engine", () => {
     .map((file) => source(`engine/lib/${file}`))
     .join("\n");
   for (const text of [
-    "tidak bisa dibuka: ",
+    "tidak dapat dibuka: ",
     "cadangan bermasalah:",
     "daftar isi backup rusak",
-    "isi backup milik app",
+    "isi backup milik aplikasi",
     "arsip berisi ",
     "arsip tidak dapat dibaca: ",
     "file backup terlalu pendek",
     "bukan file backup",
     "restore gagal: ",
-    "Data sudah dipulihkan, tapi",
+    "Data sudah dipulihkan, tetapi",
     "data tidak diubah",
     "data lama dikembalikan",
-    "sebagian data lama TIDAK bisa dikembalikan",
+    "sebagian data lama TIDAK dapat dikembalikan",
     "gagal dinyalakan lagi",
     "melewati batas waktu",
     "dihentikan sebelum selesai",
@@ -255,6 +255,30 @@ it("teks yang dikenali memang ditulis engine", () => {
     `const MAX_ERROR = ${MAX_ERROR};`,
   ])
     expect(engine, text).toContain(text);
+});
+
+it("reads the wording of older engines and that of this one the same", () => {
+  const now = (text: string) =>
+    text
+      .replace(/\bbisa\b/g, "dapat")
+      .replace(/\btapi\b/g, "tetapi")
+      .replace(/\bapp\b/g, "aplikasi");
+  for (const text of [
+    "tidak bisa dibuka: kunci privat salah, atau file rusak/diubah",
+    'isi backup milik app "kasir", bukan "toko-api"',
+  ])
+    expect(verifyFailure(now(text)), text).toBe(verifyFailure(text));
+  for (const text of [
+    "Health check gagal: 500\nData sudah dipulihkan, tapi toko-api belum sehat (sudo shiplite status toko-api).",
+    "restore gagal: EIO\nSebagian data lama TIDAK bisa dikembalikan",
+  ]) {
+    expect(restoreFailure(now(text)), text).toEqual(restoreFailure(text));
+    expect(restoreFailure(text).data, text).not.toBe("unknown");
+  }
+  const sick =
+    "kasir: tidak menyala. Nilai lama dikembalikan, tapi kasir tetap tidak sehat: EACCES.";
+  expect(appsDown(now(sick))).toEqual(["kasir"]);
+  expect(appsDown(sick)).toEqual(["kasir"]);
 });
 
 describe("endpointHost", () => {

@@ -787,7 +787,7 @@ describe("one broken part never stops the others", () => {
     for (const [reply, expected] of /** @type {[() => Response, RegExp][]} */ ([
       [() => answer(401, { message: "Bad credentials" }), /sudah dihapus di GitHub/],
       [() => answer(429, { message: "x" }), /batas permintaan/],
-      [() => { throw new TypeError("fetch failed"); }, /tidak bisa dihubungi/],
+      [() => { throw new TypeError("fetch failed"); }, /tidak dapat dihubungi/],
     ])) {
       fs.rmSync(file(), { force: true });
       github.hook = (request) => (request.path === "/app/installations" && isOther(request) ? reply() : undefined);

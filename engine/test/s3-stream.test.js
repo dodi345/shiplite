@@ -268,7 +268,7 @@ describe("uploadStream", () => {
       };
       const done = client().uploadStream("apps/x.spb", pieces(Buffer.alloc(9 * MB)));
       if (isThere) assert.deepEqual(await done, { bytes: 9 * MB });
-      else await assert.rejects(done, /^Error: Penyimpanan tidak bisa dihubungi/, String(size));
+      else await assert.rejects(done, /^Error: Penyimpanan tidak dapat dihubungi/, String(size));
       objects.clear();
     }
     // Not after a first answer that says so: then something else removed the upload.
@@ -341,8 +341,8 @@ describe("downloadTo", () => {
     const file = path.join(env.root, "x.spb");
     /** @type {[Hook, RegExp][]} */
     const cases = [
-      [(req, res) => void (res.writeHead(200, { "content-length": 10 * MB }), res.write(Buffer.alloc(3 * MB), () => req.socket.destroy())), /^Penyimpanan tidak bisa dihubungi/],
-      [(_, res) => void (res.writeHead(200, { "content-length": 10 * MB }), res.write(Buffer.alloc(MB))), /^Penyimpanan tidak bisa dihubungi: tidak ada jawaban/],
+      [(req, res) => void (res.writeHead(200, { "content-length": 10 * MB }), res.write(Buffer.alloc(3 * MB), () => req.socket.destroy())), /^Penyimpanan tidak dapat dihubungi/],
+      [(_, res) => void (res.writeHead(200, { "content-length": 10 * MB }), res.write(Buffer.alloc(MB))), /^Penyimpanan tidak dapat dihubungi: tidak ada jawaban/],
       [(_, res) => void res.writeHead(403).end(`<Error><Code>AccessDenied</Code><Message>${SECRET}</Message></Error>`), /^Penyimpanan menolak GET \(403 AccessDenied\): <rahasia>$/],
       [(_, res) => void res.writeHead(206).end("half"), /206/],
     ];
@@ -558,7 +558,7 @@ describe("the way to the storage", () => {
     const cert = await secure();
     const refused = await run({});
     assert.equal(refused.code, 1);
-    assert.match(refused.text, /S3Error: Penyimpanan tidak bisa dihubungi: self-signed certificate/);
+    assert.match(refused.text, /S3Error: Penyimpanan tidak dapat dihubungi: self-signed certificate/);
     assert.equal(seen.length, 0);
     assert.deepEqual(await run({ NODE_EXTRA_CA_CERTS: cert }), { code: 0, text: "", bytes: 9 * MB });
   });
@@ -613,7 +613,7 @@ describe("the way to the storage", () => {
     try {
       const { port: at } = /** @type {import("node:net").AddressInfo} */ (silent.address());
       const s3 = createS3({ endpoint: `https://127.0.0.1:${at}`, bucket: "b", accessKeyId: "a", secretAccessKey: SECRET }, { sleep: async (ms) => void pauses.push(ms), connectMs: 200 });
-      const isLate = (/** @type {any} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak bisa dihubungi: tidak tersambung dalam 0,2 detik";
+      const isLate = (/** @type {any} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak dapat dihubungi: tidak tersambung dalam 0,2 detik";
       await assert.rejects(s3.uploadStream("apps/x", pieces(Buffer.alloc(10))), isLate);
       assert.equal(sockets.length, 5);
       await assert.rejects(s3.downloadTo("apps/x", path.join(env.root, "x")), isLate);
@@ -644,7 +644,7 @@ describe("the way to the storage", () => {
       let text = "";
       child.stdout.on("data", (data) => (text += data));
       await new Promise((resolve) => child.once("close", resolve));
-      const late = ["Error", "Penyimpanan tidak bisa dihubungi: tidak tersambung dalam 0,3 detik", true];
+      const late = ["Error", "Penyimpanan tidak dapat dihubungi: tidak tersambung dalam 0,3 detik", true];
       assert.deepEqual(JSON.parse(text || "null"), [late, late]);
       assert.equal(sockets.length, 6, "five attempts and one");
     } finally {

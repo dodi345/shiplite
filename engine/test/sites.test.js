@@ -198,7 +198,7 @@ describe("syncSites", () => {
     await put(web());
     await put(api());
     const before = sites();
-    await assert.rejects(put(nodeManifest("shop-two", { domains: [SHOP], port: 4304 })), /domain shop\.example\.com sudah dipakai app "shop-(?:two|web)"/);
+    await assert.rejects(put(nodeManifest("shop-two", { domains: [SHOP], port: 4304 })), /domain shop\.example\.com sudah dipakai aplikasi "shop-(?:two|web)"/);
     assert.deepEqual(sites(), before);
   });
 
@@ -207,7 +207,7 @@ describe("syncSites", () => {
     await put(api());
     const before = sites();
     fs.writeFileSync(path.join(appPaths(env.paths, "shop-api").current, "deploy.json"), "{");
-    await assert.rejects(put(web({ port: 4309 })), /deploy\.json app "shop-api".*tidak terbaca/);
+    await assert.rejects(put(web({ port: 4309 })), /deploy\.json aplikasi "shop-api".*tidak terbaca/);
     assert.deepEqual(sites(), before);
     await syncSites({ paths: env.paths, sys: fakeSystem().sys }, "shop-web", "removed");
     assert.deepEqual(sites(), {});

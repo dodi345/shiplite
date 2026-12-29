@@ -141,7 +141,7 @@ describe("workflow deploy.yml: langkah Baca deploy.json", () => {
   it("pesan versi tidak valid memakai contoh alatnya", () => {
     for (const [field, example] of [["rust", "1.90"], ["bun", "1.5"]]) {
       const r = runStep({ ...template(`deploy.${field}.json`), [/** @type {string} */ (field)]: "latest" });
-      assert.ok(r.stderr.includes(`deploy.json ${field}: mis. "${example}"`), r.stderr);
+      assert.ok(r.stderr.includes(`deploy.json ${field}: misalnya "${example}"`), r.stderr);
     }
   });
 
@@ -478,13 +478,13 @@ describe("workflow deploy.yml: one of several apps", () => {
     for (const app of ["../x", "x/../../y", "Toko", "a", "toko web", "$(id)", "x\nnode=1"]) {
       const r = runWorkflow({ "deploy.json": web, "x.json": web }, { app, only: "manifest" });
       assert.ok(!r.ok, JSON.stringify(app));
-      assert.match(r.log, /Error: app di workflow: huruf kecil/, JSON.stringify(app));
+      assert.match(r.log, /Error: aplikasi di workflow: huruf kecil/, JSON.stringify(app));
     }
   });
 
   it("refuses the file of another app and says when there is none, in words that the panel explains", () => {
     const other = runWorkflow({ ".shiplite/toko-web.json": { ...web, name: "toko-api" } }, { app: "toko-web", only: "manifest" });
-    assert.match(other.log, /^Error: deploy\.json name: "toko-api", padahal workflow ini untuk app "toko-web" \(berkas \.shiplite\/toko-web\.json\)$/m);
+    assert.match(other.log, /^Error: deploy\.json name: "toko-api", padahal workflow ini untuk aplikasi "toko-web" \(berkas \.shiplite\/toko-web\.json\)$/m);
     const none = runWorkflow({ "deploy.json": web }, { app: "toko-web", only: "manifest" });
     assert.match(none.log, /^Error: deploy\.json tidak ditemukan \(berkas \.shiplite\/toko-web\.json\)$/m);
     // failure-rules.js recognizes a file that is no JSON by this text, which GitHub prints at most 60 lines above the error.

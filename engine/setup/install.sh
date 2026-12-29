@@ -117,7 +117,7 @@ step_cloudflared() {
   local -a added=("$keyring.new")
   if found="$(command -v cloudflared)"; then
     if [[ ! -x "$APT_ROOT/usr/bin/cloudflared" ]]; then
-      echo "! cloudflared ada di $found, bukan /usr/bin/cloudflared; pintu tunnel panel belum bisa dipakai."
+      echo "! cloudflared ada di $found, bukan /usr/bin/cloudflared; akses panel melalui tunnel belum tersedia."
       return 0
     fi
     cloudflared --version || true
@@ -130,7 +130,7 @@ step_cloudflared() {
     cloudflared --version || true
   else
     rm -f -- "${added[@]}"
-    echo "! cloudflared gagal dipasang; pintu tunnel panel belum bisa dipakai. Ulangi nanti dengan installer yang sama."
+    echo "! cloudflared gagal dipasang; akses panel melalui tunnel belum tersedia. Ulangi nanti dengan installer yang sama."
   fi
 }
 
@@ -154,7 +154,7 @@ copy_package_files() {
     mkdir -p "$dest/panel"
     for part in "${panel[@]}"; do cp -R "$PKG_ROOT/panel/$part" "$dest/panel/"; done
   else
-    echo "! bundle panel tidak lengkap ($missing tidak ada; bukan paket rilis): panel tidak bisa dipasang dari sini"
+    echo "! bundle panel tidak lengkap ($missing tidak ada; bukan paket rilis): panel tidak dapat dipasang dari sini"
   fi
   if [[ -d "$PKG_ROOT/release" ]]; then cp -R "$PKG_ROOT/release" "$dest/release"; fi
 }
@@ -304,7 +304,7 @@ new_caddyfile() {
     own="$(grep -lE '^[[:space:]]*log([[:space:]]+default)?[[:space:]]*(\{|$)' "$etc"/global.d/*.caddy | paste -sd ' ')" || own=""
     echo "Shiplite sudah mengatur log bawaan Caddy. Di ${own:-$etc/global.d}, beri opsi log itu nama lain: log <nama> { ... }. Lalu ulangi."
   fi
-  echo "config Caddy tidak valid; Caddy yang sedang jalan dan $etc/Caddyfile tidak diubah"
+  echo "config Caddy tidak valid; Caddy yang sedang berjalan dan $etc/Caddyfile tidak diubah"
   return 1
 }
 
@@ -348,7 +348,7 @@ step_panel() {
   out="$("$SHIPLITE_CMD" panel-deploy 2>&1)" || rc=$?
   printf '%s\n' "$out"
   if [[ "$rc" != "0" ]]; then
-    echo "! Panel gagal dipasang ulang (kode $rc; panel yang lama tetap jalan kalau sudah aktif). Perbaiki, lalu: sudo shiplite panel-deploy"
+    echo "! Panel gagal dipasang ulang (kode $rc; panel yang lama tetap berjalan jika sudah aktif). Perbaiki, lalu: sudo shiplite panel-deploy"
     printf '! %s\n' "$(printf '%s\n' "$out" | tail -n 1)"
   fi
 }
@@ -360,14 +360,14 @@ STEP_LABELS=(
   "Node.js $NODE_MAJOR (untuk perintah shiplite)"
   "cloudflared (tunnel panel)"
   "Perintah shiplite dan shiplite-deploy"
-  "User deploy"
+  "Pengguna deploy"
   "sudoers untuk deploy"
   "Template systemd app@, app-worker@"
   "Agent untuk panel"
-  "Timer backup"
+  "Jadwal pencadangan"
   "Pembaruan keamanan otomatis"
   "Config Caddy"
-  "Panel (kalau sudah pernah dipasang)"
+  "Panel (jika sudah pernah dipasang)"
 )
 STEP_FUNCS=(
   step_dbus
@@ -389,15 +389,15 @@ STEP_FUNCS=(
 # Langkah terakhir: runtime app. Output-nya tampil di layar apa adanya (juga ke log), termasuk peringatan "! ...".
 run_ensure() {
   local rc=0
-  printf '\n### Runtime app: shiplite %s\n' "${ENSURE_ARGS[*]}" >> "$UI_LOG"
+  printf '\n### Runtime aplikasi: shiplite %s\n' "${ENSURE_ARGS[*]}" >> "$UI_LOG"
   if [[ "$UI_FANCY" == "1" ]]; then
-    printf '  %s›%s Runtime app\n' "$UI_CYAN" "$UI_RESET"
+    printf '  %s›%s Runtime aplikasi\n' "$UI_CYAN" "$UI_RESET"
   else
-    printf '==> Runtime app\n'
+    printf '==> Runtime aplikasi\n'
   fi
   "$SL_BIN/shiplite" "${ENSURE_ARGS[@]}" < /dev/null 2>&1 | tee -a "$UI_LOG" | sed -u 's/^/    /' || rc=$?
   if [[ "$rc" != "0" ]]; then
-    printf '  %s✗%s Runtime app belum lengkap (kode %s)\nLog lengkap: %s\n' "$UI_RED" "$UI_RESET" "$rc" "$UI_LOG"
+    printf '  %s✗%s Runtime aplikasi belum lengkap (kode %s)\nLog lengkap: %s\n' "$UI_RED" "$UI_RESET" "$rc" "$UI_LOG"
     exit "$rc"
   fi
 }
@@ -437,10 +437,10 @@ main() {
   if [[ "$DRY_RUN" != "1" && $EUID -ne 0 ]]; then die "jalankan sebagai root (sudo)"; fi
 
   # Platform memegang port 80/443 (Caddy): berhenti sebelum mengubah apa pun kalau program lain memakainya.
-  listening="$(ss -H -ltnp)" || die "ss -H -ltnp gagal; port 80/443 tidak bisa dicek"
+  listening="$(ss -H -ltnp)" || die "ss -H -ltnp gagal; port 80/443 tidak dapat diperiksa"
   conflicts="$(sp_port_conflicts <<< "$listening")"
   if [[ -n "$conflicts" ]]; then
-    die "port 80/443 dipakai ${conflicts//$'\n'/, }; Shiplite butuh server khusus (lihat README)"
+    die "port 80/443 dipakai ${conflicts//$'\n'/, }; Shiplite memerlukan server khusus (lihat README)"
   fi
 
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -460,7 +460,7 @@ main() {
   done
   run_ensure
 
-  printf '\n%s✓ Shiplite terpasang (%s).%s Cek: sudo shiplite list\n' \
+  printf '\n%s✓ Shiplite terpasang (%s).%s Periksa: sudo shiplite list\n' \
     "$UI_GREEN" "$(ui_duration $(($(date +%s) - start)))" "$UI_RESET"
 }
 

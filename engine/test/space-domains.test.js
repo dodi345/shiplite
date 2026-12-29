@@ -418,9 +418,9 @@ describe("names of other spaces", () => {
       return /port 4400/.test(e.message);
     });
     // Within the space, and in the terminal, the app is named.
-    assert.deepEqual(await check({ port: 4500 }), ['port 4500 sudah dipakai app "kasir"']);
-    assert.deepEqual(await check({ port: 4501, domains: ["kasir.example.org"] }), ['domain kasir.example.org sudah dipakai app "kasir"']);
-    await assert.rejects(registerApp(context(), "ketiga", { port: 4500 }), /port 4500 sudah dipakai app "kasir"/);
+    assert.deepEqual(await check({ port: 4500 }), ['port 4500 sudah dipakai aplikasi "kasir"']);
+    assert.deepEqual(await check({ port: 4501, domains: ["kasir.example.org"] }), ['domain kasir.example.org sudah dipakai aplikasi "kasir"']);
+    await assert.rejects(registerApp(context(), "ketiga", { port: 4500 }), /port 4500 sudah dipakai aplikasi "kasir"/);
   });
 });
 

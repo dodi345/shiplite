@@ -233,8 +233,8 @@ export function withWritable(r, found, built) {
     ...(copied.length > 0
       ? [
         standalone
-          ? `Folder ${listed(copied)} tidak dapat ditulis di server, karena Next.js berjalan dari .next/standalone. Daftarkan folder data sebagai folder bersama, arahkan aplikasi ke ${up}data, lalu sajikan berkasnya lewat aplikasi.`
-          : `Folder ${listed(copied)} hanya disalin saat build, sehingga berkas baru di sana tidak disajikan. Daftarkan folder data sebagai folder bersama, simpan berkasnya di sana, lalu sajikan lewat aplikasi.`,
+          ? `Folder ${listed(copied)} tidak dapat ditulis di server, karena Next.js berjalan dari .next/standalone. Daftarkan folder data sebagai folder bersama, arahkan aplikasi ke ${up}data, lalu sajikan berkasnya melalui aplikasi.`
+          : `Folder ${listed(copied)} hanya disalin saat build, sehingga berkas baru di sana tidak disajikan. Daftarkan folder data sebagai folder bersama, simpan berkasnya di sana, lalu sajikan melalui aplikasi.`,
       ]
       : []),
     ...(databases.length > 0 ? [`Basis data ${listed(databases)} dari repositori tidak dapat ditulis di server. Simpan basis data di folder bersama, misalnya data${standalone ? ` (dari aplikasi: ${up}data)` : ""}, lalu sesuaikan lokasinya di pengaturan aplikasi.`] : []),

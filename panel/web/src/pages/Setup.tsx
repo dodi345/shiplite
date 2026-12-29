@@ -91,10 +91,10 @@ export function SetupPage({ onDone }: { onDone: () => Promise<void> }) {
           <img src="/icon.svg" alt="" />
           <h1>Siapkan panel</h1>
           <p className="dim">
-            Masukkan kode penyiapan yang ditampilkan di terminal server pada akhir pemasangan. Untuk
+            Masukkan kode setup yang ditampilkan di terminal server pada akhir pemasangan. Untuk
             membuat kode baru, jalankan <code>sudo shiplite panel-setup-code</code>.
           </p>
-          <Field label="Kode penyiapan">
+          <Field label="Kode setup">
             <input
               name="code"
               className="mono"

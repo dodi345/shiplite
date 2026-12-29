@@ -71,7 +71,7 @@ export function checkRoute(paths, app, to, manager = false) {
 /** checkRoute for work that was asked for earlier. @param {PlatformPaths} paths @param {string} app @param {string} to @param {Asked} asked */
 function checkAsked(paths, app, to, asked) {
   const route = checkRoute(paths, app, to, asked.manager);
-  if (asked.from !== undefined && asked.from !== route.from) throw new MoveError(`app "${app}" belum terdaftar`);
+  if (asked.from !== undefined && asked.from !== route.from) throw new MoveError(`aplikasi "${app}" belum terdaftar`);
   return route;
 }
 

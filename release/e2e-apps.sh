@@ -229,7 +229,7 @@ else
   setup_output="$(sudo shiplite panel-user add "$ADMIN_USER")" || fail "shiplite panel-user add gagal"
 fi
 setup="$(setup_code <<< "$setup_output")"
-if [[ -z "$setup" ]]; then fail "perintah panel tidak mencetak kode penyiapan"; fi
+if [[ -z "$setup" ]]; then fail "perintah panel tidak mencetak kode setup"; fi
 create_account "$setup" "$ADMIN_USER" "$password"
 ok "pengguna $ADMIN_USER masuk dengan 2FA"
 
@@ -349,7 +349,7 @@ equals "list di agent.sock" "$JOB_LOG" "diterima 3"
 ask agent.sock '{"op":"job-list"}'
 equals "operasi admin di agent.sock" "$JOB_LOG" "dijawab operasi tidak dikenal"
 ask agent.sock '{"op":"env-set","name":"panel","key":"NODE_OPTIONS","value":"--inspect"}'
-if [[ "$JOB_LOG" != "dijawab "*"tidak dapat diubah lewat socket ini" ]]; then fail "env panel di agent.sock: \"$JOB_LOG\""; fi
+if [[ "$JOB_LOG" != "dijawab "*"tidak dapat diubah melalui socket ini" ]]; then fail "env panel di agent.sock: \"$JOB_LOG\""; fi
 ask admin.sock '{"op":"list"}'
 equals "admin.sock dengan agent-access" "$JOB_LOG" "ditolak EACCES"
 equals "anggota grup platform-admin" "$(getent group platform-admin | cut -d: -f4)" "app-panel"

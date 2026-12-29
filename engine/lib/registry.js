@@ -149,7 +149,7 @@ export function makeSharedParents(sys, app, shared) {
   }
 }
 
-const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang bisa membaca.
+const ENV_TEMPLATE = `# .env aplikasi ini. Dibaca systemd saat start (EnvironmentFile); hanya root yang dapat membaca.
 # Format: NAMA=nilai, satu per baris, tanpa spasi di sekitar "=". Baris diawali # diabaikan.
 # Setelah diubah: sudo shiplite restart <nama>
 `;
@@ -167,7 +167,7 @@ const ENV_TEMPLATE = `# .env app ini. Dibaca systemd saat start (EnvironmentFile
  */
 export function createAppAccount(ctx, name, opts = {}) {
   const { paths, sys } = ctx;
-  if (!NAME_RE.test(name)) throw new Error(`nama app tidak valid: ${name}`);
+  if (!NAME_RE.test(name)) throw new Error(`nama aplikasi tidak valid: ${name}`);
   const app = appPaths(paths, name);
   if (fs.existsSync(app.registration)) return false;
   if (sys.run("id", ["-u", app.user]).status !== 0) {
@@ -444,7 +444,7 @@ export function originProblem(patch) {
  * @param {Record<string, unknown>} patch
  */
 function updateRegistration(paths, name, patch) {
-  if (!isRegistered(paths, name)) throw new Error(`app "${name}" belum terdaftar`);
+  if (!isRegistered(paths, name)) throw new Error(`aplikasi "${name}" belum terdaftar`);
   const file = appPaths(paths, name).registration;
   const stored = { ...JSON.parse(fs.readFileSync(file, "utf8")), ...patch };
   const tmp = `${file}.tmp-${process.pid}`;
@@ -461,7 +461,7 @@ function updateRegistration(paths, name, patch) {
  */
 export function writeAppOrigin(paths, name, patch) {
   const problem = originProblem(patch);
-  if (problem !== null) throw new Error(`app "${name}": ${problem}`);
+  if (problem !== null) throw new Error(`aplikasi "${name}": ${problem}`);
   const given = ORIGIN_KEYS.filter((key) => patch[key] !== undefined);
   updateRegistration(paths, name, Object.fromEntries(given.map((key) => [key, patch[key] === null ? null : ORIGIN_FIELDS[key](patch[key])])));
 }

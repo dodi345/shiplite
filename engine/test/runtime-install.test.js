@@ -295,7 +295,7 @@ describe("app runtime update", () => {
     nodeRelease(f.routes, "24.13.0");
     const link = path.join(runtimeDir("node"), "24");
     const ill = nodeAwareSystem({ health: () => (fs.readlinkSync(link) === "24.13.0" ? 500 : 200) });
-    await assert.rejects(updateRuntime(ctx(ill, f), NODE24), /gagal di app lajur; dikembalikan ke 24\.12\.0/);
+    await assert.rejects(updateRuntime(ctx(ill, f), NODE24), /gagal di aplikasi lajur; dikembalikan ke 24\.12\.0/);
     assert.ok(!ill.calls.some((call) => call.includes("app@beku")));
     assert.equal(fs.readlinkSync(link), "24.12.0");
   });
@@ -334,7 +334,7 @@ describe("app runtime update", () => {
       fs.writeFileSync(env.paths.spaces, "{rusak");
       return 500;
     };
-    await assert.rejects(updateRuntime(ctx(nodeAwareSystem({ health }), f), NODE24), /gagal di app lajur; dikembalikan ke 24\.11\.1/);
+    await assert.rejects(updateRuntime(ctx(nodeAwareSystem({ health }), f), NODE24), /gagal di aplikasi lajur; dikembalikan ke 24\.11\.1/);
     assert.equal(fs.readlinkSync(path.join(runtimeDir("node"), "24")), "24.11.1");
   });
 
@@ -366,7 +366,7 @@ describe("app runtime update", () => {
     nodeRelease(f.routes, "24.12.0");
     await assert.rejects(
       updateRuntime(c, NODE24),
-      (e) => e instanceof RuntimeError && e.message === "Node 24.12.0 gagal di app panel; dikembalikan ke 24.11.1",
+      (e) => e instanceof RuntimeError && e.message === "Node 24.12.0 gagal di aplikasi panel; dikembalikan ke 24.11.1",
     );
     assert.equal(fs.readlinkSync(link), "24.11.1");
     const count = (/** @type {string} */ unit) => fake.calls.filter((call) => call === `systemctl restart ${unit}`).length;
@@ -396,7 +396,7 @@ describe("app runtime update", () => {
 
     nodeRelease(f.routes, "24.12.0");
     const free = holdLock(appPaths(env.paths, "panel").lock, "deploy");
-    await assert.rejects(updateRuntime(c, NODE24), /^LockBusyError: app "panel" sedang di-deploy; coba lagi nanti$/);
+    await assert.rejects(updateRuntime(c, NODE24), /^LockBusyError: aplikasi "panel" sedang di-deploy; coba lagi nanti$/);
     assert.equal(fs.readlinkSync(link), "24.11.1");
     assert.deepEqual(held, []);
     assert.deepEqual(locks(), ["panel"], "kunci lajur dilepas lagi");
@@ -424,7 +424,7 @@ describe("app runtime update", () => {
     };
     await assert.rejects(
       updateRuntime(c, NODE24),
-      (e) => e instanceof RuntimeError && e.message === "daftar app yang memakai Node 24 berubah selama menunggu; tidak ada yang diubah, coba lagi",
+      (e) => e instanceof RuntimeError && e.message === "daftar aplikasi yang memakai Node 24 berubah selama menunggu; tidak ada yang diubah, coba lagi",
     );
     assert.equal(fs.readlinkSync(path.join(runtimeDir("node"), "24")), "24.11.1");
     assert.ok(!fake.calls.some((call) => call.startsWith("systemctl")), fake.calls.join("\n"));
@@ -550,7 +550,7 @@ describe("app runtime update", () => {
         (e) =>
           e instanceof RuntimeError &&
           e.message ===
-            "PHP 8.4.29 sudah terpasang, tetapi ada app yang gagal dimulai ulang: blog. Paket PHP tidak dapat dikembalikan ke 8.4.28. " +
+            "PHP 8.4.29 sudah terpasang, tetapi ada aplikasi yang gagal dimulai ulang: blog. Paket PHP tidak dapat dikembalikan ke 8.4.28. " +
               "Sesudah penyebabnya diperbaiki, jalankan: sudo shiplite restart blog",
       );
       assert.deepEqual(restarts(), ["app@blog.service", "app@toko.service"]);
@@ -571,7 +571,7 @@ describe("app runtime update", () => {
         (e) =>
           e instanceof RuntimeError &&
           e.message ===
-            "PHP 8.4.28 sudah terpasang, tetapi ada app yang gagal dimulai ulang: blog, toko. " +
+            "PHP 8.4.28 sudah terpasang, tetapi ada aplikasi yang gagal dimulai ulang: blog, toko. " +
               "Sesudah penyebabnya diperbaiki, jalankan: sudo shiplite restart blog && sudo shiplite restart toko",
       );
     });
@@ -579,7 +579,7 @@ describe("app runtime update", () => {
     it("a busy app or a failing apt-get: nothing is restarted", async () => {
       const { apt, held, restarts, c } = scene();
       const free = holdLock(appPaths(env.paths, "toko").lock, "deploy");
-      await assert.rejects(updateRuntime(c, PHP84), /^LockBusyError: app "toko" sedang di-deploy/);
+      await assert.rejects(updateRuntime(c, PHP84), /^LockBusyError: aplikasi "toko" sedang di-deploy/);
       free();
       assert.deepEqual(held.map(([sub]) => sub), ["update"]);
       apt.fail = (sub, args) => (sub === "install" && !args.includes("-s") ? { status: 100, stdout: "", stderr: "E: Broken\n" } : undefined);
@@ -627,7 +627,7 @@ describe("app runtime update", () => {
   });
 
   it("update python ditolak (lewat apt)", async () => {
-    await assert.rejects(updateRuntime(ctx(fakeSystem(), fakeFetch()), PY312), /^RuntimeError: Python diperbarui lewat apt \(sudo apt upgrade\)$/);
+    await assert.rejects(updateRuntime(ctx(fakeSystem(), fakeFetch()), PY312), /^RuntimeError: Python diperbarui melalui apt \(sudo apt upgrade\)$/);
   });
 });
 
@@ -693,7 +693,7 @@ describe("app runtime remove", () => {
     const fake = fakeSystem();
     assert.throws(
       () => removeRuntime(ctx(fake, fakeFetch()), PY312),
-      (e) => e instanceof RuntimeError && e.message === "Python 3.12 bawaan Ubuntu tidak bisa dihapus",
+      (e) => e instanceof RuntimeError && e.message === "Python 3.12 bawaan Ubuntu tidak dapat dihapus",
     );
     assert.ok(!fake.calls.some((call) => call.startsWith("apt-get")));
   });
@@ -702,7 +702,7 @@ describe("app runtime remove", () => {
 describe("app runtime ensure (install.sh)", () => {
   /** @param {string} labels */
   const notComplete = (labels) =>
-    `Runtime ini belum terpasang: ${labels}. Shiplite sendiri sudah terpasang, dan app yang sedang berjalan tetap berjalan. ` +
+    `Runtime ini belum terpasang: ${labels}. Shiplite sendiri sudah terpasang, dan aplikasi yang sedang berjalan tetap berjalan. ` +
     "Untuk melanjutkan, jalankan: sudo shiplite runtime ensure";
 
   it("ensure tanpa setup.json dan tanpa daftar: node:24 dan python:3.12 (server lama)", async () => {
@@ -745,7 +745,7 @@ describe("app runtime ensure (install.sh)", () => {
     assert.deepEqual(await ensureRuntimes(ctx(fake, f), null), []);
     assert.deepEqual(f.calls, []);
     assert.ok(
-      fake.logs.includes("! PHP 8.2 tercatat tapi tidak terpasang dan tidak didukung lagi; dilewati. Hapus: sudo shiplite runtime remove php 8.2"),
+      fake.logs.includes("! PHP 8.2 tercatat tetapi tidak terpasang dan tidak didukung lagi; dilewati. Hapus: sudo shiplite runtime remove php 8.2"),
       fake.logs.join("\n"),
     );
     // Tetap tercatat (pilihan pemilik); `list` menampilkannya sebagai belum terpasang.
@@ -800,7 +800,7 @@ describe("app runtime ensure (install.sh)", () => {
     const results = () => fake.logs.splice(0).filter((line) => /^[✓✗]/.test(line));
     assert.deepEqual(results(), [
       "✓ Node 22 terpasang",
-      `✗ ${shasumsUrl("24")} tidak bisa diunduh (HTTP 404)`,
+      `✗ ${shasumsUrl("24")} tidak dapat diunduh (HTTP 404)`,
       "✗ PHP 8.4 gagal dipasang: E: Broken",
       "✓ PHP 8.6 terpasang",
     ]);

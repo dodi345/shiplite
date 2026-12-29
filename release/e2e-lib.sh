@@ -249,7 +249,7 @@ find_old_php() {
   output="$(sudo shiplite check)" || code=$?
   if [[ "$code" != 0 && "$code" != 1 ]]; then fail "shiplite check ended with code $code: $output"; fi
   if [[ "$output" != *"✓ Layanan caddy aktif"* ]]; then fail "shiplite check did not check the server: $output"; fi
-  if [[ "$output" == *"PHP aplikasi: tidak bisa dicek"* ]]; then fail "shiplite check could not look at PHP: $output"; fi
+  if [[ "$output" == *"PHP aplikasi: tidak dapat diperiksa"* ]]; then fail "shiplite check could not look at PHP: $output"; fi
   # shellcheck disable=SC2034 # read by the scripts that call this
   OLD_PHP="$(sed -nE 's/.* App ([^ ]+) masih memakai PHP lama.*/\1/p' <<< "$output" | paste -sd' ')"
 }

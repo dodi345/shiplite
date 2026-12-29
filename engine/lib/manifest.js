@@ -290,12 +290,12 @@ function startProblems(type, start, field) {
   if (type === "binary") {
     const first = typeof arr[0] === "string" ? arr[0].replace(/^\.\//, "") : "";
     if (first === "." || !REL_PATH_RE.test(first)) {
-      return [`${field}[0]: path program di paket, mis. "./api" (relatif, tanpa "..")`];
+      return [`${field}[0]: path program di paket, misalnya "./api" (relatif, tanpa "..")`];
     }
   } else if (arr[0] !== type) {
     return [startHint(type, field)];
   } else if (type === "python" && arr[1] === "-m" && arr.length < 3) {
-    return [`${field}: nama modul setelah "-m", mis. ["python", "-m", "gunicorn", ...]`];
+    return [`${field}: nama modul setelah "-m", misalnya ["python", "-m", "gunicorn", ...]`];
   }
   /** @type {string[]} */
   const problems = [];
@@ -402,7 +402,7 @@ export function parseManifest(value) {
     if (www.length === 0) problems.push("redirect_www: tidak ada domain www.* di domains");
     for (const d of www) {
       if (!domains.includes(d.slice(4))) {
-        problems.push(`redirect_www: ${d} butuh ${d.slice(4)} juga di domains`);
+        problems.push(`redirect_www: ${d} memerlukan ${d.slice(4)} juga di domains`);
       }
     }
     if (domains.length > 0 && domains.every((d) => d.startsWith("www."))) {
@@ -417,35 +417,35 @@ export function parseManifest(value) {
 
   const directory = typeof raw.directory === "string" ? raw.directory.replace(/(?<=[^/.])\/$/, "") : (raw.directory ?? null);
   if (directory !== null && (typeof directory !== "string" || directory.length > 200 || !DIRECTORY_RE.test(directory))) {
-    problems.push('directory: folder aplikasi di repositori, mis. "apps/web"');
+    problems.push('directory: folder aplikasi di repositori, misalnya "apps/web"');
   }
   checkBuildEnv(raw.build_env ?? {}, problems);
 
   const nodeVersion = raw.node ?? null;
   if (type === "node" && (typeof nodeVersion !== "string" || !NODE_MAJOR_RE.test(nodeVersion))) {
-    problems.push('node: versi mayor Node, mis. "24"');
+    problems.push('node: versi mayor Node, misalnya "24"');
   } else if (nodeVersion !== null && (typeof nodeVersion !== "string" || !NODE_MAJOR_RE.test(nodeVersion))) {
-    problems.push('node: versi mayor Node, mis. "24"');
+    problems.push('node: versi mayor Node, misalnya "24"');
   }
 
   const pythonVersion = raw.python ?? null;
   if (type === "python" && (typeof pythonVersion !== "string" || !PYTHON_VERSION_RE.test(pythonVersion))) {
-    problems.push('python: versi Python di server, mis. "3.12" (Ubuntu 24.04)');
+    problems.push('python: versi Python di server, misalnya "3.12" (Ubuntu 24.04)');
   }
 
   const phpVersion = raw.php ?? null;
   if (type === "php" && (typeof phpVersion !== "string" || !PHP_VERSION_RE.test(phpVersion))) {
-    problems.push('php: versi PHP 8.x, mis. "8.6"');
+    problems.push('php: versi PHP 8.x, misalnya "8.6"');
   }
   const goVersion = raw.go ?? null;
   if (type === "binary" && goVersion !== null && (typeof goVersion !== "string" || !GO_VERSION_RE.test(goVersion))) {
-    problems.push('go: versi Go untuk build, mis. "1.27"');
+    problems.push('go: versi Go untuk build, misalnya "1.27"');
   }
   if (type === "binary") {
     for (const [key, label, example] of /** @type {const} */ ([["rust", "Rust", "1.90"], ["bun", "Bun", "1.5"]])) {
       const version = raw[key] ?? null;
       if (version !== null && (typeof version !== "string" || !RUST_BUN_VERSION_RE.test(version))) {
-        problems.push(`${key}: versi ${label} untuk build, mis. "${example}"`);
+        problems.push(`${key}: versi ${label} untuk build, misalnya "${example}"`);
       }
     }
     if (BINARY_TOOLS.filter((key) => (raw[key] ?? null) !== null).length > 1) {
@@ -479,16 +479,16 @@ export function parseManifest(value) {
       if (hasRoot === hasStart) problems.push('php: isi tepat satu dari "root" atau "start"');
       else if (hasRoot) {
         if (typeof raw.root !== "string" || !REL_PATH_RE.test(raw.root)) {
-          problems.push('root: folder relatif di paket yang dilayani, mis. "public"');
+          problems.push('root: folder relatif di paket yang dilayani, misalnya "public"');
         }
       } else problems.push(...startProblems(type, start, "start"));
       const pathParam = raw.path_param ?? null;
       if (pathParam !== null && (typeof pathParam !== "string" || !PATH_PARAM_RE.test(pathParam))) {
-        problems.push('path_param: nama parameter, mis. "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)');
+        problems.push('path_param: nama parameter, misalnya "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)');
       } else if (pathParam !== null && !hasRoot) problems.push('path_param: hanya untuk PHP dengan "root"');
       const phpIni = raw.php_ini ?? null;
       if (phpIni !== null && (typeof phpIni !== "string" || !REL_PATH_RE.test(phpIni))) {
-        problems.push('php_ini: folder relatif di paket berisi *.ini, mis. "config/php"');
+        problems.push('php_ini: folder relatif di paket berisi *.ini, misalnya "config/php"');
       }
     } else problems.push(...startProblems(type, start, "start"));
     const rawWorkers = raw.workers ?? {};
@@ -512,20 +512,20 @@ export function parseManifest(value) {
         }
         problems.push(...startProblems(type, wr.start, `${field}.start`));
         if (wr.memory !== undefined && (typeof wr.memory !== "string" || !MEMORY_RE.test(wr.memory))) {
-          problems.push(`${field}.memory: mis. "128M" atau "1G"`);
+          problems.push(`${field}.memory: misalnya "128M" atau "1G"`);
         }
       }
     }
     if (raw.release !== undefined && raw.release !== null) problems.push(...startProblems(type, raw.release, "release"));
     const health = raw.health ?? "/";
     if (typeof health !== "string" || !HEALTH_RE.test(health)) {
-      problems.push('health: path diawali "/", mis. "/api/health"');
+      problems.push('health: path diawali "/", misalnya "/api/health"');
     }
     const shared = raw.shared ?? [];
     if (!Array.isArray(shared) || shared.length > 10) problems.push("shared: daftar maks 10 folder");
     else {
       shared.forEach((s, i) => {
-        if (typeof s !== "string" || !SHARED_RE.test(s)) problems.push(`shared[${i}]: folder relatif, paling dalam tiga tingkat dan tanpa titik, mis. "data" atau "public/uploads"`);
+        if (typeof s !== "string" || !SHARED_RE.test(s)) problems.push(`shared[${i}]: folder relatif, paling dalam tiga tingkat dan tanpa titik, misalnya "data" atau "public/uploads"`);
       });
       if (new Set(shared).size !== shared.length) problems.push("shared: ada folder ganda");
       for (const s of shared) {
@@ -539,7 +539,7 @@ export function parseManifest(value) {
     }
     const memory = raw.memory ?? "300M";
     if (typeof memory !== "string" || !MEMORY_RE.test(memory)) {
-      problems.push('memory: mis. "300M" atau "1G"');
+      problems.push('memory: misalnya "300M" atau "1G"');
     }
     const requiredEnv = raw.required_env ?? [];
     if (!Array.isArray(requiredEnv) || requiredEnv.some((k) => typeof k !== "string" || !ENV_KEY_RE.test(k))) {
@@ -551,7 +551,7 @@ export function parseManifest(value) {
     else {
       backupPaths.forEach((p, i) => {
         if (typeof p !== "string" || !REL_PATH_RE.test(p) || p.endsWith("/")) {
-          problems.push(`backup[${i}]: path relatif, mis. "data/app.db"`);
+          problems.push(`backup[${i}]: path relatif, misalnya "data/app.db"`);
         } else if (!sharedDirs.some((s) => typeof s === "string" && (p === s || p.startsWith(`${s}/`)))) {
           problems.push(`backup[${i}]: harus di dalam folder shared (${sharedDirs.join(", ") || "belum ada"})`);
         }
@@ -561,12 +561,12 @@ export function parseManifest(value) {
   } else if (type === "static") {
     const root = raw.root ?? ".";
     if (typeof root !== "string" || (root !== "." && !REL_PATH_RE.test(root))) {
-      problems.push('root: folder relatif berisi file situs, mis. "dist"');
+      problems.push('root: folder relatif berisi file situs, misalnya "dist"');
     }
     for (const key of ["spa", "clean_urls"]) {
       if (typeof (raw[key] ?? false) !== "boolean") problems.push(`${key}: true/false`);
     }
-    if (raw.spa === true && raw.clean_urls === true) problems.push("spa dan clean_urls tidak bisa dipakai bersamaan");
+    if (raw.spa === true && raw.clean_urls === true) problems.push("spa dan clean_urls tidak dapat dipakai bersamaan");
     parseNotFound(raw.not_found ?? null, problems);
     checkHeaders("headers", raw.headers ?? {}, problems);
     const fileHeaders = raw.file_headers ?? {};
@@ -582,7 +582,7 @@ export function parseManifest(value) {
     if (!Array.isArray(immutable) || immutable.length > 10) problems.push("immutable: daftar maks 10 pola path");
     else {
       immutable.forEach((p, i) => {
-        if (typeof p !== "string" || !URL_PATTERN_RE.test(p)) problems.push(`immutable[${i}]: pola path, mis. "/_astro/*"`);
+        if (typeof p !== "string" || !URL_PATTERN_RE.test(p)) problems.push(`immutable[${i}]: pola path, misalnya "/_astro/*"`);
       });
     }
     parseRedirects(raw.redirects ?? [], problems);
@@ -680,7 +680,7 @@ function parseNotFound(value, problems) {
   /** @type {[string, unknown][]} */
   const entries = typeof value === "string" ? [["/", value]] : isObject(value) ? Object.entries(/** @type {object} */ (value)) : [];
   if (entries.length === 0 || entries.length > 10) {
-    problems.push('not_found: "404.html" atau objek awalan → file, mis. {"/id/": "id/404.html", "/": "404.html"}');
+    problems.push('not_found: "404.html" atau objek awalan → file, misalnya {"/id/": "id/404.html", "/": "404.html"}');
     return [];
   }
   /** @type {{ prefix: string, file: string }[]} */
@@ -806,12 +806,12 @@ function checkBuildEnv(value, problems) {
 function parsePaths(value, { domains, redirectWww }, problems) {
   if (value === null) return [];
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_PATHS) {
-    problems.push(`paths: daftar 1–${MAX_PATHS} awalan alamat, mis. "/api"; hapus isian ini jika aplikasi melayani seluruh domain`);
+    problems.push(`paths: daftar 1–${MAX_PATHS} awalan alamat, misalnya "/api"; hapus isian ini jika aplikasi melayani seluruh domain`);
     return [];
   }
   const paths = value.map((path) => (typeof path === "string" ? path.replace(/(?<=[^/])\/$/, "") : ""));
   paths.forEach((path, i) => {
-    if (path.length > 200 || !PATH_PREFIX_RE.test(path)) problems.push(`paths[${i}]: awalan alamat diawali "/", mis. "/api"`);
+    if (path.length > 200 || !PATH_PREFIX_RE.test(path)) problems.push(`paths[${i}]: awalan alamat diawali "/", misalnya "/api"`);
     else if (PROOF_PATHS.some((proof) => covers(path, proof) || covers(proof, path))) problems.push(`paths[${i}]: ${path} dipakai untuk sertifikat domain, jadi tidak dapat diberikan kepada satu aplikasi`);
     else if (paths.some((other, j) => i !== j && covers(other, path) && (j < i || !covers(path, other)))) problems.push(`paths[${i}]: ${path} sudah tercakup awalan lain`);
   });
@@ -838,8 +838,8 @@ export const pathsOf = (manifest) => (isService(manifest) ? (manifest.paths ?? [
  */
 function sharingProblems(manifest, other, domain) {
   const [own, theirs] = [pathsOf(manifest), pathsOf(other)];
-  if (own.length === 0 && theirs.length === 0) return [`domain ${domain} sudah dipakai app "${other.name}"`];
-  return theirs.filter((path) => own.some((mine) => covers(mine, path) || covers(path, mine))).map((path) => `alamat ${domain}${path} sudah dipakai app "${other.name}"`);
+  if (own.length === 0 && theirs.length === 0) return [`domain ${domain} sudah dipakai aplikasi "${other.name}"`];
+  return theirs.filter((path) => own.some((mine) => covers(mine, path) || covers(path, mine))).map((path) => `alamat ${domain}${path} sudah dipakai aplikasi "${other.name}"`);
 }
 
 /**
@@ -857,7 +857,7 @@ export function conflicts(manifest, others) {
       if (other.domains.includes(d)) problems.push(...sharingProblems(manifest, other, d));
     }
     if (isService(manifest) && isService(other) && other.port === manifest.port) {
-      problems.push(`port ${manifest.port} sudah dipakai app "${other.name}"`);
+      problems.push(`port ${manifest.port} sudah dipakai aplikasi "${other.name}"`);
     }
   }
   return problems;

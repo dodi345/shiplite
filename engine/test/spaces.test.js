@@ -91,7 +91,7 @@ describe("readSpaces", () => {
 
   it("an unreadable file is an error, not an empty list", () => {
     fs.mkdirSync(env.paths.spaces, { recursive: true });
-    assert.throws(() => readSpaces(env.paths), refused(/tidak bisa dibaca \(EISDIR\)/));
+    assert.throws(() => readSpaces(env.paths), refused(/tidak dapat dibaca \(EISDIR\)/));
   });
 });
 
@@ -319,7 +319,7 @@ describe("registering and removing apps in spaces", () => {
     assert.equal(fs.readFileSync(env.paths.deployAuthorizedKeys, "utf8"), before);
     assert.equal(spaceOf(env.paths, "words"), ani);
     // In its own space the message still says what to do.
-    await assert.rejects(registerApp(context(), "words", { space: ani }), /app "words" sudah terdaftar/);
+    await assert.rejects(registerApp(context(), "words", { space: ani }), /aplikasi "words" sudah terdaftar/);
   });
 
   it("the name of the panel is taken for every space but main", async () => {

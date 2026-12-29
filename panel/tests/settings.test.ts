@@ -12,7 +12,7 @@ const TOKEN = `123456:${"x".repeat(35)}`;
 const WEBHOOK = "https://discord.com/api/webhooks/123/token-webhook";
 
 describe("pengguna", () => {
-  it("daftar, tambah, dan atur ulang (juga diri sendiri) menghasilkan kode penyiapan", async () => {
+  it("daftar, tambah, dan atur ulang (juga diri sendiri) menghasilkan kode setup", async () => {
     const panel = makePanel();
     const added = await panel.send("POST", "/api/users", { username: "budi", code: panel.code() });
     expect(added.status).toBe(200);

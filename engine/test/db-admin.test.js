@@ -865,7 +865,7 @@ describe("connecting, updating, revealing, forgetting", () => {
       await store(space === budi ? [] : [shared], sari);
       const { status, error } = await removal({ id: "dtoko0001", name: "toko", withoutBackup: true });
       assert.equal(status, "refused");
-      assert.match(String(error), /^database "toko" masih dipakai lewat koneksi lain yang dikelola Shiplite di server ini/);
+      assert.match(String(error), /^database "toko" masih dipakai melalui koneksi lain yang dikelola Shiplite di server ini/);
       assert.ok(!/Sari|salinan/.test(String(error)));
       // Nor by the nightly run, when a removal of an earlier version was cut off.
       await store([record({ pending: { ...connection, maker: DEAD, removing: true } }), ...(space === budi ? [shared] : [])]);
@@ -875,7 +875,7 @@ describe("connecting, updating, revealing, forgetting", () => {
     // The public address of the server is one of its names, too.
     await store([record()]);
     await store([{ ...shared, connection: { ...connection, host: "203.0.113.10" } }], sari);
-    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai lewat koneksi lain/);
+    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai melalui koneksi lain/);
     // An account of somebody else, only when it works.
     await store([record()]);
     await store([{ ...shared, connection: { ...connection, user: "postgres" } }], sari);
@@ -1024,9 +1024,9 @@ describe("connecting, updating, revealing, forgetting", () => {
             sent = [];
 
             await store([record({ connection })]);
-            await assert.rejects(removeDatabase(ctx, { id: "dtoko0001", name: "toko" }), /masih dipakai lewat koneksi lain/, label);
+            await assert.rejects(removeDatabase(ctx, { id: "dtoko0001", name: "toko" }), /masih dipakai melalui koneksi lain/, label);
             // The whole space.
-            assert.match(String((await sharedOfSpace(ctx))?.cause.message), /masih dipakai lewat koneksi lain/, label);
+            assert.match(String((await sharedOfSpace(ctx))?.cause.message), /masih dipakai melalui koneksi lain/, label);
             // At night: one of before whose time is over.
             await store([record({ connection: { ...connection, database: "toko_2" }, previous: [{ connection, until: "2020-01-01T00:00:00.000Z" }] })]);
             await pruneDatabases(ctx);
@@ -1047,7 +1047,7 @@ describe("connecting, updating, revealing, forgetting", () => {
     const older = { ...connection, password: "q".repeat(32) };
     await store([record({ previous: [{ connection: older, until: "2099-01-01T00:00:00.000Z" }] })]);
     await store([record({ id: "dluar0001", name: "salinan", origin: "connected", connection: { ...older, host: "server.example.test" }, connectionLimit: null })], sari);
-    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai lewat koneksi lain/);
+    assert.match(String((await removal({ id: "dtoko0001", name: "toko", withoutBackup: true })).error), /masih dipakai melalui koneksi lain/);
   });
 
   it("a connection that fails stays when another app was linked to it meanwhile", async () => {

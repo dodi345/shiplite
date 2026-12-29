@@ -88,7 +88,7 @@ describe("fileKeyFor", () => {
     const first = headerOf(await encrypted(publicKey, "satu"));
     const second = await encrypted(publicKey, "satu");
     const fileKey = await fileKeyFor(privateKey, publicKey, first);
-    expect(await failure(opened(second, fileKey))).toMatch(/tidak bisa dibuka/);
+    expect(await failure(opened(second, fileKey))).toMatch(/tidak dapat dibuka/);
   });
 
   it("menolak kepala berkas yang bukan cadangan", async () => {

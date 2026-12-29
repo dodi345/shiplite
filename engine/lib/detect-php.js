@@ -119,14 +119,14 @@ function starterNotes(r, require, index) {
   if ("cakephp/cakephp" in require && r.files.has(CAKE_BOOTSTRAP)) {
     warnings.push(warn("cakephp-env", `Isi DEBUG=false di langkah variabel, karena mode pengembangan memakai pustaka yang tidak dipasang di server. Jika aplikasi sudah memiliki data, isi SECURITY_SALT dengan nilai yang dipakai sekarang (Security.salt di ${CAKE_LOCAL} atau ${CAKE_CONFIG}). Untuk aplikasi baru, isi dengan teks acak minimal 32 karakter.${withoutSalt(r)}`));
     if (r.lines(CAKE_HOME).some((line) => line.includes("or re-enable debug mode"))) {
-      warnings.push(warn("cakephp-home", `Jika alamat / masih memakai halaman depan bawaan CakePHP (${CAKE_HOME}), halaman itu menjawab 404 saat DEBUG=false dan cek sehat gagal. Ganti berkas itu dengan halaman depan aplikasi, atau arahkan alamat / ke halaman lain di config/routes.php.`));
+      warnings.push(warn("cakephp-home", `Jika alamat / masih memakai halaman depan bawaan CakePHP (${CAKE_HOME}), halaman itu menjawab 404 saat DEBUG=false dan pemeriksaan kesehatan gagal. Ganti berkas itu dengan halaman depan aplikasi, atau arahkan alamat / ke halaman lain di config/routes.php.`));
     }
     const hosts = r.text(CAKE_HOSTS) ?? "";
     if (r.files.has(CAKE_HOSTS) && !hosts.includes("127.0.0.1")) {
       const how = hosts.includes("if (Configure::read('debug'))") && hosts.includes("$request")
         ? "Di berkas itu ganti if (Configure::read('debug')) dengan if (Configure::read('debug') || $request->getUri()->getHost() === '127.0.0.1'), lalu"
         : "Izinkan juga alamat 127.0.0.1 di berkas itu, lalu";
-      warnings.push(warn("cakephp-host", `Cek sehat memakai alamat 127.0.0.1, sedangkan ${CAKE_HOSTS} hanya menerima alamat di APP_FULL_BASE_URL. ${how} isi APP_FULL_BASE_URL dengan alamat aplikasi, misalnya https://example.com.`));
+      warnings.push(warn("cakephp-host", `Pemeriksaan kesehatan memakai alamat 127.0.0.1, sedangkan ${CAKE_HOSTS} hanya menerima alamat di APP_FULL_BASE_URL. ${how} isi APP_FULL_BASE_URL dengan alamat aplikasi, misalnya https://example.com.`));
     }
   }
   if (r.lines(index).some((line) => /\$_SERVER\[(["'])CI_ENV\1\]\s{0,9}(?::|\?\?)\s{0,9}(["'])development\2/.test(line))) {

@@ -12,7 +12,7 @@ const APP_WORKFLOW = new URL("../templates/caller-workflow-app.yml", import.meta
 
 /** The name becomes part of paths and of YAML. @param {string} name */
 function checkName(name) {
-  if (!NAME_RE.test(name)) throw new DeployError(`nama app tidak valid: ${JSON.stringify(name)}`);
+  if (!NAME_RE.test(name)) throw new DeployError(`nama aplikasi tidak valid: ${JSON.stringify(name)}`);
 }
 
 /**

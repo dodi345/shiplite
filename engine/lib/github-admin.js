@@ -161,7 +161,7 @@ export async function startGithub(ctx, { owner = null, returnUrl }) {
   const expiresAt = ctx.sys.now().getTime() + STATE_MS;
   await locked(ctx, () => {
     const connected = readGithubConfig(ctx.paths);
-    if (connected !== null) throw new DeployError(`GitHub sudah terhubung lewat GitHub App "${connected.name}" milik ${connected.owner}. Putuskan sambungan itu dahulu di Sambungan › GitHub`);
+    if (connected !== null) throw new DeployError(`GitHub sudah terhubung melalui GitHub App "${connected.name}" milik ${connected.owner}. Putuskan sambungan itu dahulu di Sambungan › GitHub`);
     writePrivate(ctx.paths.githubPending, { hash: sha256(state).toString("hex"), expiresAt, owner });
   });
   const settings = owner === null ? "settings" : `organizations/${owner}/settings`;

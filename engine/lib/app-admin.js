@@ -83,7 +83,7 @@ function portClaims(paths, self) {
 }
 
 /** @param {PortClaim} claim @param {boolean} named may the reader know the other app? */
-const claimText = (claim, named) => (named ? `port ${claim.port} sudah ${claim.how} app "${claim.app}"` : `port ${claim.port} sudah dipakai di server ini`);
+const claimText = (claim, named) => (named ? `port ${claim.port} sudah ${claim.how} aplikasi "${claim.app}"` : `port ${claim.port} sudah dipakai di server ini`);
 
 /**
  * Port app ini sendiri: port manifest aktif, atau pesanannya sebelum deploy pertama.
@@ -157,14 +157,14 @@ function nameOwner(paths, name, space) {
  */
 export async function registerApp(ctx, name, opts) {
   const { paths, sys } = ctx;
-  if (!NAME_RE.test(name)) throw new DeployError("nama app: huruf kecil/angka/'-', diawali huruf, 2–31 karakter");
+  if (!NAME_RE.test(name)) throw new DeployError("nama aplikasi: huruf kecil/angka/'-', diawali huruf, 2–31 karakter");
   const { origin = {}, space = MAIN_SPACE } = opts;
   const terminal = opts.space === undefined;
   if (name === PANEL_NAME && space !== MAIN_SPACE) throw nameTaken();
   const wasRegistered = isRegistered(paths, name);
   // Panel dipasang dari paket rilis, bukan dari GitHub: key deploy untuknya hanya menjadi jalan masuk tambahan.
   if (name === PANEL_NAME && (wasRegistered || opts.rotateKey)) {
-    throw new DeployError(`"${PANEL_NAME}" tidak memakai key deploy; pasang atau perbarui dengan: sudo shiplite panel-deploy`);
+    throw new DeployError(`"${PANEL_NAME}" tidak memakai kunci deployment; pasang atau perbarui dengan: sudo shiplite panel-deploy`);
   }
   const problem = originProblem(origin);
   if (problem !== null) throw new DeployError(problem);
@@ -179,11 +179,11 @@ export async function registerApp(ctx, name, opts) {
     const owner = nameOwner(paths, name, space);
     if (owner !== null && owner !== space) throw nameTaken();
     if (exists && !opts.rotateKey) {
-      throw new DeployError(`app "${name}" sudah terdaftar. Buat key deploy baru: sudo shiplite register ${name} --rotate-key`);
+      throw new DeployError(`aplikasi "${name}" sudah terdaftar. Buat kunci deployment baru: sudo shiplite register ${name} --rotate-key`);
     }
     if (!exists) {
       // Dihapus selagi menunggu kunci: jangan hidupkan lagi.
-      if (wasRegistered) throw new DeployError(`app "${name}" belum terdaftar`);
+      if (wasRegistered) throw new DeployError(`aplikasi "${name}" belum terdaftar`);
       requireActive(paths, space);
       checkDiskQuota(ctx, space);
       if (opts.port !== undefined) {
@@ -226,7 +226,7 @@ export async function registerApp(ctx, name, opts) {
  * @returns {Promise<{ dnsLeft: boolean }>} dnsLeft: records of the app stay in Cloudflare, or may
  */
 export async function removeApp(ctx, name, opts) {
-  if (!isRegistered(ctx.paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
+  if (!isRegistered(ctx.paths, name)) throw new DeployError(`aplikasi "${name}" belum terdaftar`);
   return withAppLock(ctx, name, "remove", APP_LOCK_WAIT_MS, () => removeUnlocked(ctx, name, opts));
 }
 
@@ -266,7 +266,7 @@ function deleteAside(aside, lock) {
 export async function purgeLeftover(ctx, name, space) {
   const { paths, sys } = ctx;
   const app = appPaths(paths, name);
-  if (!NAME_RE.test(name) || name === PANEL_NAME) throw new DeployError(`nama app tidak valid: ${name}`);
+  if (!NAME_RE.test(name) || name === PANEL_NAME) throw new DeployError(`nama aplikasi tidak valid: ${name}`);
   // Registering a name happens in this lock too.
   await withKeysLock(ctx, () => {
     if (isRegistered(paths, name)) return;
@@ -296,7 +296,7 @@ async function removeUnlocked(ctx, name, opts) {
   const kept = space === null ? [] : await releaseApp(inSpace(ctx, space), name);
   keepSpace(paths, name);
   let dnsLeft = false;
-  if (space === null) sys.log(`! Record DNS ${name} tidak dibersihkan, karena ruang app ini tidak dapat ditentukan; hapus sendiri di Cloudflare`);
+  if (space === null) sys.log(`! Record DNS ${name} tidak dibersihkan, karena ruang aplikasi ini tidak dapat ditentukan; hapus sendiri di Cloudflare`);
   else {
     const own = inSpace(ctx, space);
     dnsLeft = !(await pruneAppDns(own, name, null)) && fs.existsSync(own.paths.dnsConfig);
@@ -352,7 +352,7 @@ async function removeUnlocked(ctx, name, opts) {
       sys.log(`! folder ${aside} tidak dapat dihapus (${reason}); hapus secara manual`);
     }
   }
-  sys.log(`App "${name}" dihapus.`);
+  sys.log(`Aplikasi "${name}" dihapus.`);
   for (const database of kept) sys.log(`Database "${database}" tidak ikut dihapus. Jika tidak diperlukan lagi, hapus di halaman Database.`);
   // A new app in this space is refused by the last measurement.
   if (space !== null) await remeasureDisk(ctx, space);

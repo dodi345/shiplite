@@ -66,7 +66,7 @@ function DnsRecord({
       {ip === null && role === "manager" && (
         <p className="dim sm-t">
           Alamat server ini belum diketahui. Lihat alamat IPv4-nya di halaman penyedia server Anda,
-          atau simpan lewat terminal:{" "}
+          atau simpan melalui terminal:{" "}
           <code>sudo shiplite panel-deploy --ip &lt;alamat IPv4&gt;</code>
         </p>
       )}

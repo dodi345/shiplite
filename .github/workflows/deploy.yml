@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       app:
-        description: Nama app di repositori yang berisi beberapa app; dibaca dari .shiplite/<nama>.json, bukan deploy.json
+        description: Nama aplikasi di repositori yang berisi beberapa aplikasi; dibaca dari .shiplite/<nama>.json, bukan deploy.json
         type: string
         required: false
         default: ""
@@ -53,7 +53,7 @@ jobs:
             import fs from "node:fs";
             import path from "node:path";
             const app = process.env.SHIPLITE_APP ?? "";
-            if (app !== "" && !/^[a-z][a-z0-9-]{1,30}$/.test(app)) throw new Error("app di workflow: huruf kecil/angka/\"-\", diawali huruf, 2–31 karakter");
+            if (app !== "" && !/^[a-z][a-z0-9-]{1,30}$/.test(app)) throw new Error("aplikasi di workflow: huruf kecil/angka/\"-\", diawali huruf, 2–31 karakter");
             const file = app === "" ? "deploy.json" : `.shiplite/${app}.json`;
             const bad = (problem) => new Error(`deploy.json ${problem}${app === "" ? "" : ` (berkas ${file})`}`);
             // directory dan build_env tidak ikut ke server, jadi hanya diperiksa di sini; aturannya sama dengan
@@ -61,7 +61,7 @@ jobs:
             const folderOf = (value) => {
               if (value == null) return "";
               const directory = typeof value === "string" ? value.replace(/(?<=[^/.])\/$/, "") : "";
-              if (directory.length > 200 || !/^(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._@+][A-Za-z0-9._@+-]*(?:\/(?!$)|$))+$/.test(directory)) throw bad("directory: folder aplikasi di repositori, mis. \"apps/web\"");
+              if (directory.length > 200 || !/^(?:(?!\.{1,2}(?:\/|$))[A-Za-z0-9._@+][A-Za-z0-9._@+-]*(?:\/(?!$)|$))+$/.test(directory)) throw bad("directory: folder aplikasi di repositori, misalnya \"apps/web\"");
               const real = fs.existsSync(directory) ? fs.realpathSync(directory) : "";
               if (!real.startsWith(fs.realpathSync(".") + path.sep) || !fs.statSync(real).isDirectory()) throw bad(`directory: folder "${directory}" tidak ada di repositori, atau menunjuk ke luar repositori`);
               return `${directory}/`;
@@ -78,14 +78,14 @@ jobs:
             if (app !== "" && !fs.existsSync(file)) throw bad("tidak ditemukan");
             // Penjelas kegagalan (engine/lib/failure-rules.js) mengenali JSON yang rusak dari teks baris berikut di log.
             const m = app === "" ? JSON.parse(fs.readFileSync("deploy.json", "utf8")) : JSON.parse(fs.readFileSync(file, "utf8"));
-            if (app !== "" && m.name !== app) throw bad(`name: ${JSON.stringify(m.name)}, padahal workflow ini untuk app "${app}"`);
-            if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw bad("node: versi mayor, mis. \"24\"");
-            if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw bad("python: mis. \"3.12\"");
-            if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw bad("php: mis. \"8.6\"");
-            if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw bad("go: mis. \"1.27\"");
+            if (app !== "" && m.name !== app) throw bad(`name: ${JSON.stringify(m.name)}, padahal workflow ini untuk aplikasi "${app}"`);
+            if (m.node !== undefined && !/^\d{2}$/.test(m.node)) throw bad("node: versi mayor, misalnya \"24\"");
+            if (m.python !== undefined && !/^3\.\d{1,2}$/.test(m.python)) throw bad("python: misalnya \"3.12\"");
+            if (m.php !== undefined && !/^8\.\d$/.test(m.php)) throw bad("php: misalnya \"8.6\"");
+            if (m.go !== undefined && !/^1\.\d{1,2}(\.\d+)?$/.test(m.go)) throw bad("go: misalnya \"1.27\"");
             for (const k of ["rust", "bun"]) {
               const example = k === "bun" ? "1.5" : "1.90";
-              if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw bad(`${k}: mis. "${example}"`);
+              if (m[k] != null && !/^1\.\d{1,3}(\.\d+)?$/.test(m[k])) throw bad(`${k}: misalnya "${example}"`);
             }
             const folder = folderOf(m.directory);
             checkBuildEnv(m.build_env ?? {});
@@ -108,7 +108,7 @@ jobs:
             // Hanya jika bukan bawaan: file = berkas deployment, folder = "directory" dengan "/" di akhir.
             if (app !== "") fs.appendFileSync(process.env.GITHUB_OUTPUT, `file=${file}\n`);
             if (folder !== "") fs.appendFileSync(process.env.GITHUB_OUTPUT, `folder=${folder}\n`);
-            console.log(`app ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);
+            console.log(`aplikasi ${m.name} (${m.type}), domain: ${(m.domains ?? []).join(", ")}`);
           '
 
       - uses: actions/setup-node@v4

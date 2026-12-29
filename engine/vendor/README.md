@@ -1,18 +1,19 @@
 # Pustaka yang disalin
 
-Engine tidak memakai npm. Dua pustaka ini disalin apa adanya dari paket npm resminya untuk mengenkripsi secret GitHub
-(`lib/sealed-box.js`): XSalsa20-Poly1305 dan BLAKE2b dengan hasil 24 byte tidak ada di Node.
+Engine tidak menggunakan npm. Kedua pustaka berikut disalin tanpa perubahan dari paket npm resminya untuk mengenkripsi secret
+GitHub (`lib/sealed-box.js`), karena XSalsa20-Poly1305 dan BLAKE2b dengan hasil 24 byte tidak tersedia di Node.
 
-| Folder | Paket | Versi | Lisensi | Dipakai untuk |
+| Folder | Paket | Versi | Lisensi | Digunakan untuk |
 |---|---|---|---|---|
 | `tweetnacl/` | [`tweetnacl`](https://www.npmjs.com/package/tweetnacl) | 1.0.3 | Unlicense | `box` (X25519, XSalsa20-Poly1305) |
 | `noble-hashes/` | [`@noble/hashes`](https://www.npmjs.com/package/@noble/hashes) | 2.5.1 | MIT | `blake2b` dan berkas yang diimpornya |
 
-`tweetnacl/package.json` ikut disalin karena tanpa itu Node membaca `nacl-fast.js` sebagai modul ES (`engine/package.json`
-berisi `"type": "module"`), padahal berkas itu CommonJS.
+`tweetnacl/package.json` ikut disalin. Tanpa berkas tersebut, Node membaca `nacl-fast.js` sebagai modul ES (karena
+`engine/package.json` berisi `"type": "module"`), padahal `nacl-fast.js` menggunakan format CommonJS.
 
-Jangan mengubah berkasnya. Untuk memperbarui: ambil paketnya dengan `npm pack`, salin berkas yang sama, lalu perbarui versi
-di atas dan sha256 di bawah. `test/sealed-box.test.js` mencocokkan keduanya, dan memastikan tidak ada berkas lain di sini.
+Jangan mengubah berkas pustaka tersebut. Untuk memperbaruinya, unduh paket dengan `npm pack`, salin berkas yang sama, lalu
+perbarui versi di atas dan sha256 di bawah. `test/sealed-box.test.js` mencocokkan keduanya dan memastikan bahwa tidak ada berkas
+lain di folder ini.
 
 ```
 4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec  noble-hashes/LICENSE

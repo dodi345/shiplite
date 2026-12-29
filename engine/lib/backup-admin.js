@@ -140,7 +140,7 @@ async function roundTrip(ctx, config) {
       await s3.deleteObject(testKey);
     } catch (error) {
       // Unggahan yang gagal tetap dicoba dihapus (jawabannya bisa hilang), tetapi kegagalannya tidak berarti apa-apa.
-      if (stored) ctx.sys.log(`! objek tes tidak bisa dihapus (bucket lock?): ${error instanceof Error ? error.message : String(error)}`);
+      if (stored) ctx.sys.log(`! objek tes tidak dapat dihapus (bucket lock?): ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -374,14 +374,14 @@ export async function backupAllSpaces(ctx, { waitMs }) {
 export async function backupSpace(ctx, opts) {
   const results = await runSpaceBackup(ctx, opts);
   const { apps, databases, problem } = results;
-  if (problem === null && Object.keys(apps).length + Object.keys(databases).length === 0) ctx.sys.log('Tidak ada yang di-backup. Isi "backup" di deploy.json app.');
+  if (problem === null && Object.keys(apps).length + Object.keys(databases).length === 0) ctx.sys.log('Tidak ada yang dicadangkan. Isi "backup" di deploy.json aplikasi.');
   return isBackedUp(results);
 }
 
 /** Log the apps nobody backs up because their space is unknown. @param {BackupContext} ctx @returns {boolean} true = none */
 export function reportWithoutSpace(ctx) {
   const lost = appsWithoutSpace(ctx.paths);
-  for (const { app, problem } of lost) ctx.sys.log(`✗ ${app}: tidak di-backup, ${problem}`);
+  for (const { app, problem } of lost) ctx.sys.log(`✗ ${app}: tidak dicadangkan, ${problem}`);
   return lost.length === 0;
 }
 
@@ -494,7 +494,7 @@ export async function backupHeader(ctx, app, key) {
  */
 export async function restoreAndStart(ctx, app, which, secret, opts) {
   const { paths, sys } = ctx;
-  if (!isRegistered(paths, app)) throw new DeployError(`app "${app}" belum terdaftar`);
+  if (!isRegistered(paths, app)) throw new DeployError(`aplikasi "${app}" belum terdaftar`);
   openStorage(inSpaceOf(ctx, app)); // belum diatur = ditolak sebelum menunggu kunci
   /** Set once the data was replaced. A restore that fails puts the old data back. @type {string | null} */
   let space = null;
@@ -513,7 +513,7 @@ export async function restoreAndStart(ctx, app, which, secret, opts) {
     try {
       variables = restoreVariables(ctx, app);
     } catch (error) {
-      throw new BackupError(`Data sudah dipulihkan, tapi ${app} tidak dijalankan karena variabel databasenya tidak dapat dipasang lagi: ${error instanceof Error ? error.message : String(error)}`);
+      throw new BackupError(`Data sudah dipulihkan, tetapi ${app} tidak dijalankan karena variabel databasenya tidak dapat dipasang lagi: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (variables.length > 0) sys.log(`Variabel database dipasang lagi menurut database yang tertaut sekarang: ${variables.join(", ")}`);
     if (startNeeded) {
@@ -521,7 +521,7 @@ export async function restoreAndStart(ctx, app, which, secret, opts) {
         await restartUnlocked({ ...ctx, name: app });
       } catch (error) {
         // "Data sudah dipulihkan, tapi": how the panel knows that the data was replaced (backup-outcome.ts).
-        if (knownFrozen(paths, app)) throw new BackupError(`Data sudah dipulihkan, tapi ${app} tidak dijalankan karena ruang dibekukan. Aplikasi ini berjalan lagi setelah ruangnya dicairkan.`);
+        if (knownFrozen(paths, app)) throw new BackupError(`Data sudah dipulihkan, tetapi ${app} tidak dijalankan karena ruang dibekukan. Aplikasi ini berjalan lagi setelah ruangnya dicairkan.`);
         // Worker ikut dihentikan selama restore; restart baru menyalakannya setelah app sehat.
         const failed = startWorkers(sys, paths, app);
         const workers =
@@ -531,9 +531,9 @@ export async function restoreAndStart(ctx, app, which, secret, opts) {
               ? "; worker dinyalakan lagi"
               : `; worker ${failed.join(", ")} gagal dinyalakan lagi`;
         const reason = error instanceof Error ? error.message : String(error);
-        throw new BackupError(`${reason}\nData sudah dipulihkan, tapi ${app} belum sehat${workers} (sudo shiplite status ${app}).`);
+        throw new BackupError(`${reason}\nData sudah dipulihkan, tetapi ${app} belum sehat${workers} (sudo shiplite status ${app}).`);
       }
-      sys.log(`${app} jalan lagi dan sehat ✅`);
+      sys.log(`${app} berjalan lagi dan sehat ✅`);
     }
     return { key, restored, stamp, started: startNeeded };
   };

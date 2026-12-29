@@ -342,7 +342,7 @@ describe("storing the connection", () => {
 
     /** @type {[string, (request: import("./fixtures/github.js").FakeRequest) => Response | undefined, RegExp][]} */
     const failures = [
-      ["GitHub mati", () => { throw new TypeError("fetch failed"); }, /tidak bisa dihubungi/],
+      ["GitHub mati", () => { throw new TypeError("fetch failed"); }, /tidak dapat dihubungi/],
       ["kode ditolak", () => answer(404, { message: "Not Found" }), /mulai lagi/],
       ["bukan JSON", () => new Response("<html>", { status: 201 }), /tidak dapat dibaca/],
       ["pengalihan", () => new Response(null, { status: 302, headers: { location: "https://example.com/" } }), /mengalihkan/],
@@ -499,7 +499,7 @@ describe("connection state", () => {
     github.installations = [fakeInstallation([fakeRepo(1)])];
     /** @type {[() => Response, RegExp][]} */
     const cases = [
-      [() => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("x"), { code: "ENOTFOUND" }) }); }, /tidak bisa dihubungi.*ENOTFOUND/],
+      [() => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("x"), { code: "ENOTFOUND" }) }); }, /tidak dapat dihubungi.*ENOTFOUND/],
       [() => { throw new DOMException("timeout", "TimeoutError"); }, /tidak menjawab dalam 15 detik/],
       [() => new Response("<h1>Unicorn</h1>", { status: 502 }), /sedang bermasalah \(502\)/],
       [() => answer(200, { bukan: "daftar" }), /jawaban GitHub tidak dikenal/],

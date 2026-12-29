@@ -15,7 +15,7 @@ try {
   const config = parseConfig(process.env);
   if (!config.telegram) {
     console.error(
-      "TELEGRAM_BOT_TOKEN belum diisi. Buat bot lewat @BotFather, lalu: sudo shiplite env panel",
+      "TELEGRAM_BOT_TOKEN belum diisi. Buat bot melalui @BotFather, lalu: sudo shiplite env panel",
     );
     process.exit(1);
   }
@@ -36,14 +36,16 @@ try {
     }
   } else {
     if (!config.telegram.chatId) {
-      console.error("TELEGRAM_CHAT_ID belum diisi. Cari dulu: node dist/cli/telegram.js chats");
+      console.error(
+        "TELEGRAM_CHAT_ID belum diisi. Cari terlebih dahulu dengan: node dist/cli/telegram.js chats",
+      );
       process.exit(1);
     }
     await telegram.sendTo(
       config.telegram.chatId,
       "🔔 Tes dari panel server (CLI). Peringatan server akan masuk ke chat ini.",
     );
-    console.log("Pesan tes terkirim. Cek Telegram.");
+    console.log("Pesan tes terkirim. Periksa Telegram.");
   }
 } catch (error) {
   console.error(

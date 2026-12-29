@@ -40,10 +40,10 @@ const IP = "203.0.113.10";
 const IP2 = "203.0.113.20";
 const AUD = "aud-uji-0123456789abcdef";
 const SSH_ONLY =
-  "! IP publik tidak diketahui: panel hanya bisa dibuka lewat terowongan SSH (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
+  "! IP publik tidak diketahui: panel hanya dapat dibuka melalui SSH tunnel (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
 const LOCKED =
-  "! Semua pintu panel tertutup. Yang tersisa terowongan SSH: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
-const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite check, atau buka pintu IP: sudo shiplite panel-ip on";
+  "! Semua akses panel dari internet dinonaktifkan. Gunakan SSH tunnel: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
+const TUNNEL_DOWN = "! Tunnel panel tidak berjalan. Periksa: sudo shiplite check, atau aktifkan akses melalui alamat IP: sudo shiplite panel-ip on";
 const TUNNEL_CLOSED = { tunnel: false, tunnelMetrics: "http://127.0.0.1:462" };
 
 // Teks situs persis (rancangan Task 7).
@@ -173,7 +173,7 @@ const snapshot = () => Object.fromEntries(Object.entries(files()).map(([k, f]) =
 
 const detectOk = async () => IP;
 const detectFail = async () => {
-  throw new CloudflareError("IP publik tidak bisa dideteksi: connect ETIMEDOUT", 0);
+  throw new CloudflareError("IP publik tidak dapat dideteksi: connect ETIMEDOUT", 0);
 };
 
 const HOST = "abc-def.trycloudflare.com";
@@ -278,7 +278,7 @@ describe("sudo shiplite panel-deploy", () => {
     const f = files();
 
     assert.ok(isRegistered(env.paths, "panel"));
-    assert.ok(!(read(env.paths.deployAuthorizedKeys) ?? "").includes("deploy-panel"), "tanpa key deploy GitHub");
+    assert.ok(!(read(env.paths.deployAuthorizedKeys) ?? "").includes("deploy-panel"), "tanpa kunci deployment GitHub");
     assert.ok(!r.fake.calls.some((c) => c.startsWith("ssh-keygen")), r.fake.calls.join("\n"));
     assert.ok(r.fake.calls.includes("usermod -aG platform-agent app-panel"), r.fake.calls.join("\n"));
     // Panel yang sudah jalan baru mendapat grupnya setelah di-restart, jadi grup harus diberikan sebelum itu.
@@ -312,7 +312,7 @@ describe("sudo shiplite panel-deploy", () => {
     assert.deepEqual(fs.readdirSync(app.dir).filter((e) => e.startsWith(".panel-deploy")), []);
 
     assert.match(r.out, /^Panel aktif: https:\/\/203\.0\.113\.10$/m);
-    assert.ok(!r.out.includes("terowongan SSH"), r.out);
+    assert.ok(!r.out.includes("SSH tunnel"), r.out);
   });
 
   it("server baru dengan SHIPLITE_PANEL_IP_TLS=internal: tls internal; server terpasang: ipTls tetap", async () => {
@@ -337,7 +337,7 @@ describe("sudo shiplite panel-deploy", () => {
     assert.equal((await run(["panel-deploy"])).code, 0);
     const r = await run(["panel-deploy"], { detectIp: detectFail });
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^! IP publik tidak terdeteksi \(IP publik tidak bisa dideteksi: connect ETIMEDOUT\); memakai IP tersimpan$/m);
+    assert.match(r.out, /^! IP publik tidak terdeteksi \(IP publik tidak dapat dideteksi: connect ETIMEDOUT\); memakai IP tersimpan$/m);
     assert.equal(state().ip, IP);
     assert.equal(read(files().site), SITE_IP);
     assert.match(r.out, /^Panel aktif: https:\/\/203\.0\.113\.10$/m);
@@ -414,7 +414,7 @@ describe("sudo shiplite panel-deploy", () => {
     assert.ok(!/ deploy-panel$/m.test(keys), keys);
     assert.match(keys, / deploy-words$/m);
     assert.ok(r.fake.calls.some((c) => c.startsWith(`chown -h deploy:deploy ${env.paths.deployAuthorizedKeys}`)), r.fake.calls.join("\n"));
-    assert.ok(r.out.split("\n").includes("key deploy panel lama dihapus"), r.out);
+    assert.ok(r.out.split("\n").includes("kunci deployment panel lama dihapus"), r.out);
     assert.ok(r.fake.calls.includes("usermod -aG platform-agent app-panel"));
 
     assert.deepEqual(readActiveManifest(env.paths, "panel")?.domains, []);
@@ -424,7 +424,7 @@ describe("sudo shiplite panel-deploy", () => {
     // Kedua kali: tidak ada lagi yang dimigrasi.
     const again = await run(["panel-deploy"]);
     assert.equal(again.code, 0, again.out);
-    assert.ok(!again.out.includes("key deploy panel lama dihapus"), again.out);
+    assert.ok(!again.out.includes("kunci deployment panel lama dihapus"), again.out);
     assert.deepEqual(state().access, access);
   });
 
@@ -435,7 +435,7 @@ describe("sudo shiplite panel-deploy", () => {
 
     const noDomain = await run(["panel-deploy", "--access-team", "tim", "--access-aud", AUD]);
     assert.equal(noDomain.code, 1);
-    assert.match(noDomain.out, /Access butuh domain panel/);
+    assert.match(noDomain.out, /Access memerlukan domain panel/);
     assert.deepEqual(snapshot(), before);
 
     const half = await run(["panel-deploy", "--domain", "panel.example.com", "--access-team", "tim"]);
@@ -479,7 +479,7 @@ describe("sudo shiplite panel-deploy", () => {
     for (const args of [["--domain", "baru.example.com"], ["--no-domain"]]) {
       const r = await run(["panel-deploy", ...args]);
       assert.equal(r.code, 1, args.join(" "));
-      assert.ok(r.out.includes("✗ matikan Access dulu (--no-access) atau isi Access baru di perintah yang sama"), r.out);
+      assert.ok(r.out.includes("✗ matikan Access terlebih dahulu (--no-access) atau isi Access baru di perintah yang sama"), r.out);
       assert.deepEqual(snapshot(), before);
       assert.equal(read(env.paths.deployAuthorizedKeys), keysBefore);
       assert.deepEqual(fs.readdirSync(appPaths(env.paths, "panel").releases), releasesBefore);
@@ -994,7 +994,7 @@ describe("sudo shiplite panel-ip dan aksi pintu (set*)", () => {
         return answer;
       });
       fake.sys.sleep = async () => void (await setPanelIpDoor(context().ctx, false));
-      await assert.rejects(setPanelDomain(ctx, "baru.example.com"), { name: "DeployError", message: /diubah.*Periksa pintu panel, lalu ulangi .*menyelesaikannya/i });
+      await assert.rejects(setPanelDomain(ctx, "baru.example.com"), { name: "DeployError", message: /diubah.*Periksa akses panel, lalu ulangi .*menyelesaikannya/i });
       assert.equal(state().ipOpen, false);
       assert.equal(state().domain, "panel.example.com");
       assert.ok(!fake.calls.includes("systemctl reload caddy"));
@@ -1030,7 +1030,7 @@ describe("sudo shiplite panel-ip dan aksi pintu (set*)", () => {
 
     installPanelBundle(env.paths);
     assert.equal((await run(["panel-deploy"])).code, 0);
-    await assert.rejects(setPanelAccess(ctx, { teamDomain: "tim", aud: AUD }), /Access butuh domain panel/);
+    await assert.rejects(setPanelAccess(ctx, { teamDomain: "tim", aud: AUD }), /Access memerlukan domain panel/);
     await assert.rejects(setPanelDomain(ctx, "bukan domain"), /domain/);
     await assert.rejects(setPanelDomain(ctx, "203.0.113.10"), /domain/);
 
@@ -1052,7 +1052,7 @@ describe("sudo shiplite panel-ip dan aksi pintu (set*)", () => {
     assert.deepEqual(state(), { version: 3, ...unlocked });
 
     // Melepas domain saat pintu IP tertutup akan mengunci panel: ditolak sampai pintu IP dibuka.
-    await assert.rejects(setPanelDomain(ctx, null), /buka pintu IP dulu/);
+    await assert.rejects(setPanelDomain(ctx, null), /aktifkan akses melalui alamat IP terlebih dahulu/);
     assert.equal(state().domain, "panel.example.com");
     await setPanelIpDoor(ctx, true, { fromPanel: true });
     const released = await setPanelDomain(ctx, null);
@@ -1226,7 +1226,7 @@ describe("pintu tunnel", () => {
     assert.equal(first.code, 0, first.out);
     assert.deepEqual([state().tunnel, state().ipOpen], [false, true]);
     assert.equal(read(files().site), SITE_IP);
-    assert.ok(first.out.split("\n").includes("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya."), first.out);
+    assert.ok(first.out.split("\n").includes("! Tunnel panel tidak berjalan; akses melalui alamat IP diaktifkan sebagai gantinya."), first.out);
     assert.equal(stopWarnings(first.fake.logs), 1, first.out);
   });
 
@@ -1328,7 +1328,7 @@ describe("pintu tunnel", () => {
     const { fake, ctx } = context();
     await setPanelAccess(ctx, { teamDomain: "tim", aud: AUD });
     await assert.rejects(setPanelTunnel(ctx, true, { fromPanel: true }), {
-      message: "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on)",
+      message: "Access aktif: akses melalui tunnel hanya dapat diaktifkan dari terminal (sudo shiplite panel-tunnel on)",
     });
     assert.equal(state().tunnel, false);
     assert.equal((await setPanelTunnel(ctx, true)).tunnel, true);
@@ -1339,7 +1339,7 @@ describe("pintu tunnel", () => {
     await setPanelTunnel(ctx, true, { fromPanel: true });
     await setPanelDomain(ctx, null);
     await assert.rejects(setPanelTunnel(ctx, false, { fromPanel: true }), {
-      message: "pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain",
+      message: "akses melalui tunnel tidak dapat dinonaktifkan dari panel selama belum ada jalur akses lain",
     });
     assert.equal(state().tunnel, true);
     // Pintu IP terbuka cukup sebagai pintu lain.
@@ -1444,7 +1444,7 @@ describe("pintu tunnel", () => {
       assert.equal(doors().ipOpen, true);
       assert.deepEqual(tunnelCalls(r.fake), [START, STOP]);
       const lines = r.out.split("\n");
-      assert.ok(lines.includes("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya."), r.out);
+      assert.ok(lines.includes("! Tunnel panel tidak berjalan; akses melalui alamat IP diaktifkan sebagai gantinya."), r.out);
       assert.ok(lines.includes(`Panel aktif: https://${IP}`), r.out);
       assert.ok(!r.out.includes(HOST), r.out);
     }
@@ -1487,8 +1487,8 @@ describe("pintu tunnel", () => {
     assert.deepEqual(state(), { version: 3, ip: IP, ipOpen: true, domain: null, access: null, tunnel: false, ipTls: "acme" });
     assert.equal(read(files().site), SITE_IP);
     const lines = r.out.split("\n");
-    assert.ok(lines.includes(`! IP publik tidak terdeteksi (IP publik tidak bisa dideteksi: fetch failed); memakai IP antarmuka jaringan server: ${IP}`), r.out);
-    assert.ok(lines.includes("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya."), r.out);
+    assert.ok(lines.includes(`! IP publik tidak terdeteksi (IP publik tidak dapat dideteksi: fetch failed); memakai IP antarmuka jaringan server: ${IP}`), r.out);
+    assert.ok(lines.includes("! Tunnel panel tidak berjalan; akses melalui alamat IP diaktifkan sebagai gantinya."), r.out);
     assert.ok(lines.includes(`Panel aktif: https://${IP}`), r.out);
   });
 
@@ -1501,8 +1501,8 @@ describe("pintu tunnel", () => {
     assert.deepEqual(state(), { version: 3, ip: null, ipOpen: false, domain: null, access: null, tunnel: true, ipTls: "acme" });
     assert.deepEqual(tunnelCalls(r.fake), [START]);
     assert.deepEqual(r.out.split("\n").filter((l) => l.startsWith("!") || l.startsWith("  ") || l.startsWith("Panel aktif")), [
-      "! IP publik tidak terdeteksi (IP publik tidak bisa dideteksi: fetch failed)",
-      "! Tunnel panel tidak hidup dan IP publik tidak diketahui. Masuk lewat terowongan SSH: ssh -L 4600:127.0.0.1:4600 budi@<ip-server>  lalu buka http://localhost:4600",
+      "! IP publik tidak terdeteksi (IP publik tidak dapat dideteksi: fetch failed)",
+      "! Tunnel panel tidak berjalan dan IP publik tidak diketahui. Masuk melalui SSH tunnel: ssh -L 4600:127.0.0.1:4600 budi@<ip-server>  lalu buka http://localhost:4600",
     ]);
     assert.ok(!/pintu IP dibuka|sertifikat/.test(r.out), r.out);
   });
@@ -1544,10 +1544,10 @@ describe("pintu tunnel", () => {
     // Keadaan yang bisa terjadi: IP tidak pernah terdeteksi, pintu IP tercatat terbuka tanpa situs.
     fs.writeFileSync(env.paths.panelConfig, JSON.stringify({ ...state(), ip: null, ipOpen: true, domain: null }));
     await assert.rejects(setPanelTunnel(ctx, false, { fromPanel: true }), {
-      message: "pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain",
+      message: "akses melalui tunnel tidak dapat dinonaktifkan dari panel selama belum ada jalur akses lain",
     });
     fs.writeFileSync(env.paths.panelConfig, JSON.stringify({ ...state(), domain: "panel.example.com", tunnel: false }));
-    await assert.rejects(setPanelDomain(ctx, null), { message: /buka pintu IP dulu/ });
+    await assert.rejects(setPanelDomain(ctx, null), { message: /aktifkan akses melalui alamat IP terlebih dahulu/ });
     assert.equal(state().domain, "panel.example.com");
     // Dari terminal menutup tunnel tetap boleh.
     fs.writeFileSync(env.paths.panelConfig, JSON.stringify({ ...state(), domain: null, tunnel: true }));

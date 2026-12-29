@@ -14,7 +14,7 @@
 # default, tanpa pertanyaan):
 #   --user <nama>              user harian (lihat di atas)
 #   --runtime <daftar>         bahasa untuk app, mis. node:24,php:8.6,go, atau none (default node:24,python:3.12)
-#   --swap <ukuran>|none       mis. 2G atau 512M (default: saran dari RAM; dilewati kalau server sudah punya swap)
+#   --swap <ukuran>|none       mis. 2G atau 512M (default: saran dari RAM; dilewati kalau server sudah memiliki swap)
 #   --ssh-password yes|no      no = login SSH hanya dengan key (default yes)
 #   --firewall yes|no          ufw: SSH, 80, 443 (default yes)
 #   --fail2ban yes|no          (default yes)
@@ -96,7 +96,7 @@ user_account_problem() {
   entry="$(passwd_entry "$user")"
   if [[ -z "$entry" ]] || login_account "$entry"; then return 0; fi
   IFS=: read -r _ _ uid _ _ _ shell <<< "$entry"
-  echo "user $user sudah ada sebagai akun sistem atau tanpa shell login (UID $uid, shell ${shell:-/bin/sh}): tidak bisa jadi user login harian; pakai nama user lain"
+  echo "pengguna $user sudah ada sebagai akun sistem atau tanpa shell login (UID $uid, shell ${shell:-/bin/sh}): tidak dapat digunakan untuk login harian; gunakan nama pengguna lain"
 }
 
 # User harian (lihat kepala file): USER_NAME, dan USER_FROM_SUDO=1 (dari sudo) atau ROOT_MODE=1 (USER_NAME=root, tanpa
@@ -107,7 +107,7 @@ choose_user() {
   USER_FROM_SUDO=0 ROOT_MODE=0
   if [[ -n "$OPT_USER" ]]; then
     if [[ "$OPT_USER" == "root" ]]; then
-      die "--user root tidak bisa: setelah bootstrap root tidak bisa login lewat SSH; pakai user lain (mis. --user budi)"
+      die "--user root tidak dapat digunakan: setelah bootstrap root tidak dapat login melalui SSH; gunakan pengguna lain (misalnya --user budi)"
     fi
     USER_NAME="$OPT_USER"
     problem="$(user_account_problem "$USER_NAME")"
@@ -195,12 +195,12 @@ copy_keys() {
   home="$(user_home "$user")"
   group="$(id -gn "$user")"
   if [[ -z "$home" || ! -d "$home" ]]; then
-    echo "! folder home $user tidak ada; key SSH tidak disalin"
+    echo "! folder home $user tidak ada; kunci SSH tidak disalin"
     return 0
   fi
   dest="$home/.ssh/authorized_keys"
   if [[ -L "$home/.ssh" || -L "$dest" ]]; then
-    echo "! $dest berupa symlink; key SSH tidak disalin"
+    echo "! $dest berupa symlink; kunci SSH tidak disalin"
     return 0
   fi
   if [[ -n "$(sp_usable_keys "$dest")" ]]; then return 0; fi
@@ -211,7 +211,7 @@ copy_keys() {
     if [[ ! -f "$src" ]] || [[ "$src" -ef "$dest" ]]; then continue; fi
     forced="$(awk 'NF && $1 !~ /^#/ && $1 !~ /^(ssh-|ecdsa-|sk-)/ && /command=/' "$src" | wc -l)"
     if (( forced > 0 )); then
-      echo "! $forced key dengan command= di $src tidak disalin (key itu hanya menjalankan perintah paksa, bukan untuk login)"
+      echo "! $forced kunci dengan command= di $src tidak disalin (kunci itu hanya menjalankan perintah paksa, bukan untuk login)"
     fi
     while IFS= read -r line; do
       grep -qxF -- "$line" "$dest" || printf '%s\n' "$line" >> "$dest"
@@ -237,7 +237,7 @@ ask_runtime() {
       items+=("$lang|$label|$hint|off")
     fi
   done
-  ui_multiselect picked "Bahasa untuk app" "${items[@]}"
+  ui_multiselect picked "Bahasa untuk aplikasi" "${items[@]}"
   for lang in ${picked//,/ }; do
     read -r -a vs <<< "$(sp_runtime_versions "$lang")"
     if [[ ${#vs[@]} -eq 0 ]]; then
@@ -288,7 +288,7 @@ ask_swap() {
   items+=("other|Ukuran lain…||off")
   ui_select picked "Swap" "$CH_SWAP" "${items[@]}"
   if [[ "$picked" == "other" ]]; then
-    ui_input CH_SWAP "Ukuran swap" "$sug" '^([1-9][0-9]{0,4}M|[1-9][0-9]?G)$' "mis. 512M atau 3G"
+    ui_input CH_SWAP "Ukuran swap" "$sug" '^([1-9][0-9]{0,4}M|[1-9][0-9]?G)$' "misalnya 512M atau 3G"
   else
     CH_SWAP="$picked"
   fi
@@ -299,9 +299,9 @@ ask_security() {
   local -a items=()
   if [[ -z "$OPT_SSH_PASSWORD" ]]; then
     keys="$(sp_count_keys "$USER_NAME")"
-    hint="dianjurkan; $keys key SSH ditemukan"
-    [[ "$keys" != "0" ]] || hint="butuh key SSH; belum ada key"
-    items+=("ssh-key|Login SSH hanya dengan key|$hint|$(on_if "$CH_SSH_PASSWORD" no)")
+    hint="dianjurkan; $keys kunci SSH ditemukan"
+    [[ "$keys" != "0" ]] || hint="memerlukan kunci SSH; belum ada kunci"
+    items+=("ssh-key|Login SSH hanya dengan kunci|$hint|$(on_if "$CH_SSH_PASSWORD" no)")
   fi
   if [[ -z "$OPT_FIREWALL" ]]; then items+=("firewall|Firewall ufw|22, 80, 443|$(on_if "$CH_FIREWALL" yes)"); fi
   if [[ -z "$OPT_FAIL2BAN" ]]; then items+=("fail2ban|fail2ban|blokir IP setelah 5 gagal login|$(on_if "$CH_FAIL2BAN" yes)"); fi
@@ -331,7 +331,7 @@ ask_choices() {
   ask_security
   if [[ -z "$OPT_TIMEZONE" ]]; then
     printf '\n'
-    ui_input CH_TIMEZONE "Zona waktu" "$CH_TIMEZONE" '^(keep|[A-Za-z_]+(/[A-Za-z0-9_+-]+)*)$' "mis. Asia/Jakarta, atau keep"
+    ui_input CH_TIMEZONE "Zona waktu" "$CH_TIMEZONE" '^(keep|[A-Za-z_]+(/[A-Za-z0-9_+-]+)*)$' "misalnya Asia/Jakarta, atau keep"
   fi
 }
 
@@ -340,16 +340,16 @@ show_summary() {
   if [[ "$CH_SWAP" == "none" ]]; then
     swap="tanpa swap"
   elif [[ -n "$SWAP_ACTIVE" ]]; then
-    swap="$CH_SWAP (dilewati: server sudah punya swap)"
+    swap="$CH_SWAP (dilewati: server sudah memiliki swap)"
   else
     swap="$CH_SWAP"
   fi
-  if [[ "$CH_SSH_PASSWORD" == "no" ]]; then ssh="key saja"; else ssh="password atau key"; fi
+  if [[ "$CH_SSH_PASSWORD" == "no" ]]; then ssh="kunci SSH saja"; else ssh="kata sandi atau kunci SSH"; fi
   if [[ "$ROOT_MODE" == "1" ]]; then
     ssh+=" · login root tidak diubah"
   else
-    ssh+=" · root tidak bisa login"
-    if keys_to_copy; then ssh+=" · key disalin ke $USER_NAME"; fi
+    ssh+=" · root tidak dapat login"
+    if keys_to_copy; then ssh+=" · kunci disalin ke $USER_NAME"; fi
   fi
   if [[ "$CH_FIREWALL" == "yes" ]]; then security+="${security:+ · }ufw"; fi
   if [[ "$CH_FAIL2BAN" == "yes" ]]; then security+="${security:+ · }fail2ban"; fi
@@ -413,7 +413,7 @@ step_ssh() {
   if [[ "$key_only" == "1" ]]; then
     if [[ "$ROOT_MODE" == "1" ]]; then keys="$ROOT_KEYS"; else keys="$(user_home "$USER_NAME")/.ssh/authorized_keys"; fi
     if [[ -z "$(sp_usable_keys "$keys")" ]]; then
-      echo "PasswordAuthentication no butuh key SSH di $keys, tapi tidak ada; SSH tidak diubah supaya tidak terkunci"
+      echo "PasswordAuthentication no memerlukan kunci SSH di $keys, tetapi tidak ada; SSH tidak diubah agar Anda tidak terkunci"
       return 1
     fi
   fi
@@ -484,7 +484,7 @@ APT::Periodic::Unattended-Upgrade "1";
 EOF
 }
 
-# Hanya dijalankan kalau server belum punya swap; swappiness hanya untuk swap yang dibuat di sini.
+# Hanya dijalankan kalau server belum memiliki swap; swappiness hanya untuk swap yang dibuat di sini.
 step_swap() {
   fallocate -l "$CH_SWAP" /swapfile
   chmod 600 /swapfile
@@ -512,11 +512,11 @@ plan_steps() {
   if [[ "$ROOT_MODE" == "1" ]]; then root="login root tidak diubah"; fi
   add_step "Update sistem" step_update
   if [[ "$CH_TIMEZONE" != "keep" ]]; then add_step "Zona waktu $CH_TIMEZONE" step_timezone; fi
-  if [[ "$ROOT_MODE" != "1" ]]; then add_step "User $USER_NAME (sudo, key SSH)" step_user; fi
+  if [[ "$ROOT_MODE" != "1" ]]; then add_step "Pengguna $USER_NAME (sudo, kunci SSH)" step_user; fi
   if [[ "$CH_SSH_PASSWORD" == "no" ]]; then
-    add_step "SSH: key saja, $root" step_ssh
+    add_step "SSH: kunci saja, $root" step_ssh
   else
-    add_step "SSH: password/key, $root" step_ssh
+    add_step "SSH: kata sandi atau kunci, $root" step_ssh
   fi
   if [[ "$CH_FAIL2BAN" == "yes" ]]; then add_step "fail2ban (5 gagal = blokir 1 jam)" step_fail2ban; fi
   if [[ "$CH_FIREWALL" == "yes" ]]; then add_step "Firewall ufw (SSH, 80, 443)" step_firewall; fi
@@ -533,8 +533,8 @@ set_password() {
   if [[ "$USER_FROM_SUDO" == "1" || "$ROOT_MODE" == "1" ]]; then return 0; fi
   if [[ "$(sp_passwd_status "$USER_NAME")" == "P" ]]; then return 0; fi
   if [[ "$CH_SSH_PASSWORD" == "yes" ]]; then why="sudo dan login SSH"; fi
-  printf '\nUser %s belum punya password (untuk %s):\n' "$USER_NAME" "$why"
-  passwd "$USER_NAME" < /dev/tty || die "password $USER_NAME belum dibuat"
+  printf '\nPengguna %s belum memiliki kata sandi (untuk %s):\n' "$USER_NAME" "$why"
+  passwd "$USER_NAME" < /dev/tty || die "kata sandi $USER_NAME belum dibuat"
 }
 
 # Shiplite: install.sh dengan runtime pilihan (tampilannya sendiri, bukan lewat ui_step).
@@ -639,22 +639,22 @@ finish() {
       done <<< "$out"
     else
       line="$(last_line "$out")"
-      next+=("$n. ! Kode setup panel belum bisa dibuat${line:+: $line}. Ulangi: sudo shiplite panel-setup-code")
+      next+=("$n. ! Kode setup panel belum dapat dibuat${line:+: $line}. Ulangi: sudo shiplite panel-setup-code")
     fi
     n=$(( n + 1 ))
   fi
   if [[ "$ROOT_MODE" == "1" ]]; then
-    next+=("$n. Saran: buat user harian dan matikan login root: curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user <nama>")
+    next+=("$n. Saran: buat pengguna untuk login harian dan nonaktifkan login root: curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user <nama>")
   else
-    next+=("$n. Dari terminal LAIN di laptop, tes: ssh $USER_NAME@<ip-server>  lalu  sudo -v")
-    next+=("   (root sudah tidak bisa login lewat SSH; jangan tutup sesi ini sebelum tes berhasil)")
+    next+=("$n. Dari terminal LAIN di komputer Anda, uji: ssh $USER_NAME@<ip-server>  lalu  sudo -v")
+    next+=("   (root sudah tidak dapat login melalui SSH; jangan tutup sesi ini sebelum pengujian berhasil)")
   fi
   n=$(( n + 1 ))
-  reboot="Tidak perlu reboot."
-  if [[ -f /var/run/reboot-required ]]; then reboot="Server minta reboot: sudo reboot"; fi
+  reboot="Server tidak perlu dimulai ulang."
+  if [[ -f /var/run/reboot-required ]]; then reboot="Server perlu dimulai ulang: sudo reboot"; fi
   next+=("$n. $reboot")
   n=$(( n + 1 ))
-  next+=("$n. Daftarkan app: sudo shiplite register <nama-app>")
+  next+=("$n. Daftarkan aplikasi: sudo shiplite register <nama-aplikasi>")
   ui_done "$START" "${next[@]}"
 }
 

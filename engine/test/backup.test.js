@@ -508,7 +508,7 @@ describe("backup → verify → restore (R2 palsu, SQLite sungguhan)", () => {
         restoreBackup({ paths: env.paths, sys: fake.sys }, s3, "words", "latest", keys.privateKey, { withEnv: false }),
         (/** @type {unknown} */ err) =>
           err instanceof BackupError &&
-          /\nData lama dikembalikan; words dinyalakan lagi, tapi worker queue gagal dinyalakan lagi \(sudo shiplite status words\)\.$/.test(err.message),
+          /\nData lama dikembalikan; words dinyalakan lagi, tetapi worker queue gagal dinyalakan lagi \(sudo shiplite status words\)\.$/.test(err.message),
       );
     } finally {
       fs.chmodSync(path.join(app.shared, "data"), 0o755);
@@ -549,7 +549,7 @@ describe("backup → verify → restore (R2 palsu, SQLite sungguhan)", () => {
     const results = await runBackup({ paths: env.paths, sys: fakeSystem().sys, s3: () => s3 });
     assert.ok(s3.calls.some((c) => c === `delete ${objectKey("words", new Date(Date.UTC(2025, 0, 1)))}`));
     assert.equal(results.words?.ok, true);
-    assert.match(results.words?.warnings.join("\n") ?? "", /tidak bisa menghapus backup lama/);
+    assert.match(results.words?.warnings.join("\n") ?? "", /tidak dapat menghapus backup lama/);
     db.close();
   });
 
@@ -657,7 +657,7 @@ describe("CLI backup", () => {
     const { ctx, fake } = cliCtx([], fakeS3());
     assert.equal(await main(["backup-status"], ctx), 0);
     const logs = fake.logs.join("\n");
-    assert.match(logs, /situs\s+- tidak ada yang di-backup \(situs statis\)/);
+    assert.match(logs, /situs\s+- tidak ada yang dicadangkan \(situs statis\)/);
     assert.match(logs, /words\s+belum pernah/);
   });
 
@@ -735,7 +735,7 @@ describe("CLI backup", () => {
     const free = holdLock(lock, "deploy");
     const busy = cliCtx(["words"], s3);
     assert.equal(await main(["backup-restore", "words", "latest", "--key-file", keyFile], busy.ctx), 1);
-    assert.match(busy.fake.logs.join("\n"), /✗ app sedang di-deploy; coba lagi nanti/);
+    assert.match(busy.fake.logs.join("\n"), /✗ aplikasi sedang di-deploy; coba lagi nanti/);
     assert.deepEqual(busy.fake.calls, []);
     free();
 
@@ -767,7 +767,7 @@ describe("CLI backup", () => {
     }
     assert.match(
       fake.logs.join("\n"),
-      /✗ app@words\.service crash saat start\nData sudah dipulihkan, tapi words belum sehat; worker dinyalakan lagi \(sudo shiplite status words\)\./,
+      /✗ app@words\.service crash saat start\nData sudah dipulihkan, tetapi words belum sehat; worker dinyalakan lagi \(sudo shiplite status words\)\./,
     );
 
     const failed = fakeSystem({
@@ -775,7 +775,7 @@ describe("CLI backup", () => {
       runHook: failing("app-worker@words:queue.service", "start"),
     });
     assert.equal(await main(["backup-restore", "words", "latest", "--key-file", keyFile], cliCtx(["words"], s3, failed).ctx), 1);
-    assert.match(failed.logs.join("\n"), /Data sudah dipulihkan, tapi words belum sehat; worker queue gagal dinyalakan lagi \(sudo shiplite status words\)\./);
+    assert.match(failed.logs.join("\n"), /Data sudah dipulihkan, tetapi words belum sehat; worker queue gagal dinyalakan lagi \(sudo shiplite status words\)\./);
   });
 
   it("backup-setup: urutan dan isi teks persis, termasuk catatan objek tes yang tidak bisa dihapus", async () => {
@@ -788,20 +788,20 @@ describe("CLI backup", () => {
         "Nama bucket:",
         "Access Key ID:",
         "Mengetes koneksi ke penyimpanan…",
-        "! objek tes tidak bisa dihapus (bucket lock?): R2 menolak DELETE (403 AccessDenied): object locked",
-        "✓ Penyimpanan bisa diunggah, didaftar, dan diunduh",
+        "! objek tes tidak dapat dihapus (bucket lock?): R2 menolak DELETE (403 AccessDenied): object locked",
+        "✓ Penyimpanan dapat diunggah, didaftar, dan diunduh",
         [
           "",
           "================ KUNCI PRIVAT BACKUP (tampil sekali) ================",
           "<privat>",
           "=====================================================================",
-          "Simpan SEKARANG di password manager. Kunci ini tidak disimpan di server.",
-          "Tanpa kunci ini, backup tidak bisa dibuka (restore tidak mungkin).",
+          "Simpan SEKARANG di pengelola kata sandi. Kunci ini tidak disimpan di server.",
+          "Tanpa kunci ini, backup tidak dapat dibuka (restore tidak mungkin).",
           "",
           "Ketik SUDAH setelah kunci tersimpan (selain itu = batal, config tidak disimpan):",
         ].join("\n"),
         "✓ Config disimpan di /etc/shiplite/backup.json (hanya root).",
-        "Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now",
+        "Backup otomatis setiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now",
       ],
     );
   });
@@ -881,7 +881,7 @@ describe("CLI backup", () => {
       `Kunci publik: ${keys.publicKey.slice(0, 20)}…  ·  .env ikut: ya`,
       "Retensi: 14 harian, 8 mingguan, 6 bulanan",
       "Jadwal berikutnya: Wed 2026-11-25 03:00:00 WIB",
-      '  baru             - tidak ada yang di-backup (isi "backup" di deploy.json)',
+      '  baru             - tidak ada yang dicadangkan (isi "backup" di deploy.json)',
       "  words            ✓ <waktu>  <n> KB",
     ]);
     assert.deepEqual(await lines(["backup-verify", "words", "--key-file", keyFile]), [
@@ -889,14 +889,14 @@ describe("CLI backup", () => {
       "  data/app.db (SQLite) <n> KB",
       "  data/uploads/  <n> KB",
       "  .env",
-      "✓ Backup bisa dibuka, checksum cocok, SQLite lolos integrity_check.",
+      "✓ Backup dapat dibuka, checksum cocok, SQLite lolos integrity_check.",
     ]);
     assert.deepEqual(await lines(["backup-restore", "words", "--with-env", "--key-file", keyFile], ["words"]), [
-      'Data words akan diganti dengan backup "latest" (termasuk .env). App dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.',
-      "Ketik nama app (words) untuk lanjut:",
+      'Data words akan diganti dengan backup "latest" (termasuk .env). Aplikasi dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.',
+      "Ketik nama aplikasi (words) untuk lanjut:",
       "✓ Dipulihkan dari <waktu>.tar.gz.spb: data/app.db, data/uploads, .env",
       "[deploy] sehat: http://127.0.0.1:4300/api/health",
-      "words jalan lagi dan sehat ✅",
+      "words berjalan lagi dan sehat ✅",
     ]);
   });
 });

@@ -221,7 +221,7 @@ describe("startJob", () => {
       [plain("app-remove", "words", [true]), /objek/],
       [plain("app-remove", null, { purge: true }), /nama aplikasi wajib diisi/],
       [plain("app-remove", "../words", { purge: true }), /belum terdaftar/],
-      [plain("app-remove", "hantu", { purge: true }), /app "hantu" belum terdaftar/],
+      [plain("app-remove", "hantu", { purge: true }), /aplikasi "hantu" belum terdaftar/],
       [plain("app-remove", "panel", { purge: true }), /panel/],
       [exec({ target: "panel" }), /panel/],
       [{ ...restore, target: "panel", args: { key: BACKUP_KEY.replace("words", "panel"), withEnv: true } }, /panel/],
@@ -753,8 +753,8 @@ describe("app-exec", () => {
     const { id } = await startJob(ctx, exec());
     fs.rmSync(appPaths(env.paths, "words").registration);
     const done = await runJob(ctx, id);
-    assert.equal(done.error, 'app "words" belum terdaftar');
-    assert.equal(readJob(ctx, id, 0).text, '✗ app "words" belum terdaftar\n');
+    assert.equal(done.error, 'aplikasi "words" belum terdaftar');
+    assert.equal(readJob(ctx, id, 0).text, '✗ aplikasi "words" belum terdaftar\n');
   });
 
   it("realStream: stdout dan stderr urut dalam satu aliran, kode keluar dan argumen apa adanya", async () => {
@@ -813,7 +813,7 @@ describe("runJob", () => {
     const job = await startJob(ctx, plain("app-remove", "words", { purge: false }));
     logs.length = 0;
     assert.equal((await runJob(ctx, job.id)).status, "ok");
-    assert.equal(readJob(ctx, job.id, 0).text, 'Units were reloaded\nApp "words" dihapus.\n');
+    assert.equal(readJob(ctx, job.id, 0).text, 'Units were reloaded\nAplikasi "words" dihapus.\n');
     assert.deepEqual(logs, []);
     assert.equal(fs.existsSync(appPaths(env.paths, "words").registration), false);
   });

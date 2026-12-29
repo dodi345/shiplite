@@ -754,7 +754,7 @@ function djangoApp(r, deps) {
   const warnings = [];
   if (!wsgi) warnings.push(startNeeded("python -m gunicorn --bind 127.0.0.1:{port} proyek.wsgi:application"));
   if (settings.length > 0 && !mentions(/127\.0\.0\.1|ALLOWED_HOSTS\s*=\s*\[\s*["']\*/)) {
-    warnings.push(warn("django-hosts", `Cek sehat memakai alamat 127.0.0.1. Tambahkan "127.0.0.1" dan domain aplikasi ke ALLOWED_HOSTS di ${settingsFile}.`));
+    warnings.push(warn("django-hosts", `Pemeriksaan kesehatan memakai alamat 127.0.0.1. Tambahkan "127.0.0.1" dan domain aplikasi ke ALLOWED_HOSTS di ${settingsFile}.`));
   }
   const sqlite = mentions(/backends\.sqlite3/);
   if (sqlite) {

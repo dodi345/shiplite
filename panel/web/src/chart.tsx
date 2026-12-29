@@ -151,7 +151,7 @@ export function LineChart(props: ChartProps) {
 
   if (times.length === 0) {
     return (
-      <p className="chart-empty">Belum ada data untuk rentang ini. Panel mencatat tiap menit.</p>
+      <p className="chart-empty">Belum ada data untuk rentang ini. Panel mencatat setiap menit.</p>
     );
   }
 

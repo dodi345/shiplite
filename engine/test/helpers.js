@@ -438,7 +438,7 @@ export function fakeCloudflare(opts = {}) {
   const tokens = [];
   let nextId = 1;
   const failIfDown = () => {
-    if (opts.down) throw new CloudflareError(opts.downMessage ?? "Cloudflare tidak bisa dihubungi: connect ETIMEDOUT", 0);
+    if (opts.down) throw new CloudflareError(opts.downMessage ?? "Cloudflare tidak dapat dihubungi: connect ETIMEDOUT", 0);
   };
   /** @param {ZoneRecord[]} list */
   const checkCoexist = (list) => {

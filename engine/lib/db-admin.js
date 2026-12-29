@@ -115,7 +115,7 @@ function readVariables(input) {
 
 /** An app of this space; the panel app is none. @param {Context} ctx @param {unknown} app @returns {string} */
 function requireOwnApp({ paths }, app) {
-  if (typeof app !== "string" || !isRegistered(paths, app) || ownerOf(paths, app) !== connectionSpace(paths)) throw new NotFoundError("app tidak terdaftar");
+  if (typeof app !== "string" || !isRegistered(paths, app) || ownerOf(paths, app) !== connectionSpace(paths)) throw new NotFoundError("aplikasi tidak terdaftar");
   return app;
 }
 

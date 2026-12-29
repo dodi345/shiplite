@@ -147,7 +147,7 @@ const atService = (login) => ({ ...login, host: SERVICE_HOST, tls: login.tls ===
 
 /** @param {string} database */
 const inUse = (database) =>
-  new DeployError(`database "${database}" masih dipakai lewat koneksi lain yang dikelola Shiplite di server ini, jadi tidak dihapus; lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya`);
+  new DeployError(`database "${database}" masih dipakai melalui koneksi lain yang dikelola Shiplite di server ini, jadi tidak dihapus; lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya`);
 
 /**
  * The records that can keep a database. A space that goes as a whole takes its connected ones along, before its databases.
@@ -238,7 +238,7 @@ export function refuseShared(ctx, connection, leaving) {
   const passwords = passwordsOf(records, connection);
   const isSameLogin = (/** @type {Connection} */ other) => isSameUser(connection, other) && passwords.has(other.password);
   if (strangers(withoutLeaving(records, leaving), isSameLogin).length > 0) throw inUse(connection.database);
-  if (!isComplete) throw new DeployError(`tidak dapat dipastikan bahwa database "${connection.database}" tidak dipakai lewat koneksi lain, karena ada daftar database di server ini yang tidak dapat dibaca; minta pengelola server memeriksanya`);
+  if (!isComplete) throw new DeployError(`tidak dapat dipastikan bahwa database "${connection.database}" tidak dipakai melalui koneksi lain, karena ada daftar database di server ini yang tidak dapat dibaca; minta pengelola server memeriksanya`);
 }
 
 /**

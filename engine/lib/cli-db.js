@@ -36,7 +36,7 @@ import { connectionSpace, inSpace, inSpaceOf, MAIN_SPACE, readSpaces, requireAct
 
 export const DB_USAGE = `Database (PostgreSQL dan MariaDB; --space <ruang> berlaku kecuali pada install, uninstall, dan tools):
   db install <postgres|mariadb> [--force]
-                                  pasang layanan di server ini (--force: tetap pasang walau RAM sisa sedikit)
+                                  pasang layanan di server ini (--force: tetap pasang meskipun RAM sisa sedikit)
   db uninstall <postgres|mariadb> lepas layanan yang dipasang Shiplite dan tidak berisi database
   db tools 17|18                  pasang atau perbarui alat cadangan untuk PostgreSQL 17 atau 18 di server lain,
                                   dari apt.postgresql.org (tidak memasang layanan)
@@ -437,7 +437,7 @@ async function unlinkApp(ctx, tools, wanted, app, keepValues) {
   if (!database.links.some((item) => item.app === app)) fail("aplikasi ini tidak tertaut ke database tersebut");
   if (!keepValues) {
     ctx.sys.log(`Variabel database dihapus dari aplikasi "${app}", lalu aplikasi dimulai ulang tanpa database ini. Untuk menyimpannya, pakai --keep-variables.`);
-    ctx.sys.log(`Ketik nama app (${app}) untuk lanjut:`);
+    ctx.sys.log(`Ketik nama aplikasi (${app}) untuk lanjut:`);
     if ((await tools.ask()).trim() !== app) fail("dibatalkan; tidak ada yang diubah");
   }
   const { restart } = await unlink(ctx, database.id, app, { keepValues, actor: "terminal" });
@@ -688,7 +688,7 @@ async function previousCommand(ctx, tools, wanted, real, given) {
         continue;
       }
       const word = asWord(old.database);
-      const back = word === null ? "pakai kembali lewat panel" : `sudo shiplite db previous ${inCommand(database)} ${word}${namesakes(old.database).length > 1 ? ` --until ${old.until}` : ""}${spaceOption(ctx.paths)}`;
+      const back = word === null ? "pakai kembali melalui panel" : `sudo shiplite db previous ${inCommand(database)} ${word}${namesakes(old.database).length > 1 ? ` --until ${old.until}` : ""}${spaceOption(ctx.paths)}`;
       ctx.sys.log(`${old.database} di ${old.server}: disimpan sampai ${old.until}. Pakai kembali: ${back}`);
     }
     return;
@@ -745,7 +745,7 @@ async function remove(ctx, tools, wanted, { withoutBackup, leave }) {
       throw error;
     }
     if (needsBackup) ctx.sys.log("Cadangan terakhir dibuat lebih dahulu. Jika gagal, database tidak dihapus.");
-    ctx.sys.log(`HAPUS database "${name}"${where} beserta isinya dan database sebelumnya${withoutBackup ? ", TANPA cadangan terakhir" : ""}. Tidak bisa dibatalkan.`);
+    ctx.sys.log(`HAPUS database "${name}"${where} beserta isinya dan database sebelumnya${withoutBackup ? ", TANPA cadangan terakhir" : ""}. Tidak dapat dibatalkan.`);
     const { unlinkedUsers = [] } = database;
     if (unlinkedUsers.length > 0) {
       ctx.sys.log(`! Aplikasi ${unlinkedUsers.join(", ")} tidak tertaut, tetapi pengguna database ini atau database sebelumnya masih ada di variabelnya (atau variabel itu tidak dapat dibaca). Aplikasi itu tidak dapat lagi memakai database ini setelah dihapus.`);
@@ -788,9 +788,9 @@ export async function dbCommand(ctx, args, space, tools) {
   // With an app, its space counts when none is named, as for the other commands.
   let chosen = space ?? MAIN_SPACE;
   if (app !== "") {
-    if (!isRegistered(ctx.paths, app)) fail(`app "${app}" belum terdaftar`);
+    if (!isRegistered(ctx.paths, app)) fail(`aplikasi "${app}" belum terdaftar`);
     const owner = connectionSpace(inSpaceOf(ctx, app).paths);
-    if (space !== null && owner !== space) fail(`app "${app}" tidak berada di ruang "${readSpaces(ctx.paths).find(({ id }) => id === space)?.name}"`);
+    if (space !== null && owner !== space) fail(`aplikasi "${app}" tidak berada di ruang "${readSpaces(ctx.paths).find(({ id }) => id === space)?.name}"`);
     chosen = owner;
   }
   const own = contextOf(ctx, chosen, tools);

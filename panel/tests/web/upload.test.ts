@@ -72,7 +72,7 @@ it("says why it was refused, also when a proxy in front of the panel answers", a
   });
   const proxy = start();
   proxy.request.answer(413, null);
-  await expect(proxy.answer).rejects.toThrow("terlalu besar untuk dikirim lewat panel");
+  await expect(proxy.answer).rejects.toThrow("terlalu besar untuk dikirim melalui panel");
 });
 
 it("a broken connection is an error, and stopping it is not one of the panel", async () => {

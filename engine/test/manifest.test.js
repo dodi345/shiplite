@@ -121,7 +121,7 @@ describe("parseManifest", () => {
     ];
     for (const folder of [...bad, 1, null]) {
       const found = problems(nodeManifest("api", { shared: [folder] }));
-      assert.deepEqual(found, ['shared[0]: folder relatif, paling dalam tiga tingkat dan tanpa titik, mis. "data" atau "public/uploads"'], JSON.stringify(folder));
+      assert.deepEqual(found, ['shared[0]: folder relatif, paling dalam tiga tingkat dan tanpa titik, misalnya "data" atau "public/uploads"'], JSON.stringify(folder));
     }
   });
 
@@ -144,7 +144,7 @@ describe("parseManifest", () => {
     assert.equal(parsed({}), null);
     assert.equal(parsed({ path_param: null }), null);
     for (const name of ["", "1a", "a-b", "a b", "a[]", "a.b", "a&b", "a\n", "{path}", "é", "a".repeat(32), 1, ["url"]]) {
-      assert.deepEqual(problems(php({ path_param: name })), ['path_param: nama parameter, mis. "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)'], JSON.stringify(name));
+      assert.deepEqual(problems(php({ path_param: name })), ['path_param: nama parameter, misalnya "url" (huruf, angka, atau "_", paling panjang 31 karakter, tidak diawali angka)'], JSON.stringify(name));
     }
     assert.deepEqual(problems(php({ path_param: "url", root: undefined, start: ["php", "server.php"] })), ['path_param: hanya untuk PHP dengan "root"']);
     assert.deepEqual(problems(nodeManifest("api", { path_param: "url" })), ["path_param: field tidak dikenal untuk type node"]);
@@ -293,7 +293,7 @@ describe("parseManifest: php, binary, workers, release", () => {
   });
 
   it("app php: versi PHP harus 8.x", () => {
-    assert.throws(() => parseManifest({ ...PHP, php: "7.4" }), /php: versi PHP 8\.x, mis\. "8\.6"/);
+    assert.throws(() => parseManifest({ ...PHP, php: "7.4" }), /php: versi PHP 8\.x, misalnya "8\.6"/);
     assert.throws(() => parseManifest({ ...PHP, php: "8" }), /php:/);
     assert.throws(() => parseManifest({ ...PHP, php: undefined }), /php:/);
   });
@@ -318,7 +318,7 @@ describe("parseManifest: php, binary, workers, release", () => {
     for (const start of [["../api"], ["/usr/bin/api"], ["."], ["./"]]) {
       assert.throws(() => parseManifest({ ...BINARY, start }), /start/, JSON.stringify(start));
     }
-    assert.throws(() => parseManifest({ ...BINARY, go: "2.0" }), /go: versi Go untuk build, mis\. "1\.27"/);
+    assert.throws(() => parseManifest({ ...BINARY, go: "2.0" }), /go: versi Go untuk build, misalnya "1\.27"/);
   });
 
   it("workers: nama, jumlah, start mengikuti tipe app, memory default dari app", () => {
@@ -424,7 +424,7 @@ describe("conflicts", () => {
   it("port app python bentrok dengan app node", () => {
     const node = parseManifest(nodeManifest("words", { port: 4700 }));
     const python = parseManifest(pythonManifest("tools"));
-    assert.deepEqual(conflicts(python, [node]), ['port 4700 sudah dipakai app "words"']);
+    assert.deepEqual(conflicts(python, [node]), ['port 4700 sudah dipakai aplikasi "words"']);
   });
 
   it("situs statis tidak punya port", () => {
@@ -437,9 +437,9 @@ describe("conflicts", () => {
     const php = parseManifest({ ...PHP, port: 4800 });
     const bin = parseManifest({ ...BINARY, port: 4800 });
     const node = parseManifest(nodeManifest("words", { port: 4800 }));
-    assert.deepEqual(conflicts(php, [bin]), ['port 4800 sudah dipakai app "api"']);
-    assert.deepEqual(conflicts(bin, [node]), ['port 4800 sudah dipakai app "words"']);
-    assert.deepEqual(conflicts(node, [php]), ['port 4800 sudah dipakai app "toko"']);
+    assert.deepEqual(conflicts(php, [bin]), ['port 4800 sudah dipakai aplikasi "api"']);
+    assert.deepEqual(conflicts(bin, [node]), ['port 4800 sudah dipakai aplikasi "words"']);
+    assert.deepEqual(conflicts(node, [php]), ['port 4800 sudah dipakai aplikasi "toko"']);
   });
 });
 
@@ -499,9 +499,9 @@ describe("one repository with several apps", () => {
     const files = parseManifest(app({ port: 4305, paths: ["/files"] }, "shop-files"));
     assert.deepEqual(conflicts(web, [api]), []);
     assert.deepEqual(conflicts(api, [web, files]), []);
-    assert.deepEqual(conflicts(second, [web, api]), ['domain shop.example.com sudah dipakai app "shop-web"']);
-    assert.deepEqual(conflicts(v2, [api]), ['alamat shop.example.com/api sudah dipakai app "shop-api"']);
-    assert.deepEqual(conflicts(api, [v2]), ['alamat shop.example.com/API/v2 sudah dipakai app "shop-v2"']);
-    assert.deepEqual(conflicts(parseManifest(app({ port: 4301, paths: ["/x"] })), [web]), ['port 4301 sudah dipakai app "shop-web"']);
+    assert.deepEqual(conflicts(second, [web, api]), ['domain shop.example.com sudah dipakai aplikasi "shop-web"']);
+    assert.deepEqual(conflicts(v2, [api]), ['alamat shop.example.com/api sudah dipakai aplikasi "shop-api"']);
+    assert.deepEqual(conflicts(api, [v2]), ['alamat shop.example.com/API/v2 sudah dipakai aplikasi "shop-v2"']);
+    assert.deepEqual(conflicts(parseManifest(app({ port: 4301, paths: ["/x"] })), [web]), ['port 4301 sudah dipakai aplikasi "shop-web"']);
   });
 });

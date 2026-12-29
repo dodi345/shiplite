@@ -42,9 +42,9 @@ export async function testDnsToken(ctx, apiToken) {
   } catch (error) {
     if (!(error instanceof CloudflareError)) throw error;
     const message = apiToken ? error.message.split(apiToken).join("<rahasia>") : error.message;
-    throw new DeployError(`token tidak bisa dipakai: ${message}`);
+    throw new DeployError(`token tidak dapat dipakai: ${message}`);
   }
-  if (zones.length === 0) throw new DeployError("token tidak bisa melihat zone apa pun (butuh izin Zone: Read untuk zone domain kamu)");
+  if (zones.length === 0) throw new DeployError("token tidak dapat melihat zone apa pun (memerlukan izin Zone: Read untuk zone domain Anda)");
   return zones.map(({ name, status }) => ({ name, status }));
 }
 

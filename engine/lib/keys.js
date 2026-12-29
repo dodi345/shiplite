@@ -119,7 +119,7 @@ function changeAppKey(ctx, name, publicKey, change) {
   const line = authorizedKeyLine(name, publicKey, ctx.paths.deploySsh);
   return updateAuthorizedKeys(ctx, (text) => {
     // Removed while waiting for the lock: do not grant a key again.
-    if (!isRegistered(ctx.paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
+    if (!isRegistered(ctx.paths, name)) throw new DeployError(`aplikasi "${name}" belum terdaftar`);
     return change(text, line);
   });
 }

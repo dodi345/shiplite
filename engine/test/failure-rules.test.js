@@ -102,15 +102,15 @@ group("the engine still says it this way", () => {
   const PARTS = [
     ["manifest-invalid", "manifest.js", "deploy.json tidak valid:\\n"],
     ["variables-missing", "deploy.js", "env belum diisi: "],
-    ["runtime-missing", "deploy.js", "server belum punya "],
-    ["domain-or-port-taken", "deploy.js", "bentrok dengan app lain:\\n"],
+    ["runtime-missing", "deploy.js", "server belum memiliki "],
+    ["domain-or-port-taken", "deploy.js", "bentrok dengan aplikasi lain:\\n"],
     ["manifest-name-other", "deploy.js", 'deploy.json berisi name "'],
     ["shared-folder-shipped", "deploy.js", "padahal itu folder shared (data)"],
-    ["entry-file-missing", "deploy.js", 'tidak ada di paket (cek "package" di deploy.json)'],
+    ["entry-file-missing", "deploy.js", 'tidak ada di paket (periksa "package" di deploy.json)'],
     ["disk-quota", "space-units.js", "jatah disk habis: terpakai "],
-    ["dns-conflict", "dns.js", "hapus atau ubah dulu di Cloudflare"],
+    ["dns-conflict", "dns.js", "hapus atau ubah terlebih dahulu di Cloudflare"],
     ["package-too-large", "deploy.js", "paket lebih dari 1 GB"],
-    ["app-busy", "deploy.js", "deploy lain untuk app ini sedang berjalan; coba lagi nanti"],
+    ["app-busy", "deploy.js", "deployment lain untuk aplikasi ini sedang berjalan; coba lagi nanti"],
     ["release-command-failed", "workers.js", "perintah release gagal (kode "],
     ["start-module-missing", "deploy.js", " crash saat start"],
     ["wrong-port", "deploy.js", " tidak menjawab dalam "],
@@ -344,7 +344,7 @@ group("which cause", () => {
   });
 
   it("a table that is missing in a migration is not a migration that did not run", () => {
-    const error = "perintah release gagal (kode 1); versi lama tetap jalan";
+    const error = "perintah release gagal (kode 1); versi lama tetap berjalan";
     const lines = (/** @type {string} */ line) => ["[release] $ node migrate.js", `[release] ${line}`, `[deploy] GAGAL: ${error}`];
     assert.equal(diagnose("server", lines('error: relation "produk" does not exist'), { ...NO_FACTS, error })?.rule, "migration-failed");
     assert.equal(diagnose("server", lines('error: relation "produk" already exists'), { ...NO_FACTS, error })?.rule, "table-exists");

@@ -104,7 +104,7 @@ function readSpacesFile(paths) {
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT") return { spaces: [mainSpace()], usedIds: [MAIN_SPACE] };
-    throw broken(`tidak bisa dibaca (${code})`);
+    throw broken(`tidak dapat dibaca (${code})`);
   }
   /** @type {unknown} */
   let raw;
@@ -439,10 +439,10 @@ function storedSpace(file) {
  */
 export function spaceOf(paths, app) {
   if (app === PANEL_NAME) return PANEL_SPACE;
-  if (!isRegistered(paths, app)) throw new DeployError(`app "${app}" belum terdaftar`);
+  if (!isRegistered(paths, app)) throw new DeployError(`aplikasi "${app}" belum terdaftar`);
   const file = appPaths(paths, app).registration;
   const space = storedSpace(file);
-  if (!spaceExists(paths, space)) throw new DeployError(`ruang app "${app}" tidak dapat ditentukan; periksa ${file}`);
+  if (!spaceExists(paths, space)) throw new DeployError(`ruang aplikasi "${app}" tidak dapat ditentukan; periksa ${file}`);
   return space;
 }
 
@@ -527,7 +527,7 @@ export function leftoverSpace(paths, name) {
   // Removed before spaces existed, and never deployed.
   if (!fs.existsSync(state)) return MAIN_SPACE;
   const space = storedSpace(state);
-  if (!spaceExists(paths, space)) throw new DeployError(`pemilik folder lama app "${name}" tidak dapat ditentukan; periksa ${state}`);
+  if (!spaceExists(paths, space)) throw new DeployError(`pemilik folder lama aplikasi "${name}" tidak dapat ditentukan; periksa ${state}`);
   return space;
 }
 

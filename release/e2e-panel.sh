@@ -296,7 +296,7 @@ printf '%s\n' "$CHECK_OUTPUT"
 # 1 = ada baris ✗ (di runner mis. sertifikat domain uji yang tidak mungkin terbit); selain 0 dan 1 = periksa rusak.
 if [[ "$check_rc" != "0" && "$check_rc" != "1" ]]; then fail "shiplite check keluar dengan kode $check_rc, seharusnya 0 atau 1"; fi
 if ! grep -qE '✓ Layanan caddy' <<< "$CHECK_OUTPUT"; then fail "keluaran periksa tidak memuat baris ✓ untuk layanan Caddy"; fi
-if [[ "$DOOR" == "tunnel" ]] && ! grep -qF "✓ Tunnel panel jalan: https://$PANEL_HOST" <<< "$CHECK_OUTPUT"; then
+if [[ "$DOOR" == "tunnel" ]] && ! grep -qF "✓ Tunnel panel berjalan: https://$PANEL_HOST" <<< "$CHECK_OUTPUT"; then
   fail "keluaran periksa tidak memuat baris ✓ untuk tunnel panel"
 fi
 ok "periksa berjalan (kode keluar $check_rc), Caddy aktif"

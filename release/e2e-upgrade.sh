@@ -487,7 +487,7 @@ sudo bash "$HERE/shiplite-install.sh" --version "$OLD_VERSION" install --runtime
 # Before the first app: otherwise Caddy asks a real certificate authority for *.example.test.
 echo local_certs | sudo tee "$CADDY_OPTIONS" > /dev/null
 sudo systemctl reload caddy
-# Tanpa tunnel dan dengan sertifikat lokal: pintu panel diuji e2e-panel.sh. Keluarannya memuat kode penyiapan.
+# Tanpa tunnel dan dengan sertifikat lokal: pintu panel diuji e2e-panel.sh. Keluarannya memuat kode setup.
 # shellcheck disable=SC2024 # berkas milik user ini, sengaja ditulis tanpa sudo
 sudo SHIPLITE_PANEL_TUNNEL=off SHIPLITE_PANEL_IP_TLS=internal shiplite panel-deploy --ip 203.0.113.10 > "$WORK/panel-deploy.txt" 2>&1 \
   || fail "panel-deploy $OLD_VERSION gagal: $(tail -n 3 "$WORK/panel-deploy.txt")"

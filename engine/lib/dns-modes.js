@@ -40,7 +40,7 @@ export function readDnsModes(paths) {
   } catch (error) {
     const { code } = /** @type {NodeJS.ErrnoException} */ (error);
     if (code === "ENOENT") return {};
-    throw broken(`tidak bisa dibaca (${code})`);
+    throw broken(`tidak dapat dibaca (${code})`);
   }
   /** @type {unknown} */
   let raw;
@@ -262,7 +262,7 @@ function choose(ctx, modes, owners, { domain, mode, space, serves }) {
 /** @param {string} domain */
 function checkDomain(domain) {
   if (typeof domain !== "string" || !DOMAIN_RE.test(domain)) {
-    throw new DeployError(`domain "${domain}" bukan nama domain yang valid (huruf kecil, mis. toko.contoh.com)`);
+    throw new DeployError(`domain "${domain}" bukan nama domain yang valid (huruf kecil, misalnya toko.contoh.com)`);
   }
 }
 

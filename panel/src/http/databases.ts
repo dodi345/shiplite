@@ -276,14 +276,14 @@ export function mountDatabases(app: PanelApp, deps: PanelDeps, tools: Tools): vo
 
   /**
    * The agent says "not found" for what is not in the space, whether it exists elsewhere or not. Its text tells a missing
-   * app ("app tidak terdaftar") from a missing database.
+   * app ("aplikasi tidak terdaftar") from a missing database.
    */
   const ask = async <T>(c: PanelContext, schema: z.ZodType<T>, request: AgentRequest) => {
     try {
       return parseAnswer(schema, await agentCall(c, request));
     } catch (error) {
       if (!isNotFound(error)) throw error;
-      const ofApp = error instanceof Error && error.message.startsWith("app ");
+      const ofApp = error instanceof Error && /^(?:aplikasi|app) /.test(error.message);
       throw new Refused(404, ofApp ? NO_APP : NO_DATABASE);
     }
   };

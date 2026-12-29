@@ -1,5 +1,5 @@
 # expect: {"rule":"migration-failed","values":{"command":"node migrate.js"},"shows":"[release] Error: duplicate column name: id"}
-# facts: {"port":4101,"error":"perintah release gagal (kode 1); versi lama tetap jalan"}
+# facts: {"port":4101,"error":"perintah release gagal (kode 1); versi lama tetap berjalan"}
 [dns] DNS otomatis belum diatur (sudo shiplite dns-setup)
 [deploy] toko: release 20261225093436-a1b2c3d00000 (node, tanpa domain)
 [release] $ node migrate.js
@@ -23,5 +23,5 @@
 [release] }
 [release] 
 [release] Node.js v24.24.0
-[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap jalan
-perintah release gagal (kode 1); versi lama tetap jalan
+[deploy] GAGAL: perintah release gagal (kode 1); versi lama tetap berjalan
+perintah release gagal (kode 1); versi lama tetap berjalan

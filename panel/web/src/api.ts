@@ -936,7 +936,7 @@ export const moveApp = (name: string, to: string, code: string) =>
 // ---- Pengaturan -----------------------------------------------------------------------------
 
 export type PanelUser = { id: number; username: string; createdAt: string };
-/** Kode penyiapan, hanya ditampilkan sekali. */
+/** Kode setup, hanya ditampilkan sekali. */
 export type SetupCode = { code: string; expiresAt: string };
 
 export const getUsers = () => get<PanelUser[]>("/api/users");
@@ -1230,7 +1230,7 @@ export function uploadSql(
       if (status === 200 && response !== null) return resolve(response);
       // A proxy in front of the panel has a limit of its own.
       if (status === 413 && typeof response?.error !== "string")
-        return reject(new ApiError(413, "Berkas itu terlalu besar untuk dikirim lewat panel."));
+        return reject(new ApiError(413, "Berkas itu terlalu besar untuk dikirim melalui panel."));
       reject(refusal(path, status, response));
     };
     signal.addEventListener("abort", () => request.abort(), { once: true });

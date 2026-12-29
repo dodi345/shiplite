@@ -186,7 +186,7 @@ describe("syncSpaceUnits", () => {
     assert.match(read(appSpaceFile("blog")), new RegExp(`^Slice=shiplite-${id}\\.slice$`, "m"));
     assert.ok(fs.existsSync(appSpaceFile("toko")));
     assert.ok(fs.existsSync(file), "its slice may be the one that is not in the list");
-    assert.match(logs.join("\n"), /ruang app "blog" tidak dapat ditentukan/);
+    assert.match(logs.join("\n"), /ruang aplikasi "blog" tidak dapat ditentukan/);
   });
 
   it("waits for a change of the list of spaces, so an older list never overwrites newer limits", async () => {
@@ -242,7 +242,7 @@ describe("apps in the slice of their space", () => {
     await deployed("words");
     const { registration } = appPaths(env.paths, "words");
     put(registration, JSON.stringify({ ...JSON.parse(read(registration)), space: "szzzzz" }));
-    assert.throws(() => execArgs(env.paths, "words", ["node", "x.js"], false), /ruang app "words" tidak dapat ditentukan/);
+    assert.throws(() => execArgs(env.paths, "words", ["node", "x.js"], false), /ruang aplikasi "words" tidak dapat ditentukan/);
   });
 
   it("a worker that a failed deployment took away comes back in the slice", async () => {

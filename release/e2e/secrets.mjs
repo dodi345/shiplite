@@ -224,7 +224,7 @@ function redact(secretsFile) {
     text
       .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "<private key>")
       .replace(/spb-priv-[\w-]+/g, "<kunci privat cadangan>")
-      .replace(/\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/g, "<kode penyiapan>"),
+      .replace(/\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/g, "<kode setup>"),
   );
 }
 

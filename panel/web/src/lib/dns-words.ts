@@ -34,13 +34,15 @@ export function syncResult(job: JobView, { zones, outside }: Zones): ToastInput 
 
 /** Alasan konflik dari decideRecord (engine/lib/dns.js) menjadi penjelasan dan langkah berikutnya. */
 export function conflictText(reason: string | null): string {
-  const owner = /^dipakai app "(.+)"$/.exec(reason ?? "")?.[1];
+  const owner = /^dipakai (?:aplikasi|app) "(.+)"$/.exec(reason ?? "")?.[1];
   if (owner)
     return `Domain ini sudah digunakan oleh aplikasi ${owner}. Hapus domain ini dari salah satu deploy.json, lalu lakukan deployment.`;
   // The app is in a space this user cannot see.
-  if (reason === "dipakai app lain")
+  if (reason === "dipakai aplikasi lain" || reason === "dipakai app lain")
     return "Domain ini sudah digunakan oleh aplikasi lain di server ini. Hubungi pengelola server jika domain ini milik Anda.";
-  const types = /^sudah punya record (\S+) yang tidak dibuat platform$/.exec(reason ?? "")?.[1];
+  const types = /^sudah (?:memiliki|punya) record (\S+) yang tidak dibuat platform$/.exec(
+    reason ?? "",
+  )?.[1];
   if (types)
     return `Sudah ada catatan ${types.split("+").join(" dan ")} yang tidak dibuat oleh Shiplite. Hapus catatan tersebut di Cloudflare, lalu sinkronkan DNS.`;
   const text = sentence(reason);

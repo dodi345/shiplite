@@ -260,7 +260,7 @@ export function createGithub({ fetch: fetchFn = fetch, now, apiUrl = process.env
       const { name, message, cause } = /** @type {Error & { cause?: { code?: unknown } }} */ (error);
       if (name === "TimeoutError") throw new GithubError(`GitHub tidak menjawab dalam ${TIMEOUT_MS / 1000} detik`, "network");
       const reason = [message, cause?.code].filter((part) => typeof part === "string").join(", ");
-      throw new GithubError(`GitHub tidak bisa dihubungi: ${safeText(reason, hidden)}`, "network");
+      throw new GithubError(`GitHub tidak dapat dihubungi: ${safeText(reason, hidden)}`, "network");
     }
     const { status, headers } = res;
     if (redirect && status === 302) return headers.get("location");

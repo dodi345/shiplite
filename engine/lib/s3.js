@@ -148,7 +148,7 @@ export function createS3(config, deps = {}) {
   const hide = (message) => secrets.reduce((m, s) => (s ? m.split(s).join("<rahasia>") : m), message);
 
   /** Koneksi gagal atau putus, juga di tengah isi jawaban. @param {unknown} error */
-  const unreachable = (error) => new S3Error(`Penyimpanan tidak bisa dihubungi: ${hide(reasonOf(error))}`, 0, null);
+  const unreachable = (error) => new S3Error(`Penyimpanan tidak dapat dihubungi: ${hide(reasonOf(error))}`, 0, null);
 
   /** A server with several addresses, none of which answers: only the code tells why. @param {unknown} error */
   const reasonOf = (error) => (error instanceof Error ? error.message || String(/** @type {NodeJS.ErrnoException} */ (error).code ?? error.name) : String(error));

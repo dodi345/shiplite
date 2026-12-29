@@ -173,7 +173,7 @@ function Jobs() {
       )}
       <Card
         title="Proses"
-        text="Pekerjaan yang berjalan di server, seperti pencadangan dan pemasangan runtime. Tetap berjalan walau halaman ini ditutup."
+        text="Pekerjaan yang berjalan di server, seperti pencadangan dan pemasangan runtime. Tetap berjalan meskipun halaman ini ditutup."
       >
         {data.length === 0 ? (
           <Empty title="Belum ada proses">

@@ -536,7 +536,7 @@ describe("a way back that does not reach everything", () => {
       assert.deepEqual(sqls.filter((what) => what.startsWith("restart")), []);
     });
 
-    it(`${name}: one .env that cannot go back holds up only its own app, now and at night`, async () => {
+    it(`${name}: one .env that cannot go back holds up only its own aplikasi, now and at night`, async () => {
       const apps = ["arsip", "gudang", "kedai"];
       await shop(apps);
       const texts = textsOf(apps);
@@ -602,7 +602,7 @@ describe("a way back that does not reach everything", () => {
       assertUntouched(apps, texts);
     });
 
-    it(`${name}: finished forward, one .env that cannot be written holds up only its own app`, async () => {
+    it(`${name}: finished forward, one .env that cannot be written holds up only its own aplikasi`, async () => {
       const apps = ["arsip", "kedai"];
       await shop(apps);
       const isPassword = name === "a new password";
@@ -832,7 +832,7 @@ describe("removal, and what is over", () => {
     };
     await prune(true);
     assert.deepEqual([only().previous, only().switching ?? null, Object.keys(world.databases)], [[PREVIOUS], null, ["toko", "toko_0"]]);
-    assert.match(logs.join("\n"), /toko_0, belum dapat dihapus: .*masih dipakai lewat koneksi lain/);
+    assert.match(logs.join("\n"), /toko_0, belum dapat dihapus: .*masih dipakai melalui koneksi lain/);
     await prune(false);
     assert.deepEqual([only().previous, Object.keys(world.databases)], [[], ["toko"]]);
   });

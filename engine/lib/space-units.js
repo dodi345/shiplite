@@ -119,7 +119,7 @@ export async function syncSpaceUnits(ctx) {
           protectReleases(sys, app);
           maskUserManager(sys, paths, app.user);
         } catch (error) {
-          sys.log(`! Izin folder atau mask app ${name} gagal dipasang, dilewati: ${error instanceof Error ? error.message : String(error)}`);
+          sys.log(`! Izin folder atau mask aplikasi ${name} gagal dipasang, dilewati: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
     }

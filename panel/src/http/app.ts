@@ -309,7 +309,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
 
   // Setup lewat kode sekali pakai (admin pertama, tambah user, atur ulang user). Publik, tapi
   // dibatasi limiter kode sendiri dan hanya berlaku selama ada kode yang dibuat CLI di server.
-  const BAD_CODE = "Kode penyiapan salah atau sudah kedaluwarsa.";
+  const BAD_CODE = "Kode setup salah atau sudah kedaluwarsa.";
   /** Kode yang valid dan masih berlaku; `first` hanya selama belum ada admin. */
   const usableSetupCode = (input: string) => {
     const found = deps.store.findSetupCode(input);
@@ -361,7 +361,7 @@ export function createApp(deps: PanelDeps): Hono<Env> {
     }
     const body = parsed.data;
     const secret = found.pendingSecret;
-    if (secret === null) return c.json({ error: "Mulai dari langkah kode penyiapan." }, 400);
+    if (secret === null) return c.json({ error: "Mulai dari langkah kode setup." }, 400);
     const username = found.purpose === "first" ? body.username : (found.username ?? "");
     if (!USERNAME_RE.test(username)) return c.json({ error: BAD_USERNAME }, 400);
     if (found.purpose === "add" && deps.store.findUser(username))

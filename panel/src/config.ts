@@ -93,7 +93,7 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
   const summaryTime = e.DAILY_SUMMARY_TIME ?? "08:00";
   const summaryOff = summaryTime === "off";
   if (!summaryOff && !/^([01]\d|2[0-3]):[0-5]\d$/.test(summaryTime))
-    throw new ConfigError('DAILY_SUMMARY_TIME harus HH:MM (mis. 08:00) atau "off"');
+    throw new ConfigError('DAILY_SUMMARY_TIME harus HH:MM (misalnya 08:00) atau "off"');
 
   return {
     host: e.WEB_HOST,

@@ -20,7 +20,7 @@ halaman login tidak ditampilkan pada alamat IP server.
   baris `Panel:` setiap kali Anda login melalui SSH, dan di pesan Telegram atau Discord jika notifikasi sudah diatur. Notifikasi
   juga dikirim saat tunnel terputus dan saat pulih.
 - **Alamat baru mungkin belum langsung aktif.** Cloudflare terkadang memerlukan beberapa menit setelah tunnel tersambung.
-  Selama itu, browser menampilkan bahwa alamat tidak ditemukan. Tunggu beberapa saat atau gunakan SSH tunnel. Panel tidak
+  Selama itu, peramban menampilkan bahwa alamat tidak ditemukan. Tunggu beberapa saat atau gunakan SSH tunnel. Panel tidak
   perlu dipasang ulang.
 - **Data login melewati Cloudflare.** Koneksi HTTPS berakhir di Cloudflare, lalu diteruskan ke server melalui tunnel
   terenkripsi. Dengan demikian, kata sandi, kode 2FA, kunci deployment yang ditampilkan, nilai variabel dan token yang diisi di

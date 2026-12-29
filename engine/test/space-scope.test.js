@@ -419,14 +419,14 @@ describe("spaces", () => {
     for (const request of [{ op: "restart" }, { op: "env-set", key: "A", value: "1" }]) {
       const before = fs.existsSync(appPaths(env.paths, "toko").env);
       const { response } = await call({ ...request, name: "toko", spaces: [budi] }, undefined, { sys: busyUntilIn(sari) });
-      assert.deepEqual(response, { ok: false, error: 'app "toko" belum terdaftar' }, request.op);
+      assert.deepEqual(response, { ok: false, error: 'aplikasi "toko" belum terdaftar' }, request.op);
       assert.equal(fs.existsSync(appPaths(env.paths, "toko").env), before);
       assert.equal((await call({ ...request, name: "toko", spaces: [sari] }, undefined, { sys: busyUntilIn(sari) })).response.ok, true, request.op);
       moveTo("toko", budi);
     }
     // The same for a job.
     const { id } = await startJob({ paths: env.paths, sys }, { type: "app-remove", target: "toko", space: budi, actor: "budi", args: { purge: true } });
-    assert.equal((await runJob({ paths: env.paths, sys: busyUntilIn(sari) }, id)).error, 'app "toko" belum terdaftar');
+    assert.equal((await runJob({ paths: env.paths, sys: busyUntilIn(sari) }, id)).error, 'aplikasi "toko" belum terdaftar');
     assert.ok(fs.existsSync(appPaths(env.paths, "toko").current));
   });
 
@@ -526,7 +526,7 @@ describe("spaces", () => {
     fs.writeFileSync(appPaths(env.paths, "toko").registration, JSON.stringify({ name: "toko", space: "sgone1" }));
     for (const spaces of [[budi], ["main", "panel"], ["sgone1"], "*"]) assert.deepEqual(await answer({ op: "status", name: "toko" }, spaces), NOT_FOUND);
     const { fake } = await call({ op: "status", name: "toko", spaces: [budi] });
-    assert.match(fake.logs.join("\n"), /ruang app "toko" tidak dapat ditentukan/);
+    assert.match(fake.logs.join("\n"), /ruang aplikasi "toko" tidak dapat ditentukan/);
     assert.deepEqual((await answer({ op: "list" }, [budi])).data, []);
     const seen = (await answer({ op: "list" }, "*")).data.find((/** @type {any} */ app) => app.name === "toko");
     assert.deepEqual([seen.space, seen.backup], [null, null]);
@@ -541,7 +541,7 @@ describe("spaces", () => {
     for (const request of [{ op: "list" }, { op: "status", name: "words" }, { op: "status", name: "panel" }, { op: "backup-status" }, { op: "version" }, { op: "job-list" }]) {
       assert.equal((await call(request)).response.ok, true, request.op);
     }
-    assert.deepEqual((await call({ op: "status", name: "hantu" })).response, { ok: false, error: "app tidak terdaftar" });
+    assert.deepEqual((await call({ op: "status", name: "hantu" })).response, { ok: false, error: "aplikasi tidak terdaftar" });
     await newSpace("Budi");
     for (const op of Object.keys(OPERATION_SCOPES)) {
       const { response, fake } = await call({ op, name: "words" });
@@ -933,7 +933,7 @@ describe("jobs", () => {
     const { id } = await startJob(ctx, { type: "app-exec", target: "toko", space: budi, actor: "budi", args: { command: "ls" } });
     await removeApp(ctx, "toko", { purge: true });
     addApp("toko", sari);
-    assert.equal((await runJob(ctx, id)).error, 'app "toko" belum terdaftar');
+    assert.equal((await runJob(ctx, id)).error, 'aplikasi "toko" belum terdaftar');
     await assert.rejects(startJob(ctx, { type: "app-exec", target: "toko", space: budi, actor: "budi", args: { command: "ls" } }), /belum terdaftar/);
     // A record whose space is unusable never becomes a job of main.
     for (const space of [null, 5, "sgone1"]) {

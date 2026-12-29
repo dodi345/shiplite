@@ -67,7 +67,7 @@ export const TOPICS: Topic[] = [
         </ul>
         <h2>Kode 2FA</h2>
         <p>
-          Tindakan berisiko meminta kode dari aplikasi autentikator, walaupun Anda sudah masuk. Ini
+          Tindakan berisiko meminta kode dari aplikasi autentikator, meskipun Anda sudah masuk. Ini
           melindungi server jika perangkat Anda tertinggal dalam keadaan masuk.
         </p>
       </>
@@ -214,7 +214,7 @@ export const TOPICS: Topic[] = [
         <h2>Proyek yang didukung</h2>
         <p>
           Proyek PHP apa pun, dengan atau tanpa framework. Yang belum didukung: WordPress, serta PHP
-          8.2 dan yang lebih lama. Kirim surat lewat SMTP, karena fungsi <code>mail()</code> tidak
+          8.2 dan yang lebih lama. Kirim surel melalui SMTP, karena fungsi <code>mail()</code> tidak
           berfungsi.
         </p>
         <h2>Versi PHP</h2>
@@ -284,8 +284,8 @@ export const TOPICS: Topic[] = [
         <h2>Folder yang ditulis aplikasi</h2>
         <p>
           Aplikasi tidak dapat mengubah kodenya di server, dan kode itu diganti pada setiap
-          deployment. Karena itu, folder untuk unggahan atau basis data SQLite perlu didaftarkan
-          pada isian <strong>Folder data yang tetap ada setelah deployment</strong>. Peringatan
+          deployment. Karena itu, folder untuk unggahan atau database SQLite perlu didaftarkan pada
+          isian <strong>Folder data yang tetap ada setelah deployment</strong>. Peringatan
           menyebutnya folder bersama.
         </p>
         <p>
@@ -312,7 +312,7 @@ export const TOPICS: Topic[] = [
         <p>
           Jika <code>index.php</code> berada di folder utama, berkas lain yang dikirim ke server
           juga dapat dibuka pengunjung, misalnya <code>.txt</code> dan <code>.csv</code>. Kode PHP,
-          berkas tersembunyi, basis data SQLite, dan berkas <code>.sql</code> tidak disajikan.
+          berkas tersembunyi, database SQLite, dan berkas <code>.sql</code> tidak disajikan.
           Memindahkan <code>index.php</code> dan berkas untuk pengunjung ke folder{" "}
           <code>public</code> menutup semuanya.
         </p>
@@ -322,7 +322,7 @@ export const TOPICS: Topic[] = [
           namanya, lalu pindahkan isinya.
         </p>
         <p>
-          Berkas PHP di folder data tidak pernah dijalankan lewat alamatnya. Basis data SQLite yang
+          Berkas PHP di folder data tidak pernah dijalankan melalui alamatnya. Database SQLite yang
           namanya berakhiran <code>.sqlite</code> atau <code>.db</code> tidak pernah dikirim ke
           pengunjung, tetapi tetap simpan di luar folder publik.
         </p>
@@ -570,7 +570,7 @@ export const TOPICS: Topic[] = [
           menyebut folder data yang belum tercantum.
         </p>
         <p>
-          Basis data SQLite di dalam folder yang tercantum disalin dengan aman, juga saat aplikasi
+          Database SQLite di dalam folder yang tercantum disalin dengan aman, juga saat aplikasi
           sedang menulis. Yang berada di luarnya tidak ikut, dan hasil pencadangan menyebutkannya.
         </p>
         <p>

@@ -42,7 +42,7 @@ describe("repoFiles", () => {
   });
 
   it("refuses a name that is no app name, because it becomes part of a path", () => {
-    for (const name of ["../x", "a/b", "Toko", "a", "", "x\ny"]) assert.throws(() => repoFiles(name, true), /nama app tidak valid/, JSON.stringify(name));
+    for (const name of ["../x", "a/b", "Toko", "a", "", "x\ny"]) assert.throws(() => repoFiles(name, true), /nama aplikasi tidak valid/, JSON.stringify(name));
   });
 });
 
@@ -110,7 +110,7 @@ jobs:
       assert.throws(() => appWorkflow("main", "toko-web", [folder]), /nama folder tidak valid/, JSON.stringify(folder));
     }
     assert.throws(() => appWorkflow("a\nb", "toko-web", []), /nama branch tidak valid/);
-    assert.throws(() => appWorkflow("main", "x: y", []), /nama app tidak valid/);
+    assert.throws(() => appWorkflow("main", "x: y", []), /nama aplikasi tidak valid/);
   });
 
   it("is valid YAML that says what was meant", { skip: hasYaml ? false : "python3 without PyYAML" }, () => {

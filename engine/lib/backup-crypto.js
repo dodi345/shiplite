@@ -186,7 +186,7 @@ export async function decryptFileWithKey(src, dst, fileKey) {
   } catch (error) {
     fs.rmSync(tmp, { force: true });
     if (error instanceof Error && /unable to authenticate|auth/i.test(error.message)) {
-      throw new BackupKeyError("tidak bisa dibuka: kunci privat salah, atau file rusak/diubah");
+      throw new BackupKeyError("tidak dapat dibuka: kunci privat salah, atau file rusak/diubah");
     }
     throw error;
   }

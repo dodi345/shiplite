@@ -53,7 +53,7 @@ export function createCloudflare(apiToken, deps = {}) {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new CloudflareError(`Cloudflare tidak bisa dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0);
+      throw new CloudflareError(`Cloudflare tidak dapat dihubungi: ${hide(error instanceof Error ? error.message : String(error))}`, 0);
     }
     const text = await res.text().catch(() => "");
     /** @type {any} */
@@ -187,9 +187,9 @@ export async function detectPublicIp(fetchFn = fetch) {
     const res = await fetchFn("https://1.1.1.1/cdn-cgi/trace", { signal: AbortSignal.timeout(10_000) });
     text = await res.text();
   } catch (error) {
-    throw new CloudflareError(`IP publik tidak bisa dideteksi: ${error instanceof Error ? error.message : String(error)}`, 0);
+    throw new CloudflareError(`IP publik tidak dapat dideteksi: ${error instanceof Error ? error.message : String(error)}`, 0);
   }
   const ip = /^ip=(.+)$/m.exec(text)?.[1]?.trim() ?? "";
-  if (!IPV4_RE.test(ip)) throw new CloudflareError("IP publik tidak bisa dideteksi (bukan IPv4); isi manual dengan --ip", 0);
+  if (!IPV4_RE.test(ip)) throw new CloudflareError("IP publik tidak dapat dideteksi (bukan IPv4); isi manual dengan --ip", 0);
   return ip;
 }

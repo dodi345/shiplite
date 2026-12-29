@@ -63,94 +63,94 @@ import { APP_RUN_SANDBOX, appCommandArgs, knownWorkers, workerUnit } from "./wor
 
 export const USAGE = `Pemakaian: sudo shiplite <perintah> [nama] [opsi]
 
-  register <nama> [--rotate-key]  daftarkan app baru (user, folder, .env, key deploy GitHub)
-  env <nama> [--keys]             ubah .env app di editor (--keys: tampilkan nama variabel saja)
-  list [--json]                   semua app: status, domain, port, versi
-  status <nama>                   detail satu app + health check
+  register <nama> [--rotate-key]  daftarkan aplikasi baru (pengguna Linux, folder, .env, kunci deployment GitHub)
+  env <nama> [--keys]             ubah .env aplikasi di editor (--keys: tampilkan nama variabel saja)
+  list [--json]                   semua aplikasi: status, domain, port, versi
+  status <nama>                   detail satu aplikasi + health check
   explain <nama>                  jelaskan mengapa deployment terakhir gagal dan apa yang perlu dilakukan
-                                  (hanya membaca; keluar 1 kalau ada masalah)
+                                  (hanya membaca; kode keluar 1 jika ada masalah)
   logs <nama> [-f] [-n 100] [--worker <w>]
                                   log aplikasi (journald); --worker: log proses pendamping
-  exec <nama> <perintah...>       jalankan perintah sebagai user app, dengan .env dan folder release-nya
-                                  (mis. sudo shiplite exec grammar node dist/cli/user-create.js --email ...;
-                                  app python: sudo shiplite exec tools python -m <modul> ...)
-  restart <nama>                  restart + health check (mis. setelah env diubah)
-  env-set <nama> <NAMA_VAR>       isi/ganti satu variabel .env (nilai dibaca dari stdin, tidak tampil)
+  exec <nama> <perintah...>       jalankan perintah sebagai pengguna Linux aplikasi, dengan .env dan folder rilisnya
+                                  (misalnya sudo shiplite exec grammar node dist/cli/user-create.js --email ...;
+                                  aplikasi python: sudo shiplite exec tools python -m <modul> ...)
+  restart <nama>                  mulai ulang dan jalankan health check (misalnya setelah .env diubah)
+  env-set <nama> <NAMA_VAR>       isi atau ganti satu variabel .env (nilai dibaca dari stdin dan tidak ditampilkan)
   env-unset <nama> <NAMA_VAR>     hapus satu variabel .env
-  agent-access <nama>             izinkan app ini memakai agent (untuk panel monitoring)
-  rollback <nama>                 kembali ke release sebelumnya
+  agent-access <nama>             izinkan aplikasi ini memakai agent (untuk panel monitoring)
+  rollback <nama>                 kembali ke rilis sebelumnya
   panel-deploy [--domain <domain> | --no-domain] [--ip <ipv4>]
                [--access-team <team> --access-aud <aud> | --no-access]
-                                  pasang/perbarui panel dari paket Shiplite (server baru: panel di alamat tunnel
-                                  https://<acak>.trycloudflare.com, pintu IP kalau tunnel tidak bisa dipakai);
-                                  tanpa opsi: pintu tersimpan di /etc/shiplite/panel.json, IP dideteksi ulang
-  panel-ip on|off                 buka/tutup pintu IP panel (darurat: on tetap bisa walau Access aktif)
-  panel-tunnel on|off             buka/tutup pintu tunnel panel (alamat https sementara lewat Cloudflare)
-  panel-url [--motd]              alamat panel yang terbuka + jalan cadangan SSH (--motd: satu baris)
-  panel-setup-code                cetak kode setup admin pertama panel (sekali pakai, berlaku 60 menit)
+                                  pasang atau perbarui panel dari paket Shiplite (server baru: melalui tunnel,
+                                  https://<acak>.trycloudflare.com, atau alamat IP jika tunnel tidak dapat digunakan);
+                                  tanpa opsi: pengaturan akses di /etc/shiplite/panel.json digunakan, IP dideteksi ulang
+  panel-ip on|off                 aktifkan atau nonaktifkan akses melalui alamat IP (darurat: on berlaku meskipun Access aktif)
+  panel-tunnel on|off             aktifkan atau nonaktifkan akses melalui tunnel (alamat HTTPS sementara dari Cloudflare)
+  panel-url [--motd]              alamat panel yang aktif dan perintah SSH tunnel (--motd: satu baris)
+  panel-setup-code                tampilkan kode setup admin pertama (sekali pakai, berlaku 60 menit)
   panel-user add <nama> [manager | member <ruang>]
                                   kode setup untuk pengguna panel baru: pengelola server, atau anggota satu ruang
                                   (server dengan beberapa ruang: perannya wajib disebut)
-  panel-user reset <nama>         kode untuk mengatur ulang password + 2FA pengguna itu
+  panel-user reset <nama>         kode untuk mengatur ulang kata sandi dan 2FA pengguna tersebut
   github-link <nama> <pemilik/repo> [--separate]
-                                  hubungkan app dengan repositori GitHub-nya, atau pindahkan; secret DEPLOY_* di
-                                  repositori itu selanjutnya diisi Shiplite (--separate: app ini memakai berkas
-                                  .shiplite/<nama>.json, di samping app lain dari repositori yang sama)
-  remove <nama> [--purge]         hapus app (--purge: termasuk data dan user sistem)
+                                  hubungkan aplikasi dengan repositori GitHub-nya, atau pindahkan; secret DEPLOY_* di
+                                  repositori itu selanjutnya diisi Shiplite (--separate: aplikasi ini memakai berkas
+                                  .shiplite/<nama>.json, di samping aplikasi lain dari repositori yang sama)
+  remove <nama> [--purge]         hapus aplikasi (--purge: termasuk data dan pengguna Linux-nya)
 
-Ruang (beberapa orang memakai satu server; <ruang> = nama atau id-nya):
+Ruang (beberapa orang berbagi satu server; <ruang> = nama atau id-nya):
   space list                      ruang, pemakaian RAM dan disk, jatah, app
   space add <nama>                buat ruang baru, tanpa jatah
   space rename <ruang> <nama>     ganti nama ruang
   space limit <ruang> --ram <MB> --disk <MB> | --no-limit
                                   batasi RAM dan disk ruang itu, atau hapus batasnya
-  space freeze <ruang>            hentikan semua app ruang itu dan tolak deploy; data tetap
-  space unfreeze <ruang>          jalankan lagi yang tadinya berjalan
-  space move <nama app> <ruang>   pindahkan app beserta datanya ke ruang lain
+  space freeze <ruang>            hentikan semua aplikasi ruang itu dan tolak deployment; data tidak dihapus
+  space unfreeze <ruang>          jalankan kembali semua yang sebelumnya berjalan
+  space move <nama app> <ruang>   pindahkan aplikasi beserta datanya ke ruang lain
   space remove <ruang> [--without-backup]
-                                  hapus ruang beserta app dan datanya, setelah cadangan terakhir
+                                  hapus ruang beserta aplikasi dan datanya, setelah cadangan terakhir
                                   (--without-backup: tanpa cadangan terakhir)
   space domain allow | disallow <ruang> <domain>
                                   izinkan domain di atas atau di bawah domain ruang lain, atau cabut izinnya
-  space sync                      pasang ulang batas RAM dan CPU semua ruang; app tidak di-restart
+  space sync                      pasang ulang batas RAM dan CPU semua ruang; aplikasi tidak dimulai ulang
 
   --space <ruang>                 pada register, github-link, db, dns-*, dan backup-*: untuk ruang itu. Tanpa opsi ini:
-                                  ruang app yang disebut, atau ruang utama
+                                  ruang aplikasi yang disebut, atau ruang utama
 
 ${DB_USAGE}
-Backup off-site (penyimpanan S3, mis. Cloudflare R2; terenkripsi; otomatis tiap hari 03:00 WIB):
+Cadangan di luar server (penyimpanan S3, misalnya Cloudflare R2; terenkripsi; otomatis setiap hari 03:00 WIB):
   backup-setup [--keep-key | --public-key <spb-pub-...>] [--region <region>]
-                                  atur penyimpanan + buat kunci enkripsi (kunci privat ditampilkan sekali);
-                                  region hanya jika penyimpanannya meminta, mis. AWS S3 (R2: tidak perlu)
-  backup-now [nama]               backup sekarang (semua app ruang utama, atau satu)
-  backup-status                   hasil backup terakhir per app + jadwal berikutnya
-  backup-list <nama>              daftar backup app di penyimpanan
+                                  atur penyimpanan dan buat kunci enkripsi (kunci privat ditampilkan sekali);
+                                  region hanya jika penyimpanannya meminta, misalnya AWS S3 (R2: tidak perlu)
+  backup-now [nama]               buat cadangan sekarang (semua aplikasi ruang utama, atau satu aplikasi)
+  backup-status                   hasil cadangan terakhir setiap aplikasi dan jadwal berikutnya
+  backup-list <nama>              daftar cadangan aplikasi di penyimpanan
   backup-verify <nama> [latest|file] [--key-file <path>]
-                                  buka backup dan cek isinya (butuh kunci privat; tidak mengubah apa pun)
+                                  buka cadangan dan periksa isinya (memerlukan kunci privat; tidak mengubah apa pun)
   backup-restore <nama> [latest|file] [--with-env] [--key-file <path>]
-                                  pulihkan data app (file lama disimpan *.sebelum-restore-*)
+                                  pulihkan data aplikasi (berkas lama disimpan sebagai *.sebelum-restore-*)
 
 DNS Cloudflare otomatis (record CNAME → origin.<zone> dibuat saat deploy):
-  dns-setup [--ip <ipv4>]         simpan token API Cloudflare + IP server ini (tidak mengubah record)
-  dns-status                      origin tiap zone dan status record setiap domain app
-  dns-sync [nama]                 terapkan DNS app yang sudah di-deploy (ambil alih record A manual)
-  dns-origin [--force]            pindahkan trafik ke server ini: origin.<zone> diarahkan ke IP server ini
+  dns-setup [--ip <ipv4>]         simpan token API Cloudflare dan IP server ini (tidak mengubah record)
+  dns-status                      origin setiap zone dan status record setiap domain aplikasi
+  dns-sync [nama]                 terapkan DNS aplikasi yang sudah di-deploy (ambil alih record A manual)
+  dns-origin [--force]            alihkan trafik ke server ini: origin.<zone> diarahkan ke IP server ini
   dns-manual <domain>             DNS domain ini diatur sendiri; Shiplite tidak menyentuhnya di Cloudflare
-  dns-auto <domain>               DNS domain ini diatur lewat Cloudflare lagi
+  dns-auto <domain>               DNS domain ini diatur melalui Cloudflare lagi
   domain-share <nama> <domain> [--stop]
-                                  izinkan app ini memakai sebagian alamat (paths) di domain app lain, atau cabut izinnya;
-                                  tidak perlu untuk app dari repositori yang sama
+                                  izinkan aplikasi ini memakai sebagian alamat (paths) di domain aplikasi lain, atau cabut izinnya;
+                                  tidak perlu untuk aplikasi dari repositori yang sama
 
-Runtime app (Node di /opt/runtimes, PHP dan Python dari apt; versi yang didukung ada di lib/runtimes.txt):
-  runtime list                    bahasa, versi terpasang, app yang memakainya
-  runtime add <bahasa> <versi>    pasang runtime, mis. sudo shiplite runtime add php 8.6
-  runtime update <bahasa> <versi> patch terbaru (Node, PHP) + restart app pemakainya satu per satu
-                                  (gagal → Node kembali ke versi lama; paket PHP tidak dapat dikembalikan)
-  runtime remove <bahasa> <versi> hapus (ditolak kalau dipakai release aktif atau sebelumnya)
+Runtime aplikasi (Node di /opt/runtimes, PHP dan Python dari apt; versi yang didukung ada di lib/runtimes.txt):
+  runtime list                    bahasa, versi terpasang, aplikasi yang memakainya
+  runtime add <bahasa> <versi>    pasang runtime, misalnya sudo shiplite runtime add php 8.6
+  runtime update <bahasa> <versi> pasang patch terbaru (Node, PHP) dan mulai ulang aplikasi yang memakainya satu per satu
+                                  (jika gagal, Node kembali ke versi lama; paket PHP tidak dapat dikembalikan)
+  runtime remove <bahasa> <versi> hapus runtime (ditolak jika dipakai rilis aktif atau sebelumnya)
   runtime ensure [--runtime <daftar>]
                                   pasang runtime di setup.json (+ daftar); dipakai install.sh
 
-  check                           periksa kesehatan server (hanya membaca; keluar 1 kalau ada masalah ✗)
+  check                           periksa kesehatan server (hanya membaca; kode keluar 1 jika ada masalah ✗)
   version                         versi Shiplite yang terpasang
 `;
 
@@ -203,9 +203,9 @@ function fail(message) {
  * @param {string | undefined} name
  */
 function requireApp(ctx, name) {
-  if (name === undefined) fail("nama app wajib diisi");
+  if (name === undefined) fail("nama aplikasi wajib diisi");
   const appName = /** @type {string} */ (name);
-  if (!isRegistered(ctx.paths, appName)) fail(`app "${appName}" belum terdaftar`);
+  if (!isRegistered(ctx.paths, appName)) fail(`aplikasi "${appName}" belum terdaftar`);
   return appName;
 }
 
@@ -254,7 +254,7 @@ function spaceFlag(ctx, command, args) {
 function requireAppIn(ctx, name, space) {
   const appName = requireApp(ctx, name);
   if (space !== null && connectionSpace(inSpaceOf(ctx, appName).paths) !== space) {
-    fail(`app "${appName}" tidak berada di ruang "${readSpaces(ctx.paths).find(({ id }) => id === space)?.name}"`);
+    fail(`aplikasi "${appName}" tidak berada di ruang "${readSpaces(ctx.paths).find(({ id }) => id === space)?.name}"`);
   }
   return appName;
 }
@@ -290,7 +290,7 @@ async function register(ctx, name, opts) {
   const { keySecret } = repoFiles(appName, repo?.separate === true);
   ctx.sys.log(
     [
-      exists ? `Key deploy baru untuk "${appName}" (key lama tidak berlaku lagi).` : `App "${appName}" terdaftar.`,
+      exists ? `Kunci deployment baru untuk "${appName}" (kunci lama tidak berlaku lagi).` : `Aplikasi "${appName}" terdaftar.`,
       "",
       "Isi 3 secret ini di GitHub: repo → Settings → Secrets and variables → Actions → New repository secret.",
       "Private key hanya tampil SEKALI dan tidak disimpan di server.",
@@ -303,7 +303,7 @@ async function register(ctx, name, opts) {
       ...(repo === null
         ? []
         : [
-            `App ini terhubung dengan ${repo.fullName}, dan secret di repositori itu belum berubah.`,
+            `Aplikasi ini terhubung dengan ${repo.fullName}, dan secret di repositori itu belum berubah.`,
             `Karena itu deployment gagal sampai ${keySecret} di sana diganti dengan key di atas.`,
             "Mengganti kunci deployment dari panel mengisi secret itu secara otomatis.",
           ]),
@@ -321,7 +321,7 @@ async function register(ctx, name, opts) {
  */
 async function githubLink(ctx, name, fullName, space, separate) {
   const appName = requireAppIn(ctx, name, space);
-  if (appName === PANEL_NAME) fail(`app "${PANEL_NAME}" tidak di-deploy dari GitHub`);
+  if (appName === PANEL_NAME) fail(`aplikasi "${PANEL_NAME}" tidak di-deploy dari GitHub`);
   if (fullName === undefined) throw new DeployError("pemakaian: sudo shiplite github-link <nama> <pemilik/repo> [--separate]");
   const { repo, previous } = await linkRepo(ctx, appName, fullName, separate || undefined);
   // The other changes to a repository reach the journal through the agent or a job; this one only prints to the terminal.
@@ -329,13 +329,13 @@ async function githubLink(ctx, name, fullName, space, separate) {
   audit(ctx, `github-link ${appName}: repositori ${repo.id} ${repo.fullName}${before}`);
   ctx.sys.log(
     [
-      `App "${appName}" terhubung dengan ${repo.fullName}. Belum ada yang diubah di GitHub.`,
+      `Aplikasi "${appName}" terhubung dengan ${repo.fullName}. Belum ada yang diubah di GitHub.`,
       "Secret DEPLOY_* di repositori itu akan diganti saat kunci deployment diganti atau repositori disiapkan dari panel.",
       ...(previous === null
         ? []
         : [
             "",
-            `Repositori sebelumnya, ${previous.fullName}, masih dapat men-deploy app ini sampai kunci deployment diganti.`,
+            `Repositori sebelumnya, ${previous.fullName}, masih dapat men-deploy aplikasi ini sampai kunci deployment diganti.`,
             `Ganti dari panel (kunci baru langsung tersimpan di ${repo.fullName}), atau: sudo shiplite register ${appName} --rotate-key`,
           ]),
     ].join("\n"),
@@ -362,7 +362,7 @@ async function env(ctx, name, opts) {
     const { keys } = checkEnvFile(text);
     sys.log(keys.length === 0 ? "(kosong)" : keys.join("\n"));
     const missing = missingEnv(text, required);
-    if (missing.length > 0) sys.log(`\nWajib tapi belum diisi: ${missing.join(", ")}`);
+    if (missing.length > 0) sys.log(`\nWajib, tetapi belum diisi: ${missing.join(", ")}`);
     return;
   }
 
@@ -382,7 +382,7 @@ async function env(ctx, name, opts) {
     });
     sys.log(`.env disimpan (${keys.length} variabel): ${keys.join(", ") || "-"}`);
     const missing = missingEnv(edited, required);
-    if (missing.length > 0) sys.log(`Wajib tapi belum diisi: ${missing.join(", ")}`);
+    if (missing.length > 0) sys.log(`Wajib, tetapi belum diisi: ${missing.join(", ")}`);
     if (manifest !== null) sys.log(`Terapkan: sudo shiplite restart ${appName}`);
   } finally {
     fs.rmSync(draft, { force: true });
@@ -455,7 +455,7 @@ function list(ctx, opts) {
     return;
   }
   if (apps.length === 0) {
-    ctx.sys.log("Belum ada app. Daftarkan: sudo shiplite register <nama>");
+    ctx.sys.log("Belum ada aplikasi. Daftarkan dengan: sudo shiplite register <nama>");
     return;
   }
   /** @param {{ name: string, space?: string | null }} app */
@@ -588,10 +588,10 @@ async function remove(ctx, name, opts) {
   const app = appPaths(paths, appName);
   sys.log(
     opts.purge
-      ? `HAPUS app "${appName}" beserta data (${app.shared}) dan user ${app.user}. Tidak bisa dibatalkan.`
-      : `Hapus app "${appName}" dari Caddy/systemd dan cabut key deploy-nya. Data di ${app.dir} tetap ada.`,
+      ? `HAPUS aplikasi "${appName}" beserta data (${app.shared}) dan user ${app.user}. Tidak dapat dibatalkan.`
+      : `Hapus aplikasi "${appName}" dari Caddy/systemd dan cabut kunci deployment-nya. Data di ${app.dir} tetap ada.`,
   );
-  sys.log(`Ketik nama app (${appName}) untuk konfirmasi:`);
+  sys.log(`Ketik nama aplikasi (${appName}) untuk konfirmasi:`);
   const answer = (await (ctx.ask ?? askLine)()).trim();
   if (answer !== appName) fail("konfirmasi tidak cocok; tidak ada yang dihapus");
   await removeApp(ctx, appName, opts);
@@ -688,10 +688,10 @@ async function panelUrlCommand(ctx) {
   if (state.domain !== null) rows.push(["Domain", `https://${state.domain}`]);
   if (state.tunnel) {
     const host = await liveTunnelHost(ctx);
-    rows.push(["Tunnel", host === null ? "mati (cek: sudo shiplite check)" : `https://${host}`]);
+    rows.push(["Tunnel", host === null ? "tidak berjalan (periksa: sudo shiplite check)" : `https://${host}`]);
   }
   if (state.ipOpen) rows.push(["IP", `https://${state.ip ?? "<ip-server>"}`]);
-  if (rows.length === 0) ctx.sys.log("Tidak ada pintu panel yang terbuka.");
+  if (rows.length === 0) ctx.sys.log("Tidak ada akses panel yang aktif.");
   rows.push(["Cadangan", sshFallback(ctx, state.ip)]);
   for (const [label, value] of rows) ctx.sys.log(`${label.padEnd(11)}${value}`);
 }
@@ -706,7 +706,7 @@ async function panelMotd(ctx) {
     if (state === null) return;
     if (state.tunnel) {
       const host = await liveTunnelHost(ctx);
-      ctx.sys.log(host === null ? "! Tunnel panel mati. Cek: sudo shiplite check" : `Panel: https://${host}`);
+      ctx.sys.log(host === null ? "! Tunnel panel tidak berjalan. Periksa: sudo shiplite check" : `Panel: https://${host}`);
       return;
     }
     const address = state.domain ?? (state.ipOpen ? state.ip : null);
@@ -717,7 +717,7 @@ async function panelMotd(ctx) {
 }
 
 /** Cloudflare can publish the name of a new quick tunnel minutes after the tunnel itself is connected. */
-const NEW_ADDRESS_HINT = "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.";
+const NEW_ADDRESS_HINT = "Belum dapat dibuka? Alamat baru terkadang memerlukan beberapa menit hingga sekitar 30 menit untuk aktif.";
 
 /**
  * `shiplite panel-tunnel on|off`.
@@ -727,19 +727,19 @@ const NEW_ADDRESS_HINT = "Belum bisa dibuka? Alamat baru kadang baru aktif setel
 async function panelTunnelCommand(ctx, open) {
   const state = await setPanelTunnel(ctx, open);
   if (!open) {
-    ctx.sys.log("Pintu tunnel panel tertutup.");
+    ctx.sys.log("Akses panel melalui tunnel dinonaktifkan.");
     return;
   }
   const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
   if (host === null) {
-    ctx.sys.log("! Tunnel belum tersambung. Cek: sudo shiplite check");
+    ctx.sys.log("! Tunnel belum tersambung. Periksa: sudo shiplite check");
   } else {
-    ctx.sys.log(`Pintu tunnel panel terbuka: https://${host}`);
+    ctx.sys.log(`Akses panel melalui tunnel aktif: https://${host}`);
     ctx.sys.log(NEW_ADDRESS_HINT);
-    ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
+    ctx.sys.log("Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url");
   }
   if (state.access !== null) {
-    ctx.sys.log("! Access aktif, tapi lewat pintu tunnel Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-tunnel off");
+    ctx.sys.log("! Access aktif, tetapi tidak diperiksa pada akses melalui tunnel (kata sandi dan 2FA tetap wajib). Nonaktifkan dengan: sudo shiplite panel-tunnel off");
   }
 }
 
@@ -753,10 +753,10 @@ async function panelSetupCodeCommand(ctx) {
   if (state.tunnel) {
     const host = await waitTunnel(ctx, ctx.tunnelWaitMs ?? 60_000);
     const code = panelSetupCode(ctx, ["first"]);
-    ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Cek: sudo shiplite check" : `Panel      https://${host}`);
+    ctx.sys.log(host === null ? "! Tunnel panel belum tersambung. Periksa: sudo shiplite check" : `Panel      https://${host}`);
     ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
     if (host !== null) ctx.sys.log(NEW_ADDRESS_HINT);
-    ctx.sys.log("Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url");
+    ctx.sys.log("Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url");
     ctx.sys.log(`Cadangan   ${sshFallback(ctx, state.ip)}`);
     return;
   }
@@ -773,14 +773,14 @@ async function panelSetupCodeCommand(ctx) {
   } else if (ip === null && state.domain !== null) {
     ctx.sys.log(`Buka https://${state.domain} — ${valid}`);
   } else if (state.ipOpen && ip === null) {
-    ctx.sys.log("! IP publik tidak diketahui, jadi pintu IP belum bisa dipakai. Masuk lewat terowongan SSH:");
+    ctx.sys.log("! IP publik tidak diketahui, sehingga akses melalui alamat IP belum dapat digunakan. Masuk melalui SSH tunnel:");
     ctx.sys.log(`Kode setup ${code} (berlaku 60 menit)`);
     ctx.sys.log(`Cadangan   ${sshFallback(ctx, null)}`);
   } else {
     ctx.sys.log(`Kode setup: ${code} (berlaku 60 menit)`);
     if (state.ipOpen) {
-      ctx.sys.log(`! Panel belum bisa dibuka lewat https://${state.ip} (sertifikat belum terbit). Cek: sudo shiplite check`);
-      ctx.sys.log("  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600");
+      ctx.sys.log(`! Panel belum dapat dibuka melalui https://${state.ip} (sertifikat belum terbit). Periksa: sudo shiplite check`);
+      ctx.sys.log("  Akses cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600");
     }
   }
 }
@@ -802,7 +802,7 @@ async function panelUserCommand(ctx, [action, user, role, space, ...rest]) {
   const host = state.domain ?? (state.tunnel ? await liveTunnelHost(ctx) : null) ?? (state.ipOpen ? state.ip : null);
   const url = host === null ? "http://localhost:4600" : `https://${host}`;
   ctx.sys.log(`Kode untuk ${user}: ${code} (berlaku 60 menit). Buka ${url}/setup`);
-  if (action === "reset") ctx.sys.log(`Password dan 2FA lama ${user} tidak berlaku lagi setelah kode dipakai.`);
+  if (action === "reset") ctx.sys.log(`Kata sandi dan 2FA lama ${user} tidak berlaku lagi setelah kode dipakai.`);
 }
 
 /**
@@ -813,7 +813,7 @@ async function panelUserCommand(ctx, [action, user, role, space, ...rest]) {
  */
 export function logsArgs(paths, name, opts) {
   if (opts.worker !== null && !knownWorkers(paths, name).includes(opts.worker)) {
-    fail(`worker "${opts.worker}" tidak ada di app "${name}"`);
+    fail(`worker "${opts.worker}" tidak ada di aplikasi "${name}"`);
   }
   const unit = opts.worker === null ? appPaths(paths, name).unit : workerUnit(name, opts.worker);
   return ["-u", unit, "--no-pager", "-o", "short-iso", "-n", opts.count, ...(opts.follow ? ["-f"] : [])];
@@ -886,7 +886,7 @@ async function runtime(ctx, args, runtimeList) {
     case "add": {
       const s = spec();
       const result = await addRuntime(rctx, s);
-      if (s.version === null) sys.log(`✓ ${runtimeLabel(s)} dicatat (program dibangun di GitHub; server tidak butuh runtime)`);
+      if (s.version === null) sys.log(`✓ ${runtimeLabel(s)} dicatat (program dibangun di GitHub; server tidak memerlukan runtime)`);
       else if (result.already) sys.log(`✓ ${runtimeLabel(s)} sudah ada`);
       else sys.log(`✓ ${runtimeLabel({ lang: s.lang, version: result.full })} terpasang`);
       return;
@@ -895,7 +895,7 @@ async function runtime(ctx, args, runtimeList) {
       const s = spec();
       const { from, to, restarted } = await updateRuntime(rctx, s);
       const names = restarted.join(", ");
-      if (from !== to) sys.log(`✓ ${runtimeLabel(s)}: ${from} → ${to}${names === "" ? "" : `; di-restart: ${names}`}`);
+      if (from !== to) sys.log(`✓ ${runtimeLabel(s)}: ${from} → ${to}${names === "" ? "" : `; dimulai ulang: ${names}`}`);
       else if (names === "") sys.log(`✓ ${runtimeLabel(s)} sudah versi terbaru (${to})`);
       // Only an extension was newer, or an earlier update did not reach these apps.
       else sys.log(`✓ ${runtimeLabel(s)} (${to}): dimulai ulang karena masih memakai PHP lama: ${names}`);
@@ -1067,7 +1067,7 @@ function spaceList(ctx) {
   ]);
   if (unknown !== null) sys.log(`! ${unknown}`);
   const pending = usage.flatMap(({ pendingRestart }) => pendingRestart);
-  if (pending.length > 0) sys.log(`! Isolasi dan batas ruang baru berlaku setelah app ini dimulai ulang (sudo shiplite restart <nama>): ${pending.join(", ")}`);
+  if (pending.length > 0) sys.log(`! Isolasi dan batas ruang baru berlaku setelah aplikasi ini dimulai ulang (sudo shiplite restart <nama>): ${pending.join(", ")}`);
   for (const { problem } of appsWithoutSpace(paths)) sys.log(`! ${problem}`);
 }
 
@@ -1105,10 +1105,10 @@ async function spaceMove(ctx, app, which) {
   const { id, name } = findSpace(paths, which);
   const plan = await planMove(ctx, appName, id);
   if (!plan.diskOk) fail("jatah disk ruang tujuan tidak cukup untuk aplikasi ini");
-  sys.log(`Pindahkan app "${appName}" ke ruang "${name}".${plan.deployed ? " App dimulai ulang satu kali." : ""}`);
+  sys.log(`Pindahkan aplikasi "${appName}" ke ruang "${name}".${plan.deployed ? " Aplikasi dimulai ulang satu kali." : ""}`);
   for (const note of plan.notes) sys.log(`  - ${note}`);
-  sys.log(`Ketik nama app (${appName}) untuk lanjut:`);
-  if ((await (ctx.ask ?? askLine)()).trim() !== appName) fail("dibatalkan; app tidak dipindahkan");
+  sys.log(`Ketik nama aplikasi (${appName}) untuk lanjut:`);
+  if ((await (ctx.ask ?? askLine)()).trim() !== appName) fail("dibatalkan; aplikasi tidak dipindahkan");
   // moveApp writes the notes too, for the log of the job.
   const told = { ...ctx, sys: { ...sys, log: (/** @type {string} */ line) => (plan.notes.includes(line) ? undefined : sys.log(line)) } };
   const { from } = moveSource(paths, appName, id);
@@ -1131,8 +1131,8 @@ async function spaceRemove(ctx, which, withoutBackup) {
   const connected = databases.filter(({ origin }) => origin !== "created").map((database) => database.name);
   // As the last backup takes them: every one that was made here, and a connected one that is backed up daily.
   const saved = databases.filter(({ origin, backup, pending }) => pending === null && (backup || origin === "created")).map((database) => database.name);
-  sys.log(`HAPUS ruang "${name}" (${id}). Tidak bisa dibatalkan.`);
-  sys.log(`Dihapus: ${apps.length === 0 ? "" : `app ${apps.join(", ")} beserta data, variabel, dan record DNS buatan Shiplite; `}${made.length === 0 ? "" : `database ${made.join(", ")} beserta isinya dan database sebelumnya; `}${left.length === 0 ? "" : `sisa data app yang sudah dihapus: ${[...new Set(left)].join(", ")}; `}sambungan dan log pekerjaan ruang itu.`);
+  sys.log(`HAPUS ruang "${name}" (${id}). Tidak dapat dibatalkan.`);
+  sys.log(`Dihapus: ${apps.length === 0 ? "" : `aplikasi ${apps.join(", ")} beserta data, variabel, dan record DNS buatan Shiplite; `}${made.length === 0 ? "" : `database ${made.join(", ")} beserta isinya dan database sebelumnya; `}${left.length === 0 ? "" : `sisa data aplikasi yang sudah dihapus: ${[...new Set(left)].join(", ")}; `}sambungan dan log pekerjaan ruang itu.`);
   sys.log(`Tidak dihapus: berkas cadangan di penyimpanan, ${connected.length === 0 ? "" : `isi database yang dihubungkan (${connected.join(", ")}), `}repositori dan GitHub App di GitHub, record DNS yang tidak dibuat Shiplite, dan akun panel anggotanya.`);
   if (!withoutBackup && saved.length > 0) sys.log(`Dicadangkan lebih dahulu: database ${saved.join(", ")}.`);
   sys.log(
@@ -1182,7 +1182,7 @@ async function dnsSetup(ctx, opts) {
   sys.log(`Config DNS disimpan (${paths.dnsConfig}). Belum ada record yang diubah.`);
   sys.log("Berikutnya:");
   const option = spaceOption(paths);
-  const whose = readSpaces(paths).length === 1 ? "semua app" : "semua app ruang ini";
+  const whose = readSpaces(paths).length === 1 ? "semua aplikasi" : "semua aplikasi ruang ini";
   sys.log(`  sudo shiplite dns-status${option}   lihat kondisi DNS`);
   sys.log(`  sudo shiplite dns-sync${option}     terapkan DNS ${whose} (record A lama diambil alih)`);
   sys.log(`  sudo shiplite dns-origin${option}   khusus server pengganti: pindahkan trafik ke server ini`);
@@ -1198,7 +1198,7 @@ async function dnsSync(ctx, name, space) {
   const own = name !== undefined && isRegistered(ctx.paths, name) ? inSpaceOf(ctx, requireAppIn(ctx, name, space)) : inSpace(ctx, space ?? MAIN_SPACE);
   if (readDnsConfig(own.paths) === null) fail(`DNS otomatis belum diatur: ${setupHint(own.paths)}`);
   const names = name === undefined ? appsHere(own.paths) : [requireApp(ctx, name)];
-  if (name !== undefined && readActiveManifest(ctx.paths, name) === null) fail(`app "${name}" belum pernah di-deploy`);
+  if (name !== undefined && readActiveManifest(ctx.paths, name) === null) fail(`aplikasi "${name}" belum pernah di-deploy`);
   const lost = name === undefined ? appsWithoutSpace(ctx.paths) : [];
   for (const { app, problem } of lost) ctx.sys.log(`✗ ${app}: ${problem}`);
   return (await syncDns(own, names)) && lost.length === 0 ? 0 : 1;
@@ -1266,13 +1266,13 @@ async function dnsOrigin(ctx, opts) {
   if (!opts.force) {
     if (notHere.length > 0) {
       fail(
-        `app ini punya domain di zone yang akan dipindah, tapi belum di-deploy di server ini: ${notHere.join(", ")}\n` +
-          "Register + deploy dulu app itu di sini (atau hapus record-nya), lalu ulangi; --force untuk tetap lanjut.",
+        `aplikasi ini memiliki domain di zone yang akan dipindah, tetapi belum di-deploy di server ini: ${notHere.join(", ")}\n` +
+          "Daftarkan dan deploy aplikasi itu di sini terlebih dahulu (atau hapus record-nya), lalu ulangi; --force untuk tetap lanjut.",
       );
     }
     if (missingCertificates.length > 0) {
       fail(
-        `server ini belum punya sertifikat untuk:\n  - ${missingCertificates.join("\n  - ")}\n` +
+        `server ini belum memiliki sertifikat untuk:\n  - ${missingCertificates.join("\n  - ")}\n` +
           `Salin storage sertifikat Caddy dari server lama (${paths.caddyCertificates}) lalu ulangi, ` +
           "atau pakai --force (domain itu error 526 sampai Caddy berhasil menerbitkan sertifikat).",
       );
@@ -1283,7 +1283,7 @@ async function dnsOrigin(ctx, opts) {
   sys.log("Ketik PINDAH untuk lanjut:");
   if ((await (ctx.ask ?? askLine)()).trim() !== "PINDAH") fail("dibatalkan: origin tidak diubah");
   await moveOrigins(ctx, moves);
-  sys.log(`Selesai. Cek: sudo shiplite dns-status${spaceOption(paths)}`);
+  sys.log(`Selesai. Periksa: sudo shiplite dns-status${spaceOption(paths)}`);
 }
 
 // ---- Backup -------------------------------------------------------------------------------
@@ -1314,7 +1314,7 @@ async function backupSetup(ctx, opts) {
 
   sys.log("Mengetes koneksi ke penyimpanan…");
   await testStorage(ctx, storage);
-  sys.log("✓ Penyimpanan bisa diunggah, didaftar, dan diunduh");
+  sys.log("✓ Penyimpanan dapat diunggah, didaftar, dan diunduh");
 
   /** @type {string | null} */
   let publicKey = null;
@@ -1327,7 +1327,7 @@ async function backupSetup(ctx, opts) {
     if (readSettings(paths.backupKept) !== null) {
       sys.log(
         "! Kunci enkripsi dari penyimpanan yang diputuskan masih tersimpan di server. Kunci di bawah ini kunci BARU: backup lama tetap " +
-          "hanya bisa dibuka dengan kunci privat lama. Untuk tetap memakai kunci lama, batalkan lalu jalankan: sudo shiplite backup-setup --keep-key" + spaceOption(paths),
+          "hanya dapat dibuka dengan kunci privat lama. Untuk tetap memakai kunci lama, batalkan lalu jalankan: sudo shiplite backup-setup --keep-key" + spaceOption(paths),
       );
     }
     sys.log(
@@ -1336,8 +1336,8 @@ async function backupSetup(ctx, opts) {
         "================ KUNCI PRIVAT BACKUP (tampil sekali) ================",
         keys.privateKey,
         "=====================================================================",
-        "Simpan SEKARANG di password manager. Kunci ini tidak disimpan di server.",
-        "Tanpa kunci ini, backup tidak bisa dibuka (restore tidak mungkin).",
+        "Simpan SEKARANG di pengelola kata sandi. Kunci ini tidak disimpan di server.",
+        "Tanpa kunci ini, backup tidak dapat dibuka (restore tidak mungkin).",
         "",
         'Ketik SUDAH setelah kunci tersimpan (selain itu = batal, config tidak disimpan):',
       ].join("\n"),
@@ -1348,7 +1348,7 @@ async function backupSetup(ctx, opts) {
 
   await writeStorage(ctx, storage, publicKey);
   sys.log(`✓ Config disimpan di ${paths.backupConfig} (hanya root).`);
-  sys.log(`Backup otomatis tiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now${spaceOption(paths)}`);
+  sys.log(`Backup otomatis setiap hari 03:00 WIB. Backup pertama sekarang: sudo shiplite backup-now${spaceOption(paths)}`);
 }
 
 /** @param {CliContext} ctx */
@@ -1366,7 +1366,7 @@ function backupStatus(ctx) {
   if (next) sys.log(`Jadwal berikutnya: ${next}`);
   for (const { name, planned, reason, last } of view.apps) {
     if (!planned) {
-      sys.log(`  ${name.padEnd(16)} - tidak ada yang di-backup${reason === "static" ? " (situs statis)" : ' (isi "backup" di deploy.json)'}`);
+      sys.log(`  ${name.padEnd(16)} - tidak ada yang dicadangkan${reason === "static" ? " (situs statis)" : ' (isi "backup" di deploy.json)'}`);
       continue;
     }
     if (!last) {
@@ -1488,11 +1488,11 @@ export async function main(argv, given) {
       }
       case "exec": {
         // Its command starts after the first word, so an option there would shift it.
-        if (rest[0]?.startsWith("-")) fail("tulis nama app lebih dahulu: sudo shiplite exec <nama> <perintah>");
+        if (rest[0]?.startsWith("-")) fail("tulis nama aplikasi lebih dahulu: sudo shiplite exec <nama> <perintah>");
         const appName = requireApp(ctx, name);
         const command = argv.slice(2);
-        if (command.length === 0) fail("perintah wajib diisi, mis.: sudo shiplite exec <nama> node dist/cli/x.js");
-        if (readActiveManifest(ctx.paths, appName) === null) fail(`app "${appName}" belum pernah di-deploy`);
+        if (command.length === 0) fail("perintah wajib diisi, misalnya: sudo shiplite exec <nama> node dist/cli/x.js");
+        if (readActiveManifest(ctx.paths, appName) === null) fail(`aplikasi "${appName}" belum pernah di-deploy`);
         const result = runInApp(ctx.paths, appName, command, Boolean(process.stdin.isTTY), { stdio: "inherit" });
         if (inFrozenSpace(ctx.paths, appName)) fail(STOPPED_BY_FREEZE);
         return result.status ?? 1;
@@ -1539,16 +1539,16 @@ export async function main(argv, given) {
       case "panel-ip": {
         if (name !== "on" && name !== "off") fail("pemakaian: sudo shiplite panel-ip on|off");
         const state = await setPanelIpDoor(ctx, name === "on");
-        if (!state.ipOpen) ctx.sys.log("Pintu IP panel tertutup.");
-        else if (state.ip !== null) ctx.sys.log(`Pintu IP panel terbuka: https://${state.ip}`);
+        if (!state.ipOpen) ctx.sys.log("Akses panel melalui alamat IP dinonaktifkan.");
+        else if (state.ip !== null) ctx.sys.log(`Akses panel melalui alamat IP aktif: https://${state.ip}`);
         if (state.ipOpen && state.access !== null) {
-          ctx.sys.log("! Access aktif, tapi lewat pintu IP Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-ip off");
+          ctx.sys.log("! Access aktif, tetapi tidak diperiksa pada akses melalui alamat IP (kata sandi dan 2FA tetap wajib). Nonaktifkan dengan: sudo shiplite panel-ip off");
         }
         return 0;
       }
       case "restart":
         await restartApp({ ...opts, name: requireApp(ctx, name) });
-        ctx.sys.log(`${name} di-restart dan sehat ✅`);
+        ctx.sys.log(`${name} dimulai ulang dan sehat ✅`);
         return 0;
       case "rollback":
         await rollback({ ...opts, name: requireApp(ctx, name) });
@@ -1630,7 +1630,7 @@ export async function main(argv, given) {
           ctx.sys.log(`✗ Bermasalah:\n  - ${result.problems.join("\n  - ")}`);
           return 1;
         }
-        ctx.sys.log("✓ Backup bisa dibuka, checksum cocok, SQLite lolos integrity_check.");
+        ctx.sys.log("✓ Backup dapat dibuka, checksum cocok, SQLite lolos integrity_check.");
         return 0;
       }
       case "backup-restore": {
@@ -1638,9 +1638,9 @@ export async function main(argv, given) {
         openStorage(inSpaceOf(ctx, appName)); // belum diatur = ditolak sebelum bertanya
         const which = positional[1] ?? "latest";
         ctx.sys.log(
-          `Data ${appName} akan diganti dengan backup "${which}"${flags.has("--with-env") ? " (termasuk .env)" : ""}. App dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.`,
+          `Data ${appName} akan diganti dengan backup "${which}"${flags.has("--with-env") ? " (termasuk .env)" : ""}. Aplikasi dihentikan sebentar. File lama disimpan sebagai *.sebelum-restore-*.`,
         );
-        ctx.sys.log(`Ketik nama app (${appName}) untuk lanjut:`);
+        ctx.sys.log(`Ketik nama aplikasi (${appName}) untuk lanjut:`);
         if ((await (ctx.ask ?? askLine)()).trim() !== appName) fail("dibatalkan");
         const key = await readPrivateKey(ctx, flagValue("--key-file"));
         await restoreAndStart({ paths: ctx.paths, sys: ctx.sys, s3: ctx.s3 }, appName, which, key, { withEnv: flags.has("--with-env") });

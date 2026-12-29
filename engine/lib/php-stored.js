@@ -280,7 +280,7 @@ export function storedInPublic(app, releaseDir, manifest, denied, isNew) {
   const reached = { open: new Map(), closed: new Map() };
   const put = (/** @type {"open" | "closed"} */ kind, /** @type {string} */ address, /** @type {string} */ name) => {
     reached[kind].set(address, name);
-    if (reached.open.size + reached.closed.size > MAX_WAYS) refuse(`folder publik di paket punya lebih dari ${MAX_WAYS} jalan ke folder data lewat symlink`, "Hapus symlink yang tidak diperlukan");
+    if (reached.open.size + reached.closed.size > MAX_WAYS) refuse(`folder publik di paket memiliki lebih dari ${MAX_WAYS} jalan ke folder data melalui symlink`, "Hapus symlink yang tidak diperlukan");
   };
   // It becomes part of a config file: any other character of a name is matched by a dot.
   const literal = (/** @type {string} */ name) => name.replace(/[^A-Za-z0-9_/-]/gu, ".");

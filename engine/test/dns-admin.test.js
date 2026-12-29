@@ -89,7 +89,7 @@ describe("dnsStatusView", () => {
           { domain: "new.example.com", app: "words", state: "create", reason: null },
           { domain: "fix.example.com", app: "words", state: "fix", reason: null },
           { domain: "adopt.example.com", app: "words", state: "adopt", reason: null },
-          { domain: "clash.example.com", app: "words", state: "conflict", reason: "sudah punya record A yang tidak dibuat platform" },
+          { domain: "clash.example.com", app: "words", state: "conflict", reason: "sudah memiliki record A yang tidak dibuat platform" },
         ],
       },
     ]);
@@ -119,8 +119,8 @@ describe("dnsStatusLines", () => {
       "  ok.example.com (words): ok",
       "  new.example.com (words): belum ada",
       "  fix.example.com (words): perlu diperbaiki",
-      "  adopt.example.com (words): manual (bisa diambil alih)",
-      "  clash.example.com (words): bentrok: sudah punya record A yang tidak dibuat platform",
+      "  adopt.example.com (words): manual (dapat diambil alih)",
+      "  clash.example.com (words): bentrok: sudah memiliki record A yang tidak dibuat platform",
       "blog.example.org (blog): zone belum ada di akun Cloudflare",
     ]);
   });
@@ -128,7 +128,7 @@ describe("dnsStatusLines", () => {
   it("belum ada app di-deploy; app tanpa domain = tanpa baris", async () => {
     configure();
     const { ctx } = context(fakeCloudflare());
-    assert.deepEqual(await dnsStatusLines(ctx), ["Belum ada app yang di-deploy."]);
+    assert.deepEqual(await dnsStatusLines(ctx), ["Belum ada aplikasi yang di-deploy."]);
     deployed("panel", []);
     assert.deepEqual(await dnsStatusLines(ctx), []);
   });
@@ -147,7 +147,7 @@ describe("testDnsToken", () => {
   it("tanpa zone → DeployError", async () => {
     await assert.rejects(
       testDnsToken(context(fakeCloudflare({ zones: [] })).ctx, TOKEN),
-      new DeployError("token tidak bisa melihat zone apa pun (butuh izin Zone: Read untuk zone domain kamu)"),
+      new DeployError("token tidak dapat melihat zone apa pun (memerlukan izin Zone: Read untuk zone domain Anda)"),
     );
   });
 
@@ -155,7 +155,7 @@ describe("testDnsToken", () => {
     const cf = fakeCloudflare({ down: true, downMessage: `ditolak untuk ${TOKEN}` });
     await assert.rejects(testDnsToken(context(cf).ctx, TOKEN), (error) => {
       assert.ok(error instanceof DeployError);
-      assert.equal(error.message, "token tidak bisa dipakai: ditolak untuk <rahasia>");
+      assert.equal(error.message, "token tidak dapat dipakai: ditolak untuk <rahasia>");
       return true;
     });
   });

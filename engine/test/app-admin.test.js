@@ -63,8 +63,8 @@ describe("registerApp", () => {
     assert.equal((await registerApp(ctx(), "satu", { port: 4501 })).port, 4501);
     assert.equal(registration("satu").reserved_port, 4501);
     const before = keys();
-    await assert.rejects(registerApp(ctx(), "dua", { port: 4500 }), /port 4500 sudah dipakai app "aktif"/);
-    await assert.rejects(registerApp(ctx(), "dua", { port: 4501 }), /port 4501 sudah dipesan app "satu"/);
+    await assert.rejects(registerApp(ctx(), "dua", { port: 4500 }), /port 4500 sudah dipakai aplikasi "aktif"/);
+    await assert.rejects(registerApp(ctx(), "dua", { port: 4501 }), /port 4501 sudah dipesan aplikasi "satu"/);
     await assert.rejects(registerApp(ctx(), "dua", { port: 80 }), /port: bilangan bulat 1024–65535/);
     assert.equal(fs.existsSync(appPaths(env.paths, "dua").dir), false);
     assert.equal(keys(), before);
@@ -77,7 +77,7 @@ describe("registerApp", () => {
     await registerApp(ctx(), "satu", { port: 4501 });
     await deployed("satu", { port: 4502 });
     assert.equal((await registerApp(ctx(), "dua", { port: 4501 })).port, 4501);
-    await assert.rejects(registerApp(ctx(), "tiga", { port: 4502 }), /sudah dipakai app "satu"/);
+    await assert.rejects(registerApp(ctx(), "tiga", { port: 4502 }), /sudah dipakai aplikasi "satu"/);
   });
 
   it("dua pendaftaran bersamaan dengan port yang sama: hanya satu yang berhasil", async () => {
@@ -101,7 +101,7 @@ describe("registerApp", () => {
       /** @type {Promise<unknown> | undefined} */
       let rotating;
       removing.sys.sleep = async () => {
-        rotating ??= assert.rejects(registerApp(waiter, "words", { rotateKey: true }), /app "words" belum terdaftar/);
+        rotating ??= assert.rejects(registerApp(waiter, "words", { rotateKey: true }), /aplikasi "words" belum terdaftar/);
         free();
       };
       await removeApp(removing, "words", { purge });
@@ -186,9 +186,9 @@ describe("checkManifest", () => {
     assert.equal("port" in raw, false);
 
     const clash = checkManifest(ctx(), draft({ domains: ["aktif.example.com"], port: 4501 }));
-    assert.deepEqual(clash.problems, ['domain aktif.example.com sudah dipakai app "aktif"', 'port 4501 sudah dipesan app "pesan"']);
+    assert.deepEqual(clash.problems, ['domain aktif.example.com sudah dipakai aplikasi "aktif"', 'port 4501 sudah dipesan aplikasi "pesan"']);
     assert.equal(clash.port, 4501);
-    assert.deepEqual(checkManifest(ctx(), draft({ port: 4500 })).problems, ['port 4500 sudah dipakai app "aktif"']);
+    assert.deepEqual(checkManifest(ctx(), draft({ port: 4500 })).problems, ['port 4500 sudah dipakai aplikasi "aktif"']);
     // Pesanan milik app itu sendiri bukan bentrok.
     assert.deepEqual(checkManifest(ctx(), nodeManifest("pesan", { port: 4501 })).problems, []);
   });
@@ -299,7 +299,7 @@ describe("removeApp", () => {
     for (const each of seen) assert.deepEqual(each, [false, false, true]);
     assert.deepEqual(fs.readdirSync(env.paths.apps), []);
     assert.ok(c.fake.calls.includes("userdel app-words"));
-    assert.deepEqual(c.fake.logs.filter((l) => l.includes("dihapus")), ['App "words" dihapus.']);
+    assert.deepEqual(c.fake.logs.filter((l) => l.includes("dihapus")), ['Aplikasi "words" dihapus.']);
   });
 
   it("folder yang tidak dapat dihapus: hanya peringatan, app sudah tidak ada", async () => {
@@ -312,7 +312,7 @@ describe("removeApp", () => {
     assert.equal(fs.existsSync(appPaths(env.paths, "words").dir), false);
     assert.deepEqual(listAppNames(env.paths), []);
     assert.ok(c.fake.logs.some((l) => l.startsWith("! ") && l.includes(left) && l.includes("EBUSY uji")), c.fake.logs.join("\n"));
-    assert.ok(c.fake.logs.includes('App "words" dihapus.'));
+    assert.ok(c.fake.logs.includes('Aplikasi "words" dihapus.'));
   });
 
   it("crontab user app ikut dihapus, dengan dan tanpa --purge, sesudah layanannya berhenti; milik user lain tetap", async () => {
@@ -361,7 +361,7 @@ describe("removeApp", () => {
   });
 
   it("app tidak terdaftar ditolak; tanpa authorized_keys tidak ada yang dibuat", async () => {
-    await assert.rejects(removeApp(ctx(), "tidak-ada", { purge: true }), /app "tidak-ada" belum terdaftar/);
+    await assert.rejects(removeApp(ctx(), "tidak-ada", { purge: true }), /aplikasi "tidak-ada" belum terdaftar/);
     await assert.rejects(removeApp(ctx(), "../etc", { purge: true }), /belum terdaftar/);
     await registerApp(ctx(), "words", {});
     fs.rmSync(env.paths.deployAuthorizedKeys);
@@ -388,8 +388,8 @@ describe("teks register di CLI", () => {
   it("sama persis dengan 0.3: daftar baru dan --rotate-key", async () => {
     const hostKey = fs.readFileSync(env.paths.hostKey, "utf8").trim().split(/\s+/).slice(0, 2).join(" ");
     for (const [args, first, last] of [
-      [["register", "words"], 'App "words" terdaftar.', "Berikutnya: sudo shiplite env words   (isi .env), lalu push repo-nya."],
-      [["register", "words", "--rotate-key"], 'Key deploy baru untuk "words" (key lama tidak berlaku lagi).', ""],
+      [["register", "words"], 'Aplikasi "words" terdaftar.', "Berikutnya: sudo shiplite env words   (isi .env), lalu push repo-nya."],
+      [["register", "words", "--rotate-key"], 'Kunci deployment baru untuk "words" (kunci lama tidak berlaku lagi).', ""],
     ]) {
       const c = ctx();
       assert.equal(await main(/** @type {string[]} */ (args), { paths: env.paths, sys: c.sys }), 0);

@@ -139,7 +139,7 @@ describe("PHP and folders with data", async () => {
 
   it("index.php in the main folder: says what of the package can be opened, as the engine decides", () => {
     expect(words("php")).toMatch(
-      /index\.php berada di folder utama, berkas lain yang dikirim ke server juga dapat dibuka pengunjung, misalnya \.txt dan \.csv \. Kode PHP, berkas tersembunyi, basis data SQLite, dan berkas \.sql tidak disajikan/,
+      /index\.php berada di folder utama, berkas lain yang dikirim ke server juga dapat dibuka pengunjung, misalnya \.txt dan \.csv \. Kode PHP, berkas tersembunyi, database SQLite, dan berkas \.sql tidak disajikan/,
     );
     const never = new RegExp(NEVER_PUBLIC, "is");
     for (const file of ["/a.txt", "/data/a.csv"]) expect(never.test(file), file).toBe(false);
@@ -237,7 +237,7 @@ it("says what is in a backup, and its limit, as the engine has it", () => {
   const text = words("backups");
   expect(text).toMatch(/cache, log, dan berkas sementara tidak ikut/);
   expect(text).toMatch(/halaman Cadangan menyebut folder data yang belum tercantum/i);
-  expect(text).toMatch(/basis data SQLite di dalam folder yang tercantum disalin dengan aman/i);
+  expect(text).toMatch(/database SQLite di dalam folder yang tercantum disalin dengan aman/i);
   expect(text).toMatch(/Yang berada di luarnya tidak ikut/);
   const engine = readFileSync(
     new URL("../../../engine/lib/backup-crypto.js", import.meta.url),

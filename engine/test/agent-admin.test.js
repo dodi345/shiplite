@@ -274,7 +274,7 @@ describe("env-set-many", () => {
       assert.equal(read(app.env), ORIGINAL);
       assert.deepEqual(fake.calls, []);
     }
-    assert.deepEqual((await call({ op: "env-set-many", name: "hantu", values: { A: "1" } })).response, { ok: false, error: "app tidak terdaftar" });
+    assert.deepEqual((await call({ op: "env-set-many", name: "hantu", values: { A: "1" } })).response, { ok: false, error: "aplikasi tidak terdaftar" });
     const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`V${i}`, "x".repeat(100)]));
     assert.equal((await set(full)).response.data.saved.length, 200);
   });
@@ -299,7 +299,7 @@ describe("env-set-many", () => {
     const app = addApp("words");
     fs.writeFileSync(app.env, ORIGINAL);
     const free = holdLock(app.lock, "deploy");
-    assert.deepEqual((await set({ A: "1" })).response, { ok: false, error: "app sedang di-deploy; coba lagi nanti" });
+    assert.deepEqual((await set({ A: "1" })).response, { ok: false, error: "aplikasi sedang di-deploy; coba lagi nanti" });
     free();
     assert.equal(read(app.env), ORIGINAL);
   });
@@ -342,7 +342,7 @@ describe("app dan manifest", () => {
     for (const request of [{ name: "Salah" }, { name: "../x" }, {}, { name: ["words"] }, { name: "words", port: 80 }, { name: "words", port: "4500" }]) {
       assert.equal((await call({ op: "app-register", ...request })).response.ok, false, JSON.stringify(request));
     }
-    assert.deepEqual((await call({ op: "app-rotate-key", name: "hantu" })).response, { ok: false, error: "app tidak terdaftar" });
+    assert.deepEqual((await call({ op: "app-rotate-key", name: "hantu" })).response, { ok: false, error: "aplikasi tidak terdaftar" });
     assert.equal(fs.existsSync(appPaths(env.paths, "hantu").dir), false);
     assert.equal(fs.existsSync(appPaths(env.paths, "words").dir), false);
   });
@@ -476,9 +476,9 @@ describe("server, DNS, cadangan, runtime", () => {
   });
 
   it("IP server tidak terdeteksi → alasannya sampai, tidak ada yang disimpan", async () => {
-    const detectIp = async () => Promise.reject(new CloudflareError("IP publik tidak bisa dideteksi: x", 0));
+    const detectIp = async () => Promise.reject(new CloudflareError("IP publik tidak dapat dideteksi: x", 0));
     const { response } = await call({ op: "dns-setup", token: TOKEN }, undefined, { cloudflare: fakeCloudflare().factory, detectIp });
-    assert.deepEqual(response, { ok: false, error: "IP publik tidak bisa dideteksi: x" });
+    assert.deepEqual(response, { ok: false, error: "IP publik tidak dapat dideteksi: x" });
     assert.equal(fs.existsSync(env.paths.dnsConfig), false);
   });
 
@@ -820,7 +820,7 @@ describe("sambungan dan domain", () => {
     // Tersimpan, tetapi jawabannya hilang.
     const lostAnswer = async (/** @type {string} */ key, /** @type {Buffer} */ data) => {
       await s3.client.putObject(key, data);
-      throw new S3Error("R2 tidak bisa dihubungi: aborted", 0, null);
+      throw new S3Error("R2 tidak dapat dihubungi: aborted", 0, null);
     };
     assert.deepEqual(await test(s3.client), { ok: false, problem: "Penyimpanan cadangan belum dihubungkan.", configs: [] });
     configureBackup();
@@ -1143,7 +1143,7 @@ describe("bin/shiplite-agent", () => {
     const values = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`V${i}`, "\u0001".repeat(8100)]));
     const request = `${JSON.stringify({ op: "env-set-many", name: "tidak-ada-di-sini", values })}\n`;
     assert.ok(request.length > 190_000);
-    assert.deepEqual(await ask(["--admin"], request), { ok: false, error: "app tidak terdaftar" });
+    assert.deepEqual(await ask(["--admin"], request), { ok: false, error: "aplikasi tidak terdaftar" });
     assert.deepEqual(await ask([], request), { ok: false, error: "permintaan terlalu besar" });
     assert.deepEqual(await ask(["--admin"], "x".repeat(300_000)), { ok: false, error: "permintaan terlalu besar" });
   });

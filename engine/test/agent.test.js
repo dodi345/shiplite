@@ -86,7 +86,7 @@ describe("agent: permintaan yang ditolak", () => {
       assert.equal(response.ok, false, JSON.stringify(request));
     }
     const { response } = await call({ op: "status", name: "hantu" });
-    assert.deepEqual(response, { ok: false, error: "app tidak terdaftar" });
+    assert.deepEqual(response, { ok: false, error: "aplikasi tidak terdaftar" });
   });
 
   it("komentar kepala shiplite-agent@.service menyebut semua operasi agent", () => {
@@ -329,7 +329,7 @@ describe("agent: operasi", () => {
       { op: "restart", name: "words" },
     ]) {
       const { response, fake } = await call(request);
-      assert.deepEqual(response, { ok: false, error: "app sedang di-deploy; coba lagi nanti" }, JSON.stringify(request));
+      assert.deepEqual(response, { ok: false, error: "aplikasi sedang di-deploy; coba lagi nanti" }, JSON.stringify(request));
       assert.equal(fs.readFileSync(app.env, "utf8"), before);
       assert.ok(!fake.calls.some((c) => c.startsWith("systemctl")), fake.calls.join("\n"));
     }
@@ -523,7 +523,7 @@ describe("agent: pintu masuk panel", () => {
     const noDomain = await call({ op: "panel-ip", open: false });
     assert.deepEqual(noDomain.response, {
       ok: false,
-      error: "pintu IP tidak bisa ditutup dari panel selama belum ada domain panel (panel akan terkunci)",
+      error: "akses melalui alamat IP tidak dapat dinonaktifkan dari panel selama belum ada domain panel (panel akan terkunci)",
     });
     for (const open of [undefined, "ya", 1, null]) assert.equal((await call({ op: "panel-ip", open })).response.ok, false, String(open));
     assert.deepEqual((await call({ op: "panel-ip", open: true })).response, {
@@ -540,7 +540,7 @@ describe("agent: pintu masuk panel", () => {
     const open = await call({ op: "panel-ip", open: true });
     assert.deepEqual(open.response, {
       ok: false,
-      error: "Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on)",
+      error: "Access aktif: akses melalui alamat IP hanya dapat diaktifkan dari terminal (sudo shiplite panel-ip on)",
     });
   });
 
@@ -570,14 +570,14 @@ describe("agent: pintu masuk panel", () => {
     await call({ op: "panel-access", teamDomain: "tim", aud: AUD });
     assert.deepEqual((await call({ op: "panel-tunnel", open: true })).response, {
       ok: false,
-      error: "Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on)",
+      error: "Access aktif: akses melalui tunnel hanya dapat diaktifkan dari terminal (sudo shiplite panel-tunnel on)",
     });
     await call({ op: "panel-access", off: true });
     await call({ op: "panel-tunnel", open: true });
     await call({ op: "panel-domain", domain: null });
     assert.deepEqual((await call({ op: "panel-tunnel", open: false })).response, {
       ok: false,
-      error: "pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain",
+      error: "akses melalui tunnel tidak dapat dinonaktifkan dari panel selama belum ada jalur akses lain",
     });
   });
 

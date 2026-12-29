@@ -148,7 +148,7 @@ function fields(args, known) {
 /** @param {JobContext} ctx @param {string} name */
 function deployedManifest(ctx, name) {
   const manifest = readActiveManifest(ctx.paths, name);
-  if (manifest === null) throw new DeployError(`app "${name}" belum pernah di-deploy`);
+  if (manifest === null) throw new DeployError(`aplikasi "${name}" belum pernah di-deploy`);
   return manifest;
 }
 
@@ -702,7 +702,7 @@ function checkApp(ctx, kind, target) {
   if (kind.app === null) throw new DeployError("pekerjaan ini tidak memakai nama aplikasi");
   if (kind.noPanel && target === PANEL_NAME) throw new DeployError(`aplikasi "${PANEL_NAME}" tidak dapat diubah dengan pekerjaan ini`);
   if (typeof target !== "string" || !isRegistered(ctx.paths, target)) {
-    throw new DeployError(`app ${JSON.stringify(String(target).slice(0, 40))} belum terdaftar`);
+    throw new DeployError(`aplikasi ${JSON.stringify(String(target).slice(0, 40))} belum terdaftar`);
   }
   kind.ready?.(ctx, target);
   return target;
@@ -752,7 +752,7 @@ function workSpace(ctx, kind, app, args, wanted) {
   }
   const space = spaceOf(ctx.paths, app);
   // Removed, and the name registered by another space since.
-  if (wanted !== undefined && wanted !== space) throw new DeployError(`app "${app}" belum terdaftar`);
+  if (wanted !== undefined && wanted !== space) throw new DeployError(`aplikasi "${app}" belum terdaftar`);
   return space;
 }
 

@@ -79,6 +79,7 @@ describe("the address for a manual record", () => {
 });
 
 it("a domain used in another space is explained without naming its app", () => {
+  expect(conflictText("dipakai app lain")).toBe(conflictText("dipakai aplikasi lain"));
   expect(conflictText("dipakai app lain")).toMatch(/aplikasi lain di server ini.*pengelola server/);
 });
 

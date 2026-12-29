@@ -227,7 +227,7 @@ describe("endpoint setup", () => {
     for (let i = 0; i < 5; i++) {
       const res = await post("/api/setup/check", { code: "AAAA-BBBB" });
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Kode penyiapan salah atau sudah kedaluwarsa." });
+      expect(await res.json()).toEqual({ error: "Kode setup salah atau sudah kedaluwarsa." });
     }
     const blocked = await post("/api/setup/check", { code });
     expect(blocked.status).toBe(429);
@@ -305,7 +305,7 @@ describe("endpoint setup", () => {
         totp: "123456",
       });
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: "Kode penyiapan salah atau sudah kedaluwarsa." });
+      expect(await res.json()).toEqual({ error: "Kode setup salah atau sudah kedaluwarsa." });
     }
     expect(store.countUsers()).toBe(1);
   });
@@ -353,7 +353,7 @@ describe("endpoint setup", () => {
       totp: "123456",
     });
     expect(skip.status).toBe(400);
-    expect(await skip.json()).toEqual({ error: "Mulai dari langkah kode penyiapan." });
+    expect(await skip.json()).toEqual({ error: "Mulai dari langkah kode setup." });
 
     const short = await finish(code, { password: "pendek" });
     expect(short.status).toBe(400);

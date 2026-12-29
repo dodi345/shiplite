@@ -20,15 +20,15 @@ import { joinWords } from "./runtime-rules";
 /** Kegagalan sebelum ada yang diubah, untuk jenis pekerjaan yang dapat berhenti di tengah. */
 const NOTHING_CHANGED = [
   // Kunci yang diminta paling awal. Kunci lain (authorized_keys saat menghapus aplikasi) baru diminta di tengah jalan.
-  /^app( "[^"]*")? sedang (di-deploy|dikerjakan \([^)]*\)); coba lagi nanti$/,
+  /^(?:aplikasi|app)( "[^"]*")? sedang (di-deploy|dikerjakan \([^)]*\)); coba lagi nanti$/,
   /^(pemulihan|pencadangan) (lain )?sedang berjalan; coba lagi nanti$/,
   /^pencadangan lain sedang berjalan$/,
   /^pekerjaan tidak dapat dinyalakan: /,
-  /^app "[^"]*" belum terdaftar$/,
+  /^(?:aplikasi|app) "[^"]*" belum terdaftar$/,
   /^DNS otomatis belum diatur/,
   /^aplikasi ini memakai zona yang akan dipindahkan, tetapi belum di-deploy/,
   /^server ini belum memiliki sertifikat untuk: /,
-  / (tidak bisa|gagal) diunduh/,
+  / (tidak dapat|tidak bisa|gagal) diunduh/,
   /; tidak dipasang$/,
   / belum terpasang\. Pasang: /,
   /; tidak ada yang diubah, coba lagi$/,
@@ -180,7 +180,8 @@ function knownResult(type: string, target: string | null, error: string): Result
     };
   }
   if (type === "runtime-update") {
-    const [, label, app, from] = /^(.+) gagal di app (.+); dikembalikan ke (.+)$/.exec(error) ?? [];
+    const [, label, app, from] =
+      /^(.+) gagal di (?:aplikasi|app) (.+); dikembalikan ke (.+)$/.exec(error) ?? [];
     if (label === undefined) return null;
     return {
       tone: "bad",

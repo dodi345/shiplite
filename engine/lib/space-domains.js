@@ -144,7 +144,7 @@ function unapproved(paths, manifest, others) {
       .filter((domain) => other.domains.includes(domain) && !allowed.includes(domain))
       .map(
         (domain) =>
-          `domain ${domain} sudah dipakai app "${other.name}", yang tidak berasal dari repositori yang sama; untuk mengizinkan app ini memakai sebagian alamatnya: sudo shiplite domain-share ${name} ${domain}`,
+          `domain ${domain} sudah dipakai aplikasi "${other.name}", yang tidak berasal dari repositori yang sama; untuk mengizinkan aplikasi ini memakai sebagian alamatnya: sudo shiplite domain-share ${name} ${domain}`,
       );
   });
 }
@@ -217,7 +217,7 @@ export function moveConflicts(paths, manifest) {
  * @returns {Promise<void>}
  */
 export async function allowDomain(ctx, domain, spaceId) {
-  if (typeof domain !== "string" || !DOMAIN_RE.test(domain)) throw new DeployError("domain tidak valid (huruf kecil, mis. toko.contoh.com)");
+  if (typeof domain !== "string" || !DOMAIN_RE.test(domain)) throw new DeployError("domain tidak valid (huruf kecil, misalnya toko.contoh.com)");
   const [suffix] = suffixProblems([domain]);
   if (suffix !== undefined) throw new DeployError(suffix);
   await addAllowedDomain(ctx, spaceId, domain);

@@ -347,7 +347,7 @@ describe("folder data app berisi jebakan saat dicadangkan", () => {
     fs.writeFileSync(path.join(files, "tidak"), "x", { mode: 0o000 });
     const s3 = storage();
     const result = (await runBackup(context(s3).ctx)).words;
-    assert.deepEqual([result?.ok, result?.warnings], [true, ["data/files: 1 berkas atau folder tidak dapat dibaca user app, dilewati"]]);
+    assert.deepEqual([result?.ok, result?.warnings], [true, ["data/files: 1 berkas atau folder tidak dapat dibaca pengguna Linux aplikasi, dilewati"]]);
   });
 
   it(".env berupa symlink tidak diikuti", async () => {
@@ -391,7 +391,7 @@ describe("path cadangan yang bersarang: root tidak menulis lewat symlink di fold
   const real = (dir, file) => {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, file), "dari app");
+    fs.writeFileSync(path.join(dir, file), "dari aplikasi");
   };
 
   it("symlink lewat komponen yang belum ada, yang lalu datang dari path lain (r → . membuat setiap .. benar-benar naik)", async () => {

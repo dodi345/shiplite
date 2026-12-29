@@ -489,7 +489,7 @@ describe("a move with databases that is cut off", () => {
       fs.writeFileSync(String(from), JSON.stringify({ version: 1, databases: [] }));
       return readFileSync(file, options);
     });
-    assert.throws(() => refuseShared(system().ctx, connection), /masih dipakai lewat koneksi lain/);
+    assert.throws(() => refuseShared(system().ctx, connection), /masih dipakai melalui koneksi lain/);
     assert.equal(moved, true);
   });
 });
@@ -699,7 +699,7 @@ describe("an app that has the values of a database of another space", () => {
   it("removing the space is refused before its apps are gone", async () => {
     await moved();
     createAppAccount(system().ctx, "kasir", { space: budi });
-    await assert.rejects(removeSpace(system().ctx, budi, { withoutBackup: true }), /Database "toko" masih dipakai lewat koneksi lain atau oleh aplikasi lain di server ini/);
+    await assert.rejects(removeSpace(system().ctx, budi, { withoutBackup: true }), /Database "toko" masih dipakai melalui koneksi lain atau oleh aplikasi lain di server ini/);
     assert.deepEqual([ownerOf(env.paths, "kasir"), wholeWorld()], [budi, ["toko_db", "toko_lama"]]);
   });
 

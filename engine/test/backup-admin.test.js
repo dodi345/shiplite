@@ -274,7 +274,7 @@ describe("getRange", () => {
     });
     await assert.rejects(
       client(() => new Response(body, { status: 200 })).getObject("apps/x"),
-      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak bisa dihubungi: terminated <rahasia>",
+      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak dapat dihubungi: terminated <rahasia>",
     );
   });
 
@@ -286,7 +286,7 @@ describe("getRange", () => {
     });
     await assert.rejects(
       client(() => new Response(body, { status: 200 })).listObjects("apps/x/"),
-      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak bisa dihubungi: terminated <rahasia>",
+      (/** @type {unknown} */ e) => e instanceof S3Error && e.message === "Penyimpanan tidak dapat dihubungi: terminated <rahasia>",
     );
   });
 });
@@ -458,7 +458,7 @@ describe("penyimpanan cadangan", () => {
     };
     const c = context(locked);
     await testStorage(c.ctx, STORAGE);
-    assert.deepEqual(c.logs, ["! objek tes tidak bisa dihapus (bucket lock?): object locked"]);
+    assert.deepEqual(c.logs, ["! objek tes tidak dapat dihapus (bucket lock?): object locked"]);
     assert.equal(fs.existsSync(env.paths.backupConfig), false);
   });
 });
@@ -699,7 +699,7 @@ describe("restoreAndStart", () => {
     const { app, keys, s3, data } = await backedUp();
     const c = context(s3);
     const free = holdLock(app.lock, "deploy");
-    await assert.rejects(restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: false }), /app sedang di-deploy/);
+    await assert.rejects(restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: false }), /aplikasi sedang di-deploy/);
     free();
     await assert.rejects(restoreAndStart(c.ctx, "tidak-ada", "latest", keys.privateKey, { withEnv: false }), /belum terdaftar/);
     await assert.rejects(restoreAndStart(c.ctx, "../apps/words", "latest", keys.privateKey, { withEnv: false }), /belum terdaftar/);
@@ -717,7 +717,7 @@ describe("restoreAndStart", () => {
       let ms = 0;
       c.sys.sleep = async (n) => {
         ms += n;
-        assert.equal(JSON.parse(fs.readFileSync(app.lock, "utf8")).kind, "restore", "kunci app dipegang lebih dulu");
+        assert.equal(JSON.parse(fs.readFileSync(app.lock, "utf8")).kind, "restore", "kunci app dipegang lebih terlebih dahulu");
         if (onSleep) free();
       };
       const error = await restoreAndStart({ ...c.ctx, stableMs: 0 }, "words", "latest", keys.privateKey, { withEnv: false }).then(() => null, (e) => e);
@@ -775,7 +775,7 @@ describe("restoreAndStart", () => {
       restoreAndStart(c.ctx, "words", "latest", keys.privateKey, { withEnv: false }),
       (/** @type {unknown} */ error) =>
         error instanceof BackupError &&
-        error.message === "app@words.service crash saat start\nData sudah dipulihkan, tapi words belum sehat (sudo shiplite status words).",
+        error.message === "app@words.service crash saat start\nData sudah dipulihkan, tetapi words belum sehat (sudo shiplite status words).",
     );
     assert.equal(fs.readFileSync(data, "utf8"), "lama");
   });

@@ -68,7 +68,7 @@ const REFUSED = [
   ["7z\xbc\xaf\x27\x1c", "berkas .7z tidak dapat diimpor; ekstrak dahulu, lalu impor berkas .sql di dalamnya"],
   ["SQLite format 3\0", "berkas ini database SQLite, sedangkan yang dapat diimpor adalah ekspor PostgreSQL, MySQL, atau MariaDB"],
 ];
-const UTF16 = "berkas ini memakai penyandian UTF-16 (sering terjadi jika diekspor lewat PowerShell); ekspor lagi dengan penyandian UTF-8, misalnya dengan opsi --result-file atau --file";
+const UTF16 = "berkas ini memakai penyandian UTF-16 (sering terjadi jika diekspor melalui PowerShell); ekspor lagi dengan penyandian UTF-8, misalnya dengan opsi --result-file atau --file";
 /** What only one of the two languages has, at the beginning of a line. */
 const SIGNS = {
   mariadb: /^(?:-- (?:MySQL|MariaDB) dump |-- phpMyAdmin |\/\*M?!\d{5,6}|DELIMITER |(?:CREATE TABLE|DROP TABLE|INSERT INTO|LOCK TABLES)[^\n`"']*`|\)[^\n]* ENGINE ?=)/im,

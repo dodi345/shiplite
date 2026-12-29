@@ -898,9 +898,9 @@ FILE_KEY="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
 add_key_secret "wrong file key" "$FILE_KEY"
 expect 200 POST "/api/databases/${DATABASE_ID[$SHOP]}/backups/verify" "$(file_request)"
 job_ends "verification with a wrong key" failed 300
-failed_because "the verification with a wrong key" "tidak bisa dibuka"
+failed_because "the verification with a wrong key" "tidak dapat dibuka"
 restore "$SHOP" failed
-failed_because "the restore with a wrong key" "tidak bisa dibuka"
+failed_because "the restore with a wrong key" "tidak dapat dibuka"
 equals "$SHOP after a wrong key" "$(untouched_state "$SHOP")" "$before"
 FILE_KEY="$right_key"
 
@@ -1370,7 +1370,7 @@ in_terminal storage "$(
 )" backup-setup --public-key "${PUBLIC_KEY[main]}" --region "$(sed -n 's/^S3_REGION=//p' "$WORK/s3.env")"
 # The old values come back with the data of the app. The database is not there yet, so one of the two apps does not start.
 for app in "${APPS[@]}"; do
-  TERMINAL_MAY_FAIL=1 in_terminal "data of $app" "[[\"Ketik nama app\", \"$app\"]]" backup-restore "$app" --with-env --key-file "$WORK/backup.key"
+  TERMINAL_MAY_FAIL=1 in_terminal "data of $app" "[[\"Ketik nama aplikasi\", \"$app\"]]" backup-restore "$app" --with-env --key-file "$WORK/backup.key"
   if [[ "$TERMINAL" != *"✓ Dipulihkan dari "*" .env"* ]]; then fail "the data of $app did not come back: $(redact <<< "$TERMINAL")"; fi
   if (($(variables_like "$app" 'DB_|DATABASE') == 0)); then fail "$app does not have the values of the lost server"; fi
 done

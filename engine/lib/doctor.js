@@ -152,13 +152,13 @@ function checkOs({ paths, sys }) {
   const label = `${name} ${arch}`;
   return field("ID") === "ubuntu" && field("VERSION_ID") === "24.04" && arch === "x86_64"
     ? { status: "ok", label: `Sistem: Ubuntu 24.04 x86_64` }
-    : { status: "fail", label: `Sistem: ${label} (butuh Ubuntu 24.04 x86_64)` };
+    : { status: "fail", label: `Sistem: ${label} (memerlukan Ubuntu 24.04 x86_64)` };
 }
 
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkRootLogin({ sys }) {
   const result = sys.run("sshd", ["-T"]);
-  if (result.status !== 0) return { status: "skip", label: "Login root SSH: tidak bisa dicek" };
+  if (result.status !== 0) return { status: "skip", label: "Login root SSH: tidak dapat diperiksa" };
   const value = /^permitrootlogin\s+(\S+)/im.exec(result.stdout)?.[1]?.toLowerCase();
   return value === "no"
     ? { status: "ok", label: "Login root SSH dimatikan" }
@@ -184,7 +184,7 @@ export function listeningPorts(sys) {
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkPorts({ sys }) {
   const listening = listeningPorts(sys);
-  if (listening === null) return { status: "skip", label: "Port 80 dan 443: tidak bisa dicek" };
+  if (listening === null) return { status: "skip", label: "Port 80 dan 443: tidak dapat diperiksa" };
   const missing = ["80", "443"].filter((p) => !listening.has(p));
   return missing.length === 0
     ? { status: "ok", label: "Port 80 dan 443 didengarkan" }
@@ -194,7 +194,7 @@ function checkPorts({ sys }) {
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkFirewall({ sys }) {
   const result = sys.run("ufw", ["status"]);
-  if (result.status !== 0) return { status: "skip", label: "Firewall: tidak bisa dicek" };
+  if (result.status !== 0) return { status: "skip", label: "Firewall: tidak dapat diperiksa" };
   if (/^Status:\s*inactive/im.test(result.stdout)) return { status: "ok", label: "Firewall (ufw) mati" };
   const allowed = (/** @type {string} */ port) =>
     result.stdout.split("\n").some((line) => {
@@ -282,7 +282,7 @@ function checkDatabases({ paths, sys, interfaces = networkInterfaces }) {
       : { status: /** @type {const} */ ("fail"), label: `${label} tidak berjalan (${state})`, fix: `sudo systemctl restart ${unit}` };
   });
   const { status, stdout } = sys.run("ss", ["-H", "-ltn"]);
-  if (status !== 0) return [...services, ...(units.length === 0 ? [] : [{ status: /** @type {const} */ ("skip"), label: "Port database: tidak bisa dicek" }])];
+  if (status !== 0) return [...services, ...(units.length === 0 ? [] : [{ status: /** @type {const} */ ("skip"), label: "Port database: tidak dapat diperiksa" }])];
   const known = interfaces();
   const heard = stdout.split("\n").flatMap((line) => {
     const [, address, port] = /^(.*):(\d+)$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
@@ -348,7 +348,7 @@ async function checkPublicIp(ctx, panel) {
   try {
     detected = await withTimeout((ctx.detectIp ?? (() => detectPublicIp(ctx.fetch)))(), NETWORK_TIMEOUT_MS);
   } catch {
-    return { status: "skip", label: "IP publik: tidak bisa dicek" };
+    return { status: "skip", label: "IP publik: tidak dapat diperiksa" };
   }
   if (panel.ip === detected) return { status: "ok", label: `IP publik ${detected} sama dengan panel.json` };
   return {
@@ -367,19 +367,19 @@ async function checkPublicIp(ctx, panel) {
 async function checkTunnel({ paths, fetch: fetchFn }, panel) {
   const installed = tunnelInstalled(paths);
   if (!panel.tunnel) {
-    return installed ? [] : { status: "warn", label: "cloudflared belum terpasang (pintu tunnel tidak bisa dibuka)", fix: INSTALL };
+    return installed ? [] : { status: "warn", label: "cloudflared belum terpasang (akses panel melalui tunnel tidak tersedia)", fix: INSTALL };
   }
   const down = /** @type {const} */ ({ status: "fail", label: "Tunnel panel tidak tersambung" });
   if (!installed) return { ...down, fix: INSTALL };
   const { host, ready } = await readTunnel(fetchFn);
-  return ready && host ? { status: "ok", label: `Tunnel panel jalan: https://${host}` } : { ...down, fix: "sudo systemctl restart shiplite-tunnel" };
+  return ready && host ? { status: "ok", label: `Tunnel panel berjalan: https://${host}` } : { ...down, fix: "sudo systemctl restart shiplite-tunnel" };
 }
 
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkDisk({ sys }) {
   const result = sys.run("df", ["-P", "/"]);
   const used = Number(/(\d+)%/.exec(result.stdout.split("\n")[1] ?? "")?.[1]);
-  if (result.status !== 0 || Number.isNaN(used)) return { status: "skip", label: "Disk: tidak bisa dicek" };
+  if (result.status !== 0 || Number.isNaN(used)) return { status: "skip", label: "Disk: tidak dapat diperiksa" };
   const free = 100 - used;
   return free > 10
     ? { status: "ok", label: `Disk sisa ${free}%` }
@@ -394,7 +394,7 @@ function checkIsolation({ sys }) {
   if (process.getuid?.() !== 0) return [];
   const result = sys.run("unshare", ["--mount", "--propagation=private", "--", "true"]);
   if (result.status === 0) return { status: "ok", label: "Isolasi cadangan tersedia" };
-  return { status: "fail", label: "Cadangan tidak dapat berjalan: server ini tidak punya hak membuat mount namespace (mis. kontainer tanpa hak itu)", fix: "jalankan server di VM atau kontainer dengan hak CAP_SYS_ADMIN" };
+  return { status: "fail", label: "Cadangan tidak dapat berjalan: server ini tidak memiliki hak membuat mount namespace (misalnya kontainer tanpa hak itu)", fix: "jalankan server di VM atau kontainer dengan hak CAP_SYS_ADMIN" };
 }
 
 /**
@@ -413,7 +413,7 @@ function checkAppFolders({ paths }) {
     // reported as wrongly opened, so periksa does not recommend a sync that would close it to Caddy.
     const want = servesFiles(app) ? 0o755 : 0o750;
     if ((stat.mode & 0o777) !== want || stat.uid !== 0) {
-      found.push({ status: "warn", label: `Folder ${app.releases} salah izinnya, jadi isolasi app tidak lengkap`, fix: "sudo shiplite space sync" });
+      found.push({ status: "warn", label: `Folder ${app.releases} salah izinnya, jadi isolasi aplikasi tidak lengkap`, fix: "sudo shiplite space sync" });
     }
   }
   return found;
@@ -426,7 +426,7 @@ function checkMemory({ paths }) {
   const available = kb("MemAvailable");
   const total = kb("MemTotal");
   const swap = kb("SwapTotal") || 0;
-  if (text === null || Number.isNaN(available) || Number.isNaN(total)) return { status: "skip", label: "RAM: tidak bisa dicek" };
+  if (text === null || Number.isNaN(available) || Number.isNaN(total)) return { status: "skip", label: "RAM: tidak dapat diperiksa" };
   const mb = Math.round(available / 1024);
   // "RAM 2 GB" yang dilaporkan kernel sekitar 1,9 GB, jadi batasnya 1,8 GiB.
   const hasRoom = swap > 0 || total >= 1_800_000;
@@ -440,7 +440,7 @@ function checkMemory({ paths }) {
 /** @param {DoctorContext} ctx @returns {Check} */
 function checkClock({ sys }) {
   const result = sys.run("timedatectl", ["show", "-p", "NTPSynchronized", "--value"]);
-  if (result.status !== 0) return { status: "skip", label: "Jam server: tidak bisa dicek" };
+  if (result.status !== 0) return { status: "skip", label: "Jam server: tidak dapat diperiksa" };
   return result.stdout.trim() === "yes"
     ? { status: "ok", label: "Jam server tersinkron (NTP)" }
     : { status: "warn", label: "Jam server belum tersinkron (NTP)", fix: "sudo timedatectl set-ntp true" };
@@ -474,7 +474,7 @@ function allowsSecurity(constraints) {
 function checkAutoUpdates({ paths, sys }) {
   const result = sys.run("apt-config", ["dump"]);
   // A real dump always lists APT:: settings; without them nothing is known.
-  if (result.status !== 0 || !result.stdout.includes("APT::")) return { status: "skip", label: "Pembaruan keamanan otomatis: tidak bisa dicek" };
+  if (result.status !== 0 || !result.stdout.includes("APT::")) return { status: "skip", label: "Pembaruan keamanan otomatis: tidak dapat diperiksa" };
   // The interval may also be "always" or "1d". Enable "0" makes apt.systemd.daily stop at once.
   const periodic = (/** @type {string} */ key) => new RegExp(`^APT::Periodic::${key} "(.*)";$`, "m").exec(result.stdout)?.[1];
   const on =
@@ -501,7 +501,7 @@ function checkAutoUpdates({ paths, sys }) {
  */
 function checkRunningPhp(ctx) {
   const old = new Set(unitsWithOldPhp(ctx).map(({ app }) => app));
-  return [...old].sort().map((name) => ({ status: "warn", label: `App ${name} masih memakai PHP lama`, fix: `sudo shiplite restart ${name}` }));
+  return [...old].sort().map((name) => ({ status: "warn", label: `Aplikasi ${name} masih memakai PHP lama`, fix: `sudo shiplite restart ${name}` }));
 }
 
 /** @param {DoctorContext} ctx @returns {Check} */
@@ -509,7 +509,7 @@ function checkBackup({ paths, sys }) {
   if (readBackupConfig(paths) === null) return { status: "warn", label: "Backup belum diatur", fix: setupCommand(paths) };
   const last = readBackupState(paths).lastRun;
   const fix = "sudo shiplite backup-now";
-  if (last === null) return { status: "warn", label: "Backup diatur tapi belum pernah jalan", fix };
+  if (last === null) return { status: "warn", label: "Backup diatur tetapi belum pernah dijalankan", fix };
   const age = sys.now().getTime() - new Date(last.at).getTime();
   if (!last.ok) return { status: "warn", label: "Backup terakhir gagal", fix };
   if (Number.isNaN(age) || age >= 48 * 3_600_000) return { status: "warn", label: "Backup terakhir sudah lebih dari 48 jam", fix };
@@ -556,7 +556,7 @@ async function checkDnsToken(ctx) {
     if (zones.length === 0) return { status: "fail", label: "Token DNS tidak melihat zone mana pun", fix };
     return { status: "ok", label: `Token DNS masih melihat ${zones.length} zone` };
   } catch (error) {
-    return { status: "fail", label: `Token DNS ditolak atau tidak bisa dipakai: ${reason(error)}`, fix };
+    return { status: "fail", label: `Token DNS ditolak atau tidak dapat dipakai: ${reason(error)}`, fix };
   }
 }
 
@@ -583,10 +583,10 @@ async function checkSpaces(ctx) {
   } catch (error) {
     return [{ status: "fail", label: reason(error), fix: `sudo nano ${ctx.paths.spaces}` }];
   }
-  const lost = appsWithoutSpace(ctx.paths).map(({ app, problem }) => /** @type {Check} */ ({ status: "fail", label: `App ${app} tidak di-backup dan tidak bisa di-deploy: ${problem}` }));
+  const lost = appsWithoutSpace(ctx.paths).map(({ app, problem }) => /** @type {Check} */ ({ status: "fail", label: `Aplikasi ${app} tidak dicadangkan dan tidak dapat di-deploy: ${problem}` }));
   if (spaces.length > 1) {
     for (const app of unreadableApps(ctx.paths)) {
-      lost.push({ status: "fail", label: `App ${app}: deploy.json yang aktif tidak dapat dibaca, jadi ruang lain tidak dapat memakai domain baru`, fix: `deploy ulang ${app}; jika domainnya ditolak, izinkan domainnya untuk ruang app itu lebih dahulu` });
+      lost.push({ status: "fail", label: `Aplikasi ${app}: deploy.json yang aktif tidak dapat dibaca, jadi ruang lain tidak dapat memakai domain baru`, fix: `deploy ulang ${app}; jika domainnya ditolak, izinkan domainnya untuk ruang aplikasi itu lebih dahulu` });
     }
   }
   // With one space too: a space that was removed leaves the file, and no DNS mode can be stored while it is broken.
@@ -624,7 +624,7 @@ function halfway(paths, spaces) {
     const again = `jalankan pemindahan itu sekali lagi: sudo shiplite space move ${app} ${owner}`;
     // A move into a frozen space is refused, and so is a deployment there.
     const fix = inFrozenSpace(paths, app) ? `cairkan ruangnya (sudo shiplite space unfreeze ${owner}), lalu ${again}` : `deploy ulang aplikasinya, atau ${again}`;
-    found.push({ status: "warn", label: `App ${app}: pemindahan ke ruang lain belum selesai, jadi mungkin masih berjalan dengan jatah ruang yang lama`, fix });
+    found.push({ status: "warn", label: `Aplikasi ${app}: pemindahan ke ruang lain belum selesai, jadi mungkin masih berjalan dengan jatah ruang yang lama`, fix });
   }
   for (const { name, space, aside, entry } of leftFolders(paths)) {
     const folder = path.join(paths.apps, entry);
@@ -633,7 +633,7 @@ function halfway(paths, spaces) {
       const { state } = appPaths(paths, name);
       found.push({
         status: "warn",
-        label: `Folder app "${name}" yang tidak terdaftar: ruang pemiliknya tidak dapat ditentukan, jadi tidak ada ruang yang dapat dihapus`,
+        label: `Folder aplikasi "${name}" yang tidak terdaftar: ruang pemiliknya tidak dapat ditentukan, jadi tidak ada ruang yang dapat dihapus`,
         fix: `perbaiki isi "space" di ${state} (id ruang: sudo shiplite space list), atau periksa isinya, lalu hapus foldernya jika tidak diperlukan: sudo rm -r ${folder}`,
       });
       continue;
@@ -641,10 +641,10 @@ function halfway(paths, spaces) {
     if (space !== null) {
       // Being deleted now, or as soon as the removal of its space, which is reported above, goes on.
       if (lockHolder(path.join(folder, path.basename(appPaths(paths, name).lock))) !== null || removingApps(paths, space) !== null) continue;
-      found.push({ status: "warn", label: `Data app "${name}" yang sudah dihapus belum terhapus seluruhnya`, fix: `hapus sisanya: sudo rm -r ${folder}` });
+      found.push({ status: "warn", label: `Data aplikasi "${name}" yang sudah dihapus belum terhapus seluruhnya`, fix: `hapus sisanya: sudo rm -r ${folder}` });
       continue;
     }
-    found.push({ status: "warn", label: `Sisa data app "${name}" yang sudah dihapus: ruang pemiliknya tidak diketahui, jadi Shiplite tidak menghapusnya`, fix: `periksa isinya, lalu hapus sendiri jika tidak diperlukan: sudo rm -r ${folder}` });
+    found.push({ status: "warn", label: `Sisa data aplikasi "${name}" yang sudah dihapus: ruang pemiliknya tidak diketahui, jadi Shiplite tidak menghapusnya`, fix: `periksa isinya, lalu hapus sendiri jika tidak diperlukan: sudo rm -r ${folder}` });
   }
   return found;
 }
@@ -664,7 +664,7 @@ async function checkSpace(ctx, name) {
       try {
         return await check();
       } catch (error) {
-        return /** @type {Check} */ ({ status: "warn", label: `${label} tidak bisa dicek (${reason(error)})` });
+        return /** @type {Check} */ ({ status: "warn", label: `${label} tidak dapat diperiksa (${reason(error)})` });
       }
     }),
   );
@@ -710,7 +710,7 @@ async function checkVersion({ paths, fetch: fetchFn = fetch }) {
   const installed = readOrNull(paths.versionFile)?.trim() ?? "";
   if (installed === "") return { status: "skip", label: "Versi: Shiplite dev (tidak dipasang dari rilis)" };
   const latest = await latestRelease(fetchFn, 5000);
-  if (latest === null) return { status: "skip", label: `Versi ${installed}: rilis terbaru tidak bisa dicek` };
+  if (latest === null) return { status: "skip", label: `Versi ${installed}: rilis terbaru tidak dapat diperiksa` };
   return compareVersions(latest, installed) > 0
     ? { status: "warn", label: `Ada versi baru: ${latest.replace(/^v/, "")} (terpasang ${installed})`, fix: INSTALL }
     : { status: "ok", label: `Versi ${installed} sudah yang terbaru` };
@@ -743,7 +743,7 @@ export async function runNamedChecks(ctx) {
     try {
       for (const check of [await fn()].flat()) checks.push({ name, check });
     } catch (error) {
-      checks.push({ name, check: { status: "skip", label: `${name}: tidak bisa dicek (${reason(error)})` } });
+      checks.push({ name, check: { status: "skip", label: `${name}: tidak dapat diperiksa (${reason(error)})` } });
     }
   };
 

@@ -518,7 +518,7 @@ async function refuseUsedElsewhere(hidden, id) {
   const shared = await sharedOfSpace(inSpace(hidden, id));
   if (shared === null) return;
   hidden.sys.log(messageOf(shared.cause));
-  throw new SpaceWorkError(`Database "${oneLine(shared.name)}" masih dipakai lewat koneksi lain atau oleh aplikasi lain di server ini, atau hal itu tidak dapat dipastikan; penyebabnya tercatat di log sistem (journalctl). Lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya.`);
+  throw new SpaceWorkError(`Database "${oneLine(shared.name)}" masih dipakai melalui koneksi lain atau oleh aplikasi lain di server ini, atau hal itu tidak dapat dipastikan; penyebabnya tercatat di log sistem (journalctl). Lupakan koneksi itu dahulu di halaman Database, atau minta pengelola server memeriksanya.`);
 }
 
 /**
@@ -704,7 +704,7 @@ export async function removeSpace(ctx, id, opts = {}) {
         sys.log(origin === "created" ? `✓ database ${name} beserta isinya dihapus` : `✓ database ${name} dikeluarkan dari daftar; isinya tidak dihapus`);
       });
     }
-    if (failed.length > 0) throw new SpaceWorkError(`Database ini belum terhapus: ${list(failed.map((name) => name.replace(/^database /, "")))}. Pastikan layanan database berjalan. Database yang juga dipakai lewat koneksi lain di server ini baru terhapus setelah koneksi itu dilupakan.`);
+    if (failed.length > 0) throw new SpaceWorkError(`Database ini belum terhapus: ${list(failed.map((name) => name.replace(/^database /, "")))}. Pastikan layanan database berjalan. Database yang juga dipakai melalui koneksi lain di server ini baru terhapus setelah koneksi itu dilupakan.`);
 
     const clear = () => {
       for (const dir of [paths.spacesDir, paths.spacesState]) fs.rmSync(path.join(dir, id), { recursive: true, force: true });

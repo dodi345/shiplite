@@ -113,8 +113,8 @@ export function releaseName(date, sha) {
 export async function withAppLock(ctx, name, kind, waitMs, fn) {
   const { paths, sys } = ctx;
   // runtime-update mengunci beberapa app sekaligus, jadi pesannya harus menyebut app yang sibuk.
-  const label = kind === "runtime" ? `app "${name}"` : "app";
-  const unregistered = () => new DeployError(`app "${name}" belum terdaftar`);
+  const label = kind === "runtime" ? `aplikasi "${name}"` : "aplikasi";
+  const unregistered = () => new DeployError(`aplikasi "${name}" belum terdaftar`);
   let entered = false;
   try {
     return await withLock(
@@ -125,7 +125,7 @@ export async function withAppLock(ctx, name, kind, waitMs, fn) {
         waitMs,
         rejectKinds: kind === "deploy" || kind === "rollback" ? ["deploy", "rollback"] : [],
         busy: (holder) => {
-          if (kind === "deploy" && holder === "deploy") return "deploy lain untuk app ini sedang berjalan; coba lagi nanti";
+          if (kind === "deploy" && holder === "deploy") return "deployment lain untuk aplikasi ini sedang berjalan; coba lagi nanti";
           if (holder === "deploy" || holder === "rollback") return `${label} sedang di-deploy; coba lagi nanti`;
           return `${label} sedang dikerjakan (${holder}); coba lagi nanti`;
         },
@@ -301,7 +301,7 @@ function refuseConflicts(paths, manifest) {
   const suffixes = suffixProblems(manifest.domains);
   if (suffixes.length > 0) throw new DeployError(`deploy.json ditolak:\n  - ${suffixes.join("\n  - ")}`);
   const clash = manifestConflicts(paths, manifest);
-  if (clash.length > 0) throw new DeployError(`bentrok dengan app lain:\n  - ${clash.join("\n  - ")}`);
+  if (clash.length > 0) throw new DeployError(`bentrok dengan aplikasi lain:\n  - ${clash.join("\n  - ")}`);
 }
 
 /**
@@ -323,7 +323,7 @@ function prepareRelease(ctx) {
     throw new DeployError("deploy.json tidak ada atau bukan JSON valid di paket");
   }
   if (manifest.name !== name) {
-    throw new DeployError(`deploy.json berisi name "${manifest.name}", padahal key deploy ini untuk app "${name}"`);
+    throw new DeployError(`deploy.json berisi name "${manifest.name}", padahal kunci deployment ini untuk aplikasi "${name}"`);
   }
   refuseConflicts(paths, manifest);
 
@@ -394,7 +394,7 @@ function refuseWithinActive(shared, active) {
   for (const folder of shared) {
     const outer = active.shared.find((other) => folder.startsWith(`${other}/`));
     if (outer !== undefined) {
-      throw new DeployError(`folder shared "${folder}" berada di dalam "${outer}", folder shared versi yang sedang aktif. Pakai tetap "${outer}", supaya versi itu masih dapat menulis ke sana jika deployment ini dibatalkan`);
+      throw new DeployError(`folder shared "${folder}" berada di dalam "${outer}", folder shared versi yang sedang aktif. Pakai tetap "${outer}", agar versi itu masih dapat menulis ke sana jika deployment ini dibatalkan`);
     }
   }
 }
@@ -661,7 +661,7 @@ function entryProblem(dir, manifest, command, label, user) {
     const file = command[0] ?? "";
     const stat = fs.statSync(path.join(dir, file), { throwIfNoEntry: false });
     if (!stat?.isFile()) {
-      return `file ${label} "${file}" tidak bisa dijalankan (bukan file executable di paket)`;
+      return `file ${label} "${file}" tidak dapat dijalankan (bukan file executable di paket)`;
     }
     const root = fs.realpathSync.native(dir);
     const real = fs.realpathSync.native(path.join(dir, file));
@@ -672,9 +672,9 @@ function entryProblem(dir, manifest, command, label, user) {
     const script = startsWithShebang(real);
     const need = script ? 0o005 : 0o001;
     if ((mode & need) !== need) {
-      const rule = script ? "skrip #! harus bisa dibaca dan dijalankan" : "file harus bisa dijalankan";
+      const rule = script ? "skrip #! harus dapat dibaca dan dijalankan" : "file harus dapat dijalankan";
       return (
-        `file ${label} "${file}" tidak bisa dijalankan user ${user} (izin ${mode.toString(8).padStart(3, "0")}): ` +
+        `file ${label} "${file}" tidak dapat dijalankan user ${user} (izin ${mode.toString(8).padStart(3, "0")}): ` +
         `release milik root, jadi ${rule} semua user; tambahkan "chmod 755 ${file}" di build`
       );
     }
@@ -692,12 +692,12 @@ function entryProblem(dir, manifest, command, label, user) {
       }
     }
     entry = command.slice(1).find((arg) => !arg.startsWith("-")) ?? "";
-    if (entry === "") return `${label} tidak punya file skrip (hanya opsi Node): tulis node [--opsi=nilai] <file>`;
+    if (entry === "") return `${label} tidak memiliki file skrip (hanya opsi Node): tulis node [--opsi=nilai] <file>`;
   }
   // python -m <modul>: modul dicari Python di vendor/ dan folder release, tidak dicek di sini.
   if (manifest.type === "python" && entry === "-m") return null;
   if (!fs.existsSync(path.join(dir, entry))) {
-    return `file ${label} "${entry}" tidak ada di paket (cek "package" di deploy.json)`;
+    return `file ${label} "${entry}" tidak ada di paket (periksa "package" di deploy.json)`;
   }
   return null;
 }
@@ -737,7 +737,7 @@ function checkRuntime(paths, sys, manifest) {
     found = /^Python (\d+\.\d+)\./.exec(version)?.[1] ?? "";
   }
   if (found !== spec.version) {
-    throw new DeployError(`server belum punya ${runtimeLabel(spec)}. Jalankan: sudo shiplite runtime add ${spec.lang} ${spec.version}`);
+    throw new DeployError(`server belum memiliki ${runtimeLabel(spec)}. Jalankan: sudo shiplite runtime add ${spec.lang} ${spec.version}`);
   }
 }
 
@@ -990,7 +990,7 @@ async function restore(ctx, before, failed) {
   });
   // Not the old text: another app on the same domain may have been deployed since.
   await attempt("caddy", () => syncSites(ctx, name, "live", before.site));
-  sys.log(before.release === null ? "[deploy] dikembalikan: app tidak aktif (deploy pertama gagal)" : `[deploy] dikembalikan ke release ${before.release}`);
+  sys.log(before.release === null ? "[deploy] dikembalikan: aplikasi tidak aktif (deploy pertama gagal)" : `[deploy] dikembalikan ke release ${before.release}`);
 }
 
 /**
@@ -1087,7 +1087,7 @@ export async function receivePackage(given) {
  */
 export async function deploy(given) {
   const { paths, name, sha, archive } = given;
-  if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar (sudo shiplite register ${name})`);
+  if (!isRegistered(paths, name)) throw new DeployError(`aplikasi "${name}" belum terdaftar (sudo shiplite register ${name})`);
   if (!SHA_RE.test(sha)) throw new DeployError("commit sha tidak valid");
   const app = appPaths(paths, name);
   const { sys, kept } = keepLog(given.sys);
@@ -1229,10 +1229,10 @@ export async function restartApp(opts) {
  */
 export async function restartUnlocked(opts) {
   const { paths, sys, name } = opts;
-  if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
+  if (!isRegistered(paths, name)) throw new DeployError(`aplikasi "${name}" belum terdaftar`);
   const app = appPaths(paths, name);
   const manifest = readActiveManifest(paths, name);
-  if (manifest === null) throw new DeployError(`app "${name}" belum pernah di-deploy`);
+  if (manifest === null) throw new DeployError(`aplikasi "${name}" belum pernah di-deploy`);
   if (manifest.type === "static") {
     must(sys.run, "systemctl", ["reload", "caddy"]);
     return;
@@ -1257,7 +1257,7 @@ export async function restartUnlocked(opts) {
  */
 export async function rollback(opts) {
   const { paths, sys, name } = opts;
-  if (!isRegistered(paths, name)) throw new DeployError(`app "${name}" belum terdaftar`);
+  if (!isRegistered(paths, name)) throw new DeployError(`aplikasi "${name}" belum terdaftar`);
   const app = appPaths(paths, name);
   return withAppLock(opts, name, "rollback", APP_LOCK_WAIT_MS, async () => {
     const ctx = { ...inSpaceOf(opts, name), app };
@@ -1308,7 +1308,7 @@ export async function rollback(opts) {
     }
     const back = manifest.domains.filter((d) => !(current?.domains ?? []).includes(d) && modes[d] !== "manual");
     if (back.length > 0 && fs.existsSync(ctx.paths.dnsConfig)) {
-      sys.log(`[dns] domain ${back.join(", ")} kembali dipakai; jalankan sudo shiplite dns-sync ${name} kalau record-nya sudah terhapus`);
+      sys.log(`[dns] domain ${back.join(", ")} kembali dipakai; jalankan sudo shiplite dns-sync ${name} jika record-nya sudah terhapus`);
     }
   });
 }

@@ -342,7 +342,7 @@ function AddDialog({
   );
 }
 
-/** Kode penyiapan hanya tampil sekali, jadi klik di luar tidak menutup dialognya. */
+/** Kode setup hanya tampil sekali, jadi klik di luar tidak menutup dialognya. */
 function CodeDialog({ issued, onClose }: { issued: Issued; onClose: () => void }) {
   const { username, code, expiresAt, added } = issued;
   const { origin, hostname } = window.location;

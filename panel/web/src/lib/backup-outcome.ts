@@ -3,7 +3,8 @@ import { joinWords } from "./runtime-rules";
 
 // Apa yang benar-benar diketahui setelah sebuah tindakan cadangan gagal. Engine hanya mengirim teks, jadi teksnya
 // dikenali di sini; tests/web/backup-outcome.test.ts memastikan teks itu memang ditulis engine. Yang tidak dikenali
-// dianggap belum diketahui, bukan ditebak.
+// dianggap belum diketahui, bukan ditebak. "bisa", "tapi" and "app" are the wording of engines up to 0.9.0-rc.2: their
+// results are still in the list of jobs.
 
 /** Pesan panel (src/agent.ts) saat jawaban agent tidak diterima: perintahnya bisa saja tetap dikerjakan. */
 const AGENT_SILENT = [
@@ -28,6 +29,7 @@ const DAMAGED = [
   "cadangan bermasalah:",
   "backup rusak, restore dibatalkan:",
   "daftar isi backup rusak",
+  "isi backup milik aplikasi",
   "isi backup milik app",
   "arsip berisi ",
   "arsip tidak dapat dibaca: ",
@@ -39,7 +41,7 @@ const DAMAGED = [
 
 /** closed = tidak terbuka dengan kunci ini; damaged = isinya bermasalah; unfinished = cadangannya belum dinilai. */
 export function verifyFailure(error: string | null): "closed" | "damaged" | "unfinished" {
-  if (error?.startsWith("tidak bisa dibuka: ")) return "closed";
+  if (/^tidak (?:dapat|bisa) dibuka: /.test(error ?? "")) return "closed";
   if (DAMAGED.some((text) => error?.startsWith(text))) return "damaged";
   return "unfinished";
 }
@@ -66,11 +68,12 @@ export function restoreFailure(error: string | null): RestoreFailure {
   if (error === null || interrupted(error)) return unknown;
   // Keadaan akhir selalu di baris terakhir; baris sebelumnya memuat penyebab dari program lain.
   const end = error.slice(error.lastIndexOf("\n") + 1);
-  if (end.startsWith("Data sudah dipulihkan, tapi")) return { data: "replaced", appDown: true };
+  if (/^Data sudah dipulihkan, (?:tetapi|tapi)/.test(end))
+    return { data: "replaced", appDown: true };
   const appDown = end.includes("gagal dinyalakan lagi");
   if (error.startsWith("restore gagal: ")) {
     if (/^Data (tidak diubah|lama dikembalikan)/.test(end)) return { data: "same", appDown };
-    if (end.startsWith("Sebagian data lama TIDAK bisa dikembalikan"))
+    if (/^Sebagian data lama TIDAK (?:dapat|bisa) dikembalikan/.test(end))
       return { data: "mixed", appDown };
     return unknown;
   }
@@ -120,7 +123,7 @@ export const unfinishedChange = (error: string): string =>
 
 /** Apps that did not start again, although they have their old values back. */
 export function appsDown(error: string): string[] {
-  const own = /Nilai lama dikembalikan, tapi (\S+) tetap tidak sehat: /.exec(error)?.[1];
+  const own = /Nilai lama dikembalikan, (?:tetapi|tapi) (\S+) tetap tidak sehat: /.exec(error)?.[1];
   const others = error.split("Aplikasi lain yang belum sehat setelah kembali: ")[1] ?? "";
   const names = others.split("; ").map((part) => /^([a-z0-9][a-z0-9-]*): /.exec(part)?.[1]);
   return [own, ...names].filter((name) => name !== undefined);

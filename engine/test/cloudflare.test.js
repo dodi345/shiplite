@@ -172,7 +172,7 @@ describe("klien API Cloudflare", () => {
     const f = fakeFetch([new TypeError("fetch failed")]);
     await assert.rejects(
       createCloudflare(TOKEN, { fetch: f.fn }).listZones(),
-      (/** @type {unknown} */ err) => err instanceof CloudflareError && err.status === 0 && err.message.startsWith("Cloudflare tidak bisa dihubungi"),
+      (/** @type {unknown} */ err) => err instanceof CloudflareError && err.status === 0 && err.message.startsWith("Cloudflare tidak dapat dihubungi"),
     );
   });
 

@@ -326,7 +326,7 @@ async function change(ctx, id, { what, actor, keepDays = 0 }) {
         const { isKept, left, sick, rest } = result;
         if (isKept) throw new DeployError(`${app}: ${reason}. Aplikasi ini tidak sehat, dan nilai lama belum dapat dikembalikan. Daftar database memakai nilai yang baru. ${rest}`);
         const own = sick.get(app);
-        const state = left.includes(app) ? "" : own === undefined ? ` Nilai lama dikembalikan, ${app} sehat lagi.` : ` Nilai lama dikembalikan, tapi ${app} tetap tidak sehat: ${own}.`;
+        const state = left.includes(app) ? "" : own === undefined ? ` Nilai lama dikembalikan, ${app} sehat lagi.` : ` Nilai lama dikembalikan, tetapi ${app} tetap tidak sehat: ${own}.`;
         const others = [...sick].filter(([other]) => other !== app).map(([other, why]) => `${other}: ${why}`);
         throw new DeployError(`${app}: ${reason}.${state}${others.length > 0 ? ` Aplikasi lain yang belum sehat setelah kembali: ${others.join("; ")}.` : ""}${rest && ` ${rest}`}`);
       }

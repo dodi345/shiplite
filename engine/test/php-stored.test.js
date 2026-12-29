@@ -274,7 +274,7 @@ describe("data of the app below its public folder", () => {
     await send({ shared: ["public/uploads"] }, few);
     assert.equal(rules()[0]?.split("|").length, 200);
     for (const [shared, more] of /** @type {[string, Record<string, string>][]} */ ([["public/uploads", links], ["public/uploads", { ...few, "public/x": "." }], ["data", Object.fromEntries(Object.keys(links).map((link) => [link, "../data"]))]])) {
-      await assert.rejects(send({ shared: [shared] }, more), /folder publik di paket punya lebih dari 200 jalan ke folder data lewat symlink\. Hapus symlink yang tidak diperlukan/);
+      await assert.rejects(send({ shared: [shared] }, more), /folder publik di paket memiliki lebih dari 200 jalan ke folder data melalui symlink\. Hapus symlink yang tidak diperlukan/);
     }
   });
 
@@ -324,7 +324,7 @@ describe("data of the app below its public folder", () => {
     fs.mkdirSync(path.join(release, "public"));
     for (let i = 0; i < 201; i += 1) fs.symlinkSync("../data", path.join(release, `public/l${i}`));
     fs.symlinkSync("../../shared/data", path.join(release, "data"));
-    assert.throws(again("public", "data"), /^DeployError: versi ini tidak dapat diaktifkan lagi: folder publik di paket punya lebih dari 200 jalan ke folder data lewat symlink\. Perbaiki symlink itu di kode aplikasi, lalu lakukan deployment baru$/);
+    assert.throws(again("public", "data"), /^DeployError: versi ini tidak dapat diaktifkan lagi: folder publik di paket memiliki lebih dari 200 jalan ke folder data melalui symlink\. Perbaiki symlink itu di kode aplikasi, lalu lakukan deployment baru$/);
 
     const logs = check(".", (at, link) => {
       const place = (/** @type {number} */ i) => `node_modules/.pnpm/p${i % 400}@1.0.0/node_modules/`;

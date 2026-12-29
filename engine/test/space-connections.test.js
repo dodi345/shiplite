@@ -244,7 +244,7 @@ function buckets() {
   const s3 = (/** @type {{ bucket: string }} */ { bucket }) => {
     const objects = of(bucket);
     const check = () => {
-      if (down.has(bucket)) throw new S3Error("Penyimpanan tidak bisa dihubungi: ETIMEDOUT", 0, null);
+      if (down.has(bucket)) throw new S3Error("Penyimpanan tidak dapat dihubungi: ETIMEDOUT", 0, null);
     };
     const get = (/** @type {string} */ key) => {
       check();

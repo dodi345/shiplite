@@ -806,7 +806,7 @@ export async function applyRetention(s3, prefix, key, at, policy) {
     try {
       await s3.deleteObject(old);
     } catch (error) {
-      return [`tidak bisa menghapus backup lama ${path.basename(old)}: ${reasonOf(error)}`];
+      return [`tidak dapat menghapus backup lama ${path.basename(old)}: ${reasonOf(error)}`];
     }
   }
   return [];
@@ -917,7 +917,7 @@ async function backupApp(ctx, config, s3, name, plan) {
       }
       if (copy.kind !== seen.kind) throw new BackupError(`${rel}: tidak dapat dibaca atau berubah selama dicadangkan`);
       if (copy.unreadable > 0) whole = false;
-      if (copy.unreadable > 0) warnings.push(`${rel}: ${copy.unreadable} berkas atau folder tidak dapat dibaca user app, dilewati`);
+      if (copy.unreadable > 0) warnings.push(`${rel}: ${copy.unreadable} berkas atau folder tidak dapat dibaca pengguna Linux aplikasi, dilewati`);
       captured.push({ rel, inside, file: copy.file, folder: copy.kind === "folder", sqlite: seen.sqlite, found: false });
     });
 
@@ -1144,7 +1144,7 @@ async function runBackupUnlocked(ctx, opts) {
     } else {
       const plan = backupPlan(paths, id, config);
       if (plan === null) {
-        if (opts.app) throw new BackupError(`${id}: tidak ada yang di-backup (isi "backup" di deploy.json)`);
+        if (opts.app) throw new BackupError(`${id}: tidak ada yang dicadangkan (isi "backup" di deploy.json)`);
         continue;
       }
       starts(item);
@@ -1274,7 +1274,7 @@ function readManifest(out, app) {
     throw broken;
   }
   if (typeof manifest?.app !== "string" || !NAME_RE.test(manifest.app)) throw broken;
-  if (manifest.app !== app) throw new BackupError(`isi backup milik app "${manifest.app}", bukan "${app}"`);
+  if (manifest.app !== app) throw new BackupError(`isi backup milik aplikasi "${manifest.app}", bukan "${app}"`);
   const { createdAt, release } = manifest;
   if (typeof createdAt !== "string" || !/^[0-9TZ:.-]+$/.test(createdAt)) throw broken;
   if (release !== null && (typeof release?.sha !== "string" || !/^[0-9a-f]*$/.test(release.sha))) throw broken;
@@ -1449,7 +1449,7 @@ export async function verifyBackup(ctx, s3, app, which, secret) {
  */
 function sharedFiles(ctx, app, folders) {
   const { shared } = app;
-  if (!isRootOnly(app.dir) || !isRootOnly(shared)) throw new BackupError(`${shared} harus folder milik root yang tidak dapat ditulis app`);
+  if (!isRootOnly(app.dir) || !isRootOnly(shared)) throw new BackupError(`${shared} harus folder milik root yang tidak dapat ditulis aplikasi`);
   const user = asAppUser(ctx.sys, app);
   /** Is this folder only there because a shared folder is in it? @param {string} rel */
   const isAbove = (rel) => folders.some((folder) => folder.startsWith(`${rel}/`));
@@ -1565,8 +1565,8 @@ function undoRestore(sys, paths, app, unit, stopped, files, touched, cause) {
     const workers = workersFailed.length === 0 ? "" : `worker ${workersFailed.join(", ")}`;
     const check = `(sudo shiplite status ${app})`;
     if (appStarted && workers === "") started = `; ${app} dinyalakan lagi`;
-    else if (appStarted) started = `; ${app} dinyalakan lagi, tapi ${workers} gagal dinyalakan lagi ${check}`;
-    else started = `; tapi ${[app, workers].filter((x) => x !== "").join(" dan ")} gagal dinyalakan lagi ${check}`;
+    else if (appStarted) started = `; ${app} dinyalakan lagi, tetapi ${workers} gagal dinyalakan lagi ${check}`;
+    else started = `; tetapi ${[app, workers].filter((x) => x !== "").join(" dan ")} gagal dinyalakan lagi ${check}`;
   }
   const reason = reasonOf(cause);
   const data =
@@ -1574,7 +1574,7 @@ function undoRestore(sys, paths, app, unit, stopped, files, touched, cause) {
       ? "data tidak diubah"
       : failed.length === 0
         ? "data lama dikembalikan"
-        : `sebagian data lama TIDAK bisa dikembalikan (cek file *.sebelum-restore-* di ${failed.join(", ")})`;
+        : `sebagian data lama TIDAK dapat dikembalikan (periksa file *.sebelum-restore-* di ${failed.join(", ")})`;
   return new BackupError(`restore gagal: ${reason}\n${data[0]?.toUpperCase()}${data.slice(1)}${started}.`);
 }
 

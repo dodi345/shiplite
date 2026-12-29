@@ -113,11 +113,11 @@ async function request(ctx, url, timeoutMs) {
   try {
     res = await (ctx.fetch ?? fetch)(url, { signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    throw new RuntimeError(`${url} tidak bisa diunduh: ${errorText(error)}`);
+    throw new RuntimeError(`${url} tidak dapat diunduh: ${errorText(error)}`);
   }
   if (!res.ok || res.body === null) {
     await res.body?.cancel();
-    throw new RuntimeError(`${url} tidak bisa diunduh (HTTP ${res.status})`);
+    throw new RuntimeError(`${url} tidak dapat diunduh (HTTP ${res.status})`);
   }
   return res;
 }
@@ -224,7 +224,7 @@ function installPython(ctx, version) {
     throw new RuntimeError(`Python ${version} gagal dipasang: ${errorText(error)}`);
   }
   const full = installedFull(ctx, { lang: "python", version });
-  if (full === null) throw new RuntimeError(`python${version} tidak bisa dijalankan setelah apt-get install`);
+  if (full === null) throw new RuntimeError(`python${version} tidak dapat dijalankan setelah apt-get install`);
   return full;
 }
 
@@ -313,7 +313,7 @@ function withUsersLocked(ctx, spec, fn) {
   return withAppLocks(ctx, apps, async () => {
     // A deployment that ended while this waited can have added or removed a user, and a new one is not locked.
     if (activeUsers().join() !== apps.join()) {
-      throw new RuntimeError(`daftar app yang memakai ${runtimeLabel(spec)} berubah selama menunggu; tidak ada yang diubah, coba lagi`);
+      throw new RuntimeError(`daftar aplikasi yang memakai ${runtimeLabel(spec)} berubah selama menunggu; tidak ada yang diubah, coba lagi`);
     }
     return fn(apps);
   });
@@ -371,7 +371,7 @@ async function updatePhp(ctx, spec, from) {
     }
     if (failed.length > 0) {
       throw new RuntimeError(
-        `${label} sudah terpasang, tetapi ada app yang gagal dimulai ulang: ${failed.join(", ")}. ` +
+        `${label} sudah terpasang, tetapi ada aplikasi yang gagal dimulai ulang: ${failed.join(", ")}. ` +
           (newer ? `Paket PHP tidak dapat dikembalikan ke ${from}. ` : "") +
           `Sesudah penyebabnya diperbaiki, jalankan: ${failed.map((name) => `sudo shiplite restart ${name}`).join(" && ")}`,
       );
@@ -389,8 +389,8 @@ async function updatePhp(ctx, spec, from) {
  */
 export async function updateRuntime(ctx, spec) {
   const { paths, sys } = ctx;
-  if (spec.lang === "python") throw new RuntimeError("Python diperbarui lewat apt (sudo apt upgrade)");
-  if (spec.version === null) throw new RuntimeError("Go tidak punya runtime di server; tidak ada yang diperbarui");
+  if (spec.lang === "python") throw new RuntimeError("Python diperbarui melalui apt (sudo apt upgrade)");
+  if (spec.version === null) throw new RuntimeError("Go tidak memiliki runtime di server; tidak ada yang diperbarui");
   const from = installedFull(ctx, spec);
   if (from === null) {
     throw new RuntimeError(`${runtimeLabel(spec)} belum terpasang. Pasang: sudo shiplite runtime add ${spec.lang} ${spec.version}`);
@@ -418,10 +418,10 @@ export async function updateRuntime(ctx, spec) {
           try {
             await restartUnlocked({ ...ctx, name: again });
           } catch (second) {
-            sys.log(`✗ ${again} gagal di-restart lagi dengan ${from}: ${errorText(second)}`);
+            sys.log(`✗ ${again} gagal dimulai ulang lagi dengan ${from}: ${errorText(second)}`);
           }
         }
-        throw new RuntimeError(`${label} gagal di app ${name}; dikembalikan ke ${from}`);
+        throw new RuntimeError(`${label} gagal di aplikasi ${name}; dikembalikan ke ${from}`);
       }
     }
 
@@ -444,7 +444,7 @@ export async function updateRuntime(ctx, spec) {
 export function removeRuntime(ctx, spec) {
   const { paths, sys } = ctx;
   const label = runtimeLabel(spec);
-  if (spec.lang === "python" && spec.version === SYSTEM_PYTHON) throw new RuntimeError(`${label} bawaan Ubuntu tidak bisa dihapus`);
+  if (spec.lang === "python" && spec.version === SYSTEM_PYTHON) throw new RuntimeError(`${label} bawaan Ubuntu tidak dapat dihapus`);
   const users = runtimeUsers(paths, spec);
   if (users.length > 0) {
     const active = users.filter((u) => u.where === "aktif");
@@ -537,7 +537,7 @@ export async function ensureRuntimes(ctx, given) {
       } catch (error) {
         if (!(error instanceof RuntimeError)) throw error;
         sys.log(
-          `! ${runtimeLabel(spec)} tercatat tapi tidak terpasang dan tidak didukung lagi; dilewati. ` +
+          `! ${runtimeLabel(spec)} tercatat tetapi tidak terpasang dan tidak didukung lagi; dilewati. ` +
             `Hapus: sudo shiplite runtime remove ${spec.lang} ${spec.version}`,
         );
         continue;
@@ -555,7 +555,7 @@ export async function ensureRuntimes(ctx, given) {
   }
   if (missing.length > 0) {
     throw new RuntimeError(
-      `Runtime ini belum terpasang: ${missing.join(", ")}. Shiplite sendiri sudah terpasang, dan app yang sedang berjalan tetap berjalan. ` +
+      `Runtime ini belum terpasang: ${missing.join(", ")}. Shiplite sendiri sudah terpasang, dan aplikasi yang sedang berjalan tetap berjalan. ` +
         "Untuk melanjutkan, jalankan: sudo shiplite runtime ensure",
     );
   }

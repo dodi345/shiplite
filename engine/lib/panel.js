@@ -53,10 +53,10 @@ const HINT_INSTALL = "sudo shiplite panel-deploy";
 /** Pasang atau perbarui Shiplite (satu baris di README). */
 export const INSTALL = "curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash";
 const LOCKED =
-  "! Semua pintu panel tertutup. Yang tersisa terowongan SSH: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
-const TUNNEL_DOWN = "! Tunnel panel mati. Cek: sudo shiplite check, atau buka pintu IP: sudo shiplite panel-ip on";
+  "! Semua akses panel dari internet dinonaktifkan. Gunakan SSH tunnel: ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600";
+const TUNNEL_DOWN = "! Tunnel panel tidak berjalan. Periksa: sudo shiplite check, atau aktifkan akses melalui alamat IP: sudo shiplite panel-ip on";
 const SSH_ONLY =
-  "! IP publik tidak diketahui: panel hanya bisa dibuka lewat terowongan SSH (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
+  "! IP publik tidak diketahui: panel hanya dapat dibuka melalui SSH tunnel (ssh -L 4600:127.0.0.1:4600 <user>@<server>, lalu http://localhost:4600)";
 /** Variabel .env panel dari Shiplite 0.1 (pintu sekarang dari doors.json). */
 const LEGACY_ENV = ["PANEL_ORIGIN", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "PANEL_INSECURE_DEV"];
 /** AUD baru (terminal dan aksi agent): Cloudflare memberi 64 heksa. */
@@ -383,7 +383,7 @@ function applyPanelCaddy(ctx, state) {
       try {
         writeOrRemove(file, content);
       } catch (restoreError) {
-        sys.log(`! ${file} tidak bisa dikembalikan: ${messageOf(restoreError)}`);
+        sys.log(`! ${file} tidak dapat dikembalikan: ${messageOf(restoreError)}`);
       }
     }
   };
@@ -428,7 +428,7 @@ function writePanelFiles(ctx, state) {
       if (doorsBefore === null) fs.rmSync(doorsFile, { force: true });
       else if (readOrNull(doorsFile) !== doorsBefore) writeDoors(doorsBefore);
     } catch (restoreError) {
-      sys.log(`! ${doorsFile} tidak bisa dikembalikan: ${messageOf(restoreError)}`);
+      sys.log(`! ${doorsFile} tidak dapat dikembalikan: ${messageOf(restoreError)}`);
     }
     throw error;
   }
@@ -451,9 +451,9 @@ function writePanelFiles(ctx, state) {
  */
 export async function applyPanel(ctx, next, opts = {}) {
   const { paths, sys } = ctx;
-  if (next.access !== null && next.domain === null) throw new DeployError("Access butuh domain panel");
+  if (next.access !== null && next.domain === null) throw new DeployError("Access memerlukan domain panel");
   const state = validState(next);
-  if (state === null) throw new DeployError("status pintu panel tidak valid");
+  if (state === null) throw new DeployError("status akses panel tidak valid");
   /** @returns {PanelState | null | undefined} undefined = tidak terbaca (bersihkan saja; prune hanya menghapus yang tidak dipakai) */
   const stored = () => {
     try {
@@ -476,7 +476,7 @@ export async function applyPanel(ctx, next, opts = {}) {
     await ensureAppDns(dns, PANEL_NAME, [state.domain], { wait: true });
     // `next` was made before the wait: writing it now would open a door again that someone closed meanwhile.
     if (!isDeepStrictEqual(stored(), previous)) {
-      throw new DeployError("pintu panel diubah oleh permintaan lain sementara DNS domain disiapkan, jadi domainnya belum dipasang. Periksa pintu panel, lalu ulangi permintaan yang sama untuk menyelesaikannya");
+      throw new DeployError("akses panel diubah oleh permintaan lain sementara DNS domain disiapkan, jadi domainnya belum dipasang. Periksa akses panel, lalu ulangi permintaan yang sama untuk menyelesaikannya");
     }
   }
   if (!state.tunnel) {
@@ -494,7 +494,7 @@ export async function applyPanel(ctx, next, opts = {}) {
       try {
         startTunnel(sys);
       } catch (startError) {
-        sys.log(`! layanan tunnel tidak bisa dinyalakan lagi: ${messageOf(startError)}`);
+        sys.log(`! layanan tunnel tidak dapat dinyalakan lagi: ${messageOf(startError)}`);
       }
     }
     throw error;
@@ -636,7 +636,7 @@ function readCommit(paths) {
     if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") throw error;
   }
   if (!SHA_RE.test(commit)) {
-    throw new DeployError(`${paths.commitFile} tidak ada atau bukan sha commit; panel hanya bisa dipasang dari paket rilis`);
+    throw new DeployError(`${paths.commitFile} tidak ada atau bukan sha commit; panel hanya dapat dipasang dari paket rilis`);
   }
   return commit;
 }
@@ -650,7 +650,7 @@ async function dropLegacyDeployKey(ctx) {
   const text = readOrNull(paths.deployAuthorizedKeys);
   if (text === null || !text.split("\n").some((line) => line.endsWith(` deploy-${PANEL_NAME}`))) return;
   await updateAuthorizedKeys(ctx, (current) => withoutAppKey(current, PANEL_NAME));
-  sys.log("key deploy panel lama dihapus");
+  sys.log("kunci deployment panel lama dihapus");
 }
 
 /**
@@ -706,7 +706,7 @@ export async function panelDeploy(ctx, opts) {
   const { paths, sys } = ctx;
   const env = ctx.env ?? process.env;
   if (typeof opts.domain === "string" && !DOMAIN_RE.test(opts.domain)) {
-    throw new DeployError(`domain "${opts.domain}" bukan nama domain yang valid (huruf kecil, mis. panel.contoh.com)`);
+    throw new DeployError(`domain "${opts.domain}" bukan nama domain yang valid (huruf kecil, misalnya panel.contoh.com)`);
   }
   if (opts.ip !== undefined && !isIpv4(opts.ip)) throw new DeployError(`--ip: "${opts.ip}" bukan alamat IPv4`);
   const accessGiven = opts.accessTeam !== undefined || opts.accessAud !== undefined;
@@ -722,7 +722,7 @@ export async function panelDeploy(ctx, opts) {
   const prev = readPanelState(paths);
   const domain = opts.domain === undefined ? (prev?.domain ?? null) : opts.domain;
   if (prev?.access && domain !== prev.domain && !accessGiven && !opts.noAccess) {
-    throw new DeployError("matikan Access dulu (--no-access) atau isi Access baru di perintah yang sama");
+    throw new DeployError("matikan Access terlebih dahulu (--no-access) atau isi Access baru di perintah yang sama");
   }
   // Server baru: tunnel, atau pintu IP kalau tunnel dimatikan atau cloudflared tidak ada.
   let tunnel = prev === null ? env.SHIPLITE_PANEL_TUNNEL !== "off" && tunnelInstalled(paths) : prev.tunnel;
@@ -735,7 +735,7 @@ export async function panelDeploy(ctx, opts) {
   } else if (opts.noAccess) {
     access = null;
   }
-  if (access !== null && domain === null) throw new DeployError("Access butuh domain panel");
+  if (access !== null && domain === null) throw new DeployError("Access memerlukan domain panel");
   /** @type {PanelState["ipTls"]} */
   const ipTls = prev === null ? (env.SHIPLITE_PANEL_IP_TLS === "internal" ? "internal" : "acme") : prev.ipTls;
   const ip = opts.ip ?? (await findIp(ctx, prev?.ip ?? null));
@@ -769,7 +769,7 @@ export async function panelDeploy(ctx, opts) {
     try {
       await changePanelEnv(ctx, (text) => (text === envChange.after ? envChange.before : text));
     } catch (undoError) {
-      sys.log(`! .env panel tidak bisa dikembalikan: ${messageOf(undoError)}`);
+      sys.log(`! .env panel tidak dapat dikembalikan: ${messageOf(undoError)}`);
     }
     throw error;
   }
@@ -788,11 +788,11 @@ export async function panelDeploy(ctx, opts) {
     } else if (firstInstall && next.ip === null) {
       // Pintu IP tidak bisa menggantikan. Tunnel dibiarkan terbuka: cloudflared terus mencoba menyambung.
       // Satu baris: installer hanya meneruskan baris yang diawali "! ".
-      sys.log(`! Tunnel panel tidak hidup dan IP publik tidak diketahui. Masuk lewat terowongan SSH: ${sshFallback(ctx, null)}`);
+      sys.log(`! Tunnel panel tidak berjalan dan IP publik tidak diketahui. Masuk melalui SSH tunnel: ${sshFallback(ctx, null)}`);
     } else if (firstInstall) {
       next = { ...next, tunnel: false, ipOpen: true };
       await applyPanel(ctx, next);
-      sys.log("! Tunnel panel tidak hidup; pintu IP dibuka sebagai gantinya.");
+      sys.log("! Tunnel panel tidak berjalan; akses melalui alamat IP diaktifkan sebagai gantinya.");
     } else {
       sys.log(TUNNEL_DOWN);
     }
@@ -837,12 +837,12 @@ export async function setPanelIpDoor(ctx, open, opts = {}) {
   let next;
   if (open) {
     if (fromPanel && prev.access !== null) {
-      throw new DeployError("Access aktif: pintu IP hanya bisa dibuka dari terminal (sudo shiplite panel-ip on)");
+      throw new DeployError("Access aktif: akses melalui alamat IP hanya dapat diaktifkan dari terminal (sudo shiplite panel-ip on)");
     }
     next = { ...prev, ip: prev.ip ?? (await findIp(ctx, null)), ipOpen: true };
   } else {
     if (fromPanel && prev.domain === null && !prev.tunnel) {
-      throw new DeployError("pintu IP tidak bisa ditutup dari panel selama belum ada domain panel (panel akan terkunci)");
+      throw new DeployError("akses melalui alamat IP tidak dapat dinonaktifkan dari panel selama belum ada domain panel (panel akan terkunci)");
     }
     next = { ...prev, ipOpen: false };
   }
@@ -868,14 +868,14 @@ export async function setPanelTunnel(ctx, open, opts = {}) {
   const next = { ...prev, tunnel: open };
   if (!open) {
     if (fromPanel && prev.domain === null && !ipDoorUsable(prev)) {
-      throw new DeployError("pintu tunnel tidak bisa ditutup dari panel selama belum ada pintu lain");
+      throw new DeployError("akses melalui tunnel tidak dapat dinonaktifkan dari panel selama belum ada jalur akses lain");
     }
     await applyPanel(ctx, next);
     warnDoors(ctx, next);
     return next;
   }
   if (fromPanel && prev.access !== null) {
-    throw new DeployError("Access aktif: pintu tunnel hanya bisa dibuka dari terminal (sudo shiplite panel-tunnel on)");
+    throw new DeployError("Access aktif: akses melalui tunnel hanya dapat diaktifkan dari terminal (sudo shiplite panel-tunnel on)");
   }
   if (!tunnelInstalled(paths)) throw new DeployError(`cloudflared belum terpasang; jalankan installer lagi: ${INSTALL}`);
   const tunnelError = await applyPanel(ctx, next);
@@ -884,7 +884,7 @@ export async function setPanelTunnel(ctx, open, opts = {}) {
       try {
         await applyPanel(ctx, prev);
       } catch (error) {
-        sys.log(`! pintu tunnel tidak bisa ditutup lagi: ${messageOf(error)}`);
+        sys.log(`! akses melalui tunnel tidak dapat dinonaktifkan lagi: ${messageOf(error)}`);
       }
     }
     throw new DeployError(`tunnel panel gagal dinyalakan: ${tunnelError}`);
@@ -900,16 +900,16 @@ export async function setPanelTunnel(ctx, open, opts = {}) {
  */
 export async function setPanelDomain(ctx, domain) {
   const prev = installedState(ctx.paths);
-  if (prev.access !== null) throw new DeployError("Access aktif: matikan Access dulu sebelum mengganti atau melepas domain panel");
+  if (prev.access !== null) throw new DeployError("Access aktif: matikan Access terlebih dahulu sebelum mengganti atau melepas domain panel");
   /** @type {PanelState} */
   let next;
   if (domain === null) {
     // Pintu domain hilang sementara pintu IP dan tunnel tertutup = panel tidak bisa dibuka lagi.
-    if (!ipDoorUsable(prev) && !prev.tunnel) throw new DeployError("buka pintu IP dulu sebelum melepas domain panel, supaya panel tetap bisa dibuka");
+    if (!ipDoorUsable(prev) && !prev.tunnel) throw new DeployError("aktifkan akses melalui alamat IP terlebih dahulu sebelum melepas domain panel, agar panel tetap dapat dibuka");
     next = { ...prev, domain: null };
   } else {
     const clean = String(domain).trim().toLowerCase();
-    if (!DOMAIN_RE.test(clean)) throw new DeployError(`domain "${clean}" bukan nama domain yang valid (mis. panel.contoh.com)`);
+    if (!DOMAIN_RE.test(clean)) throw new DeployError(`domain "${clean}" bukan nama domain yang valid (misalnya panel.contoh.com)`);
     next = { ...prev, domain: clean };
   }
   await applyDoors(ctx, next);
@@ -929,7 +929,7 @@ export async function setPanelAccess(ctx, access) {
   if (access === null) {
     next = { ...prev, access: null };
   } else {
-    if (prev.domain === null) throw new DeployError("Access butuh domain panel");
+    if (prev.domain === null) throw new DeployError("Access memerlukan domain panel");
     next = { ...prev, access: newAccess(access.teamDomain, access.aud), ipOpen: false, tunnel: false };
   }
   await applyDoors(ctx, next);

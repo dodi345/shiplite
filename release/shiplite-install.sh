@@ -83,7 +83,7 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
     printf 'Unduh %s\n' "$url"
     if [[ "$DRY_RUN" == "1" ]]; then return 0; fi
     curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$out" "$url" \
-      || die "unduhan gagal: $url (cek koneksi internet dan nomor versinya)"
+      || die "unduhan gagal: $url (periksa koneksi internet dan nomor versinya)"
   }
 
   # Checksum paket harus tercatat di SHA256SUMS dan cocok. SHA256SUMS tanpa baris untuk shiplite.tar.gz = gagal (bukan
@@ -108,7 +108,7 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
   # Semua isi paket harus di bawah satu folder atas shiplite/, tanpa path mutlak dan tanpa "..".
   check_members() {
     local pkg="$1" listing name
-    listing="$(tar -tzf "$pkg")" || die "paket tidak valid: $PACKAGE tidak bisa dibaca sebagai tar.gz"
+    listing="$(tar -tzf "$pkg")" || die "paket tidak valid: $PACKAGE tidak dapat dibaca sebagai tar.gz"
     if [[ -z "$listing" ]]; then die "paket tidak valid: $PACKAGE kosong"; fi
     while IFS= read -r name; do
       case "$name" in
@@ -137,7 +137,7 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
     if [[ ! -d "$top" || -L "$top" ]]; then die "paket tidak valid: folder shiplite/ tidak ada"; fi
     if [[ ! -f "$top/VERSION" || -L "$top/VERSION" ]]; then die "paket tidak valid: shiplite/VERSION tidak ada"; fi
     IFS= read -r version < "$top/VERSION" || true
-    if [[ ! "$version" =~ $VERSION_RE ]]; then die "paket tidak valid: isi shiplite/VERSION bukan nomor versi (mis. 0.1.0)"; fi
+    if [[ ! "$version" =~ $VERSION_RE ]]; then die "paket tidak valid: isi shiplite/VERSION bukan nomor versi (misalnya 0.1.0)"; fi
     if [[ -n "$TAG" && "$version" != "${TAG#v}" ]]; then die "paket berisi Shiplite $version, bukan ${TAG#v}"; fi
     if [[ ! -f "$top/engine/setup/$COMMAND.sh" ]]; then die "paket tidak valid: engine/setup/$COMMAND.sh tidak ada"; fi
 
@@ -162,11 +162,11 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --version)
-        if [[ $# -lt 2 ]]; then usage_error "--version butuh nomor versi, mis. --version v0.1.0"; fi
+        if [[ $# -lt 2 ]]; then usage_error "--version memerlukan nomor versi, misalnya --version v0.1.0"; fi
         TAG="$2"
         shift 2 ;;
       --file)
-        if [[ $# -lt 2 ]]; then usage_error "--file butuh path paket, mis. --file ./shiplite.tar.gz"; fi
+        if [[ $# -lt 2 ]]; then usage_error "--file memerlukan path paket, misalnya --file ./shiplite.tar.gz"; fi
         FILE="$2"
         shift 2 ;;
       -h | --help)
@@ -183,11 +183,11 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
   if [[ -n "$TAG" && -n "$FILE" ]]; then usage_error "pilih salah satu: --version atau --file"; fi
   if [[ -n "$TAG" ]]; then
     if [[ "$TAG" != v* ]]; then TAG="v$TAG"; fi
-    if [[ ! "${TAG#v}" =~ $VERSION_RE ]]; then usage_error "versi tidak valid: $TAG (mis. v0.1.0)"; fi
+    if [[ ! "${TAG#v}" =~ $VERSION_RE ]]; then usage_error "versi tidak valid: $TAG (misalnya v0.1.0)"; fi
   fi
 
   if [[ "$DRY_RUN" != "1" && -z "$ROOT" && "$EUID" -ne 0 ]]; then
-    die "jalankan sebagai root, mis.: curl -fsSL $RELEASES/latest/download/shiplite-install.sh | sudo bash"
+    die "jalankan sebagai root, misalnya: curl -fsSL $RELEASES/latest/download/shiplite-install.sh | sudo bash"
   fi
   for tool in tar gzip sha256sum mktemp; do
     command -v "$tool" > /dev/null || die "perintah $tool tidak ditemukan (dibutuhkan installer)"
@@ -215,7 +215,7 @@ Opsi lain diteruskan apa adanya ke skrip setup, mis.:
   else
     if [[ -n "$TAG" ]]; then BASE="$RELEASES/download/$TAG"; else BASE="$RELEASES/latest/download"; fi
     if [[ "$DRY_RUN" != "1" ]]; then
-      command -v curl > /dev/null || die "perintah curl tidak ditemukan (pasang dulu: apt-get install -y curl)"
+      command -v curl > /dev/null || die "perintah curl tidak ditemukan (pasang terlebih dahulu: apt-get install -y curl)"
       WORK="$(mktemp -d)"
     fi
     PKG_FILE="$WORK/$PACKAGE"

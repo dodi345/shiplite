@@ -457,7 +457,7 @@ describe("moving an app", () => {
     // In another space than the one it was allowed for.
     const third = await call(startRequest("toko", sari));
     fs.writeFileSync(appPaths(env.paths, "toko").registration, JSON.stringify({ ...registration("toko"), space: "main" }));
-    assert.equal((await run(third.response.data.id)).job.error, 'app "toko" belum terdaftar');
+    assert.equal((await run(third.response.data.id)).job.error, 'aplikasi "toko" belum terdaftar');
     assert.equal(ownerOf(env.paths, "toko"), "main");
   });
 

@@ -51,6 +51,7 @@ it("pencarian riwayat memakai kata yang tampil di layar", () => {
 // ---- Domain -----------------------------------------------------------------------------------
 
 it("alasan konflik DNS dari engine menjadi petunjuk", () => {
+  expect(conflictText('dipakai app "blog"')).toBe(conflictText('dipakai aplikasi "blog"'));
   expect(conflictText('dipakai app "blog"')).toBe(
     "Domain ini sudah digunakan oleh aplikasi blog. Hapus domain ini dari salah satu deploy.json, lalu lakukan deployment.",
   );

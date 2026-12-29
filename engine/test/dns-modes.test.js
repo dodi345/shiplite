@@ -214,7 +214,7 @@ describe("DNS mode: deploy, dns-sync, prune", () => {
     assert.deepEqual(cf.calls, []);
     // Managed only after the user changes it.
     await setDnsMode(later.ctx, "words.example.com", "auto");
-    await assert.rejects(ensureAppDns(later.ctx, "words", ["words.example.com"]), /sudah punya record A/);
+    await assert.rejects(ensureAppDns(later.ctx, "words", ["words.example.com"]), /sudah memiliki record A/);
   });
 
   it("broken modes file: deploy, sync, prune, status and remove are refused with its path, Cloudflare is untouched", async () => {
@@ -362,7 +362,7 @@ describe("DNS mode: dns-status and dns-origin", () => {
   it("dns-status without any domain still contacts Cloudflare as before", async () => {
     configure();
     const cf = fakeCloudflare();
-    assert.deepEqual(await dnsStatusLines(context(cf).ctx), ["Belum ada app yang di-deploy."]);
+    assert.deepEqual(await dnsStatusLines(context(cf).ctx), ["Belum ada aplikasi yang di-deploy."]);
     assert.deepEqual(cf.calls, ["listZones"]);
   });
 

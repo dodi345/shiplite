@@ -1152,9 +1152,9 @@ describe("removing a space", () => {
     // Its name in the list is all that a manager is told; what it is called on the server goes to the journal.
     await updateDatabases(own, (databases) => databases.map((item) => (item.origin === "created" ? { ...item, name: "Arsip lama" } : item)));
     const refused = await job("space-remove", budi, { ...extra, withoutBackup: true });
-    assert.match(String(refused.job.error), /^Database "Arsip lama" masih dipakai lewat koneksi lain .*journalctl.* Tidak ada yang dihapus\.$/);
+    assert.match(String(refused.job.error), /^Database "Arsip lama" masih dipakai melalui koneksi lain .*journalctl.* Tidak ada yang dihapus\.$/);
     assert.ok(!`${refused.job.error}${refused.log}`.includes('"arsip"'));
-    assert.ok(refused.fake.logs.some((line) => line.includes('database "arsip" masih dipakai lewat koneksi lain')), refused.fake.logs.join("\n"));
+    assert.ok(refused.fake.logs.some((line) => line.includes('database "arsip" masih dipakai melalui koneksi lain')), refused.fake.logs.join("\n"));
     for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
     assert.deepEqual([Object.keys(world.databases), readDatabases(own.paths).length, isFrozen(budi)], [["arsip"], 3, false], "not even frozen");
     // Made while the last backup ran.
@@ -1169,7 +1169,7 @@ describe("removing a space", () => {
       },
     };
     const late = await job("space-remove", budi, { ...extra, dumps, s3: buckets().s3 });
-    assert.match(String(late.job.error), /"Arsip lama" masih dipakai lewat koneksi lain/);
+    assert.match(String(late.job.error), /"Arsip lama" masih dipakai melalui koneksi lain/);
     for (const name of ["toko", "brosur", "calon"]) assert.ok(isRegistered(env.paths, name), name);
     // A list that cannot be read may hold one.
     fs.writeFileSync(elsewhere.paths.databases, "{rusak");
@@ -1945,7 +1945,7 @@ describe("what is busy while the space is frozen", () => {
     /** @type {Promise<void> | null} */
     let freezing = null;
     const result = await restoring({ runHook: (cmd, args) => void (cmd === "systemctl" && args[0] === "stop" && args[1] === "app@toko.service" && (server.set("app@toko.service", "inactive"), server.started.length = 0, freezing ??= freezeNow())) });
-    assert.match(result, /^Data sudah dipulihkan, tapi toko tidak dijalankan karena ruang dibekukan/);
+    assert.match(result, /^Data sudah dipulihkan, tetapi toko tidak dijalankan karena ruang dibekukan/);
     assert.equal(data(), "isi");
     assert.deepEqual(server.started, []);
     await settled(freezing, current);

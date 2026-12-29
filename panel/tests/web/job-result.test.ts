@@ -164,6 +164,8 @@ describe("pekerjaan lain", () => {
     );
     expect(back.title).toBe("Perbarui runtime node 24: dikembalikan ke 24.4.1");
     expect(back.description).toContain("Node 24.5.0 gagal dijalankan di kasir");
+    const now = "Node 24.5.0 gagal di aplikasi kasir; dikembalikan ke 24.4.1";
+    expect(result("runtime-update", now, { target: "node 24" })).toEqual(back);
   });
 
   it("yang mungkin sudah berjalan sebagian: tidak selesai, dengan akibatnya", () => {
@@ -233,16 +235,19 @@ describe("pekerjaan lain", () => {
   it("gagal hanya jika tidak ada yang berubah", () => {
     for (const [type, error] of [
       ["app-remove", 'app "kasir" belum terdaftar'],
+      ["app-remove", 'aplikasi "kasir" belum terdaftar'],
       ["app-remove", "pekerjaan tidak dapat dinyalakan: kode 1"],
       ["backup-now", "pencadangan lain sedang berjalan"],
       ["backup-now", "pemulihan sedang berjalan; coba lagi nanti"],
       ["app-remove", "app sedang di-deploy; coba lagi nanti"],
+      ["app-remove", "aplikasi sedang di-deploy; coba lagi nanti"],
       ["app-remove", "app sedang dikerjakan (restart); coba lagi nanti"],
       ["runtime-update", 'app "kasir" sedang di-deploy; coba lagi nanti'],
       ["dns-sync", "DNS otomatis belum diatur"],
       ["dns-origin", "server ini belum memiliki sertifikat untuk: blog.example.com"],
       ["runtime-add", "apt-get gagal"],
       ["runtime-update", "https://example.com/x tidak bisa diunduh (HTTP 503)"],
+      ["runtime-update", "https://example.com/x tidak dapat diunduh (HTTP 503)"],
       ["runtime-remove", "Node 22 masih dipakai: kasir (aktif)"],
     ] as const) {
       expect(result(type, error).title, error).toMatch(/: gagal$/);
@@ -269,7 +274,7 @@ it("teks yang dikenali memang ditulis engine", () => {
     "`kode keluar …`",
     "`kehabisan memori (batas ",
     '"sebagian DNS tidak dapat diterapkan; lihat log"',
-    "`… gagal di app …; dikembalikan ke …`",
+    "`… gagal di aplikasi …; dikembalikan ke …`",
     '" belum terdaftar`',
     "`pekerjaan tidak dapat dinyalakan: ",
     '"pencadangan lain sedang berjalan"',
@@ -280,7 +285,7 @@ it("teks yang dikenali memang ditulis engine", () => {
     '"DNS otomatis belum diatur"',
     "`aplikasi ini memakai zona yang akan dipindahkan, tetapi belum di-deploy",
     "`server ini belum memiliki sertifikat untuk: ",
-    " tidak bisa diunduh",
+    " tidak dapat diunduh",
     " gagal diunduh: ",
     "; tidak dipasang`",
     " belum terpasang. Pasang: ",

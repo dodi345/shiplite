@@ -130,7 +130,7 @@ export function decideRecord({ app, zoneName, records, originIp, hidden = () => 
   if (address.length === 0) return { kind: "create" };
 
   const owner = address.map((r) => commentOwner(r.comment)).find((o) => o !== null && !ours(o));
-  if (owner !== undefined && owner !== null) return { kind: "conflict", reason: hidden(owner) ? "dipakai app lain" : `dipakai app "${owner}"` };
+  if (owner !== undefined && owner !== null) return { kind: "conflict", reason: hidden(owner) ? "dipakai aplikasi lain" : `dipakai aplikasi "${owner}"` };
 
   const own = address.find((r) => ours(commentOwner(r.comment)));
   if (own !== undefined && address.length === 1) {
@@ -144,7 +144,7 @@ export function decideRecord({ app, zoneName, records, originIp, hidden = () => 
   }
 
   const types = [...new Set(address.map((r) => r.type))].sort().join("+");
-  return { kind: "conflict", reason: `sudah punya record ${types} yang tidak dibuat platform` };
+  return { kind: "conflict", reason: `sudah memiliki record ${types} yang tidak dibuat platform` };
 }
 
 /**
@@ -263,7 +263,7 @@ async function inspectZone(cf, zone, config, problems, warnings, option) {
     mode = await cf.sslMode(zone.id);
   } catch (error) {
     if (!(error instanceof CloudflareError) || error.status === 0) throw error;
-    warnings.push(`mode SSL zone ${zone.name} tidak bisa dibaca (token perlu izin Zone Settings: Read); pastikan Full (strict)`);
+    warnings.push(`mode SSL zone ${zone.name} tidak dapat dibaca (token perlu izin Zone Settings: Read); pastikan Full (strict)`);
   }
   if (mode === "off" || mode === "flexible") {
     problems.push(`zone ${zone.name}: SSL/TLS masih ${mode === "off" ? "Off" : "Flexible"} (membuat redirect loop); ubah ke Full (strict) di Cloudflare`);
@@ -273,7 +273,7 @@ async function inspectZone(cf, zone, config, problems, warnings, option) {
 
   const origin = classifyOrigin(await cf.listRecords(zone.id, { name: originName(zone.name) }));
   if (origin.kind === "foreign") {
-    problems.push(`${originName(zone.name)}: sudah ada tapi tidak dibuat platform (nama ini dipakai platform untuk IP server); hapus dulu di Cloudflare`);
+    problems.push(`${originName(zone.name)}: sudah ada tetapi tidak dibuat platform (nama ini dipakai platform untuk IP server); hapus terlebih dahulu di Cloudflare`);
     return null;
   }
   if (origin.kind === "missing") return { zone, originIp: config.originIp, createOrigin: true };
@@ -351,7 +351,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
     const zones = await cf.listZones();
     if (zones.length === 0) {
       // Biasanya izin token berubah (Cloudflare menyaring daftar zone, bukan menolak): masalah token, bukan isi DNS.
-      sys.log(`[dns] ⚠ token Cloudflare tidak melihat zone apa pun (cek izin Zone: Read). DNS tidak diperiksa; ulangi dengan sudo shiplite dns-sync ${name}`);
+      sys.log(`[dns] ⚠ token Cloudflare tidak melihat zone apa pun (periksa izin Zone: Read). DNS tidak diperiksa; ulangi dengan sudo shiplite dns-sync ${name}`);
       return false;
     }
     /** @type {string[]} */
@@ -378,7 +378,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
       if (zone === null) {
         problems.push(
           `${domain}: zone belum ada di akun Cloudflare (tambahkan domainnya di Cloudflare, lalu ganti nameserver di registrar; ` +
-            `kalau DNS-nya diatur sendiri: sudo shiplite dns-manual ${domain}${spaceOption(paths)})`,
+            `jika DNS-nya diatur sendiri: sudo shiplite dns-manual ${domain}${spaceOption(paths)})`,
         );
         continue;
       }
@@ -398,7 +398,7 @@ export async function ensureAppDns(ctx, name, allDomains, { wait = false } = {})
         hidden: hiddenApps(paths),
         sharing: sharing(domain),
       });
-      if (decision.kind === "conflict") problems.push(`${domain}: ${decision.reason}; hapus atau ubah dulu di Cloudflare`);
+      if (decision.kind === "conflict") problems.push(`${domain}: ${decision.reason}; hapus atau ubah terlebih dahulu di Cloudflare`);
       else if (decision.kind === "create" || decision.kind === "fix") plans.push({ domain, zone, decision, old: await oldOf(zone, domain, records) });
       // Adopted: the old record leads to this server too, so an answer through Cloudflare is as good as the new one.
       else plans.push({ domain, zone, decision, old: { before: records.map(({ content }) => content), unclear: false } });
@@ -587,7 +587,7 @@ export function originMoveLines(moves) {
 }
 
 /** @type {Record<RecordDecision["kind"], string>} */
-const DECISION_LABEL = { ok: "ok", create: "belum ada", fix: "perlu diperbaiki", adopt: "manual (bisa diambil alih)", conflict: "bentrok" };
+const DECISION_LABEL = { ok: "ok", create: "belum ada", fix: "perlu diperbaiki", adopt: "manual (dapat diambil alih)", conflict: "bentrok" };
 
 /** @typedef {{ kind: "missing" | "foreign" | "here" | "elsewhere", ip: string | null }} OriginView */
 /** @typedef {{ domain: string, app: string, state: RecordDecision["kind"], reason: string | null }} DomainView */
@@ -689,7 +689,7 @@ export async function dnsStatusView(ctx) {
 export async function dnsStatusLines(ctx) {
   const { zones, outside, manual } = await dnsStatusView(ctx);
   if (zones.length === 0 && outside.length === 0 && appsHere(ctx.paths).every((app) => readActiveManifest(ctx.paths, app) === null)) {
-    return ["Belum ada app yang di-deploy."];
+    return ["Belum ada aplikasi yang di-deploy."];
   }
 
   /** @type {string[]} */

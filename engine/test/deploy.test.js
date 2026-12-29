@@ -455,9 +455,9 @@ describe("deploy app node", () => {
   it("ditolak sebelum menyentuh app: nama beda, env wajib kosong, versi Node beda, data ikut paket", async () => {
     await register("words", "LLM_API_KEY=\n");
     const cases = /** @type {[Record<string, unknown>, Record<string, string>, RegExp, object?][]} */ ([
-      [nodeManifest("lain"), NODE_FILES, /app "words"/],
+      [nodeManifest("lain"), NODE_FILES, /aplikasi "words"/],
       [nodeManifest("words", { required_env: ["LLM_API_KEY"] }), NODE_FILES, /env belum diisi: LLM_API_KEY/],
-      [nodeManifest("words"), NODE_FILES, /server belum punya Node 24\. Jalankan: sudo shiplite runtime add node 24/, { nodeVersion: "v22.1.0" }],
+      [nodeManifest("words"), NODE_FILES, /server belum memiliki Node 24\. Jalankan: sudo shiplite runtime add node 24/, { nodeVersion: "v22.1.0" }],
       [nodeManifest("words"), { ...NODE_FILES, "data/app.db": "x" }, /folder "data" ada di paket/],
       [nodeManifest("words", { start: ["node", "dist/tidak-ada.js"] }), NODE_FILES, /tidak ada di paket/],
       [nodeManifest("words"), { ...NODE_FILES, ".shiplite/x": "x" }, /"\.shiplite" dipakai platform, tidak boleh ada di paket/],
@@ -481,7 +481,7 @@ describe("deploy app node", () => {
     );
     // Hanya opsi: tidak ada file skrip.
     for (const start of [["node", "--version"], ["node", "--check"]]) {
-      await assert.rejects(run("words", SHA1, nodeManifest("words", { start }), fakeSystem()), /start tidak punya file skrip/, start.join(" "));
+      await assert.rejects(run("words", SHA1, nodeManifest("words", { start }), fakeSystem()), /start tidak memiliki file skrip/, start.join(" "));
     }
     // Opsi dengan nilai terpisah ditolak (nilainya bisa disangka file); bentuk --opsi=nilai boleh.
     for (const opt of ["--require", "-r", "--import", "--loader", "--eval", "-e"]) {
@@ -589,8 +589,8 @@ describe("deploy app node", () => {
     assert.equal(fs.existsSync(app.lock), false);
 
     for (const [kind, message] of /** @type {[string, string][]} */ ([
-      ["deploy", "deploy lain untuk app ini sedang berjalan; coba lagi nanti"],
-      ["rollback", "app sedang di-deploy; coba lagi nanti"],
+      ["deploy", "deployment lain untuk aplikasi ini sedang berjalan; coba lagi nanti"],
+      ["rollback", "aplikasi sedang di-deploy; coba lagi nanti"],
     ])) {
       const free = holdLock(app.lock, kind);
       const refused = sleeping();
@@ -601,7 +601,7 @@ describe("deploy app node", () => {
 
     const stuck = holdLock(app.lock, "restore");
     const late = sleeping();
-    await assert.rejects(run("words", SHA2, nodeManifest("words"), late.fake), (e) => e instanceof DeployError && e.message === "app sedang dikerjakan (restore); coba lagi nanti");
+    await assert.rejects(run("words", SHA2, nodeManifest("words"), late.fake), (e) => e instanceof DeployError && e.message === "aplikasi sedang dikerjakan (restore); coba lagi nanti");
     assert.equal(late.slept.ms, 600_000);
     stuck();
 
@@ -628,7 +628,7 @@ describe("deploy app node", () => {
       ms += n;
     };
     const opts = { paths: env.paths, sys: fake.sys, name: "words", healthTimeoutMs: 5_000, stableMs: 0 };
-    const busy = (/** @type {unknown} */ e) => e instanceof DeployError && e.message === "app sedang di-deploy; coba lagi nanti";
+    const busy = (/** @type {unknown} */ e) => e instanceof DeployError && e.message === "aplikasi sedang di-deploy; coba lagi nanti";
     await assert.rejects(restartApp(opts), busy);
     assert.equal(ms, 60_000);
     ms = 0;
@@ -773,13 +773,13 @@ describe("deploy app php", () => {
   it("PHP belum terpasang → pesan berisi perintah runtime add", async () => {
     await register("toko");
     const fake = fakeSystem({ phpVersion: null });
-    await assert.rejects(run("toko", SHA1, phpManifest("toko"), fake, PHP_FILES), /server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/);
+    await assert.rejects(run("toko", SHA1, phpManifest("toko"), fake, PHP_FILES), /server belum memiliki PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/);
     assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
   });
 
   it("versi PHP beda ditolak", async () => {
     await register("toko");
-    await assert.rejects(run("toko", SHA1, phpManifest("toko"), fakeSystem({ phpVersion: "8.3" }), PHP_FILES), /server belum punya PHP 8\.4/);
+    await assert.rejects(run("toko", SHA1, phpManifest("toko"), fakeSystem({ phpVersion: "8.3" }), PHP_FILES), /server belum memiliki PHP 8\.4/);
   });
 });
 
@@ -865,7 +865,7 @@ describe("PHP: the files in the release", () => {
       apt.packages.delete(missing);
       const cli = { status: 0, stdout: "8.4", stderr: "" };
       const fake = fakeSystem({ runHook: (cmd, args) => (cmd === "/usr/bin/php8.4" ? cli : apt.runHook(cmd, args)) });
-      await assert.rejects(run("toko", SHA1, phpManifest("toko", over), fake, PHP_FILES), /server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/, missing);
+      await assert.rejects(run("toko", SHA1, phpManifest("toko", over), fake, PHP_FILES), /server belum memiliki PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4/, missing);
       assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
     }
   });
@@ -941,7 +941,7 @@ describe("PHP: the files in the release", () => {
       const { app, folder } = await oldPrevious();
       const apt = fakeApt({ installed });
       apt.packages.delete(missing);
-      await refused(app, /^server belum punya PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4$/, fakeSystem({ runHook: apt.runHook }));
+      await refused(app, /^server belum memiliki PHP 8\.4\. Jalankan: sudo shiplite runtime add php 8\.4$/, fakeSystem({ runHook: apt.runHook }));
       assert.deepEqual(fs.readdirSync(folder), ["frankenphp.caddy"]);
     });
   }
@@ -1048,7 +1048,7 @@ describe("deploy app binary", () => {
     const archive = makeArchive(env.root, manifest(), BINARY_FILES, {}, { api: 0o644 });
     await assert.rejects(
       deploy({ paths: env.paths, sys: fakeSystem().sys, name: "api", sha: SHA1, archive, stableMs: 0 }),
-      /file start "api" tidak bisa dijalankan user app-api \(izin 644\): release milik root, .*; tambahkan "chmod 755 api" di build/,
+      /file start "api" tidak dapat dijalankan user app-api \(izin 644\): release milik root, .*; tambahkan "chmod 755 api" di build/,
     );
   });
 
@@ -1057,7 +1057,7 @@ describe("deploy app binary", () => {
     const archive = makeArchive(env.root, manifest(), { other: "x" });
     await assert.rejects(
       deploy({ paths: env.paths, sys: fakeSystem().sys, name: "api", sha: SHA1, archive, stableMs: 0 }),
-      /file start "api" tidak bisa dijalankan \(bukan file executable di paket\)/,
+      /file start "api" tidak dapat dijalankan \(bukan file executable di paket\)/,
     );
   });
 
@@ -1070,7 +1070,7 @@ describe("deploy app binary", () => {
     await register("api");
     await assert.rejects(
       deployApi(makeArchive(env.root, manifest(), ELF, {}, { api: 0o700 })),
-      /^DeployError: file start "api" tidak bisa dijalankan user app-api \(izin 700\): release milik root, jadi file harus bisa dijalankan semua user; tambahkan "chmod 755 api" di build$/,
+      /^DeployError: file start "api" tidak dapat dijalankan user app-api \(izin 700\): release milik root, jadi file harus dapat dijalankan semua user; tambahkan "chmod 755 api" di build$/,
     );
   });
 
@@ -1078,7 +1078,7 @@ describe("deploy app binary", () => {
     await register("api");
     await assert.rejects(
       deployApi(makeArchive(env.root, manifest(), BINARY_FILES, {}, { api: 0o711 })),
-      /^DeployError: file start "api" tidak bisa dijalankan user app-api \(izin 711\): release milik root, jadi skrip #! harus bisa dibaca dan dijalankan semua user; tambahkan "chmod 755 api" di build$/,
+      /^DeployError: file start "api" tidak dapat dijalankan user app-api \(izin 711\): release milik root, jadi skrip #! harus dapat dibaca dan dijalankan semua user; tambahkan "chmod 755 api" di build$/,
     );
     await deployApi(makeArchive(env.root, manifest(), ELF, {}, { api: 0o711 }));
     await deployApi(makeArchive(env.root, manifest(), BINARY_FILES, {}, { api: 0o755 }), SHA2);
@@ -1089,7 +1089,7 @@ describe("deploy app binary", () => {
     const withWorker = binaryManifest("api", { workers: { jobs: { start: ["./jobs"] } } });
     await assert.rejects(
       deployApi(makeArchive(env.root, withWorker, { ...BINARY_FILES, jobs: "#!/bin/sh\n" }, {}, { api: 0o755, jobs: 0o750 })),
-      /file workers\.jobs "jobs" tidak bisa dijalankan user app-api \(izin 750\)/,
+      /file workers\.jobs "jobs" tidak dapat dijalankan user app-api \(izin 750\)/,
     );
   });
 
@@ -1132,12 +1132,12 @@ describe("deploy app python", () => {
     const older = fakeSystem({ pythonVersion: "Python 3.11.9" });
     await assert.rejects(
       run("tools", SHA1, pythonManifest("tools"), older, PYTHON_FILES),
-      /server belum punya Python 3\.12\. Jalankan: sudo shiplite runtime add python 3\.12/,
+      /server belum memiliki Python 3\.12\. Jalankan: sudo shiplite runtime add python 3\.12/,
     );
     const missing = fakeSystem({ pythonVersion: null });
     await assert.rejects(
       run("tools", SHA1, pythonManifest("tools"), missing, PYTHON_FILES),
-      /server belum punya Python 3\.12\. Jalankan: sudo shiplite runtime add python 3\.12/,
+      /server belum memiliki Python 3\.12\. Jalankan: sudo shiplite runtime add python 3\.12/,
     );
     for (const fake of [older, missing]) assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart")));
   });
@@ -1827,7 +1827,7 @@ describe("workers dan release", () => {
     });
     await assert.rejects(
       run("toko", SHA2, phpManifest("toko", { release: ["php", "artisan", "migrate"] }), fake, PHP_FILES),
-      /perintah release gagal \(kode 1\); versi lama tetap jalan/,
+      /perintah release gagal \(kode 1\); versi lama tetap berjalan/,
     );
     assert.equal(fs.readlinkSync(app.current), oldCurrent);
     assert.ok(!fake.calls.some((c) => c.startsWith("systemctl restart app@")));
@@ -1872,7 +1872,7 @@ describe("workers dan release", () => {
     const archive = makeArchive(env.root, binaryManifest("api", { release: ["./migrate"] }), { ...BINARY_FILES, migrate: "#!/bin/sh\n" }, {}, { api: 0o755, migrate: 0o644 });
     await assert.rejects(
       deploy({ paths: env.paths, sys: fakeSystem().sys, name: "api", sha: SHA1, archive, stableMs: 0 }),
-      /file release "migrate" tidak bisa dijalankan/,
+      /file release "migrate" tidak dapat dijalankan/,
     );
   });
 });
@@ -1918,16 +1918,16 @@ describe("a domain that several apps answer: who may join", () => {
     await register("evil");
     await run("shop", SHA1, shop, fakeSystem());
     const before = sites();
-    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /domain shop\.example\.com sudah dipakai app "shop", yang tidak berasal dari repositori yang sama.*domain-share evil shop\.example\.com/);
+    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /domain shop\.example\.com sudah dipakai aplikasi "shop", yang tidak berasal dari repositori yang sama.*domain-share evil shop\.example\.com/);
     assert.deepEqual(sites(), before);
     assert.equal(readActiveManifest(env.paths, "evil"), null);
     // Nor may it take the rest of a domain of which the other one answers a part.
     await run("shop", SHA2, part("shop", ["/api"]), fakeSystem());
-    await assert.rejects(run("evil", SHA2, nodeManifest("evil", { domains: [SHOP], port: 4302 }), fakeSystem()), /sudah dipakai app "shop"/);
+    await assert.rejects(run("evil", SHA2, nodeManifest("evil", { domains: [SHOP], port: 4302 }), fakeSystem()), /sudah dipakai aplikasi "shop"/);
     // Another repository does not help.
     writeAppOrigin(env.paths, "shop", { repo: REPO });
     writeAppOrigin(env.paths, "evil", { repo: { id: 8, fullName: "contoh/evil" } });
-    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /sudah dipakai app "shop"/);
+    await assert.rejects(run("evil", SHA2, part("evil"), fakeSystem()), /sudah dipakai aplikasi "shop"/);
   });
 
   it("apps of one repository may, and what is shared stays shared", async () => {
@@ -1952,7 +1952,7 @@ describe("a domain that several apps answer: who may join", () => {
     assert.equal(await share("nobody", SHOP), 1);
     assert.equal(await share("shop-api", SHOP), 0);
     assert.equal(await share("shop-api", SHOP, "--stop"), 0);
-    await assert.rejects(run("shop-api", SHA1, part("shop-api"), fakeSystem()), /sudah dipakai app "shop"/);
+    await assert.rejects(run("shop-api", SHA1, part("shop-api"), fakeSystem()), /sudah dipakai aplikasi "shop"/);
     assert.equal(await share("shop-api", SHOP), 0);
     await run("shop-api", SHA1, part("shop-api"), fakeSystem());
   });
@@ -2011,13 +2011,13 @@ describe("every deployment that fails is recorded", () => {
   /** @type {[string, RegExp, string | null, () => Promise<unknown>][]} */
   const refusals = [
     ["variables that are not filled in", /^env belum diisi: LLM_API_KEY \(sudo shiplite env toko\)$/, "variables-missing", () => run("toko", SHA2, nodeManifest("toko", { required_env: ["LLM_API_KEY"] }), fakeSystem())],
-    ["a language that is not installed", /^server belum punya Node 24\. Jalankan: sudo shiplite runtime add node 24$/, "runtime-missing", () => run("toko", SHA2, nodeManifest("toko"), fakeSystem({ nodeVersion: null }))],
-    ["a domain that another app has", /^bentrok dengan app lain:/, "domain-or-port-taken", async () => {
+    ["a language that is not installed", /^server belum memiliki Node 24\. Jalankan: sudo shiplite runtime add node 24$/, "runtime-missing", () => run("toko", SHA2, nodeManifest("toko"), fakeSystem({ nodeVersion: null }))],
+    ["a domain that another aplikasi has", /^bentrok dengan aplikasi lain:/, "domain-or-port-taken", async () => {
       await register("lain");
       await run("lain", SHA1, nodeManifest("lain", { port: 4301 }), fakeSystem());
       return run("toko", SHA2, nodeManifest("toko", { domains: ["lain.example.com"] }), fakeSystem());
     }],
-    ["a part of a domain that another app has", /^bentrok dengan app lain:\n {2}- alamat lain\.example\.com\/api sudah dipakai app "lain"$/, "domain-or-port-taken", async () => {
+    ["a part of a domain that another aplikasi has", /^bentrok dengan aplikasi lain:\n {2}- alamat lain\.example\.com\/api sudah dipakai aplikasi "lain"$/, "domain-or-port-taken", async () => {
       await register("lain");
       await run("lain", SHA1, nodeManifest("lain", { port: 4301, paths: ["/api"] }), fakeSystem());
       return run("toko", SHA2, nodeManifest("toko", { domains: ["lain.example.com"], paths: ["/api"] }), fakeSystem());
@@ -2093,7 +2093,7 @@ describe("every deployment that fails is recorded", () => {
     await register("toko");
     await run("toko", SHA1, nodeManifest("toko"), fakeSystem());
     const state = fs.readFileSync(app().state, "utf8");
-    for (const [kind, message] of [["deploy", "deploy lain untuk app ini sedang berjalan; coba lagi nanti"], ["restore", "app sedang dikerjakan (restore); coba lagi nanti"]]) {
+    for (const [kind, message] of [["deploy", "deployment lain untuk aplikasi ini sedang berjalan; coba lagi nanti"], ["restore", "aplikasi sedang dikerjakan (restore); coba lagi nanti"]]) {
       const free = holdLock(app().lock, kind ?? "");
       const error = await errorOf(run("toko", SHA2, nodeManifest("toko"), fakeSystem()));
       assert.equal(error.message, message);
@@ -2161,7 +2161,7 @@ describe("every deployment that fails is recorded", () => {
   it("the release command that fails is recorded with what it wrote", async () => {
     await register("toko");
     const fake = fakeSystem({ runHook: (cmd) => (cmd === "systemd-run" ? { status: 1, stdout: "", stderr: "Error: kolom aneh tidak dikenal\n" } : undefined) });
-    await assert.rejects(run("toko", SHA1, nodeManifest("toko", { release: ["node", "dist/server.js"] }), fake), /^DeployError: perintah release gagal \(kode 1\); versi lama tetap jalan$/);
+    await assert.rejects(run("toko", SHA1, nodeManifest("toko", { release: ["node", "dist/server.js"] }), fake), /^DeployError: perintah release gagal \(kode 1\); versi lama tetap berjalan$/);
     const [entry] = entries();
     assert.equal(entry?.at, history().at(-1)?.at);
     assert.match(entry?.evidence.join("\n") ?? "", /kolom aneh tidak dikenal/);
@@ -2376,7 +2376,7 @@ describe("every deployment that fails is recorded", () => {
       return httpStatus(...args);
     };
     await run("toko", SHA1, nodeManifest("toko"), fake);
-    assert.match(String(refused), /deploy lain untuk app ini sedang berjalan/);
+    assert.match(String(refused), /deployment lain untuk aplikasi ini sedang berjalan/);
     assert.equal(entries().length, 1);
     assert.equal(openFailure(env.paths, "toko"), null);
     const free = holdLock(app().lock, "deploy");

@@ -1,4 +1,4 @@
-# expect: {"rule":"domain-or-port-taken","values":{"what":"port","port":"4101"},"shows":"bentrok dengan app lain:"}
-# facts: {"error":"bentrok dengan app lain:\n  - port 4101 sudah dipakai app \"toko\""}
-bentrok dengan app lain:
-  - port 4101 sudah dipakai app "toko"
+# expect: {"rule":"domain-or-port-taken","values":{"what":"port","port":"4101"},"shows":"bentrok dengan aplikasi lain:"}
+# facts: {"error":"bentrok dengan aplikasi lain:\n  - port 4101 sudah dipakai app \"toko\""}
+bentrok dengan aplikasi lain:
+  - port 4101 sudah dipakai aplikasi "toko"

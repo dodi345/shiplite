@@ -566,12 +566,12 @@ describe("backup", () => {
     world.databases.arsip = { owner: USER, tables: 1 };
     const more = (/** @type {string} */ id, /** @type {string} */ name, over = {}) => record({ id, name, connection: { ...OLD, database: name }, ...over });
     await store([record(), more(OTHER_ID, "arsip"), more("dtanpa001", "tanpa", { backup: false }), more("dluar0001", "luar", { origin: "connected", connection: OUTSIDE, connectionLimit: null })]);
-    trouble.dump.toko = "tidak bisa";
+    trouble.dump.toko = "tidak dapat";
     const { apps, databases, problem } = await runSpaceBackup(context());
     assert.deepEqual([apps, problem], [{}, null]);
     assert.deepEqual(Object.entries(databases).map(([id, { ok, name }]) => [id, ok, name]), [[ID, false, "toko"], [OTHER_ID, true, "arsip"], ["dluar0001", true, "luar"]]);
     assert.equal(readBackupState(paths()).lastRun?.ok, false);
-    assert.ok(logs.includes("✗ database toko: tidak bisa"));
+    assert.ok(logs.includes("✗ database toko: tidak dapat"));
     // Everything that would be lost with the space: not the one of somebody else.
     trouble.dump = {};
     await store([more("dtanpa001", "tanpa", { backup: false }), more("dluar0001", "luar", { origin: "connected", connection: OUTSIDE, connectionLimit: null, backup: false })]);
@@ -584,7 +584,7 @@ describe("backup", () => {
     const night = () => backupAllSpaces({ ...context(), paths: env.paths }, { waitMs: 0 });
     assert.equal(await night(), true, logs.join("\n"));
     assert.ok(s3.objects.has(KEY));
-    trouble.dump.toko = "tidak bisa";
+    trouble.dump.toko = "tidak dapat";
     assert.equal(await night(), false);
   });
 
@@ -648,7 +648,7 @@ describe("list, header, verify and health", () => {
     assert.equal(manifest.dump.tables, 3);
     assert.equal((await verifyDatabaseBackup(context(), ID, "latest", keys.privateKey)).key, KEY);
     assert.deepEqual(world, before);
-    await assert.rejects(verifyDatabaseBackup(context(), ID, KEY, { fileKey: crypto.randomBytes(32) }), /^Error: tidak bisa dibuka: /);
+    await assert.rejects(verifyDatabaseBackup(context(), ID, KEY, { fileKey: crypto.randomBytes(32) }), /^Error: tidak dapat dibuka: /);
     await assert.rejects(verifyDatabaseBackup(context(), ID, "latest", fileKeyOf()), /bukan milik database tersebut/);
     const ctx = context();
     ctx.dumps = { ...dumps, inspectDump: async () => ({ tables: 2, longest: 0 }) };
@@ -667,9 +667,9 @@ describe("list, header, verify and health", () => {
     const never = { space: budi, id: ID, name: "toko", ok: null, at: null, lastSuccessAt: null, error: null };
     assert.deepEqual([ask([null]), ask([budi]), ask(["main"])], [[never], [never], []]);
     await backupDatabase(context(), ID);
-    trouble.dump.toko = "tidak bisa";
+    trouble.dump.toko = "tidak dapat";
     await backupDatabase(context("2026-12-25T03:00:00.000Z"), ID);
-    assert.deepEqual(ask([budi]), [{ ...never, ok: false, at: "2026-12-25T03:00:00.000Z", lastSuccessAt: NOW, error: "tidak bisa" }]);
+    assert.deepEqual(ask([budi]), [{ ...never, ok: false, at: "2026-12-25T03:00:00.000Z", lastSuccessAt: NOW, error: "tidak dapat" }]);
     await store([record({ backup: false })]);
     assert.deepEqual(ask([budi]), []);
     await store([record()]);
@@ -773,7 +773,7 @@ describe("restore", () => {
 
   it("a wrong key or a damaged backup: no database is made", async () => {
     await backedUp();
-    await assert.rejects(restoreDatabase(context(), ID, KEY, { fileKey: crypto.randomBytes(32) }, null), /tidak bisa dibuka/);
+    await assert.rejects(restoreDatabase(context(), ID, KEY, { fileKey: crypto.randomBytes(32) }, null), /tidak dapat dibuka/);
     await replaceBackup(gzipSync("lain").subarray(0, 12));
     await assert.rejects(verifyDatabaseBackup(context(), ID, KEY, fileKeyOf()), /^Error: arsip berisi /);
     await replaceBackup(gzipSync("lain"));
@@ -948,8 +948,8 @@ describe("removing", () => {
 
   it("stops when the last backup fails or cannot be made, and names the way without", async () => {
     await shop();
-    trouble.dump.toko = "tidak bisa";
-    await assert.rejects(remove(), /^DeployError: cadangan terakhir gagal, jadi database "toko" tidak dihapus: tidak bisa\. .*tanpa cadangan$/);
+    trouble.dump.toko = "tidak dapat";
+    await assert.rejects(remove(), /^DeployError: cadangan terakhir gagal, jadi database "toko" tidak dihapus: tidak dapat\. .*tanpa cadangan$/);
     fs.rmSync(paths().backupConfig);
     await assert.rejects(remove(), /belum diatur.*tanpa cadangan$/);
     assert.equal(stored().length, 1);

@@ -112,7 +112,7 @@ async function run(s = {}) {
 /** @param {import("../lib/doctor.js").Check[]} checks @param {RegExp} re */
 const find = (checks, re) => {
   const hit = checks.filter((c) => re.test(c.label));
-  assert.ok(hit.length > 0, `tidak ada cek ${re}: ${checks.map((c) => c.label).join(" | ")}`);
+  assert.ok(hit.length > 0, `tidak ada periksa ${re}: ${checks.map((c) => c.label).join(" | ")}`);
   return hit;
 };
 /** @param {import("../lib/doctor.js").Check[]} checks @param {RegExp} re */
@@ -251,7 +251,7 @@ describe("periksa: tunnel panel", () => {
     healthyFiles();
     openTunnel();
     const c = one((await run({ fetch: metrics(true) })).checks, /Tunnel panel/);
-    assert.deepEqual(c, { status: "ok", label: `Tunnel panel jalan: https://${TUNNEL_HOST}` });
+    assert.deepEqual(c, { status: "ok", label: `Tunnel panel berjalan: https://${TUNNEL_HOST}` });
   });
   it("terbuka tapi putus ✗ dengan restart unit", async () => {
     healthyFiles();
@@ -268,7 +268,7 @@ describe("periksa: tunnel panel", () => {
     healthyFiles();
     fs.rmSync(env.paths.cloudflaredBin);
     const c = one((await run()).checks, /cloudflared/);
-    assert.deepEqual(c, { status: "warn", label: "cloudflared belum terpasang (pintu tunnel tidak bisa dibuka)", fix: INSTALL });
+    assert.deepEqual(c, { status: "warn", label: "cloudflared belum terpasang (akses panel melalui tunnel tidak tersedia)", fix: INSTALL });
   });
   it("terbuka tapi cloudflared tidak ada: satu baris ✗ dengan installer, periksa keluar 1", async () => {
     healthyFiles();
@@ -468,7 +468,7 @@ describe("periksa: pembaruan keamanan otomatis", () => {
 
   it("apt-config missing, failing, or answering nothing → – (no claim)", async () => {
     healthyFiles();
-    const skip = { status: "skip", label: "Pembaruan keamanan otomatis: tidak bisa dicek" };
+    const skip = { status: "skip", label: "Pembaruan keamanan otomatis: tidak dapat diperiksa" };
     assert.deepEqual(await check({ status: 127, stdout: "", stderr: "apt-config: not found" }), skip);
     assert.deepEqual(await check(ok("")), skip);
   });
@@ -539,8 +539,8 @@ describe("periksa: aplikasi dengan PHP lama", () => {
   it("workers count: an old PHP only in worker processes names the app once", async () => {
     const old = "/usr/bin/php8.4 (deleted)";
     assert.deepEqual(await scene({ toko: [FPM, CADDY], blog: [`${FPM} (deleted)`] }, { "toko:queue": [old], "toko:mail": [old], "blog:queue": [old] }), [
-      { status: "warn", label: "App blog masih memakai PHP lama", fix: "sudo shiplite restart blog" },
-      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+      { status: "warn", label: "Aplikasi blog masih memakai PHP lama", fix: "sudo shiplite restart blog" },
+      { status: "warn", label: "Aplikasi toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
     ]);
   });
 
@@ -551,14 +551,14 @@ describe("periksa: aplikasi dengan PHP lama", () => {
   it("a PHP program replaced on disk: the app is named with its restart command", async () => {
     const checks = await scene({ toko: [`${FPM} (deleted)`, FPM, `${CADDY} (deleted)`], blog: [FPM], kedai: [CADDY, "/usr/bin/php8.3 (deleted)"] });
     assert.deepEqual(checks, [
-      { status: "warn", label: "App kedai masih memakai PHP lama", fix: "sudo shiplite restart kedai" },
-      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+      { status: "warn", label: "Aplikasi kedai masih memakai PHP lama", fix: "sudo shiplite restart kedai" },
+      { status: "warn", label: "Aplikasi toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
     ]);
   });
 
   it("only an extension was replaced on disk: named as well", async () => {
     assert.deepEqual(await scene({ toko: [FPM] }, {}, ["/usr/lib/php/20240924/redis.so (deleted)"]), [
-      { status: "warn", label: "App toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
+      { status: "warn", label: "Aplikasi toko masih memakai PHP lama", fix: "sudo shiplite restart toko" },
     ]);
   });
 
@@ -568,7 +568,7 @@ describe("periksa: aplikasi dengan PHP lama", () => {
     put("sys/fs/cgroup/system.slice/app@toko.service/cgroup.procs", "999\n");
     const cmd = { "systemctl show -p Id -p ControlGroup app@toko.service": ok("Id=app@toko.service\nControlGroup=/system.slice/app@toko.service\n") };
     const { checks } = await run({ cmd });
-    assert.deepEqual(checks.filter((c) => LABEL.test(c.label) || /tidak bisa dicek/.test(c.label)), []);
+    assert.deepEqual(checks.filter((c) => LABEL.test(c.label) || /tidak dapat dicek/.test(c.label)), []);
   });
 });
 

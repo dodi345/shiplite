@@ -46,9 +46,9 @@ export function parseRuntime(item, opts = {}) {
     if (version) throw new RuntimeError("go ditulis tanpa versi");
     return { lang: l, version: null };
   }
-  if (!version) throw new RuntimeError(`versi wajib untuk ${l}, mis. ${l}:${catalog[l].at(-1)}`);
+  if (!version) throw new RuntimeError(`versi wajib untuk ${l}, misalnya ${l}:${catalog[l].at(-1)}`);
   if (!VERSION_RE[l].test(version)) {
-    throw new RuntimeError(`versi ${LABELS[l]} tidak valid: "${version}" (mis. ${l}:${catalog[l].at(-1)})`);
+    throw new RuntimeError(`versi ${LABELS[l]} tidak valid: "${version}" (misalnya ${l}:${catalog[l].at(-1)})`);
   }
   const spec = { lang: l, version };
   if (opts.supported) checkSupported(spec);

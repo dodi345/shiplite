@@ -250,7 +250,7 @@ describe("withAppLock", () => {
     const fn = mock.fn(async () => {});
     await assert.rejects(
       withAppLock({ paths: env.paths, sys: opts.sys }, "words", "restart", 60_000, fn),
-      (e) => e instanceof DeployError && e.message === 'app "words" belum terdaftar',
+      (e) => e instanceof DeployError && e.message === 'aplikasi "words" belum terdaftar',
     );
     assert.equal(fn.mock.callCount(), 0);
     assert.equal(fs.existsSync(app.dir), false);

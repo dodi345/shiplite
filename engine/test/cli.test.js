@@ -219,7 +219,7 @@ describe("remove dan env-set memakai kunci app", () => {
     const free = holdLock(app.lock, "deploy");
     const removing = ctx(undefined, "words");
     assert.equal(await main(["remove", "words"], removing.context), 1);
-    assert.match(removing.fake.logs.join("\n"), /✗ app sedang di-deploy; coba lagi nanti/);
+    assert.match(removing.fake.logs.join("\n"), /✗ aplikasi sedang di-deploy; coba lagi nanti/);
     assert.deepEqual(removing.fake.calls, []);
     assert.ok(fs.existsSync(app.site));
     const setting = ctx();
@@ -373,8 +373,8 @@ describe("explain", () => {
   });
 
   it("an app that is not registered is refused, and so is --space", async () => {
-    assert.deepEqual(await explain("hantu"), { code: 1, text: '✗ app "hantu" belum terdaftar', calls: [] });
-    assert.match((await explain()).text, /nama app wajib diisi/);
+    assert.deepEqual(await explain("hantu"), { code: 1, text: '✗ aplikasi "hantu" belum terdaftar', calls: [] });
+    assert.match((await explain()).text, /nama aplikasi wajib diisi/);
     assert.match((await explain("hantu", "--space", "main")).text, /--space tidak berlaku/);
     assert.match(USAGE, /^ {2}explain <nama> /m);
   });
@@ -605,7 +605,7 @@ describe("perintah DNS (dns-setup, dns-status, dns-sync, dns-origin, remove)", (
     assert.equal(await main(["dns-setup", "--ip", SERVER_IP], context), 1);
     assert.equal(readDnsConfig(env.paths), null);
     assert.deepEqual(cf.tokens, [TOKEN]);
-    assert.ok(fake.logs.some((l) => l.includes("tidak bisa dihubungi")));
+    assert.ok(fake.logs.some((l) => l.includes("tidak dapat dihubungi")));
   });
 
   it("dns-setup ulang dengan token kosong: token lama dipakai, IP diganti", async () => {
@@ -624,7 +624,7 @@ describe("perintah DNS (dns-setup, dns-status, dns-sync, dns-origin, remove)", (
     assert.equal(await main(["dns-status"], context), 0);
     const text = fake.logs.join("\n");
     assert.match(text, /origin\.example\.com: 203\.0\.113\.10 \(server ini\)/);
-    assert.match(text, /words\.example\.com \(words\): manual \(bisa diambil alih\)/);
+    assert.match(text, /words\.example\.com \(words\): manual \(dapat diambil alih\)/);
     assert.deepEqual(cf.calls.filter((c) => WRITES.test(c)), []);
   });
 
@@ -1004,11 +1004,11 @@ describe("panel-setup-code dan panel-user", () => {
     await installPanel(["--ip", IP]);
     const { fake, context, sleeps } = panelRun();
     assert.equal(await main(["panel-setup-code"], { ...context, certWaitMs: 7000 }), 0);
-    assert.deepEqual(sleeps, [3000, 3000, 3000], "cek tiap 3 detik lewat sys.sleep sampai certWaitMs lewat");
+    assert.deepEqual(sleeps, [3000, 3000, 3000], "periksa setiap 3 detik melalui sys.sleep sampai certWaitMs melalui");
     assert.deepEqual(fake.logs, [
       "Kode setup: 7KQM-2XPA (berlaku 60 menit)",
-      "! Panel belum bisa dibuka lewat https://203.0.113.10 (sertifikat belum terbit). Cek: sudo shiplite check",
-      "  Jalan cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600",
+      "! Panel belum dapat dibuka melalui https://203.0.113.10 (sertifikat belum terbit). Periksa: sudo shiplite check",
+      "  Akses cadangan: ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>, lalu buka http://localhost:4600",
     ]);
   });
 
@@ -1070,7 +1070,7 @@ describe("panel-setup-code dan panel-user", () => {
     assert.deepEqual(reset.cliCalls, [["reset", "budi"]]);
     assert.deepEqual(reset.fake.logs, [
       "Kode untuk budi: ABCD-2345 (berlaku 60 menit). Buka https://panel.example.com/setup",
-      "Password dan 2FA lama budi tidak berlaku lagi setelah kode dipakai.",
+      "Kata sandi dan 2FA lama budi tidak berlaku lagi setelah kode dipakai.",
     ]);
 
     const bad = panelRun();
@@ -1147,14 +1147,14 @@ describe("perintah pintu tunnel", () => {
     const on = await cli(["panel-tunnel", "on"]);
     assert.equal(on.code, 0);
     assert.deepEqual(on.logs, [
-      `Pintu tunnel panel terbuka: https://${TUNNEL_HOST}`,
-      "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.",
-      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      `Akses panel melalui tunnel aktif: https://${TUNNEL_HOST}`,
+      "Belum dapat dibuka? Alamat baru terkadang memerlukan beberapa menit hingga sekitar 30 menit untuk aktif.",
+      "Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url",
     ]);
     assert.equal(readPanelState(env.paths)?.tunnel, true);
     const off = await cli(["panel-tunnel", "off"]);
     assert.equal(off.code, 0);
-    assert.deepEqual(off.logs, ["Pintu tunnel panel tertutup."]);
+    assert.deepEqual(off.logs, ["Akses panel melalui tunnel dinonaktifkan."]);
     assert.equal(readPanelState(env.paths)?.tunnel, false);
   });
 
@@ -1163,7 +1163,7 @@ describe("perintah pintu tunnel", () => {
     const r = run({ fetch: offline });
     const { tunnelWaitMs: _limit, ...context } = r.context;
     assert.equal(await main(["panel-tunnel", "on"], context), 0);
-    assert.deepEqual(r.fake.logs, ["! Tunnel belum tersambung. Cek: sudo shiplite check"]);
+    assert.deepEqual(r.fake.logs, ["! Tunnel belum tersambung. Periksa: sudo shiplite check"]);
     assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
   });
 
@@ -1173,7 +1173,7 @@ describe("perintah pintu tunnel", () => {
     assert.equal(on.code, 0);
     assert.equal(
       on.logs.at(-1),
-      "! Access aktif, tapi lewat pintu tunnel Access tidak dicek (password dan 2FA tetap wajib). Tutup lagi: sudo shiplite panel-tunnel off",
+      "! Access aktif, tetapi tidak diperiksa pada akses melalui tunnel (kata sandi dan 2FA tetap wajib). Nonaktifkan dengan: sudo shiplite panel-tunnel off",
     );
   });
 
@@ -1203,7 +1203,7 @@ describe("perintah pintu tunnel", () => {
     for (const fetch of [offline, tunnelFetch(false)]) {
       const down = await cli(["panel-url"], { fetch });
       assert.equal(down.code, 0);
-      assert.equal(down.logs[1], "Tunnel     mati (cek: sudo shiplite check)");
+      assert.equal(down.logs[1], "Tunnel     tidak berjalan (periksa: sudo shiplite check)");
       assert.deepEqual(down.sleeps, []);
     }
   });
@@ -1214,7 +1214,7 @@ describe("perintah pintu tunnel", () => {
       const none = await cli(["panel-url"], { env: environment });
       assert.equal(none.code, 0);
       assert.deepEqual(none.logs, [
-        "Tidak ada pintu panel yang terbuka.",
+        "Tidak ada akses panel yang aktif.",
         "Cadangan   ssh -L 4600:127.0.0.1:4600 <user>@<ip-server>  lalu buka http://localhost:4600",
       ]);
     }
@@ -1228,8 +1228,8 @@ describe("perintah pintu tunnel", () => {
     /** @type {[object, typeof fetch | undefined, string[]][]} */
     const cases = [
       [{ tunnel: true, ipOpen: true, domain: "panel.example.com" }, undefined, [`Panel: https://${TUNNEL_HOST}`]],
-      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), ["! Tunnel panel mati. Cek: sudo shiplite check"]],
-      [{ tunnel: true }, offline, ["! Tunnel panel mati. Cek: sudo shiplite check"]],
+      [{ tunnel: true, ipOpen: true }, tunnelFetch(false), ["! Tunnel panel tidak berjalan. Periksa: sudo shiplite check"]],
+      [{ tunnel: true }, offline, ["! Tunnel panel tidak berjalan. Periksa: sudo shiplite check"]],
       [{ ipOpen: true, domain: "panel.example.com" }, undefined, ["Panel: https://panel.example.com"]],
       [{ ipOpen: true }, undefined, [`Panel: https://${IP}`]],
       [{}, undefined, []],
@@ -1259,8 +1259,8 @@ describe("perintah pintu tunnel", () => {
     assert.deepEqual(r.logs, [
       `Panel      https://${TUNNEL_HOST}`,
       "Kode setup 7KQM-2XPA (berlaku 60 menit)",
-      "Belum bisa dibuka? Alamat baru kadang baru aktif setelah beberapa menit, paling lama sekitar 30 menit.",
-      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      "Belum dapat dibuka? Alamat baru terkadang memerlukan beberapa menit hingga sekitar 30 menit untuk aktif.",
+      "Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url",
       `Cadangan   ${SSH}`,
     ]);
     assert.deepEqual(r.sleeps, []);
@@ -1274,9 +1274,9 @@ describe("perintah pintu tunnel", () => {
     assert.equal(await main(["panel-setup-code"], context), 0);
     assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
     assert.deepEqual(r.fake.logs, [
-      "! Tunnel panel belum tersambung. Cek: sudo shiplite check",
+      "! Tunnel panel belum tersambung. Periksa: sudo shiplite check",
       "Kode setup 7KQM-2XPA (berlaku 60 menit)",
-      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      "Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url",
       `Cadangan   ${SSH}`,
     ]);
   });
@@ -1287,7 +1287,7 @@ describe("perintah pintu tunnel", () => {
     const r = await cli(["panel-setup-code"]);
     assert.equal(r.code, 0);
     assert.deepEqual(r.logs, [
-      "! IP publik tidak diketahui, jadi pintu IP belum bisa dipakai. Masuk lewat terowongan SSH:",
+      "! IP publik tidak diketahui, sehingga akses melalui alamat IP belum dapat digunakan. Masuk melalui SSH tunnel:",
       "Kode setup 7KQM-2XPA (berlaku 60 menit)",
       "Cadangan   ssh -L 4600:127.0.0.1:4600 budi@<ip-server>  lalu buka http://localhost:4600",
     ]);
@@ -1412,7 +1412,7 @@ describe("spaces in the terminal", () => {
     assert.match(text, /^RUANG\s+ID\s+STATUS\s+RAM\s+DISK\s+APLIKASI$/m);
     assert.match(text, /^Utama\s+main\s+aktif\s+-\s+-\s+-$/m);
     assert.match(text, new RegExp(`^Toko Budi\\s+${toko}\\s+dibekukan\\s.*\\skedai$`, "m"));
-    assert.match(text, /^! ruang app "words" tidak dapat ditentukan/m);
+    assert.match(text, /^! ruang aplikasi "words" tidak dapat ditentukan/m);
 
     const { fake, context } = terminal();
     const silent = { ...fake.sys, run: (/** @type {string} */ cmd, /** @type {string[]} */ args) => (args[0] === "show" ? { status: 1, stdout: "", stderr: "" } : fake.sys.run(cmd, args)) };
@@ -1601,7 +1601,7 @@ describe("spaces in the terminal", () => {
     for (const argv of [["--space", "words", "ls"], ["--space", "main", "words", "ls"], ["-x", "words", "ls"]]) {
       const { code, text } = await run(["exec", ...argv]);
       assert.equal(code, 1);
-      assert.match(text, /^✗ .*nama app.*lebih dahulu/m);
+      assert.match(text, /^✗ .*nama aplikasi.*lebih dahulu/m);
     }
   });
 
@@ -1714,7 +1714,7 @@ describe("spaces in the terminal", () => {
     for (const argv of [["register", "kedai", "--rotate-key"], ["dns-sync", "kedai"], ["backup-now", "kedai"], ["backup-list", "kedai"], ["backup-verify", "kedai"], ["backup-restore", "kedai"], ["github-link", "kedai", "contoh/kedai"]]) {
       const { code, text } = await run([...argv, "--space", "main"], "kedai");
       assert.equal(code, 1, argv.join(" "));
-      assert.match(text, /^✗ app "kedai" tidak berada di ruang "Utama"/m, argv.join(" "));
+      assert.match(text, /^✗ aplikasi "kedai" tidak berada di ruang "Utama"/m, argv.join(" "));
     }
     assert.equal((await run(["register", "kedai", "--rotate-key", "--space", toko])).code, 0);
     assert.equal((await run(["register", "kedai", "--rotate-key"])).code, 0);

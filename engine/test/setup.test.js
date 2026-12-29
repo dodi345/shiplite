@@ -140,7 +140,7 @@ describe("choices.sh: katalog dan opsi", () => {
       assert.equal(r.code, 2, `${flag} ${value}`);
       assert.match(r.err, new RegExp(`opsi tidak valid: ${flag} ${value.replace(/[.+?;]/g, "\\$&")}`));
     }
-    assert.equal(sh("sp_parse_args --swap 2T").err.trim(), "opsi tidak valid: --swap 2T (mis. 2G, 512M, atau none)");
+    assert.equal(sh("sp_parse_args --swap 2T").err.trim(), "opsi tidak valid: --swap 2T (misalnya 2G, 512M, atau none)");
     const unknown = sh("sp_parse_args --bogus");
     assert.equal(unknown.code, 2);
     assert.match(unknown.err, /opsi tidak dikenal: --bogus/);
@@ -217,20 +217,20 @@ describe("choices.sh: port dan preflight", () => {
     // --user (bukan dari sudo): password dibuat lewat /dev/tty; tanpa terminal = berhenti.
     const a = pf("budi 0 NP 1 yes 0 0");
     assert.equal(a.code, 1);
-    assert.equal(a.out, "user budi belum punya password dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat password dulu (sudo passwd budi)\n");
+    assert.equal(a.out, "pengguna budi belum memiliki kata sandi dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat kata sandi terlebih dahulu (sudo passwd budi)\n");
     assert.equal(pf("budi 0 none 1 yes 0 0").code, 1);
     assert.equal(pf("budi 0 P 0 yes 0 0").code, 0);
     assert.equal(pf("budi 1 NP 0 yes 0 0").code, 0);
-    // Dari sudo: password tidak diminta; cukup punya password atau key.
+    // Dari sudo: password tidak diminta; cukup punya kata sandi atau kunci SSH.
     assert.equal(pf("budi 0 NP 1 yes 1 0").code, 0);
     assert.equal(pf("budi 0 P 0 yes 1 0").code, 0);
     const s = pf("budi 1 NP 0 yes 1 0");
     assert.equal(s.code, 1);
-    assert.equal(s.out, "user budi tidak punya password maupun key SSH: setelah login root dimatikan kamu tidak bisa masuk lagi. Tambahkan key SSH atau buat password dulu (sudo passwd budi)\n");
+    assert.equal(s.out, "pengguna budi tidak memiliki kata sandi maupun kunci SSH: setelah login root dinonaktifkan, Anda tidak dapat masuk lagi. Tambahkan kunci SSH atau buat kata sandi terlebih dahulu (sudo passwd budi)\n");
     // --ssh-password no tanpa key: berhenti di semua mode.
     const b = pf("budi 1 P 0 no 0 0");
     assert.equal(b.code, 1);
-    assert.equal(b.out, "--ssh-password no butuh key SSH: tidak ada key di /root/.ssh/authorized_keys atau milik budi; tambahkan key dulu supaya tidak terkunci\n");
+    assert.equal(b.out, "--ssh-password no memerlukan kunci SSH: tidak ada kunci di /root/.ssh/authorized_keys atau milik budi; tambahkan kunci terlebih dahulu agar Anda tidak terkunci\n");
     assert.equal(pf("budi 1 P 2 no 0 0").code, 0);
     assert.equal(pf("budi 0 P 0 no 1 0").code, 1);
     // Root langsung: tanpa user harian; password tidak relevan, --ssh-password no butuh key root.
@@ -238,7 +238,7 @@ describe("choices.sh: port dan preflight", () => {
     assert.equal(pf("root 0 NP 1 no 0 1").code, 0);
     const r = pf("root 0 P 0 no 0 1");
     assert.equal(r.code, 1);
-    assert.match(r.out, /^--ssh-password no butuh key SSH: tidak ada key di \/root\/\.ssh\/authorized_keys/);
+    assert.match(r.out, /^--ssh-password no memerlukan kunci SSH: tidak ada kunci di \/root\/\.ssh\/authorized_keys/);
   });
 
   it("hitung key unik dari sumber", () => {
@@ -286,9 +286,9 @@ describe("ui.sh", () => {
     assert.ok(!ok.out.includes("rahasia"));
     assert.match(fs.readFileSync(log, "utf8"), /rahasia/);
 
-    const bad = sh("ui_init; ui_step 'Gagal dulu' -- bash -c 'for i in $(seq 1 30); do echo baris$i; done; exit 7'", { SP_LOG: log });
+    const bad = sh("ui_init; ui_step 'Gagal terlebih dahulu' -- bash -c 'for i in $(seq 1 30); do echo baris$i; done; exit 7'", { SP_LOG: log });
     assert.equal(bad.code, 7);
-    assert.match(bad.out, /==> Gagal dulu\n {3}GAGAL \(kode 7\)\n/);
+    assert.match(bad.out, /==> Gagal terlebih dahulu\n {3}GAGAL \(kode 7\)\n/);
     assert.ok(bad.out.includes("baris30") && bad.out.includes("baris11"));
     assert.ok(!bad.out.includes("baris10\n"));
     assert.ok(bad.out.includes(`Log lengkap: ${log}`));
@@ -475,13 +475,13 @@ describe("bootstrap.sh (dry-run)", () => {
     const lines = r.out.split("\n");
     assert.ok(lines.includes(kv("Bahasa", "PHP 8.6")), r.out);
     assert.ok(lines.includes(kv("Swap", "tanpa swap")), r.out);
-    assert.ok(lines.some((l) => l.startsWith(kv("SSH", "key saja"))), r.out);
+    assert.ok(lines.some((l) => l.startsWith(kv("SSH", "kunci SSH saja"))), r.out);
     assert.ok(lines.includes(kv("Platform", "Caddy · Node 24 (untuk perintah shiplite)")), r.out);
     assert.match(r.out, /Setup server baru\nUbuntu 24\.04\.1 LTS · 1 CPU · 1 GB RAM\n/);
     const plan = planOf(r.out);
     assert.ok(!plan.includes("Swap"), plan);
     assert.match(plan, /Firewall ufw/);
-    assert.match(plan, /User budi/);
+    assert.match(plan, /Pengguna budi/);
     assert.equal(r.out.trimEnd().split("\n").at(-3), "install.sh --runtime php:8.6");
     assert.ok(!r.out.includes("Lanjut?"));
   });
@@ -509,17 +509,17 @@ describe("bootstrap.sh (dry-run)", () => {
     assert.ok(lines.includes(kv("Bahasa", "Node 24 · Python 3.12")), r.out);
     assert.ok(lines.includes(kv("Swap", "1G")), r.out);
     assert.match(planOf(r.out), /^Swap 1G$/m);
-    assert.ok(lines.some((l) => l.startsWith(kv("SSH", "password atau key"))), r.out);
+    assert.ok(lines.some((l) => l.startsWith(kv("SSH", "kata sandi atau kunci SSH"))), r.out);
     assert.ok(lines.includes(kv("Keamanan", "ufw · fail2ban · update otomatis")), r.out);
     assert.ok(lines.includes(kv("Zona waktu", "Asia/Jakarta")), r.out);
     assert.ok(!r.out.includes("Lanjut?") && !r.out.includes("\x1b"), r.out);
     assert.equal(r.out.trimEnd().split("\n").at(-3), "install.sh --runtime node:24,python:3.12");
     assert.deepEqual(fs.readdirSync(tmpdir), []);
 
-    // User belum punya password dan tidak ada terminal: berhenti sebelum mengubah apa pun.
+    // User belum memiliki kata sandi dan tidak ada terminal: berhenti sebelum mengubah apa pun.
     const stop = dryRun("bootstrap.sh", ["--user", "budi"], env({ SP_PASSWD_STATUS: "none" }));
     assert.equal(stop.code, 1);
-    assert.match(stop.err, /user budi belum punya password dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat password dulu \(sudo passwd budi\)/);
+    assert.match(stop.err, /pengguna budi belum memiliki kata sandi dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat kata sandi terlebih dahulu \(sudo passwd budi\)/);
     assert.ok(!stop.out.includes("Langkah"), stop.out);
   });
 
@@ -537,26 +537,26 @@ describe("bootstrap.sh (dry-run)", () => {
     assert.ok(lines.includes(kv("Zona waktu", "tidak diubah")), r.out);
     const plan = planOf(r.out);
     for (const skipped of ["Firewall", "fail2ban", "Update keamanan", "Zona waktu"]) assert.ok(!plan.includes(skipped), plan);
-    for (const kept of ["Update sistem", "User budi", "SSH", "Batas log journald"]) assert.ok(plan.includes(kept), plan);
+    for (const kept of ["Update sistem", "Pengguna budi", "SSH", "Batas log journald"]) assert.ok(plan.includes(kept), plan);
     assert.equal(r.out.trimEnd().split("\n").at(-3), "install.sh --runtime none");
 
     // --ssh-password no tanpa key sama sekali: berhenti supaya tidak terkunci.
     const nokey = dryRun("bootstrap.sh", ["--user", "budi", "--ssh-password", "no", "--yes"], env({ SP_KEY_SOURCES: path.join(tmp, "tidak-ada-key") }));
     assert.equal(nokey.code, 1);
-    assert.match(nokey.out + nokey.err, /--ssh-password no butuh key SSH/);
+    assert.match(nokey.out + nokey.err, /--ssh-password no memerlukan kunci SSH/);
     assert.ok(!nokey.out.includes("Langkah"), nokey.out);
 
     // Root hanya punya key command= dari cloud-init (tidak disalin, tidak bisa login): sama dengan tanpa key.
     const cloudOnly = fixture("root-cloud-only", 'command="echo login sebagai ubuntu;exit 142" ssh-ed25519 AAAAcloud cloud\n');
     const forced = dryRun("bootstrap.sh", ["--user", "budi", "--ssh-password", "no", "--yes"], env({ SP_KEY_SOURCES: cloudOnly }));
     assert.equal(forced.code, 1);
-    assert.match(forced.out + forced.err, /--ssh-password no butuh key SSH/);
+    assert.match(forced.out + forced.err, /--ssh-password no memerlukan kunci SSH/);
     assert.ok(!forced.out.includes("Langkah"), forced.out);
 
     // root tidak bisa login lewat SSH setelah bootstrap: memakai root sebagai user harian = terkunci.
     const root = dryRun("bootstrap.sh", ["--user", "root", "--yes"], env());
     assert.equal(root.code, 1);
-    assert.match(root.err, /--user root tidak bisa/);
+    assert.match(root.err, /--user root tidak dapat digunakan/);
     assert.ok(!root.out.includes("Ringkasan"), root.out);
     const bad = dryRun("bootstrap.sh", ["--user", "budi", "--swap", "2T"], env());
     assert.equal(bad.code, 2);
@@ -568,7 +568,7 @@ describe("bootstrap.sh (dry-run)", () => {
     for (const [args, size] of [[[], "1G"], [["--swap", "2G"], "2G"]]) {
       const r = dryRun("bootstrap.sh", ["--user", "budi", "--yes", ...args], env({ PATH }));
       assert.equal(r.code, 0, r.err + r.out);
-      assert.ok(r.out.split("\n").includes(kv("Swap", `${size} (dilewati: server sudah punya swap)`)), r.out);
+      assert.ok(r.out.split("\n").includes(kv("Swap", `${size} (dilewati: server sudah memiliki swap)`)), r.out);
       assert.ok(!planOf(r.out).includes("Swap"), r.out);
     }
     const created = dryRun("bootstrap.sh", ["--user", "budi", "--yes", "--swap", "2G"], env());
@@ -586,7 +586,7 @@ describe("bootstrap.sh (dry-run)", () => {
       const user = entry.split(":")[0];
       const r = dryRun("bootstrap.sh", ["--user", user, "--yes"], env({ SP_PASSWD_ENTRY: entry }));
       assert.equal(r.code, 1, `${entry}\n${r.out}${r.err}`);
-      assert.match(r.err, new RegExp(`user ${user} sudah ada .*tidak bisa jadi user login harian`), entry);
+      assert.match(r.err, new RegExp(`pengguna ${user} sudah ada .*tidak dapat digunakan untuk login harian`), entry);
       assert.ok(!r.out.includes("Ringkasan"), r.out);
     }
     const ok = dryRun("bootstrap.sh", ["--user", "budi", "--yes"], env({ SP_PASSWD_ENTRY: "budi:x:1001:1001::/home/budi:/bin/bash" }));
@@ -621,9 +621,9 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
     const r = dryRun("bootstrap.sh", [], env({ SUDO_USER: "budi", SP_PASSWD_ENTRY: BUDI, SP_PASSWD_STATUS: "NP" }));
     assert.equal(r.code, 0, r.err + r.out);
     const plan = planOf(r.out);
-    assert.match(plan, /^User budi \(sudo, key SSH\)$/m);
-    assert.match(plan, /^SSH: password\/key, tanpa login root$/m);
-    assert.ok(r.out.split("\n").some((l) => l.startsWith(kv("SSH", "password atau key · root tidak bisa login"))), r.out);
+    assert.match(plan, /^Pengguna budi \(sudo, kunci SSH\)$/m);
+    assert.match(plan, /^SSH: kata sandi atau kunci, tanpa login root$/m);
+    assert.ok(r.out.split("\n").some((l) => l.startsWith(kv("SSH", "kata sandi atau kunci SSH · root tidak dapat login"))), r.out);
 
     // set_password: user dari sudo tidak pernah ditanya (passwd tidak dijalankan).
     const log = path.join(tmp, "passwd-sudo.log");
@@ -648,7 +648,7 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
     // Tanpa terminal sama sekali (setsid): berhenti, passwd tidak dijalankan.
     const noTty = spawnSync("setsid", ["-w", "bash", "-c", body], opts);
     assert.equal(noTty.status, 1, noTty.stderr + noTty.stdout);
-    assert.match(noTty.stderr, /password budi belum dibuat/);
+    assert.match(noTty.stderr, /kata sandi budi belum dibuat/);
     assert.equal(fs.existsSync(log), false);
   });
 
@@ -668,7 +668,7 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
     assert.equal(r.code, 1, r.err + r.out);
     assert.equal(
       r.err,
-      "✗ user budi tidak punya password maupun key SSH: setelah login root dimatikan kamu tidak bisa masuk lagi. Tambahkan key SSH atau buat password dulu (sudo passwd budi)\n",
+      "✗ pengguna budi tidak memiliki kata sandi maupun kunci SSH: setelah login root dinonaktifkan, Anda tidak dapat masuk lagi. Tambahkan kunci SSH atau buat kata sandi terlebih dahulu (sudo passwd budi)\n",
     );
     assert.ok(!r.out.includes("Langkah"), r.out);
     assert.ok(!r.err.includes("Terputus"), r.err);
@@ -679,15 +679,15 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
   it("--user baru dengan SP_HAS_TTY=0: berhenti dengan pesan; SP_HAS_TTY=1: lolos", () => {
     const stop = dryRun("bootstrap.sh", ["--user", "budi"], env({ SP_PASSWD_STATUS: "none", SP_HAS_TTY: "0" }));
     assert.equal(stop.code, 1, stop.err + stop.out);
-    assert.equal(stop.err, "✗ user budi belum punya password dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat password dulu (sudo passwd budi)\n");
+    assert.equal(stop.err, "✗ pengguna budi belum memiliki kata sandi dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat kata sandi terlebih dahulu (sudo passwd budi)\n");
     assert.ok(!stop.out.includes("Langkah"), stop.out);
     const ok = dryRun("bootstrap.sh", ["--user", "budi"], env({ SP_PASSWD_STATUS: "none", SP_HAS_TTY: "1" }));
     assert.equal(ok.code, 0, ok.err + ok.out);
-    assert.match(planOf(ok.out), /^User budi \(sudo, key SSH\)$/m);
+    assert.match(planOf(ok.out), /^Pengguna budi \(sudo, kunci SSH\)$/m);
     // --user menang atas SUDO_USER, dan tetap butuh terminal untuk password.
     const named = dryRun("bootstrap.sh", ["--user", "budi"], env({ SUDO_USER: "ubuntu", SP_PASSWD_STATUS: "NP", SP_HAS_TTY: "0" }));
     assert.equal(named.code, 1, named.err + named.out);
-    assert.match(named.err, /user budi belum punya password dan tidak ada terminal/);
+    assert.match(named.err, /pengguna budi belum memiliki kata sandi dan tidak ada terminal/);
   });
 
   it("stdin bukan terminal: tidak ada menu dan tidak ada 'Lanjut?'", () => {
@@ -695,9 +695,9 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
     const r = dryRun("bootstrap.sh", ["--user", "budi"], env({ SP_PASSWD_STATUS: "none", SP_HAS_TTY: "1" }), "n\nn\n");
     assert.equal(r.code, 0, r.err + r.out);
     assert.ok(!r.out.includes("Lanjut?"), r.out);
-    assert.ok(!r.out.includes("Bahasa untuk app") && !r.out.includes("Pengamanan") && !r.out.includes("(↑↓"), r.out);
+    assert.ok(!r.out.includes("Bahasa untuk aplikasi") && !r.out.includes("Pengamanan") && !r.out.includes("(↑↓"), r.out);
     assert.ok(!(r.out + r.err).includes("dibatalkan"), r.out + r.err);
-    assert.match(planOf(r.out), /^User budi/m);
+    assert.match(planOf(r.out), /^Pengguna budi/m);
   });
 
   it("root langsung tanpa --user: tidak ada langkah user; rencana menyebut login root tidak diubah", () => {
@@ -708,28 +708,28 @@ describe("bootstrap.sh: satu baris (user harian, terminal, lanjut)", () => {
       assert.equal(r.code, 0, label + r.err + r.out);
       const plan = planOf(r.out);
       assert.ok(!/^User /m.test(plan), label + plan);
-      assert.match(plan, /^SSH: password\/key, login root tidak diubah$/m, label);
+      assert.match(plan, /^SSH: kata sandi atau kunci, login root tidak diubah$/m, label);
       assert.ok(!plan.includes("tanpa login root"), label + plan);
       const ssh = r.out.split("\n").find((l) => l.startsWith(kv("SSH", "")));
-      assert.equal(ssh, kv("SSH", "password atau key · login root tidak diubah"), label + r.out);
+      assert.equal(ssh, kv("SSH", "kata sandi atau kunci SSH · login root tidak diubah"), label + r.out);
     }
     // --ssh-password no di root mode: hanya key root yang dihitung.
     const nokey = dryRun("bootstrap.sh", ["--ssh-password", "no"], env({ SP_ROOT_KEYS: path.join(tmp, "tidak-ada-key") }));
     assert.equal(nokey.code, 1, nokey.err + nokey.out);
-    assert.match(nokey.err, /--ssh-password no butuh key SSH: tidak ada key di \/root\/\.ssh\/authorized_keys/);
+    assert.match(nokey.err, /--ssh-password no memerlukan kunci SSH: tidak ada kunci di \/root\/\.ssh\/authorized_keys/);
     const withKey = dryRun("bootstrap.sh", ["--ssh-password", "no"], env());
     assert.equal(withKey.code, 0, withKey.err + withKey.out);
-    assert.match(planOf(withKey.out), /^SSH: key saja, login root tidak diubah$/m);
+    assert.match(planOf(withKey.out), /^SSH: kunci saja, login root tidak diubah$/m);
     // --user root tetap ditolak.
     const root = dryRun("bootstrap.sh", ["--user", "root", "--yes"], env());
     assert.equal(root.code, 1);
-    assert.match(root.err, /--user root tidak bisa/);
+    assert.match(root.err, /--user root tidak dapat digunakan/);
   });
 
   it("root mode + --ssh-password no + key root ada + PermitRootLogin no: berhenti sebelum mengubah apa pun", () => {
     const sshdSays = (/** @type {string} */ value) =>
       fakeBin(`sshd-T-${value}`, { swapon: "exit 0", sshd: `[ "$1" = -T ] && echo "permitrootlogin ${value}"\nexit 0` });
-    const STOP = /--ssh-password no butuh key SSH yang bisa login: login root lewat SSH sudah dimatikan \(PermitRootLogin no\)/;
+    const STOP = /--ssh-password no memerlukan kunci SSH yang dapat digunakan untuk login: login root melalui SSH sudah dinonaktifkan \(PermitRootLogin no\)/;
     const off = dryRun("bootstrap.sh", ["--ssh-password", "no"], env({ PATH: sshdSays("no") }));
     assert.equal(off.code, 1, off.err + off.out);
     assert.match(off.err, STOP);
@@ -894,7 +894,7 @@ exit 0`}
     const r = runSteps({ name: "lanjut", state: `${STATE_HEADER}\nstep_update\nstep_user\n` });
     assert.equal(r.code, 0, r.err + r.out);
     assert.match(r.out, /^==> Update sistem \(sudah\)$/m);
-    assert.match(r.out, /^==> User budi \(sudo, key SSH\) \(sudah\)$/m);
+    assert.match(r.out, /^==> Pengguna budi \(sudo, kunci SSH\) \(sudah\)$/m);
     assert.deepEqual(r.calls, ["step_ssh", "step_journald", "step_install", "panel-deploy", "panel-setup-code"]);
     assert.equal(r.state, null, "file status dihapus setelah semua selesai");
     assert.ok(!r.err.includes("Terputus"), r.err);
@@ -903,9 +903,9 @@ exit 0`}
     assert.match(r.out, /^==> Kode setup panel\nmenunggu alamat panel \(maks 90 detik\)…$/m);
     const next = r.out.split("Langkah berikutnya\n")[1] ?? "";
     assert.match(next, /^ {2}1\. Buka https:\/\/203\.0\.113\.10 — kode setup: ABCD-EFGH \(berlaku 60 menit\)$/m);
-    assert.match(next, /^ {2}2\. Dari terminal LAIN di laptop, tes: ssh budi@<ip-server> {2}lalu {2}sudo -v$/m);
-    assert.match(next, /^ {2}3\. .*reboot/m);
-    assert.match(next, /^ {2}4\. Daftarkan app: sudo shiplite register <nama-app>$/m);
+    assert.match(next, /^ {2}2\. Dari terminal LAIN di komputer Anda, uji: ssh budi@<ip-server> {2}lalu {2}sudo -v$/m);
+    assert.match(next, /^ {2}3\. .*dimulai ulang/m);
+    assert.match(next, /^ {2}4\. Daftarkan aplikasi: sudo shiplite register <nama-aplikasi>$/m);
     assert.ok(!next.includes("Saran:"), next);
 
     // Semua tercatat (terputus saat menunggu kode setup): semua dilewati, kode setup tetap dicetak.
@@ -975,18 +975,18 @@ exit 0`}
     const next = r.out.split("Langkah berikutnya\n")[1] ?? "";
     assert.match(next, /^ {2}1\. Buka https:\/\/203\.0\.113\.10/m);
     assert.ok(
-      next.includes("Saran: buat user harian dan matikan login root: curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user <nama>"),
+      next.includes("Saran: buat pengguna untuk login harian dan nonaktifkan login root: curl -fsSL https://github.com/dodi345/shiplite/releases/latest/download/shiplite-install.sh | sudo bash -s -- bootstrap --user <nama>"),
       next,
     );
     assert.ok(!next.includes("ssh "), next);
-    assert.match(next, /Daftarkan app: sudo shiplite register <nama-app>$/m);
+    assert.match(next, /Daftarkan aplikasi: sudo shiplite register <nama-aplikasi>$/m);
   });
 
   it("pintu tunnel: empat baris panel-setup-code tampil utuh sebagai langkah 1", () => {
     const lines = [
       "Panel      https://kata-acak-contoh.trycloudflare.com",
       "Kode setup ABCD-EFGH (berlaku 60 menit)",
-      "Alamat ini bisa berganti. Lihat lagi: sudo shiplite panel-url",
+      "Alamat ini dapat berubah. Lihat alamat terbaru: sudo shiplite panel-url",
       "Cadangan   ssh -L 4600:127.0.0.1:4600 budi@203.0.113.10, lalu buka http://localhost:4600",
     ];
     const r = runSteps({ name: "tunnel", shiplite: `[ "$1" = panel-setup-code ] && cat <<'X'\n${lines.join("\n")}\nX\nexit 0` });
@@ -1068,7 +1068,7 @@ describe("bootstrap.sh: langkah dengan perintah palsu", () => {
     const first = bootstrapFn(`copy_keys ${me}`, env);
     assert.equal(first.code, 0, first.err);
     assert.equal(fs.readFileSync(ak, "utf8"), "ssh-ed25519 AAAAold oldlaptop\nssh-ed25519 AAAAubuntu ubuntu\n");
-    assert.match(first.out, /^! 1 key dengan command=/m);
+    assert.match(first.out, /^! 1 kunci dengan command=/m);
     assert.equal((fs.statSync(path.dirname(ak)).mode & 0o777).toString(8), "700");
     assert.equal((fs.statSync(ak).mode & 0o777).toString(8), "600");
 
@@ -1172,7 +1172,7 @@ describe("install.sh (dry-run)", () => {
     const nginx = 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=812,fd=6),("nginx",pid=811,fd=6))';
     const r = dryRun("install.sh", [], env({ PATH: fakeSs("nginx", nginx) }));
     assert.equal(r.code, 1);
-    assert.match(r.err, /port 80\/443 dipakai nginx; Shiplite butuh server khusus \(lihat README\)/);
+    assert.match(r.err, /port 80\/443 dipakai nginx; Shiplite memerlukan server khusus \(lihat README\)/);
     assert.ok(!r.out.includes("Langkah"), r.out);
   });
 
@@ -1269,7 +1269,7 @@ describe("lokasi Shiplite", () => {
       "-sfn /usr/local/bin/shiplite /usr/local/bin/app",
     ]);
     for (const cmd of ["shiplite", "shiplite-deploy", "shiplite-deploy-ssh", "shiplite-agent", "shiplite-job"]) {
-      assert.ok(fs.statSync(path.resolve(import.meta.dirname, "../bin", cmd)).mode & 0o100, `bin/${cmd} harus ada dan bisa dijalankan`);
+      assert.ok(fs.statSync(path.resolve(import.meta.dirname, "../bin", cmd)).mode & 0o100, `bin/${cmd} harus ada dan dapat dijalankan`);
     }
   });
 
@@ -1337,7 +1337,7 @@ describe("lokasi Shiplite", () => {
 });
 
 describe("install.sh step_cloudflared", () => {
-  const FAILED = "! cloudflared gagal dipasang; pintu tunnel panel belum bisa dipakai. Ulangi nanti dengan installer yang sama.";
+  const FAILED = "! cloudflared gagal dipasang; akses panel melalui tunnel belum tersedia. Ulangi nanti dengan installer yang sama.";
   /** PATH berisi perintah palsu + alat dasar saja: cloudflared milik mesin test tidak boleh terlihat. */
   const TOOLS = ["bash", "sh", "dirname", "cat", "chmod", "mv", "rm"];
 
@@ -1386,7 +1386,7 @@ describe("install.sh step_cloudflared", () => {
   it("terpasang sendiri di tempat lain: dibiarkan, dengan peringatan (unit memakai /usr/bin/cloudflared)", () => {
     const r = run({ name: "lain", fakes: { cloudflared: "echo cloudflared version 2026.12.2" } });
     assert.equal(r.code, 0, r.err + r.out);
-    assert.match(r.out, /^! cloudflared ada di .*\/cloudflared, bukan \/usr\/bin\/cloudflared; pintu tunnel panel belum bisa dipakai\.$/m);
+    assert.match(r.out, /^! cloudflared ada di .*\/cloudflared, bukan \/usr\/bin\/cloudflared; akses panel melalui tunnel belum tersedia\.$/m);
     assert.deepEqual(r.calls, []);
     assert.deepEqual(r.apt, []);
   });
@@ -1942,7 +1942,7 @@ describe("install.sh menyalin isi paket ke libDir", () => {
     fs.writeFileSync(path.join(bin, "shiplite"), '#!/bin/sh\necho "✗ Runtime ini belum terpasang: PHP 8.4."\nexit 3\n', { mode: 0o755 });
     const r = installFn(`SL_BIN="${bin}"; UI_LOG="${path.join(tmp, "ensure.log")}"; ENSURE_ARGS=(runtime ensure); run_ensure`, {});
     assert.equal(r.code, 3);
-    assert.match(r.out, /^ {4}✗ Runtime ini belum terpasang: PHP 8\.4\.\n {2}✗ Runtime app belum lengkap \(kode 3\)\nLog lengkap: /m);
+    assert.match(r.out, /^ {4}✗ Runtime ini belum terpasang: PHP 8\.4\.\n {2}✗ Runtime aplikasi belum lengkap \(kode 3\)\nLog lengkap: /m);
   });
 
   it("an update that stopped between the two renames: the old engine is put back before anything else", () => {

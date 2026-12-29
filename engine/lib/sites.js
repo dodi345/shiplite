@@ -146,7 +146,7 @@ function planSites(paths, name, mode, keep) {
     const missing = (present.get(domain)?.apps ?? []).filter((app) => app !== name && !members.some((member) => member.name === app));
     // Without its deploy.json nobody knows what it answers here: writing the site would take its part away.
     const unread = missing.filter((app) => fs.lstatSync(appPaths(paths, app).current, { throwIfNoEntry: false }) !== undefined && readActiveManifest(paths, app) === null);
-    if (mode === "live" && unread.length > 0) throw new DeployError(`deploy.json app "${unread[0]}", yang memakai domain ${domain} juga, tidak terbaca; deploy ulang app itu dahulu`);
+    if (mode === "live" && unread.length > 0) throw new DeployError(`deploy.json aplikasi "${unread[0]}", yang memakai domain ${domain} juga, tidak terbaca; deploy ulang aplikasi itu dahulu`);
     const frozen = mode === "frozen" || (mode === "removed" && wasFrozen(domain));
     if (!isShared(domain)) plan.set(sharedSiteFile(paths, domain), null);
     else {

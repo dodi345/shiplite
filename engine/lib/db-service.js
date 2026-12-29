@@ -244,7 +244,7 @@ function presenceOf(ctx, engine) {
   if (chosen === undefined) {
     const [listener] = listeners(ctx, SERVICES[engine].port) ?? [];
     if (listener !== undefined) {
-      const problem = `port ${SERVICES[engine].port} dipakai program lain${listener.program === null ? "" : ` (${listener.program})`}; hubungkan database itu lewat "Pakai yang sudah ada"`;
+      const problem = `port ${SERVICES[engine].port} dipakai program lain${listener.program === null ? "" : ` (${listener.program})`}; hubungkan database itu melalui "Pakai yang sudah ada"`;
       return { state: "blocked", product, version: null, problem, installed: false };
     }
     return { state: "absent", product, version: null, problem: marker === "incomplete" ? INCOMPLETE : null, installed: false };

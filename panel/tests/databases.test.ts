@@ -460,6 +460,7 @@ describe("database routes", () => {
     const body = { app: "kedai", variables: VARIABLES };
     for (const [message, shown] of [
       ["app tidak terdaftar", "Aplikasi tidak ditemukan."],
+      ["aplikasi tidak terdaftar", "Aplikasi tidak ditemukan."],
       ["database tidak ditemukan", "Database tidak ditemukan."],
     ] as const) {
       panel.state.answers["db-link"] = () => {

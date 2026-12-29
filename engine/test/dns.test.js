@@ -382,7 +382,7 @@ describe("ensureAppDns / pruneAppDns", () => {
       const cloudflare = (/** @type {string} */ token) => {
         const client = s.ctx.cloudflare(token);
         return { ...client, createRecord: async (/** @type {string} */ id, /** @type {any} */ record) => {
-          if (record.name === "dua.example.com") throw new CloudflareError("Cloudflare tidak bisa dihubungi", 0);
+          if (record.name === "dua.example.com") throw new CloudflareError("Cloudflare tidak dapat dihubungi", 0);
           return client.createRecord(id, record);
         } };
       };
@@ -685,7 +685,7 @@ describe("ensureAppDns / pruneAppDns", () => {
       const wrong = scene(owned("shop-web", "other.example.test"));
       assert.equal(await ensureAppDns(wrong.ctx, "shop-api", [DOMAIN]), true);
       assert.deepEqual(wrong.named(DOMAIN).map(({ content, comment }) => [content, comment]), [[ORIGIN, "shiplite: app shop-web"]]);
-      await assert.rejects(ensureAppDns(scene(owned("elsewhere")).ctx, "shop-api", [DOMAIN]), /dipakai app "elsewhere"/);
+      await assert.rejects(ensureAppDns(scene(owned("elsewhere")).ctx, "shop-api", [DOMAIN]), /dipakai aplikasi "elsewhere"/);
     });
 
     /** Two apps of one pull request, both on their first deployment. */

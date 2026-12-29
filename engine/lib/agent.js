@@ -310,7 +310,7 @@ export function appSummary(ctx, name) {
  * @param {unknown} name
  */
 export function requireApp(ctx, name) {
-  if (typeof name !== "string" || !isRegistered(ctx.paths, name)) throw new NotFoundError("app tidak terdaftar");
+  if (typeof name !== "string" || !isRegistered(ctx.paths, name)) throw new NotFoundError("aplikasi tidak terdaftar");
   return name;
 }
 
@@ -397,7 +397,7 @@ export function enterScope(ctx, scope, name, to) {
     case "app": {
       const app = requireApp(ctx, name);
       const space = knownSpace(ctx, () => spaceOf(ctx.paths, app));
-      if (!ctx.spaces.includes(space)) throw new NotFoundError("app tidak terdaftar");
+      if (!ctx.spaces.includes(space)) throw new NotFoundError("aplikasi tidak terdaftar");
       return { ...inSpace(ctx, space), space };
     }
     case "move": {
@@ -407,7 +407,7 @@ export function enterScope(ctx, scope, name, to) {
       const manager = ctx.spaces.includes(null);
       if (app === PANEL_NAME && (manager || ctx.spaces.includes(from))) throw new AgentError(`aplikasi "${PANEL_NAME}" diurus oleh Shiplite dan tidak dapat dipindahkan`);
       if (ctx.spaces.includes(from) && ctx.spaces.includes(to)) return ctx;
-      if (!manager) throw new NotFoundError("app tidak terdaftar");
+      if (!manager) throw new NotFoundError("aplikasi tidak terdaftar");
       if (!isEmptying(ctx.paths, from)) throw new AgentError("aplikasi ini hanya dapat dipindahkan oleh anggota kedua ruang, karena ruang asalnya tidak dibekukan");
       return ctx;
     }
@@ -425,7 +425,7 @@ export function enterScope(ctx, scope, name, to) {
  */
 export function checkPanelEnv(ctx, name, keys) {
   if (name !== PANEL_NAME) return;
-  if (ctx.admin !== true) throw new AgentError(`env app "${PANEL_NAME}" tidak dapat diubah lewat socket ini`);
+  if (ctx.admin !== true) throw new AgentError(`env aplikasi "${PANEL_NAME}" tidak dapat diubah melalui socket ini`);
   const refused = keys.find((key) => !PANEL_ENV_KEYS.includes(key));
   if (refused !== undefined) {
     throw new AgentError(`${refused.slice(0, 80)}: variabel ini tidak dapat diubah dari panel (sudo shiplite env ${PANEL_NAME})`);
@@ -525,7 +525,7 @@ export async function restartChanged(ctx, { name, what, actor }, revert) {
       return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, ${name} sehat lagi.` };
     } catch (again) {
       const still = restartFailure(ctx, again);
-      return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, tapi ${name} tetap tidak sehat: ${still}` };
+      return { ok: false, reverted: true, error: `${reason}. Nilai lama dikembalikan, tetapi ${name} tetap tidak sehat: ${still}` };
     }
   }
 }
@@ -691,7 +691,7 @@ async function dispatch(op, req, ctx, actor) {
 
     case "panel-access": {
       if (req.off === true) return panelDoorsView(paths, await panelAction(() => setPanelAccess(ctx, null)));
-      if (typeof req.teamDomain !== "string" || req.teamDomain.trim() === "") throw new AgentError("teamDomain wajib diisi (mis. tim.cloudflareaccess.com), atau off: true untuk mematikan Access");
+      if (typeof req.teamDomain !== "string" || req.teamDomain.trim() === "") throw new AgentError("teamDomain wajib diisi (misalnya tim.cloudflareaccess.com), atau off: true untuk mematikan Access");
       if (typeof req.aud !== "string" || !AUD_RE.test(req.aud)) throw new AgentError("aud wajib diisi (8–128 karakter: huruf, angka, - atau _)");
       const access = { teamDomain: req.teamDomain, aud: req.aud };
       return panelDoorsView(paths, await panelAction(() => setPanelAccess(ctx, access)));

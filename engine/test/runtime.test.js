@@ -42,10 +42,10 @@ describe("runtime", () => {
     assert.deepEqual(list.map(formatRuntime), ["node:24", "php:8.6", "go"]);
     assert.deepEqual(list.map(runtimeLabel), ["Node 24", "PHP 8.6", "Go"]);
     assert.equal(errOf("php:8.2"), "PHP 8.2 tidak didukung (pilihan: 8.3, 8.4, 8.5, 8.6)");
-    assert.equal(errOf("php"), "versi wajib untuk php, mis. php:8.6");
+    assert.equal(errOf("php"), "versi wajib untuk php, misalnya php:8.6");
     assert.equal(errOf("ruby"), "bahasa tidak dikenal: ruby");
     assert.equal(errOf("node:18"), "Node 18 tidak didukung (pilihan: 22, 24)");
-    assert.equal(errOf("node"), "versi wajib untuk node, mis. node:24");
+    assert.equal(errOf("node"), "versi wajib untuk node, misalnya node:24");
     assert.equal(errOf("go:1.22"), "go ditulis tanpa versi");
   });
 

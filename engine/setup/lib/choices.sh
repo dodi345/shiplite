@@ -152,9 +152,9 @@ sp__valid() {
 sp__hint() {
   case "$1" in
     user) echo "huruf kecil, angka, - dan _; bukan deploy atau app-*" ;;
-    runtime) echo "mis. node:24,php:8.6,go, atau none" ;;
-    swap) echo "mis. 2G, 512M, atau none" ;;
-    timezone) echo "mis. Asia/Jakarta, atau keep" ;;
+    runtime) echo "misalnya node:24,php:8.6,go, atau none" ;;
+    swap) echo "misalnya 2G, 512M, atau none" ;;
+    timezone) echo "misalnya Asia/Jakarta, atau keep" ;;
     *) echo "yes atau no" ;;
   esac
 }
@@ -307,11 +307,11 @@ sp_preflight() {
   local root_login="${8:-}"
   if [[ "$root_mode" == "1" ]]; then
     if [[ "$ssh_password" == "no" && "$root_login" == "no" ]]; then
-      echo "--ssh-password no butuh key SSH yang bisa login: login root lewat SSH sudah dimatikan (PermitRootLogin no), jadi key root tidak bisa dipakai; buat user harian dulu (--user <nama>) supaya tidak terkunci"
+      echo "--ssh-password no memerlukan kunci SSH yang dapat digunakan untuk login: login root melalui SSH sudah dinonaktifkan (PermitRootLogin no), sehingga kunci root tidak dapat digunakan; buat pengguna untuk login harian terlebih dahulu (--user <nama>) agar Anda tidak terkunci"
       return 1
     fi
     if [[ "$ssh_password" == "no" && "$key_count" == "0" ]]; then
-      echo "--ssh-password no butuh key SSH: tidak ada key di /root/.ssh/authorized_keys; tambahkan key dulu supaya tidak terkunci"
+      echo "--ssh-password no memerlukan kunci SSH: tidak ada kunci di /root/.ssh/authorized_keys; tambahkan kunci terlebih dahulu agar Anda tidak terkunci"
       return 1
     fi
     return 0
@@ -319,16 +319,16 @@ sp_preflight() {
   if [[ "$passwd_status" != "P" ]]; then
     if [[ "$from_sudo" == "1" ]]; then
       if [[ "$key_count" == "0" ]]; then
-        echo "user $user tidak punya password maupun key SSH: setelah login root dimatikan kamu tidak bisa masuk lagi. Tambahkan key SSH atau buat password dulu (sudo passwd $user)"
+        echo "pengguna $user tidak memiliki kata sandi maupun kunci SSH: setelah login root dinonaktifkan, Anda tidak dapat masuk lagi. Tambahkan kunci SSH atau buat kata sandi terlebih dahulu (sudo passwd $user)"
         stop=1
       fi
     elif [[ "$has_tty" != "1" ]]; then
-      echo "user $user belum punya password dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat password dulu (sudo passwd $user)"
+      echo "pengguna $user belum memiliki kata sandi dan tidak ada terminal untuk membuatnya: jalankan dari terminal, atau buat kata sandi terlebih dahulu (sudo passwd $user)"
       stop=1
     fi
   fi
   if [[ "$ssh_password" == "no" && "$key_count" == "0" ]]; then
-    echo "--ssh-password no butuh key SSH: tidak ada key di /root/.ssh/authorized_keys atau milik $user; tambahkan key dulu supaya tidak terkunci"
+    echo "--ssh-password no memerlukan kunci SSH: tidak ada kunci di /root/.ssh/authorized_keys atau milik $user; tambahkan kunci terlebih dahulu agar Anda tidak terkunci"
     stop=1
   fi
   return "$stop"

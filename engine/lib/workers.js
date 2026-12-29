@@ -430,7 +430,7 @@ export function runRelease(ctx, manifest, releaseDir) {
     for (const line of output.split("\n").slice(-50)) sys.log(`[release] ${line}`);
   }
   if (result.status !== 0) {
-    throw new DeployError(`perintah release gagal (kode ${result.status}); versi lama tetap jalan`);
+    throw new DeployError(`perintah release gagal (kode ${result.status}); versi lama tetap berjalan`);
   }
 }
 
