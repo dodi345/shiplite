@@ -81,7 +81,7 @@ menyentuh pengguna, SSH, atau firewall. Baca [catatan pembaruan](upgrade-notes.m
 sebelumnya ada di [referensi engine](../engine/README.md) bagian 8.
 
 Aplikasi yang sedang berjalan tidak dimulai ulang. Pembaruan pertama ke 0.3 memulai ulang Caddy satu kali, jadi semua situs putus
-beberapa detik. Panel dipasang ulang dengan pengaturan pintu yang tersimpan (tunnel, domain, Access, pintu IP), dan
+beberapa detik. Panel dipasang ulang dengan pengaturan akses yang tersimpan (tunnel, domain, Access, dan alamat IP), dan
 alamat tunnel yang sedang hidup tidak berganti. Installer yang terputus di tengah bootstrap: jalankan perintah yang sama
 untuk melanjutkan.
 

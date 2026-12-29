@@ -1,57 +1,126 @@
-# Jika panel diambil alih
+# Keamanan
 
-Panel dapat mengurus seluruh aplikasi, di semua ruang, jadi perlakukan aksesnya seperti akses ke server. Kode 2FA menahan sesi yang
-dicuri dan laptop yang tertinggal dalam keadaan masuk. Kode itu **tidak** menahan penyerang yang menguasai proses panel,
-karena panel sendiri yang memeriksanya.
+Panel dapat mengelola seluruh aplikasi di semua ruang. Karena itu, lindungi akses ke panel sebagaimana Anda melindungi akses
+ke server. Halaman ini menjelaskan cara mengurangi risiko, dampak jika panel diretas, dan langkah pemulihannya.
 
-| Penyerang yang menguasai proses panel | |
+## Mengurangi risiko
+
+- **Batasi akses ke panel.** Aktifkan Cloudflare Access pada domain panel, atau nonaktifkan akses melalui internet dan buka
+  panel hanya melalui SSH tunnel. Caranya tersedia di [Akses panel](panel-access.md).
+- **Batasi izin `agent-access`.** Secara bawaan, aplikasi lain di server tidak memiliki izin untuk mengelola Shiplite.
+  Berikan `agent-access` hanya kepada aplikasi yang Anda percayai setara dengan panel.
+
+Aplikasi yang memiliki `agent-access`:
+
+| Dapat | Tidak dapat |
 |---|---|
-| **Dapat** | menghapus aplikasi beserta datanya; mendaftarkan aplikasi baru dan membuat kunci deployment baru, yang tetap berlaku setelah panel dipulihkan; membaca data dan variabel semua aplikasi melalui Perintah; mengubah variabel dan menjalankan kode sebagai user setiap aplikasi; mengalihkan cadangan berikutnya ke penyimpanan dan kunci miliknya; memindahkan domain; mengganti token Cloudflare; memutus sambungan; mengganti secret deployment dan membuat pull request di repositori yang dipilih; mengambil kunci GitHub App saat Anda menghubungkan GitHub; mengubah alamat panel dan mematikan Cloudflare Access; menambah pengguna panel; mengirim halaman palsu yang mencuri kata sandi atau kunci privat |
-| **Tidak dapat, selama kernel dan agent tidak punya celah** | menjalankan perintah bebas sebagai root; membaca token Cloudflare, kunci penyimpanan, dan kunci GitHub App yang sudah tersimpan; membuka cadangan lama tanpa kunci privatnya; menghapus jejak di journald (`journalctl -t shiplite-agent`) |
+| Membaca log dan mengubah variabel aplikasi lain | Menghapus aplikasi, menjalankan perintah, atau mengatur cadangan |
+| Memulai ulang semua aplikasi dan mengembalikannya ke versi sebelumnya | Mengubah variabel panel |
+| Mengubah domain, Cloudflare Access, akses melalui alamat IP, dan tunnel milik panel | |
 
-Yang mengurangi risikonya: pasang Cloudflare Access di depan domain panel, atau tutup semua pintu dan buka panel hanya
-melalui terowongan SSH. Aplikasi lain di server tidak mendapat kuasa panel. Kecuali yang Anda beri `agent-access`: aplikasi
-itu tidak dapat memakai operasi admin (menghapus aplikasi, menjalankan perintah, mengatur cadangan) atau mengubah variabel
-panel, tetapi dapat membaca log dan mengubah variabel aplikasi lain, memulai ulang dan mengembalikan versi semua aplikasi,
-serta mengubah domain, Access, pintu IP, dan tunnel panel. Di server yang dibagi, aplikasi itu hanya menjangkau aplikasi
-di ruangnya sendiri dan tidak dapat mengubah akses panel. Beri `agent-access` hanya ke aplikasi yang Anda percayai seperti panel itu
-sendiri.
+Pada server yang digunakan bersama, izin tersebut hanya berlaku untuk aplikasi di ruang yang sama dan tidak mencakup
+pengaturan akses panel.
 
-**Setelah kejadian**, memasang ulang panel saja belum cukup. Periksa juga dari terminal server:
+## Dampak jika panel diretas
 
-- `sudo journalctl -t shiplite-agent -t shiplite-job -t shiplite`: semua perubahan yang dilakukan melalui panel. Untuk
-  GitHub, catatannya menyebut App yang dihubungkan beserta pemiliknya, dan ID serta nama repositori yang menerima kunci
-  deployment.
-- `sudo cat /home/deploy/.ssh/authorized_keys`: setiap baris adalah kunci deployment yang masih berlaku, dengan nama
-  aplikasinya di ujung baris. Hapus aplikasi yang tidak Anda kenal (`sudo shiplite remove <nama>`) dan ganti kunci yang
-  lain (`sudo shiplite register <nama> --rotate-key`, lalu tempelkan ke secret `DEPLOY_SSH_KEY` di GitHub).
-- **Kunci GitHub App**, jika GitHub pernah dihubungkan: anggap sudah diketahui. Panel tidak dapat membaca kunci yang sudah
-  tersimpan. Namun, saat GitHub dihubungkan, kode sekali pakai dari GitHub melewati panel, dan siapa pun yang memegang kode
-  itu dapat menukarnya dengan kunci App. Penyerang juga dapat memutus sambungan supaya Anda menghubungkannya lagi. Dengan
-  kunci itu ia dapat menulis ke semua repositori yang dipilih, dari mana pun. Memutus sambungan di panel saja tidak
-  mencabutnya:
-  1. Hapus setiap App Shiplite di GitHub: **Settings › Developer settings › GitHub Apps**, pilih App-nya, lalu
-     **Advanced › Delete GitHub App**. Untuk organisasi, mulai dari **Settings** organisasi itu.
-  2. Di repositori yang dipilih, periksa commit, workflow, dan pull request yang tidak Anda kenal, lalu ganti semua secret
-     lain di sana.
-  3. Setelah panel dipasang ulang, putuskan sambungan lama di **Sambungan › GitHub**, lalu hubungkan lagi.
-  4. Jalankan `sudo shiplite list` dan periksa kolom **REPOSITORI** untuk setiap aplikasi. Kunci baru dikirim ke repositori
-     itu, dan penyerang dapat mengarahkannya ke repositori lain. Jika tidak sesuai, perbaiki dahulu dengan
-     `sudo shiplite github-link <nama> <pemilik/repo>`.
-  5. Setelah semuanya benar, pilih **Perbarui sambungan GitHub** di tab **Pengaturan** halaman setiap aplikasi;
-     `DEPLOY_SSH_KEY` di GitHub ikut diperbarui.
-- `sudo ls -l /var/spool/cron/crontabs`: Shiplite tidak pernah membuat crontab. Berkas bernama `app-<nama>` berarti
-  sebuah aplikasi memasang jadwalnya sendiri, yang tetap berjalan setelah aplikasi itu di-deploy ulang. Lihat isinya, lalu
-  hapus dengan `sudo crontab -r -u app-<nama>`.
-- `sudo ls -l /var/lib/systemd/linger`: berkas bernama `app-<nama>` berarti sebuah aplikasi menyalakan layanan pengguna
-  (`systemd --user`) miliknya sendiri, dan proses di dalamnya tetap berjalan setelah aplikasi itu di-deploy ulang.
-  Matikan dengan `sudo loginctl disable-linger app-<nama>`, lalu `sudo loginctl terminate-user app-<nama>`.
-- `sudo shiplite env <nama> --keys` untuk setiap aplikasi, termasuk `panel`: variabel yang tidak Anda kenal, terutama
-  `NODE_OPTIONS` dan `LD_PRELOAD`, dapat memuat kode lain setiap kali aplikasi dimulai. Hapus dengan
-  `sudo shiplite env-unset <nama> <VARIABEL>`.
-- `sudo shiplite panel-url` dan `sudo shiplite backup-status`: alamat panel serta tujuan cadangan masih milik Anda.
-- Semua sesi dan perangkat tepercaya: jalankan `sudo shiplite panel-user reset <nama>` untuk setiap pengguna panel, lalu
-  selesaikan penyiapan ulangnya, karena sesi dan perangkat tepercaya pengguna itu baru berakhir saat itu. Hapus pengguna
-  yang tidak Anda kenal di **Pengaturan › Pengguna**.
-- Pengguna panel, token Cloudflare, kunci penyimpanan, token bot Telegram, webhook Discord, dan semua nilai variabel
-  aplikasi: anggap sudah diketahui, lalu ganti.
+Autentikasi dua faktor (2FA) membatasi tindakan berisiko apabila sesi login dicuri atau laptop ditinggalkan dalam keadaan
+masuk. Namun, 2FA **tidak** melindungi server dari penyerang yang telah menguasai proses panel, karena kode tersebut
+diperiksa oleh panel itu sendiri.
+
+**Penyerang yang menguasai proses panel dapat:**
+
+- menghapus aplikasi beserta datanya;
+- mendaftarkan aplikasi baru dan membuat kunci deployment baru, yang tetap berlaku setelah panel dipulihkan;
+- membaca data dan variabel semua aplikasi melalui fitur **Perintah**;
+- mengubah variabel dan menjalankan kode sebagai pengguna Linux milik setiap aplikasi;
+- mengalihkan cadangan berikutnya ke penyimpanan dan kunci milik penyerang;
+- memindahkan domain, mengganti token Cloudflare, dan memutuskan sambungan;
+- mengganti secret deployment dan membuat pull request di repositori yang dipilih;
+- mengambil kunci GitHub App pada saat Anda menghubungkan GitHub;
+- mengubah alamat panel, menonaktifkan Cloudflare Access, dan menambahkan pengguna panel;
+- menampilkan halaman palsu untuk mencuri kata sandi atau kunci privat.
+
+**Selama tidak ada celah keamanan pada kernel dan agent, penyerang tidak dapat:**
+
+- menjalankan sembarang perintah sebagai root;
+- membaca token Cloudflare, kunci penyimpanan, dan kunci GitHub App yang sudah tersimpan;
+- membuka cadangan lama tanpa kunci privatnya;
+- menghapus catatan aktivitas di journald (`journalctl -t shiplite-agent`).
+
+## Pemulihan setelah panel diretas
+
+Memasang ulang panel saja tidak cukup. Lakukan juga pemeriksaan berikut melalui terminal server.
+
+### 1. Periksa catatan aktivitas
+
+```bash
+sudo journalctl -t shiplite-agent -t shiplite-job -t shiplite
+```
+
+Catatan ini memuat semua perubahan yang dilakukan melalui panel. Untuk GitHub, catatan ini memuat App yang dihubungkan beserta
+pemiliknya, serta ID dan nama repositori yang menerima kunci deployment.
+
+### 2. Periksa kunci deployment
+
+```bash
+sudo cat /home/deploy/.ssh/authorized_keys
+```
+
+Setiap baris adalah kunci deployment yang masih berlaku, dengan nama aplikasi di akhir baris.
+
+- Hapus aplikasi yang tidak Anda kenal: `sudo shiplite remove <nama>`.
+- Ganti kunci aplikasi lainnya: `sudo shiplite register <nama> --rotate-key`, lalu salin kunci baru ke secret
+  `DEPLOY_SSH_KEY` di GitHub.
+
+### 3. Ganti kunci GitHub App
+
+Lakukan langkah ini jika GitHub pernah dihubungkan, dan anggap kunci GitHub App telah bocor. Panel memang tidak dapat membaca
+kunci yang sudah tersimpan. Namun, saat GitHub dihubungkan, kode sekali pakai dari GitHub dikirim melalui panel dan dapat
+ditukarkan dengan kunci App. Penyerang juga dapat memutuskan sambungan agar Anda menghubungkannya kembali.
+
+Dengan kunci tersebut, penyerang dapat mengubah isi semua repositori yang dipilih dari mana pun. Memutuskan sambungan di panel
+tidak mencabut kunci tersebut, sehingga lakukan langkah berikut:
+
+1. Hapus setiap App Shiplite di GitHub: buka **Settings › Developer settings › GitHub Apps**, pilih App, lalu pilih
+   **Advanced › Delete GitHub App**. Untuk organisasi, mulai dari halaman **Settings** organisasi tersebut.
+2. Pada repositori yang dipilih, periksa commit, workflow, dan pull request yang tidak Anda kenal, lalu ganti semua secret
+   lainnya.
+3. Setelah panel dipasang ulang, putuskan sambungan lama di **Sambungan › GitHub**, lalu hubungkan kembali.
+4. Jalankan `sudo shiplite list` dan periksa kolom **REPOSITORI** untuk setiap aplikasi. Kunci baru akan dikirim ke
+   repositori tersebut, dan penyerang mungkin telah menggantinya dengan repositori lain. Jika tidak sesuai, perbaiki terlebih
+   dahulu dengan `sudo shiplite github-link <nama> <pemilik/repo>`.
+5. Setelah semuanya sesuai, buka tab **Pengaturan** pada halaman setiap aplikasi, lalu pilih **Perbarui sambungan GitHub**.
+   Secret `DEPLOY_SSH_KEY` di GitHub akan ikut diperbarui.
+
+### 4. Periksa proses yang dipasang oleh aplikasi
+
+Jadwal dan layanan berikut tetap berjalan meskipun aplikasi di-deploy ulang.
+
+- **Crontab:** jalankan `sudo ls -l /var/spool/cron/crontabs`. Shiplite tidak pernah membuat crontab, sehingga berkas
+  `app-<nama>` menandakan bahwa aplikasi tersebut memasang jadwalnya sendiri. Periksa isinya, lalu hapus dengan
+  `sudo crontab -r -u app-<nama>`.
+- **Layanan pengguna:** jalankan `sudo ls -l /var/lib/systemd/linger`. Berkas `app-<nama>` menandakan bahwa aplikasi tersebut
+  mengaktifkan layanan `systemd --user` miliknya sendiri. Nonaktifkan dengan `sudo loginctl disable-linger app-<nama>`, lalu
+  `sudo loginctl terminate-user app-<nama>`.
+
+### 5. Periksa variabel aplikasi
+
+Jalankan `sudo shiplite env <nama> --keys` untuk setiap aplikasi, termasuk `panel`. Perhatikan variabel yang tidak Anda kenal,
+terutama `NODE_OPTIONS` dan `LD_PRELOAD`, karena keduanya dapat memuat kode lain setiap kali aplikasi dimulai. Hapus dengan
+`sudo shiplite env-unset <nama> <VARIABEL>`.
+
+### 6. Periksa alamat panel dan tujuan cadangan
+
+Jalankan `sudo shiplite panel-url` dan `sudo shiplite backup-status`. Pastikan alamat panel dan tujuan cadangan masih milik
+Anda.
+
+### 7. Atur ulang pengguna panel
+
+- Hapus pengguna yang tidak Anda kenal di **Pengaturan › Pengguna**.
+- Jalankan `sudo shiplite panel-user reset <nama>` untuk setiap pengguna lainnya, lalu selesaikan penyiapan ulang akunnya. Sesi
+  dan perangkat tepercaya pengguna tersebut baru berakhir setelah penyiapan ulang selesai.
+
+### 8. Ganti semua kredensial
+
+Anggap semua kredensial berikut telah bocor, lalu ganti: token Cloudflare, kunci penyimpanan, token bot Telegram, webhook
+Discord, dan semua nilai variabel aplikasi.

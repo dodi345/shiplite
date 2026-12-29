@@ -101,7 +101,7 @@ satu waktu. Di server yang dibagi, perintah aplikasi dari ruang yang berbeda dap
 | Menghapus panel dan menjalankan perintah di dalamnya (`remove panel`, `exec panel`) | Panel tidak boleh mengubah dirinya sendiri |
 | Melihat nilai variabel yang tersimpan (`env <nama>`) | Panel hanya menampilkan nama variabel |
 | Perintah aplikasi yang membaca masukan atau berjalan lebih dari 10 menit (`exec <nama>`) | Perintah di panel tidak memiliki masukan dan dihentikan setelah 10 menit |
-| Membuka alamat IP atau alamat tunnel panel selama Cloudflare Access aktif (`panel-ip on`, `panel-tunnel on`), dan jalan darurat lain | Lihat [Akses panel](panel-access.md) |
+| Membuka alamat IP atau alamat tunnel panel selama Cloudflare Access aktif (`panel-ip on`, `panel-tunnel on`), dan cara akses darurat lainnya | Lihat [Akses panel](panel-access.md) |
 
 `runtime ensure` dan `backup-run` tidak perlu dijalankan sendiri: keduanya dipanggil installer dan jadwal cadangan malam.
 Perintah lain di `sudo shiplite help` memiliki padanan di panel, dan keduanya dapat digunakan bergantian.

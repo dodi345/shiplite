@@ -69,14 +69,14 @@ Penjelasan lengkap: [Pemasangan dan pembaruan](docs/installation.md) dan [Aplika
 | Topik | Isi |
 |---|---|
 | [Pemasangan dan pembaruan](docs/installation.md) | Opsi pemasangan, akun admin, pemeriksaan server |
-| [Akses panel](docs/panel-access.md) | Tunnel, domain, Cloudflare Access, dan jalan darurat |
+| [Akses panel](docs/panel-access.md) | Alamat panel, domain, Cloudflare Access, dan SSH tunnel |
 | [Aplikasi](docs/applications.md) | Menambahkan aplikasi; yang dilakukan di panel dan di terminal |
 | [Bahasa dan framework](docs/languages.md) | Yang didukung, syarat, dan batasannya |
 | [Sambungan](docs/connections.md) | GitHub, Cloudflare, penyimpanan, notifikasi, dan domain tanpa Cloudflare |
 | [Database](docs/database.md) | Membuat, menghubungkan, mengimpor, dan memulihkan |
 | [Cadangan](docs/backup.md) | Enkripsi dan kunci privat |
 | [Berbagi server](docs/sharing.md) | Ruang, peran, jatah, dan batas kepercayaan |
-| [Keamanan](docs/security.md) | Langkah jika panel diambil alih |
+| [Keamanan](docs/security.md) | Mengurangi risiko dan memulihkan panel yang diretas |
 | [Catatan pembaruan](docs/upgrade-notes.md) | Yang berubah di setiap versi |
 | [Referensi engine](engine/README.md) | `deploy.json`, semua perintah, dan pemecahan masalah |
 

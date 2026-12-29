@@ -8,9 +8,9 @@ dan hanya kunci berkas itu yang dikirim.
 <img src="assets/panel-cadangan.png" alt="Tab Cadangan satu database: hasil cadangan harian, daftar cadangan, tombol Periksa dan Pulihkan" width="720">
 
 - **Melindungi dari:** orang yang mendapat isi bucket atau kunci aksesnya, orang yang mengambil disk server dan ingin
-  membuka cadangan lama, isi log, dan perantara di jalur ke panel (termasuk Cloudflare pada pintu tunnel dan domain),
+  membuka cadangan lama, isi log, dan perantara di jalur ke panel (termasuk Cloudflare pada akses melalui tunnel dan domain),
   sejauh kunci privatnya.
-- **Tidak melindungi dari:** panel yang sudah diambil alih. Halaman tempat Anda mengetik kunci privat dikirim oleh panel
+- **Tidak melindungi dari:** panel yang sudah diretas. Halaman tempat Anda mengetik kunci privat dikirim oleh panel
   itu sendiri, jadi halaman yang diubah penyerang dapat mencurinya. Jika Anda mencurigai panel, pulihkan melalui terminal
   dengan `sudo shiplite backup-restore`.
 - **Kunci privat yang hilang tidak dapat diganti.** Cadangan yang dibuat dengan kunci itu tidak dapat dibuka oleh siapa

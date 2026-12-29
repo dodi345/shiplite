@@ -31,7 +31,7 @@ Padanannya di terminal: `sudo shiplite space`, dan `--space <ruang>` pada perint
   panel, yang ikut dicadangkan ke penyimpanan ruang Utama, jadi pemegang kunci cadangannya juga dapat membacanya.
   Pengelola juga dapat mengatur ulang akun anggota, lalu masuk sebagai orang itu. Jika itu tidak dapat diterima, gunakan
   server sendiri.
-- Panel yang diambil alih dapat bertindak sebagai siapa pun, dan celah pada kernel atau runtime mengenai semua ruang.
+- Panel yang diretas dapat bertindak sebagai siapa pun, dan celah pada kernel atau runtime mengenai semua ruang.
 - Aplikasi dapat menghubungi port aplikasi lain di dalam server, jadi setiap aplikasi tetap harus memeriksa penggunanya
   sendiri.
 - Aplikasi dapat membaca nama, repositori, domain, dan port semua aplikasi di server ini dari berkas sistem, termasuk milik ruang lain.
