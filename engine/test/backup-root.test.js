@@ -494,7 +494,7 @@ describe("cadangan dengan root dan user app sungguhan", { skip: ENABLED ? false 
     ok(`mkdir ${target.shared}/data/files && echo x > ${target.shared}/data/files/biasa`, "app-words");
     ok(`cp ${root}/shadow ${target.shared}/data/files/milik-root && chmod 600 ${target.shared}/data/files/milik-root`);
     const made = await backup();
-    assert.deepEqual([made.ok, made.warnings], [true, ["data/files: 1 berkas atau folder tidak dapat dibaca user aplikasi, dilewati"]]);
+    assert.deepEqual([made.ok, made.warnings], [true, ["data/files: 1 berkas atau folder tidak dapat dibaca pengguna Linux aplikasi, dilewati"]]);
     assert.deepEqual(fs.readdirSync(path.join(await lastArchive(), "files", "data", "files")), ["biasa"]);
   });
 
